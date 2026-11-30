@@ -1,0 +1,149 @@
+//! The egui panels: Options (`options`), the POD manager (`pod_manager`), Setup's install folder (`install`), the
+//! console (`console`), the jukebox (`jukebox`), the error dialog (`error_dialog`) and the FPS counter (`fps_counter`). Ported from OpenMTM2
+//! `src/ui/` (each module names its file); the game menus are the bitmap UI's.
+//!
+//! The panels are egui only: what needs the machine (file dialogs, the archives, the gamepad, the window) is asked of
+//! the app through `PanelHost`, and what changes the app (settings put to use, a new mount list, another screen) is
+//! handed back as `PanelAction`s from each `show`.
+
+pub mod console;
+pub mod error_dialog;
+pub mod fps_counter;
+pub mod install;
+pub mod jukebox;
+pub mod options;
+pub mod pod_manager;
+pub mod widgets;
+
+use omc_rules::graphics::Hardware;
+use omc_rules::mounts::Mounts;
+use omc_rules::settings::Settings;
+use std::path::{Path, PathBuf};
+
+/// A file type a dialog offers: its name and extensions.
+pub type FileFilter<'a> = (&'a str, &'a [&'a str]);
+
+/// One mounted archive as the POD manager lists it (worker/addon-store.js `describeMounts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PodRow {
+    pub key: String,
+    pub name: String,
+    pub game: Option<String>,
+    pub source: String,
+    pub format: String,
+    pub entries: usize,
+    pub tracks: usize,
+    pub trucks: usize,
+    pub size: Option<u64>,
+    pub removable: bool,
+    pub install: bool,
+}
+
+/// What Setup and Reload POD.INI learn of a Monster Truck Madness 2 folder (install/inspect-source.js `inspectSource`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstallCheck {
+    pub ok: bool,
+    pub message: String,
+    /// The POD.INI keys of the archives found, in its order.
+    pub keys: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+/// Another game's folder (`inspectGameFolder`): its label, its archives `(path in the folder, path on disk, game)`,
+/// and those listed but missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameFolder {
+    pub label: String,
+    pub files: Vec<(String, String, Option<String>)>,
+    pub missing: Vec<String>,
+}
+
+/// What the panels ask of the app.
+pub trait PanelHost {
+    /// MONSTER.EXE's version, when the install has one.
+    fn exe_version(&self) -> Option<String>;
+    /// The install's `.LOC` files.
+    fn loc_files(&self) -> Vec<String>;
+    /// Whether the install has the game's videos (they are read in place).
+    fn has_videos(&self) -> bool;
+    /// The graphics chip, memory and screen, for Auto.
+    fn hardware(&self) -> Hardware;
+    /// The buttons of the gamepad in use, pressed or not, in the standard order.
+    fn pad_buttons(&mut self) -> Vec<bool>;
+    /// Both motors in turn: "ok", "no gamepad" or "no rumble".
+    fn test_rumble(&mut self) -> &'static str;
+    fn is_fullscreen(&self) -> bool;
+    /// The value a running tournament holds for AI Speed, if one is under way.
+    fn tournament_ai_speed(&self) -> Option<f64> {
+        None
+    }
+    /// A native open dialog; empty when cancelled.
+    fn pick_open(&mut self, title: &str, filters: &[FileFilter<'_>], many: bool) -> Vec<PathBuf>;
+    /// A native save dialog.
+    fn pick_save(&mut self, title: &str, file_name: &str, filters: &[FileFilter<'_>]) -> Option<PathBuf>;
+    /// A native folder dialog.
+    fn pick_folder(&mut self, title: &str) -> Option<PathBuf>;
+    /// Write the settings as an options file.
+    fn export_settings(&mut self, settings: &Settings, path: &Path) -> Result<(), String>;
+    /// Read an options file (OpenMTM2's or this one's); the mounts stay `current`'s.
+    fn import_settings(&mut self, path: &Path, current: &Settings) -> Result<Settings, String>;
+    /// Look at a Monster Truck Madness 2 folder.
+    fn inspect_install(&mut self, folder: &Path) -> InstallCheck;
+    /// Look at another game's folder.
+    fn inspect_game_folder(&mut self, folder: &Path) -> Result<GameFolder, String>;
+    /// The game of an archive on disk.
+    fn file_game(&mut self, path: &Path) -> Option<String>;
+    /// The archives `mounts` mounts, in mount order.
+    fn pod_rows(&mut self, mounts: &Mounts) -> Vec<PodRow>;
+}
+
+/// A screen the Options footer leaves for (after asking about unsaved changes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    HallOfFame,
+    Start,
+    About,
+}
+
+/// What a panel hands back to the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelAction {
+    /// Put these settings to use and store them (Save, Import, Setup): the live settings become them.
+    Use(Box<Settings>),
+    /// The mount list changed at once (the POD manager, Add or Reload POD.INI, Setup): store it in the live settings.
+    SetMounts(Mounts),
+    /// The mounted archives changed: mount again and read the catalogue afresh (ui/pod-refresh.js).
+    Remount,
+    ToggleFullscreen,
+    Go(Screen),
+    /// Instant Replay: a replay file to watch.
+    Replay(PathBuf),
+    /// Load race: a saved race (`*.mtm`) to start where it was left.
+    LoadRace(PathBuf),
+    /// The jukebox dialog.
+    Jukebox,
+    /// A button of the jukebox dialog, for the app's jukebox to carry out.
+    JukeboxCommand(jukebox::JukeboxCommand),
+    /// The POD manager, opened from Options.
+    PodManager,
+    /// The game's `player.pro` and `MTM2 High Scores` to add to the drivers and the Hall of Fame.
+    ImportGameSaves(Vec<PathBuf>),
+    /// Write the drivers and the Hall of Fame as the game's two files into this folder.
+    ExportGameSaves(PathBuf),
+    /// Start the app again (the error dialog's Reload).
+    Restart,
+    /// A panel closed.
+    Closed,
+}
+
+/// A size in megabytes as the POD manager shows it.
+pub fn megabytes(bytes: Option<u64>) -> String {
+    bytes.map(|b| format!("{:.1} MB", b as f64 / 1_048_576.0)).unwrap_or_default()
+}
+
+/// One egui pass in a test, its textures dropped (they belong to no renderer).
+#[cfg(test)]
+pub(crate) fn test_pass(ctx: &egui::Context, mut f: impl FnMut(&egui::Context)) {
+    let mut out = ctx.run_pass(egui::RawInput::default(), |ctx| f(ctx));
+    out.textures_delta.clear();
+}

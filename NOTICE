@@ -1,0 +1,15 @@
+OpenMetalCrush
+Licensed under the Apache License 2.0 (LICENSE).
+
+This program includes League Spartan:
+  Copyright 2020 The League Spartan Project Authors (https://github.com/theleagueof/league-spartan)
+  Licensed under the SIL Open Font License, Version 1.1: assets/fonts/OFL.txt
+  Files: assets/fonts/league-spartan-latin.ttf, assets/fonts/league-spartan-latin-ext.ttf
+  (OpenMTM2's assets/fonts/league-spartan-latin*.woff2, unchanged but for the WOFF2 wrapper removed.)
+
+This program includes the SMAA lookup textures and shaders (Subpixel Morphological Antialiasing):
+  Copyright 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez
+  Licensed under the MIT license, as three.js's port (examples/jsm/postprocessing/SMAAPass.js and
+  examples/jsm/shaders/SMAAShader.js, MIT, Copyright 2010-2024 three.js authors), which OpenMTM2 uses.
+  Files: crates/omc-render/src/shaders/smaa_area.bin, smaa_search.bin (decoded from SMAAPass.js's PNGs),
+  crates/omc-render/src/shaders/smaa.wgsl. FXAA 3.11 (fxaa.wgsl) is ported from three.js's FXAAShader.js (MIT).

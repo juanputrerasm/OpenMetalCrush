@@ -1,0 +1,13 @@
+[package]
+name = "omc-audio"
+description = "OpenMetalCrush sound, ported from OpenMTM2 src/audio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+omc-rules = { path = "../omc-rules" }
+kira.workspace = true
+openphotex.workspace = true

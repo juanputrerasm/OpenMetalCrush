@@ -1,0 +1,236 @@
+//! The command line. Until the asset build is wired in, a race comes from a recorded session (`--fixture`).
+
+pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      the game, from the Start screen
+       openmetalcrush --track <SIT> [options]
+       openmetalcrush --pod <add-on.pod> [options]
+       openmetalcrush --fixture <case> [options]
+
+  --track <SIT>          the track to race: TPARK, TPARK.SIT or WORLD\\TPARK.SIT
+  --pod <file.pod>       an add-on archive mounted before the install (may be given more than once); its one level is
+                         raced when --track is not given
+                         a game folder (4x4 Evolution, CPR) is mounted whole, as the POD manager adds one
+  --install <folder>     the MTM2 install, mounted through POD.INI (default: the folder Options keeps, else the
+                         executable's folder when it has a POD.INI, else $OPENMTM2_GAMES/mtm2, else ~/games/mtm2)
+  --rules <physics>      omtm2 (default), mtm2, mtm1, cp4, ...
+  --mode <mode>          the race's mode with --track: circuit (default), drag
+  --game-mode <id>       with --track, an extension mode the track takes (race-rumble, hockey, tag...; a dev check):
+                         the SIT's grid in its teams and roles by the stored settings
+  --difficulty <n>       the computer trucks' difficulty (default 2)
+  --truck <file.TRK>     the player's truck (default the SIT's grid truck)
+  --weather <n>          0 clear (default), 1 cloudy, 2 foggy, 3 dense fog, 4 rain, 5 snow, 6 dusk, 7 night, 8 pitch black
+  --look classic|enhanced  the look (default enhanced, as OpenMTM2's)
+  --backdrops            draw the track's backdrops (OpenMTM2's Track backdrops option, off by default)
+  --graphics <preset>    this run's Enhanced graphics preset: auto, off, low, high, max (not stored)
+  --aa <way>             this run's anti-aliasing: auto, off, msaa, fxaa, smaa, taa (not stored)
+  --scale <share>        this run's picture size: 1, 0.85, 0.75, 0.66 or 0.5 (not stored)
+  --water-reflections    this run with MTM2 Water reflections on (not stored; a dev check)
+  --truck-reflections    this run with MTM2 Truck reflections on (not stored; a dev check)
+  --normal-water         this run with Always On Normal-Water (not stored; a dev check)
+  --puddles              this run with Rain puddles on (not stored; a dev check)
+  --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
+  --fixture <case>       race a recorded session, fixtures/sim/<case>/init.json (TPARK-omtm2, CHICAGO-omtm2, ...),
+                         drawn as the debug view (the dev path)
+  --fixtures <dir>       where the cases are (default fixtures/sim, or OMC_SIM_FIXTURES)
+  --autopilot            the player's truck on the full autopilot
+  --bench <seconds>      measure that long after settling, print a JSON report and quit
+  --settle <seconds>     driving before the measurement starts (default 3)
+  --freeze               hold the picture at one frame for the measurement (a steady GPU figure)
+  --out <file>           write the report there instead of stdout
+  --shot <file.bmp>      with --bench, save the measurement's last picture
+  --hidden               never show the window nor take the focus: frames are drawn offscreen (implied by --bench
+                         and --shot)
+  --show                 with --bench or --shot, show the window after all
+  --size <W>x<H>         the window's size in pixels, fixed
+  --vsync on|off         wait for the display (default on; off with --bench)
+  --fullscreen           start full screen (F11 or Alt+Enter toggles)
+  --camera-system <id>   omtm2 (default), mtm2, mtm1, evo
+  --view <n>             the view to start in
+  --replay <file.rpl>    play a saved replay on its track (replay.js's Open)
+  --menu <screen>        open the menus on a screen: start, drivers, races, garage, hall, about, manual,
+                         tournament, drag-event, net-connect, rooms (with --shot: a hidden run that saves the screen's
+                         picture)
+  --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once";
+
+#[derive(Debug, Clone, Default)]
+pub struct Args {
+    pub track: Option<String>,
+    pub pods: Vec<String>,
+    pub install: Option<String>,
+    pub rules: Option<String>,
+    pub mode: Option<String>,
+    /// `--game-mode`: an extension mode for a `--track` run (a dev check).
+    pub game_mode: Option<String>,
+    pub difficulty: Option<i32>,
+    pub truck: Option<String>,
+    pub weather: Option<i32>,
+    pub look: Option<String>,
+    pub backdrops: bool,
+    pub fixture: Option<String>,
+    pub fixtures: Option<String>,
+    pub autopilot: bool,
+    pub bench: Option<f64>,
+    pub settle: f64,
+    pub freeze: bool,
+    pub out: Option<String>,
+    pub shot: Option<String>,
+    pub hidden: bool,
+    pub show: bool,
+    pub size: Option<(u32, u32)>,
+    pub vsync: Option<bool>,
+    pub fullscreen: bool,
+    pub camera_system: String,
+    pub view: Option<u32>,
+    /// A saved replay to play (`--replay`).
+    pub replay: Option<String>,
+    /// The menus opened on this screen (`--menu`); with `--shot`, a hidden run that saves its picture.
+    pub menu: Option<String>,
+    /// An online room's invite link (`--invite`, OpenMTM2's `?room=CODE&server=address`).
+    pub invite: Option<String>,
+    /// This run's graphics preset, anti-aliasing and picture size over the stored settings (`--graphics`, `--aa`,
+    /// `--scale`), for the harness.
+    pub graphics: Option<omc_rules::graphics::GraphicsChoice>,
+    pub aa: Option<omc_rules::aa::AaChoice>,
+    pub scale: Option<f64>,
+    /// Dev checks of switches the presets do not set (`--water-reflections`, `--truck-reflections`, `--normal-water`,
+    /// `--puddles`): this run only, not stored.
+    pub water_reflections: bool,
+    pub truck_reflections: bool,
+    pub normal_water: bool,
+    pub puddles: bool,
+    /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
+    pub dust: Option<u32>,
+    /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
+    pub graphics_api: Option<omc_rules::settings::GraphicsApi>,
+    /// Filled in when the first frame is shown.
+    pub load_ms: Option<f64>,
+}
+
+pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args { settle: 3.0, camera_system: "omtm2".into(), ..Default::default() };
+    let num = |v: Option<String>, what: &str| -> Result<f64, String> { v.and_then(|s| s.parse().ok()).ok_or(format!("{what} needs a number")) };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--track" => a.track = Some(it.next().ok_or("--track needs a SIT")?),
+            "--pod" => a.pods.push(it.next().ok_or("--pod needs a file")?),
+            "--install" => a.install = Some(it.next().ok_or("--install needs a folder")?),
+            "--rules" => a.rules = Some(it.next().ok_or("--rules needs a physics")?),
+            "--mode" => a.mode = Some(it.next().ok_or("--mode needs a mode")?),
+            "--game-mode" => a.game_mode = Some(it.next().ok_or("--game-mode needs a mode")?),
+            "--difficulty" => a.difficulty = Some(num(it.next(), "--difficulty")? as i32),
+            "--truck" => a.truck = Some(it.next().ok_or("--truck needs a file")?),
+            "--weather" => a.weather = Some(num(it.next(), "--weather")? as i32),
+            "--look" => a.look = Some(it.next().ok_or("--look needs classic or enhanced")?),
+            "--backdrops" => a.backdrops = true,
+            "--fixture" => a.fixture = Some(it.next().ok_or("--fixture needs a case")?),
+            "--fixtures" => a.fixtures = Some(it.next().ok_or("--fixtures needs a folder")?),
+            "--autopilot" => a.autopilot = true,
+            "--bench" => a.bench = Some(num(it.next(), "--bench")?),
+            "--settle" => a.settle = num(it.next(), "--settle")?,
+            "--freeze" => a.freeze = true,
+            "--shot" => a.shot = Some(it.next().ok_or("--shot needs a file")?),
+            "--hidden" => a.hidden = true,
+            "--show" => a.show = true,
+            "--out" => a.out = Some(it.next().ok_or("--out needs a file")?),
+            "--size" => {
+                let s = it.next().ok_or("--size needs WxH")?;
+                let (w, h) = s.split_once('x').ok_or("--size is WxH")?;
+                a.size = Some((w.parse().map_err(|_| "--size is WxH")?, h.parse().map_err(|_| "--size is WxH")?));
+            }
+            "--vsync" => a.vsync = Some(it.next().as_deref() != Some("off")),
+            "--fullscreen" => a.fullscreen = true,
+            "--graphics-api" => {
+                let v = it.next().unwrap_or_default();
+                a.graphics_api = Some(omc_rules::settings::GraphicsApi::parse(&v).ok_or("--graphics-api is auto, dx12 or vulkan")?);
+            }
+            "--camera-system" => a.camera_system = it.next().ok_or("--camera-system needs an id")?,
+            "--view" => a.view = Some(num(it.next(), "--view")? as u32),
+            "--replay" => a.replay = Some(it.next().ok_or("--replay needs a file")?),
+            "--menu" => a.menu = Some(it.next().ok_or("--menu needs a screen")?),
+            "--invite" => a.invite = Some(it.next().ok_or("--invite needs a link")?),
+            "--graphics" => a.graphics = Some(omc_rules::graphics::GraphicsChoice::parse(&it.next().unwrap_or_default()).ok_or("--graphics is auto, off, low, high, max or custom")?),
+            "--aa" => a.aa = Some(omc_rules::aa::AaChoice::parse(&it.next().unwrap_or_default()).ok_or("--aa is auto, off, msaa, fxaa, smaa or taa")?),
+            "--scale" => a.scale = Some(num(it.next(), "--scale")?),
+            "--water-reflections" => a.water_reflections = true,
+            "--truck-reflections" => a.truck_reflections = true,
+            "--normal-water" => a.normal_water = true,
+            "--puddles" => a.puddles = true,
+            "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
+            "-h" | "--help" => return Err(USAGE.into()),
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(a)
+}
+
+impl Args {
+    /// This run's graphics preset, anti-aliasing and picture size over `settings` (`--graphics`, `--aa`, `--scale`).
+    pub fn override_graphics(&self, settings: &mut omc_rules::settings::Settings) {
+        if let Some(g) = self.graphics {
+            settings.graphics = g;
+        }
+        if let Some(aa) = self.aa {
+            settings.aa = aa;
+        }
+        if let Some(s) = self.scale {
+            settings.render_scale = s;
+        }
+        settings.water_reflections |= self.water_reflections;
+        settings.truck_reflections |= self.truck_reflections;
+        settings.cp4_water_normal_always |= self.normal_water;
+        if let Some(d) = self.dust {
+            settings.dust_amount = d;
+            settings.dust_effects = d > 0;
+        }
+    }
+
+    /// The window is never shown nor activated, and every frame is drawn offscreen: asked for, or a test run (`--bench`,
+    /// `--shot`) without `--show`, so a measurement never takes the player's mouse and keyboard.
+    pub fn hidden(&self) -> bool {
+        self.hidden || ((self.bench.is_some() || self.shot.is_some()) && !self.show)
+    }
+}
+
+/// An invite link's room code and server (main.js: `?room=CODE&server=address`); a bare query works too.
+pub fn invite_of(link: &str) -> Option<(String, String)> {
+    let query = link.split_once('?').map_or(link, |(_, q)| q);
+    let query = query.split('#').next().unwrap_or("");
+    let mut room = None;
+    let mut server = String::new();
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "room" => room = Some(v.trim().to_uppercase()),
+            "server" => server = v.trim().to_string(),
+            _ => {}
+        }
+    }
+    room.filter(|r| !r.is_empty()).map(|r| (r, server))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_invite_link_s_room_and_server() {
+        assert_eq!(super::invite_of("https://juanputrerasm.github.io/OpenMTM2/?room=abc123&server=rooms.example.org"), Some(("ABC123".into(), "rooms.example.org".into())));
+        assert_eq!(super::invite_of("room=XYZ"), Some(("XYZ".into(), String::new())));
+        assert_eq!(super::invite_of("https://x/?server=a"), None);
+    }
+
+    #[test]
+    fn the_bench_line() {
+        let a = super::parse(["--fixture", "TPARK-omtm2", "--autopilot", "--bench", "30", "--size", "1280x720"].map(String::from).into_iter()).unwrap();
+        assert_eq!(a.fixture.as_deref(), Some("TPARK-omtm2"));
+        assert!(a.autopilot);
+        assert_eq!(a.bench, Some(30.0));
+        assert_eq!(a.size, Some((1280, 720)));
+        assert!(a.hidden(), "a bench run is hidden");
+    }
+
+    #[test]
+    fn hidden_unless_shown() {
+        let parse = |v: &[&str]| super::parse(v.iter().map(|s| s.to_string())).unwrap();
+        assert!(!parse(&["--track", "TPARK"]).hidden());
+        assert!(parse(&["--track", "TPARK", "--hidden"]).hidden());
+        assert!(parse(&["--track", "TPARK", "--shot", "x.bmp"]).hidden());
+        assert!(!parse(&["--track", "TPARK", "--bench", "3", "--show"]).hidden());
+    }
+}

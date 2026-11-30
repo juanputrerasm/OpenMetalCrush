@@ -1,0 +1,21 @@
+[package]
+name = "omc-assets"
+description = "OpenMetalCrush install, POD.INI mounting and the track build, ported from OpenMTM2 src/worker and src/install."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+openphotex.workspace = true
+openphotex-sim.workspace = true
+omc-sim = { path = "../omc-sim" }
+omc-rules = { path = "../omc-rules" }
+rayon.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+base64 = "0.22"
+omc-sim = { path = "../omc-sim", features = ["fixtures"] }

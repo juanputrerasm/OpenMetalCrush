@@ -1,0 +1,6137 @@
+{
+ "checks": [
+  {
+   "input": {
+    "type": "create",
+    "id": 3,
+    "name": "  Mud Pit  ",
+    "maxPlayers": 6,
+    "extra": "dropped"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "create",
+     "id": 3,
+     "name": "Mud Pit",
+     "maxPlayers": 6
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": ""
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "create.name must be 1 to 40 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": "x",
+    "maxPlayers": 40
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "create.maxPlayers must be a whole number from 2 to 16"
+   }
+  },
+  {
+   "input": {
+    "type": "nope"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type nope."
+   }
+  },
+  {
+   "input": {
+    "type": "__proto__"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type __proto__."
+   }
+  },
+  {
+   "input": {
+    "type": "toString"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type toString."
+   }
+  },
+  {
+   "input": [],
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "A message is a JSON object."
+   }
+  },
+  {
+   "input": null,
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "A message is a JSON object."
+   }
+  },
+  {
+   "input": "hello",
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "A message is a JSON object."
+   }
+  },
+  {
+   "input": 5,
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "A message is a JSON object."
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "hi\u0000there"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "chat",
+     "text": "hithere"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "track": {
+     "sit": "TPARK.SIT",
+     "name": "Farm Road 29",
+     "crc": 4660
+    },
+    "laps": 5
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "track": {
+      "sit": "TPARK.SIT",
+      "name": "Farm Road 29",
+      "crc": 4660
+     },
+     "laps": 5
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "track": null
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "horn",
+     "vehicle": 3
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "horn",
+      "vehicle": 3
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "mode",
+     "data": {
+      "it": 2,
+      "points": {
+       "1": 100,
+       "2": 98
+      }
+     }
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "mode",
+      "data": {
+       "it": 2,
+       "points": {
+        "1": 100,
+        "2": 98
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "mode",
+     "data": [
+      1
+     ]
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e(mode).data must be an object"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "modeTruck",
+     "vehicle": 2,
+     "data": {
+      "trucks": {
+       "2": {
+        "hp": 900
+       }
+      }
+     }
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "modeTruck",
+      "vehicle": 2,
+      "data": {
+       "trucks": {
+        "2": {
+         "hp": 900
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "modeTruck",
+     "data": {}
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e(modeTruck).vehicle is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "wheels",
+     "vehicle": 3,
+     "lost": 5,
+     "axles": 1,
+     "wear": [
+      1,
+      0.5,
+      0,
+      0.25
+     ],
+     "repairs": 2,
+     "pits": 1
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "wheels",
+      "vehicle": 3,
+      "lost": 5,
+      "axles": 1,
+      "wear": [
+       1,
+       0.5,
+       0,
+       0.25
+      ],
+      "repairs": 2,
+      "pits": 1
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "wheels",
+     "vehicle": 3,
+     "lost": 16,
+     "axles": 0
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e(wheels).lost must be a whole number from 0 to 15"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "wheels",
+     "vehicle": 3,
+     "lost": 1,
+     "axles": 0,
+     "wear": [
+      2,
+      0,
+      0,
+      0
+     ]
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e(wheels).wear[0] must be a number"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "wheels": true,
+    "wheelsRepairS": 12
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "wheels": true,
+     "wheelsRepairS": 12
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "physics": "evo2",
+     "aiBehaviour": "omtm2",
+     "ext.combat.names": false,
+     "aiSpeed": 1.2
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "physics": "evo2",
+      "aiBehaviour": "omtm2",
+      "ext.combat.names": false,
+      "aiSpeed": 1.2
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "nested": {
+      "a": 1
+     }
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules.nested must be text, a number or true/false"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "bad key": 1
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules.bad key is not a rule name"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "ext.race-rumble.laps": 3,
+     "ext.cops-robbers.minutes": 5
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "ext.race-rumble.laps": 3,
+      "ext.cops-robbers.minutes": 5
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "k0": "xxxxxxxxxxxxxxxxxxxx",
+     "k1": "xxxxxxxxxxxxxxxxxxxx",
+     "k2": "xxxxxxxxxxxxxxxxxxxx",
+     "k3": "xxxxxxxxxxxxxxxxxxxx",
+     "k4": "xxxxxxxxxxxxxxxxxxxx",
+     "k5": "xxxxxxxxxxxxxxxxxxxx",
+     "k6": "xxxxxxxxxxxxxxxxxxxx",
+     "k7": "xxxxxxxxxxxxxxxxxxxx",
+     "k8": "xxxxxxxxxxxxxxxxxxxx",
+     "k9": "xxxxxxxxxxxxxxxxxxxx",
+     "k10": "xxxxxxxxxxxxxxxxxxxx",
+     "k11": "xxxxxxxxxxxxxxxxxxxx",
+     "k12": "xxxxxxxxxxxxxxxxxxxx",
+     "k13": "xxxxxxxxxxxxxxxxxxxx",
+     "k14": "xxxxxxxxxxxxxxxxxxxx",
+     "k15": "xxxxxxxxxxxxxxxxxxxx",
+     "k16": "xxxxxxxxxxxxxxxxxxxx",
+     "k17": "xxxxxxxxxxxxxxxxxxxx",
+     "k18": "xxxxxxxxxxxxxxxxxxxx",
+     "k19": "xxxxxxxxxxxxxxxxxxxx",
+     "k20": "xxxxxxxxxxxxxxxxxxxx",
+     "k21": "xxxxxxxxxxxxxxxxxxxx",
+     "k22": "xxxxxxxxxxxxxxxxxxxx",
+     "k23": "xxxxxxxxxxxxxxxxxxxx",
+     "k24": "xxxxxxxxxxxxxxxxxxxx",
+     "k25": "xxxxxxxxxxxxxxxxxxxx",
+     "k26": "xxxxxxxxxxxxxxxxxxxx",
+     "k27": "xxxxxxxxxxxxxxxxxxxx",
+     "k28": "xxxxxxxxxxxxxxxxxxxx",
+     "k29": "xxxxxxxxxxxxxxxxxxxx",
+     "k30": "xxxxxxxxxxxxxxxxxxxx",
+     "k31": "xxxxxxxxxxxxxxxxxxxx",
+     "k32": "xxxxxxxxxxxxxxxxxxxx",
+     "k33": "xxxxxxxxxxxxxxxxxxxx",
+     "k34": "xxxxxxxxxxxxxxxxxxxx",
+     "k35": "xxxxxxxxxxxxxxxxxxxx",
+     "k36": "xxxxxxxxxxxxxxxxxxxx",
+     "k37": "xxxxxxxxxxxxxxxxxxxx",
+     "k38": "xxxxxxxxxxxxxxxxxxxx",
+     "k39": "xxxxxxxxxxxxxxxxxxxx",
+     "k40": "xxxxxxxxxxxxxxxxxxxx",
+     "k41": "xxxxxxxxxxxxxxxxxxxx",
+     "k42": "xxxxxxxxxxxxxxxxxxxx",
+     "k43": "xxxxxxxxxxxxxxxxxxxx",
+     "k44": "xxxxxxxxxxxxxxxxxxxx",
+     "k45": "xxxxxxxxxxxxxxxxxxxx",
+     "k46": "xxxxxxxxxxxxxxxxxxxx",
+     "k47": "xxxxxxxxxxxxxxxxxxxx",
+     "k48": "xxxxxxxxxxxxxxxxxxxx",
+     "k49": "xxxxxxxxxxxxxxxxxxxx",
+     "k50": "xxxxxxxxxxxxxxxxxxxx",
+     "k51": "xxxxxxxxxxxxxxxxxxxx",
+     "k52": "xxxxxxxxxxxxxxxxxxxx",
+     "k53": "xxxxxxxxxxxxxxxxxxxx",
+     "k54": "xxxxxxxxxxxxxxxxxxxx",
+     "k55": "xxxxxxxxxxxxxxxxxxxx",
+     "k56": "xxxxxxxxxxxxxxxxxxxx",
+     "k57": "xxxxxxxxxxxxxxxxxxxx",
+     "k58": "xxxxxxxxxxxxxxxxxxxx",
+     "k59": "xxxxxxxxxxxxxxxxxxxx",
+     "k60": "xxxxxxxxxxxxxxxxxxxx",
+     "k61": "xxxxxxxxxxxxxxxxxxxx",
+     "k62": "xxxxxxxxxxxxxxxxxxxx",
+     "k63": "xxxxxxxxxxxxxxxxxxxx",
+     "k64": "xxxxxxxxxxxxxxxxxxxx",
+     "k65": "xxxxxxxxxxxxxxxxxxxx",
+     "k66": "xxxxxxxxxxxxxxxxxxxx",
+     "k67": "xxxxxxxxxxxxxxxxxxxx",
+     "k68": "xxxxxxxxxxxxxxxxxxxx",
+     "k69": "xxxxxxxxxxxxxxxxxxxx",
+     "k70": "xxxxxxxxxxxxxxxxxxxx",
+     "k71": "xxxxxxxxxxxxxxxxxxxx",
+     "k72": "xxxxxxxxxxxxxxxxxxxx",
+     "k73": "xxxxxxxxxxxxxxxxxxxx",
+     "k74": "xxxxxxxxxxxxxxxxxxxx",
+     "k75": "xxxxxxxxxxxxxxxxxxxx",
+     "k76": "xxxxxxxxxxxxxxxxxxxx",
+     "k77": "xxxxxxxxxxxxxxxxxxxx",
+     "k78": "xxxxxxxxxxxxxxxxxxxx",
+     "k79": "xxxxxxxxxxxxxxxxxxxx",
+     "k80": "xxxxxxxxxxxxxxxxxxxx",
+     "k81": "xxxxxxxxxxxxxxxxxxxx",
+     "k82": "xxxxxxxxxxxxxxxxxxxx",
+     "k83": "xxxxxxxxxxxxxxxxxxxx",
+     "k84": "xxxxxxxxxxxxxxxxxxxx",
+     "k85": "xxxxxxxxxxxxxxxxxxxx",
+     "k86": "xxxxxxxxxxxxxxxxxxxx",
+     "k87": "xxxxxxxxxxxxxxxxxxxx",
+     "k88": "xxxxxxxxxxxxxxxxxxxx",
+     "k89": "xxxxxxxxxxxxxxxxxxxx",
+     "k90": "xxxxxxxxxxxxxxxxxxxx",
+     "k91": "xxxxxxxxxxxxxxxxxxxx",
+     "k92": "xxxxxxxxxxxxxxxxxxxx",
+     "k93": "xxxxxxxxxxxxxxxxxxxx",
+     "k94": "xxxxxxxxxxxxxxxxxxxx",
+     "k95": "xxxxxxxxxxxxxxxxxxxx",
+     "k96": "xxxxxxxxxxxxxxxxxxxx",
+     "k97": "xxxxxxxxxxxxxxxxxxxx",
+     "k98": "xxxxxxxxxxxxxxxxxxxx",
+     "k99": "xxxxxxxxxxxxxxxxxxxx",
+     "k100": "xxxxxxxxxxxxxxxxxxxx",
+     "k101": "xxxxxxxxxxxxxxxxxxxx",
+     "k102": "xxxxxxxxxxxxxxxxxxxx",
+     "k103": "xxxxxxxxxxxxxxxxxxxx",
+     "k104": "xxxxxxxxxxxxxxxxxxxx",
+     "k105": "xxxxxxxxxxxxxxxxxxxx",
+     "k106": "xxxxxxxxxxxxxxxxxxxx",
+     "k107": "xxxxxxxxxxxxxxxxxxxx",
+     "k108": "xxxxxxxxxxxxxxxxxxxx",
+     "k109": "xxxxxxxxxxxxxxxxxxxx",
+     "k110": "xxxxxxxxxxxxxxxxxxxx",
+     "k111": "xxxxxxxxxxxxxxxxxxxx",
+     "k112": "xxxxxxxxxxxxxxxxxxxx",
+     "k113": "xxxxxxxxxxxxxxxxxxxx",
+     "k114": "xxxxxxxxxxxxxxxxxxxx",
+     "k115": "xxxxxxxxxxxxxxxxxxxx",
+     "k116": "xxxxxxxxxxxxxxxxxxxx",
+     "k117": "xxxxxxxxxxxxxxxxxxxx",
+     "k118": "xxxxxxxxxxxxxxxxxxxx",
+     "k119": "xxxxxxxxxxxxxxxxxxxx",
+     "k120": "xxxxxxxxxxxxxxxxxxxx",
+     "k121": "xxxxxxxxxxxxxxxxxxxx",
+     "k122": "xxxxxxxxxxxxxxxxxxxx",
+     "k123": "xxxxxxxxxxxxxxxxxxxx",
+     "k124": "xxxxxxxxxxxxxxxxxxxx",
+     "k125": "xxxxxxxxxxxxxxxxxxxx",
+     "k126": "xxxxxxxxxxxxxxxxxxxx",
+     "k127": "xxxxxxxxxxxxxxxxxxxx",
+     "k128": "xxxxxxxxxxxxxxxxxxxx",
+     "k129": "xxxxxxxxxxxxxxxxxxxx",
+     "k130": "xxxxxxxxxxxxxxxxxxxx",
+     "k131": "xxxxxxxxxxxxxxxxxxxx",
+     "k132": "xxxxxxxxxxxxxxxxxxxx",
+     "k133": "xxxxxxxxxxxxxxxxxxxx",
+     "k134": "xxxxxxxxxxxxxxxxxxxx",
+     "k135": "xxxxxxxxxxxxxxxxxxxx",
+     "k136": "xxxxxxxxxxxxxxxxxxxx",
+     "k137": "xxxxxxxxxxxxxxxxxxxx",
+     "k138": "xxxxxxxxxxxxxxxxxxxx",
+     "k139": "xxxxxxxxxxxxxxxxxxxx",
+     "k140": "xxxxxxxxxxxxxxxxxxxx",
+     "k141": "xxxxxxxxxxxxxxxxxxxx",
+     "k142": "xxxxxxxxxxxxxxxxxxxx",
+     "k143": "xxxxxxxxxxxxxxxxxxxx",
+     "k144": "xxxxxxxxxxxxxxxxxxxx",
+     "k145": "xxxxxxxxxxxxxxxxxxxx",
+     "k146": "xxxxxxxxxxxxxxxxxxxx",
+     "k147": "xxxxxxxxxxxxxxxxxxxx",
+     "k148": "xxxxxxxxxxxxxxxxxxxx",
+     "k149": "xxxxxxxxxxxxxxxxxxxx",
+     "k150": "xxxxxxxxxxxxxxxxxxxx",
+     "k151": "xxxxxxxxxxxxxxxxxxxx",
+     "k152": "xxxxxxxxxxxxxxxxxxxx",
+     "k153": "xxxxxxxxxxxxxxxxxxxx",
+     "k154": "xxxxxxxxxxxxxxxxxxxx",
+     "k155": "xxxxxxxxxxxxxxxxxxxx",
+     "k156": "xxxxxxxxxxxxxxxxxxxx",
+     "k157": "xxxxxxxxxxxxxxxxxxxx",
+     "k158": "xxxxxxxxxxxxxxxxxxxx",
+     "k159": "xxxxxxxxxxxxxxxxxxxx",
+     "k160": "xxxxxxxxxxxxxxxxxxxx",
+     "k161": "xxxxxxxxxxxxxxxxxxxx",
+     "k162": "xxxxxxxxxxxxxxxxxxxx",
+     "k163": "xxxxxxxxxxxxxxxxxxxx",
+     "k164": "xxxxxxxxxxxxxxxxxxxx",
+     "k165": "xxxxxxxxxxxxxxxxxxxx",
+     "k166": "xxxxxxxxxxxxxxxxxxxx",
+     "k167": "xxxxxxxxxxxxxxxxxxxx",
+     "k168": "xxxxxxxxxxxxxxxxxxxx",
+     "k169": "xxxxxxxxxxxxxxxxxxxx",
+     "k170": "xxxxxxxxxxxxxxxxxxxx",
+     "k171": "xxxxxxxxxxxxxxxxxxxx",
+     "k172": "xxxxxxxxxxxxxxxxxxxx",
+     "k173": "xxxxxxxxxxxxxxxxxxxx",
+     "k174": "xxxxxxxxxxxxxxxxxxxx",
+     "k175": "xxxxxxxxxxxxxxxxxxxx",
+     "k176": "xxxxxxxxxxxxxxxxxxxx",
+     "k177": "xxxxxxxxxxxxxxxxxxxx",
+     "k178": "xxxxxxxxxxxxxxxxxxxx",
+     "k179": "xxxxxxxxxxxxxxxxxxxx",
+     "k180": "xxxxxxxxxxxxxxxxxxxx",
+     "k181": "xxxxxxxxxxxxxxxxxxxx",
+     "k182": "xxxxxxxxxxxxxxxxxxxx",
+     "k183": "xxxxxxxxxxxxxxxxxxxx",
+     "k184": "xxxxxxxxxxxxxxxxxxxx",
+     "k185": "xxxxxxxxxxxxxxxxxxxx",
+     "k186": "xxxxxxxxxxxxxxxxxxxx",
+     "k187": "xxxxxxxxxxxxxxxxxxxx",
+     "k188": "xxxxxxxxxxxxxxxxxxxx",
+     "k189": "xxxxxxxxxxxxxxxxxxxx",
+     "k190": "xxxxxxxxxxxxxxxxxxxx",
+     "k191": "xxxxxxxxxxxxxxxxxxxx",
+     "k192": "xxxxxxxxxxxxxxxxxxxx",
+     "k193": "xxxxxxxxxxxxxxxxxxxx",
+     "k194": "xxxxxxxxxxxxxxxxxxxx",
+     "k195": "xxxxxxxxxxxxxxxxxxxx",
+     "k196": "xxxxxxxxxxxxxxxxxxxx",
+     "k197": "xxxxxxxxxxxxxxxxxxxx",
+     "k198": "xxxxxxxxxxxxxxxxxxxx",
+     "k199": "xxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "mode": "deathmatch"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "mode": "deathmatch"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "ext.deathmatch.minutes": 5,
+     "ext.deathmatch.toughness": "normal",
+     "ext.deathmatch.respawn": true,
+     "ext.deathmatch.repairs": false,
+     "ext.deathmatch.cpuRepairs": true,
+     "ext.deathmatch.helicopter": false,
+     "ext.deathmatch.names": true,
+     "ext.deathmatch.aggression": "high"
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "ext.deathmatch.minutes": 5,
+      "ext.deathmatch.toughness": "normal",
+      "ext.deathmatch.respawn": true,
+      "ext.deathmatch.repairs": false,
+      "ext.deathmatch.cpuRepairs": true,
+      "ext.deathmatch.helicopter": false,
+      "ext.deathmatch.names": true,
+      "ext.deathmatch.aggression": "high"
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "modeTruck",
+     "vehicle": 1,
+     "data": {
+      "trucks": {
+       "1": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 2,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "2": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 3,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "3": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 4,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "4": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 5,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "5": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 6,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "6": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 7,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "7": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 8,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       },
+       "8": {
+        "g": 0.123456789012345,
+        "e": 0.987654321098765,
+        "b": 0.5555555555555556,
+        "w": [
+         0.1111111111111111,
+         0.2222222222222222,
+         0.3333333333333333,
+         1
+        ],
+        "l": [
+         false,
+         true,
+         false,
+         false
+        ],
+        "cr": 12345,
+        "d": 6789,
+        "wk": 12,
+        "rp": 3,
+        "wr": false,
+        "q": false,
+        "by": 1,
+        "sw": 2,
+        "dt": 9,
+        "rs": 9
+       }
+      },
+      "owed": {
+       "1": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "2": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "3": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "4": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "5": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "6": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "7": {
+        "hp": 123456.789,
+        "wrecks": 40
+       },
+       "8": {
+        "hp": 123456.789,
+        "wrecks": 40
+       }
+      }
+     }
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "modeTruck",
+      "vehicle": 1,
+      "data": {
+       "trucks": {
+        "1": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 2,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "2": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 3,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "3": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 4,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "4": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 5,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "5": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 6,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "6": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 7,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "7": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 8,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        },
+        "8": {
+         "g": 0.123456789012345,
+         "e": 0.987654321098765,
+         "b": 0.5555555555555556,
+         "w": [
+          0.1111111111111111,
+          0.2222222222222222,
+          0.3333333333333333,
+          1
+         ],
+         "l": [
+          false,
+          true,
+          false,
+          false
+         ],
+         "cr": 12345,
+         "d": 6789,
+         "wk": 12,
+         "rp": 3,
+         "wr": false,
+         "q": false,
+         "by": 1,
+         "sw": 2,
+         "dt": 9,
+         "rs": 9
+        }
+       },
+       "owed": {
+        "1": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "2": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "3": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "4": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "5": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "6": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "7": {
+         "hp": 123456.789,
+         "wrecks": 40
+        },
+        "8": {
+         "hp": 123456.789,
+         "wrecks": 40
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "mode",
+     "data": {
+      "over": false,
+      "winner": 0,
+      "rules": {
+       "toughness": "tough",
+       "respawn": true,
+       "repairs": false,
+       "helicopter": false
+      }
+     }
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "e": {
+      "kind": "mode",
+      "data": {
+       "over": false,
+       "winner": 0,
+       "rules": {
+        "toughness": "tough",
+        "respawn": true,
+        "repairs": false,
+        "helicopter": false
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "client": "OpenMetalCrush 0.7.5",
+    "caps": [
+     "cp3-relay/1",
+     "room-race/1"
+    ]
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann",
+     "client": "OpenMetalCrush 0.7.5",
+     "caps": [
+      "cp3-relay/1",
+      "room-race/1"
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "id": 1,
+    "protocol": 0,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.protocol must be a whole number from 1 to 65535"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 65536,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.protocol must be a whole number from 1 to 65535"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1.5,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.protocol must be a whole number from 1 to 65535"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": "1",
+    "name": "Ann"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.protocol must be a whole number from 1 to 65535"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "AAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "AAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "AAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.name must be 1 to 24 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "😀😀😀😀😀😀😀😀😀😀😀😀"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "😀😀😀😀😀😀😀😀😀😀😀😀"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.name must be 1 to 24 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "   "
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.name must be 1 to 24 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": " ﻿Ann 　\t"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "᠎Ann​"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "᠎Ann​"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "José"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "José"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Åẛ̣ 각"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Åẛ̣ 각"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "a\u001fbcd"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "abcd"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": []
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann",
+     "caps": []
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     "Bad-Cap"
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps[0] must be 1 to 32 of a-z, 0-9, \".\", \"/\", \"-\""
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann",
+     "caps": [
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps[0] must be 1 to 32 of a-z, 0-9, \".\", \"/\", \"-\""
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     ""
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps[0] must be 1 to 32 of a-z, 0-9, \".\", \"/\", \"-\""
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     5
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps[0] must be 1 to 32 of a-z, 0-9, \".\", \"/\", \"-\""
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     "c0",
+     "c1",
+     "c2",
+     "c3",
+     "c4",
+     "c5",
+     "c6",
+     "c7",
+     "c8",
+     "c9",
+     "c10",
+     "c11",
+     "c12",
+     "c13",
+     "c14",
+     "c15"
+    ]
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann",
+     "caps": [
+      "c0",
+      "c1",
+      "c2",
+      "c3",
+      "c4",
+      "c5",
+      "c6",
+      "c7",
+      "c8",
+      "c9",
+      "c10",
+      "c11",
+      "c12",
+      "c13",
+      "c14",
+      "c15"
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": [
+     "c0",
+     "c1",
+     "c2",
+     "c3",
+     "c4",
+     "c5",
+     "c6",
+     "c7",
+     "c8",
+     "c9",
+     "c10",
+     "c11",
+     "c12",
+     "c13",
+     "c14",
+     "c15",
+     "c16"
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps must be a list of at most 16"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "caps": "cp3-relay/1"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.caps must be a list of at most 16"
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "client": null
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "hello",
+     "protocol": 1,
+     "name": "Ann"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "hello",
+    "protocol": 1,
+    "name": "Ann",
+    "client": 5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "hello.client must be text"
+   }
+  },
+  {
+   "input": {
+    "type": "list"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "list"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": 0
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "list",
+     "id": 0
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": 2147483647
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "list",
+     "id": 2147483647
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": 2147483648
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "id must be a whole number."
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": -1
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "id must be a whole number."
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": 1.5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "id must be a whole number."
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": null
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "id must be a whole number."
+   }
+  },
+  {
+   "input": {
+    "type": "list",
+    "id": "1"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "id must be a whole number."
+   }
+  },
+  {
+   "input": {
+    "type": 5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 5."
+   }
+  },
+  {
+   "input": {
+    "type": null
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type null."
+   }
+  },
+  {
+   "input": {},
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type undefined."
+   }
+  },
+  {
+   "input": {
+    "type": true
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type true."
+   }
+  },
+  {
+   "input": {
+    "type": [
+     1,
+     "a",
+     null,
+     [
+      2,
+      3
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 1,a,,2,3."
+   }
+  },
+  {
+   "input": {
+    "type": {
+     "a": 1
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type [object Object]."
+   }
+  },
+  {
+   "input": {
+    "type": 1e+21
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 1e+21."
+   }
+  },
+  {
+   "input": {
+    "type": 0.000001
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 0.000001."
+   }
+  },
+  {
+   "input": {
+    "type": 1e-7
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 1e-7."
+   }
+  },
+  {
+   "input": {
+    "type": -0.5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type -0.5."
+   }
+  },
+  {
+   "input": {
+    "type": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type xxxxxxxxxxxxxxxxxxxx."
+   }
+  },
+  {
+   "input": {
+    "type": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type 😀😀😀😀😀😀😀😀😀😀."
+   }
+  },
+  {
+   "input": {
+    "type": [
+     "hello"
+    ],
+    "protocol": 1,
+    "name": "Ann"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": [
+      "hello"
+     ],
+     "protocol": 1,
+     "name": "Ann"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": [
+     "race"
+    ],
+    "e": {
+     "kind": "bogus"
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": [
+      "race"
+     ],
+     "e": {
+      "kind": "bogus"
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": {
+     "kind": "bogus"
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": "Room",
+    "password": "pw",
+    "maxPlayers": 2,
+    "public": true,
+    "classic": false,
+    "relay": true
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "create",
+     "name": "Room",
+     "password": "pw",
+     "maxPlayers": 2,
+     "public": true,
+     "classic": false,
+     "relay": true
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": "Room",
+    "maxPlayers": 1
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "create.maxPlayers must be a whole number from 2 to 16"
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": "Room",
+    "public": "yes"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "create.public must be true or false"
+   }
+  },
+  {
+   "input": {
+    "type": "create",
+    "name": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "create.name must be 1 to 40 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "join",
+    "room": "ABC234",
+    "password": ""
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "join",
+     "room": "ABC234",
+     "password": ""
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "join",
+    "room": ""
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "join.room must be 1 to 16 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "join",
+    "room": "xxxxxxxxxxxxxxxxx"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "join.room must be 1 to 16 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "leave",
+    "extra": 1
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "leave"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "truck": "BIGFOOT.TRK",
+    "skill": 2,
+    "location": 99,
+    "ready": true,
+    "team": 15,
+    "latency": 60000,
+    "content": {
+     "sit": "TPARK.SIT",
+     "crc": -1
+    },
+    "truckCrc": 4294967295
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "profile",
+     "truck": "BIGFOOT.TRK",
+     "skill": 2,
+     "location": 99,
+     "ready": true,
+     "team": 15,
+     "latency": 60000,
+     "content": {
+      "sit": "TPARK.SIT",
+      "crc": -1
+     },
+     "truckCrc": 4294967295
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "skill": 3
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "profile.skill must be a whole number from 0 to 2"
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "content": {
+     "crc": 5
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "profile.content.sit is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "content": {
+     "sit": "A",
+     "crc": 4294967296
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "profile.content.crc must be a whole number from -1 to 4294967295"
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "truckCrc": -2
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "profile.truckCrc must be a whole number from -1 to 4294967295"
+   }
+  },
+  {
+   "input": {
+    "type": "profile",
+    "content": []
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "profile.content must be an object"
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "hello",
+    "to": 5,
+    "team": [
+     1,
+     2,
+     3
+    ]
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "chat",
+     "text": "hello",
+     "to": 5,
+     "team": [
+      1,
+      2,
+      3
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "  "
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "chat.text must be 1 to 160 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "chat",
+     "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "chat.text must be 1 to 160 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "hi",
+    "team": [
+     0
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "chat.team[0] must be a whole number from 1 to 2147483647"
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "hi",
+    "team": [
+     null
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "chat.team[0] is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "chat",
+    "text": "hi",
+    "team": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "chat.team must be a list of at most 16"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "track": {
+     "sit": "",
+     "crc": 1
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.track.sit must be 1 to 20 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "track": {
+     "sit": "A.SIT"
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.track.crc is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "track": {
+     "sit": "A.SIT",
+     "crc": 1,
+     "extra": 2
+    },
+    "laps": 99,
+    "weather": -1,
+    "mode": "",
+    "computers": 15,
+    "damage": true,
+    "collisions": false
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "track": {
+      "sit": "A.SIT",
+      "crc": 1
+     },
+     "laps": 99,
+     "weather": -1,
+     "mode": "",
+     "computers": 15,
+     "damage": true,
+     "collisions": false
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "laps": 0
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.laps must be a whole number from 1 to 99"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "weather": 16
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.weather must be a whole number from -1 to 15"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "wheelsRepairS": 601
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.wheelsRepairS must be a whole number from 0 to 600"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": []
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules must be an object"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {}
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {}
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "a": null
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules.a must be text, a number or true/false"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "a": [
+      1
+     ]
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules.a must be text, a number or true/false"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 1
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 1
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 1
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk is not a rule name"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "": 1
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules. is not a rule name"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "s": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "t": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+     "u": "a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀"
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "s": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "t": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "u": "a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a😀a"
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "big": 1e+21,
+     "small": 0.000001,
+     "tiny": 1e-7,
+     "neg": -0.5,
+     "huge": 1.7976931348623157e+308,
+     "int": 123456789012,
+     "frac": 0.3333333333333333
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "big": 1e+21,
+      "small": 0.000001,
+      "tiny": 1e-7,
+      "neg": -0.5,
+      "huge": 1.7976931348623157e+308,
+      "int": 123456789012,
+      "frac": 0.3333333333333333
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r0.0": 0,
+     "r0.1": 0.000001,
+     "r0.2": "é\"\\\né\"\\\né\"\\\n",
+     "r0.3": 3e+21,
+     "r0.4": 0.000004,
+     "r0.5": "é\"\\\né\"\\\né\"\\\n",
+     "r0.6": 6e+21,
+     "r0.7": 0.000007,
+     "r0.8": "é\"\\\né\"\\\né\"\\\n",
+     "r0.9": 9e+21,
+     "r0.10": 0.000009999999999999999,
+     "r0.11": "é\"\\\né\"\\\né\"\\\n",
+     "r0.12": 1.2e+22,
+     "r0.13": 0.000013,
+     "r0.14": "é\"\\\né\"\\\né\"\\\n",
+     "r0.15": 1.5e+22,
+     "r0.16": 0.000016,
+     "r0.17": "é\"\\\né\"\\\né\"\\\n",
+     "r0.18": 1.8e+22,
+     "r0.19": 0.000018999999999999998,
+     "r0.20": "é\"\\\né\"\\\né\"\\\n",
+     "r0.21": 2.1e+22,
+     "r0.22": 0.000022,
+     "r0.23": "é\"\\\né\"\\\né\"\\\n",
+     "r0.24": 2.4e+22,
+     "r0.25": 0.000024999999999999998,
+     "r0.26": "é\"\\\né\"\\\né\"\\\n",
+     "r0.27": 2.7e+22,
+     "r0.28": 0.000028,
+     "r0.29": "é\"\\\né\"\\\né\"\\\n",
+     "r0.30": 3e+22,
+     "r0.31": 0.000031,
+     "r0.32": "é\"\\\né\"\\\né\"\\\n",
+     "r0.33": 3.3e+22,
+     "r0.34": 0.000034,
+     "r0.35": "é\"\\\né\"\\\né\"\\\n",
+     "r0.36": 3.6e+22,
+     "r0.37": 0.000037,
+     "r0.38": "é\"\\\né\"\\\né\"\\\n",
+     "r0.39": 3.9e+22,
+     "r0.40": 0.000039999999999999996,
+     "r0.41": "é\"\\\né\"\\\né\"\\\n",
+     "r0.42": 4.2e+22,
+     "r0.43": 0.000042999999999999995,
+     "r0.44": "é\"\\\né\"\\\né\"\\\n",
+     "r0.45": 4.5e+22,
+     "r0.46": 0.000046,
+     "r0.47": "é\"\\\né\"\\\né\"\\\n",
+     "r0.48": 4.8e+22,
+     "r0.49": 0.000049,
+     "r0.50": "é\"\\\né\"\\\né\"\\\n",
+     "r0.51": 5.1e+22,
+     "r0.52": 0.000052,
+     "r0.53": "é\"\\\né\"\\\né\"\\\n",
+     "r0.54": 5.4e+22,
+     "r0.55": 0.000054999999999999995,
+     "r0.56": "é\"\\\né\"\\\né\"\\\n",
+     "r0.57": 5.7e+22,
+     "r0.58": 0.000058,
+     "r0.59": "é\"\\\né\"\\\né\"\\\n",
+     "r0.60": 6e+22,
+     "r0.61": 0.000061,
+     "r0.62": "é\"\\\né\"\\\né\"\\\n",
+     "r0.63": 6.3e+22,
+     "r0.64": 0.000064,
+     "r0.65": "é\"\\\né\"\\\né\"\\\n",
+     "r0.66": 6.6e+22,
+     "r0.67": 0.000067,
+     "r0.68": "é\"\\\né\"\\\né\"\\\n",
+     "r0.69": 6.9e+22,
+     "r0.70": 0.00007,
+     "r0.71": "é\"\\\né\"\\\né\"\\\n",
+     "r0.72": 7.2e+22,
+     "r0.73": 0.000073,
+     "r0.74": "é\"\\\né\"\\\né\"\\\n",
+     "r0.75": 7.5e+22,
+     "r0.76": 0.00007599999999999999,
+     "r0.77": "é\"\\\né\"\\\né\"\\\n",
+     "r0.78": 7.8e+22,
+     "r0.79": 0.000079,
+     "r0.80": "é\"\\\né\"\\\né\"\\\n",
+     "r0.81": 8.1e+22,
+     "r0.82": 0.000082,
+     "r0.83": "é\"\\\né\"\\\né\"\\\n",
+     "r0.84": 8.4e+22,
+     "r0.85": 0.00008499999999999999,
+     "r0.86": "é\"\\\né\"\\\né\"\\\n",
+     "r0.87": 8.7e+22,
+     "r0.88": 0.000088,
+     "r0.89": "é\"\\\né\"\\\né\"\\\n"
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "r0.0": 0,
+      "r0.1": 0.000001,
+      "r0.2": "é\"\\\né\"\\\né\"\\\n",
+      "r0.3": 3e+21,
+      "r0.4": 0.000004,
+      "r0.5": "é\"\\\né\"\\\né\"\\\n",
+      "r0.6": 6e+21,
+      "r0.7": 0.000007,
+      "r0.8": "é\"\\\né\"\\\né\"\\\n",
+      "r0.9": 9e+21,
+      "r0.10": 0.000009999999999999999,
+      "r0.11": "é\"\\\né\"\\\né\"\\\n",
+      "r0.12": 1.2e+22,
+      "r0.13": 0.000013,
+      "r0.14": "é\"\\\né\"\\\né\"\\\n",
+      "r0.15": 1.5e+22,
+      "r0.16": 0.000016,
+      "r0.17": "é\"\\\né\"\\\né\"\\\n",
+      "r0.18": 1.8e+22,
+      "r0.19": 0.000018999999999999998,
+      "r0.20": "é\"\\\né\"\\\né\"\\\n",
+      "r0.21": 2.1e+22,
+      "r0.22": 0.000022,
+      "r0.23": "é\"\\\né\"\\\né\"\\\n",
+      "r0.24": 2.4e+22,
+      "r0.25": 0.000024999999999999998,
+      "r0.26": "é\"\\\né\"\\\né\"\\\n",
+      "r0.27": 2.7e+22,
+      "r0.28": 0.000028,
+      "r0.29": "é\"\\\né\"\\\né\"\\\n",
+      "r0.30": 3e+22,
+      "r0.31": 0.000031,
+      "r0.32": "é\"\\\né\"\\\né\"\\\n",
+      "r0.33": 3.3e+22,
+      "r0.34": 0.000034,
+      "r0.35": "é\"\\\né\"\\\né\"\\\n",
+      "r0.36": 3.6e+22,
+      "r0.37": 0.000037,
+      "r0.38": "é\"\\\né\"\\\né\"\\\n",
+      "r0.39": 3.9e+22,
+      "r0.40": 0.000039999999999999996,
+      "r0.41": "é\"\\\né\"\\\né\"\\\n",
+      "r0.42": 4.2e+22,
+      "r0.43": 0.000042999999999999995,
+      "r0.44": "é\"\\\né\"\\\né\"\\\n",
+      "r0.45": 4.5e+22,
+      "r0.46": 0.000046,
+      "r0.47": "é\"\\\né\"\\\né\"\\\n",
+      "r0.48": 4.8e+22,
+      "r0.49": 0.000049,
+      "r0.50": "é\"\\\né\"\\\né\"\\\n",
+      "r0.51": 5.1e+22,
+      "r0.52": 0.000052,
+      "r0.53": "é\"\\\né\"\\\né\"\\\n",
+      "r0.54": 5.4e+22,
+      "r0.55": 0.000054999999999999995,
+      "r0.56": "é\"\\\né\"\\\né\"\\\n",
+      "r0.57": 5.7e+22,
+      "r0.58": 0.000058,
+      "r0.59": "é\"\\\né\"\\\né\"\\\n",
+      "r0.60": 6e+22,
+      "r0.61": 0.000061,
+      "r0.62": "é\"\\\né\"\\\né\"\\\n",
+      "r0.63": 6.3e+22,
+      "r0.64": 0.000064,
+      "r0.65": "é\"\\\né\"\\\né\"\\\n",
+      "r0.66": 6.6e+22,
+      "r0.67": 0.000067,
+      "r0.68": "é\"\\\né\"\\\né\"\\\n",
+      "r0.69": 6.9e+22,
+      "r0.70": 0.00007,
+      "r0.71": "é\"\\\né\"\\\né\"\\\n",
+      "r0.72": 7.2e+22,
+      "r0.73": 0.000073,
+      "r0.74": "é\"\\\né\"\\\né\"\\\n",
+      "r0.75": 7.5e+22,
+      "r0.76": 0.00007599999999999999,
+      "r0.77": "é\"\\\né\"\\\né\"\\\n",
+      "r0.78": 7.8e+22,
+      "r0.79": 0.000079,
+      "r0.80": "é\"\\\né\"\\\né\"\\\n",
+      "r0.81": 8.1e+22,
+      "r0.82": 0.000082,
+      "r0.83": "é\"\\\né\"\\\né\"\\\n",
+      "r0.84": 8.4e+22,
+      "r0.85": 0.00008499999999999999,
+      "r0.86": "é\"\\\né\"\\\né\"\\\n",
+      "r0.87": 8.7e+22,
+      "r0.88": 0.000088,
+      "r0.89": "é\"\\\né\"\\\né\"\\\n"
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r0.0": 0,
+     "r0.1": 0.000001,
+     "r0.2": "é\"\\\né\"\\\né\"\\\n",
+     "r0.3": 3e+21,
+     "r0.4": 0.000004,
+     "r0.5": "é\"\\\né\"\\\né\"\\\n",
+     "r0.6": 6e+21,
+     "r0.7": 0.000007,
+     "r0.8": "é\"\\\né\"\\\né\"\\\n",
+     "r0.9": 9e+21,
+     "r0.10": 0.000009999999999999999,
+     "r0.11": "é\"\\\né\"\\\né\"\\\n",
+     "r0.12": 1.2e+22,
+     "r0.13": 0.000013,
+     "r0.14": "é\"\\\né\"\\\né\"\\\n",
+     "r0.15": 1.5e+22,
+     "r0.16": 0.000016,
+     "r0.17": "é\"\\\né\"\\\né\"\\\n",
+     "r0.18": 1.8e+22,
+     "r0.19": 0.000018999999999999998,
+     "r0.20": "é\"\\\né\"\\\né\"\\\n",
+     "r0.21": 2.1e+22,
+     "r0.22": 0.000022,
+     "r0.23": "é\"\\\né\"\\\né\"\\\n",
+     "r0.24": 2.4e+22,
+     "r0.25": 0.000024999999999999998,
+     "r0.26": "é\"\\\né\"\\\né\"\\\n",
+     "r0.27": 2.7e+22,
+     "r0.28": 0.000028,
+     "r0.29": "é\"\\\né\"\\\né\"\\\n",
+     "r0.30": 3e+22,
+     "r0.31": 0.000031,
+     "r0.32": "é\"\\\né\"\\\né\"\\\n",
+     "r0.33": 3.3e+22,
+     "r0.34": 0.000034,
+     "r0.35": "é\"\\\né\"\\\né\"\\\n",
+     "r0.36": 3.6e+22,
+     "r0.37": 0.000037,
+     "r0.38": "é\"\\\né\"\\\né\"\\\n",
+     "r0.39": 3.9e+22,
+     "r0.40": 0.000039999999999999996,
+     "r0.41": "é\"\\\né\"\\\né\"\\\n",
+     "r0.42": 4.2e+22,
+     "r0.43": 0.000042999999999999995,
+     "r0.44": "é\"\\\né\"\\\né\"\\\n",
+     "r0.45": 4.5e+22,
+     "r0.46": 0.000046,
+     "r0.47": "é\"\\\né\"\\\né\"\\\n",
+     "r0.48": 4.8e+22,
+     "r0.49": 0.000049,
+     "r0.50": "é\"\\\né\"\\\né\"\\\n",
+     "r0.51": 5.1e+22,
+     "r0.52": 0.000052,
+     "r0.53": "é\"\\\né\"\\\né\"\\\n",
+     "r0.54": 5.4e+22,
+     "r0.55": 0.000054999999999999995,
+     "r0.56": "é\"\\\né\"\\\né\"\\\n",
+     "r0.57": 5.7e+22,
+     "r0.58": 0.000058,
+     "r0.59": "é\"\\\né\"\\\né\"\\\n",
+     "r0.60": 6e+22,
+     "r0.61": 0.000061,
+     "r0.62": "é\"\\\né\"\\\né\"\\\n",
+     "r0.63": 6.3e+22,
+     "r0.64": 0.000064,
+     "r0.65": "é\"\\\né\"\\\né\"\\\n",
+     "r0.66": 6.6e+22,
+     "r0.67": 0.000067,
+     "r0.68": "é\"\\\né\"\\\né\"\\\n",
+     "r0.69": 6.9e+22,
+     "r0.70": 0.00007,
+     "r0.71": "é\"\\\né\"\\\né\"\\\n",
+     "r0.72": 7.2e+22,
+     "r0.73": 0.000073,
+     "r0.74": "é\"\\\né\"\\\né\"\\\n",
+     "r0.75": 7.5e+22,
+     "r0.76": 0.00007599999999999999,
+     "r0.77": "é\"\\\né\"\\\né\"\\\n",
+     "r0.78": 7.8e+22,
+     "r0.79": 0.000079,
+     "r0.80": "é\"\\\né\"\\\né\"\\\n",
+     "r0.81": 8.1e+22,
+     "r0.82": 0.000082,
+     "r0.83": "é\"\\\né\"\\\né\"\\\n",
+     "r0.84": 8.4e+22,
+     "r0.85": 0.00008499999999999999,
+     "r0.86": "é\"\\\né\"\\\né\"\\\n",
+     "r0.87": 8.7e+22,
+     "r0.88": 0.000088,
+     "r0.89": "é\"\\\né\"\\\né\"\\\n",
+     "r0.90": 9e+22
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r0.0": 0,
+     "r0.1": 0.000001,
+     "r0.2": "é\"\\\né\"\\\né\"\\\n",
+     "r0.3": 3e+21,
+     "r0.4": 0.000004,
+     "r0.5": "é\"\\\né\"\\\né\"\\\n",
+     "r0.6": 6e+21,
+     "r0.7": 0.000007,
+     "r0.8": "é\"\\\né\"\\\né\"\\\n",
+     "r0.9": 9e+21,
+     "r0.10": 0.000009999999999999999,
+     "r0.11": "é\"\\\né\"\\\né\"\\\n",
+     "r0.12": 1.2e+22,
+     "r0.13": 0.000013,
+     "r0.14": "é\"\\\né\"\\\né\"\\\n",
+     "r0.15": 1.5e+22,
+     "r0.16": 0.000016,
+     "r0.17": "é\"\\\né\"\\\né\"\\\n",
+     "r0.18": 1.8e+22,
+     "r0.19": 0.000018999999999999998,
+     "r0.20": "é\"\\\né\"\\\né\"\\\n",
+     "r0.21": 2.1e+22,
+     "r0.22": 0.000022,
+     "r0.23": "é\"\\\né\"\\\né\"\\\n",
+     "r0.24": 2.4e+22,
+     "r0.25": 0.000024999999999999998,
+     "r0.26": "é\"\\\né\"\\\né\"\\\n",
+     "r0.27": 2.7e+22,
+     "r0.28": 0.000028,
+     "r0.29": "é\"\\\né\"\\\né\"\\\n",
+     "r0.30": 3e+22,
+     "r0.31": 0.000031,
+     "r0.32": "é\"\\\né\"\\\né\"\\\n",
+     "r0.33": 3.3e+22,
+     "r0.34": 0.000034,
+     "r0.35": "é\"\\\né\"\\\né\"\\\n",
+     "r0.36": 3.6e+22,
+     "r0.37": 0.000037,
+     "r0.38": "é\"\\\né\"\\\né\"\\\n",
+     "r0.39": 3.9e+22,
+     "r0.40": 0.000039999999999999996,
+     "r0.41": "é\"\\\né\"\\\né\"\\\n",
+     "r0.42": 4.2e+22,
+     "r0.43": 0.000042999999999999995,
+     "r0.44": "é\"\\\né\"\\\né\"\\\n",
+     "r0.45": 4.5e+22,
+     "r0.46": 0.000046,
+     "r0.47": "é\"\\\né\"\\\né\"\\\n",
+     "r0.48": 4.8e+22,
+     "r0.49": 0.000049,
+     "r0.50": "é\"\\\né\"\\\né\"\\\n",
+     "r0.51": 5.1e+22,
+     "r0.52": 0.000052,
+     "r0.53": "é\"\\\né\"\\\né\"\\\n",
+     "r0.54": 5.4e+22,
+     "r0.55": 0.000054999999999999995,
+     "r0.56": "é\"\\\né\"\\\né\"\\\n",
+     "r0.57": 5.7e+22,
+     "r0.58": 0.000058,
+     "r0.59": "é\"\\\né\"\\\né\"\\\n",
+     "r0.60": 6e+22,
+     "r0.61": 0.000061,
+     "r0.62": "é\"\\\né\"\\\né\"\\\n",
+     "r0.63": 6.3e+22,
+     "r0.64": 0.000064,
+     "r0.65": "é\"\\\né\"\\\né\"\\\n",
+     "r0.66": 6.6e+22,
+     "r0.67": 0.000067,
+     "r0.68": "é\"\\\né\"\\\né\"\\\n",
+     "r0.69": 6.9e+22,
+     "r0.70": 0.00007,
+     "r0.71": "é\"\\\né\"\\\né\"\\\n",
+     "r0.72": 7.2e+22,
+     "r0.73": 0.000073,
+     "r0.74": "é\"\\\né\"\\\né\"\\\n",
+     "r0.75": 7.5e+22,
+     "r0.76": 0.00007599999999999999,
+     "r0.77": "é\"\\\né\"\\\né\"\\\n",
+     "r0.78": 7.8e+22,
+     "r0.79": 0.000079,
+     "r0.80": "é\"\\\né\"\\\né\"\\\n",
+     "r0.81": 8.1e+22,
+     "r0.82": 0.000082,
+     "r0.83": "é\"\\\né\"\\\né\"\\\n",
+     "r0.84": 8.4e+22,
+     "r0.85": 0.00008499999999999999,
+     "r0.86": "é\"\\\né\"\\\né\"\\\n",
+     "r0.87": 8.7e+22,
+     "r0.88": 0.000088,
+     "r0.89": "é\"\\\né\"\\\né\"\\\n",
+     "r0.90": 9e+22,
+     "r0.91": 0.00009099999999999999
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r1.0": 0,
+     "r1.1": 0.14285714285714285,
+     "r1.2": -2e-9,
+     "r1.3": 0.42857142857142855,
+     "r1.4": -4e-9,
+     "r1.5": 0.7142857142857143,
+     "r1.6": -6.000000000000001e-9,
+     "r1.7": 1,
+     "r1.8": -8e-9,
+     "r1.9": 1.2857142857142858,
+     "r1.10": -1e-8,
+     "r1.11": 1.5714285714285714,
+     "r1.12": -1.2000000000000002e-8,
+     "r1.13": 1.8571428571428572,
+     "r1.14": -1.4000000000000001e-8,
+     "r1.15": 2.142857142857143,
+     "r1.16": -1.6e-8,
+     "r1.17": 2.4285714285714284,
+     "r1.18": -1.8000000000000002e-8,
+     "r1.19": 2.7142857142857144,
+     "r1.20": -2e-8,
+     "r1.21": 3,
+     "r1.22": -2.2000000000000002e-8,
+     "r1.23": 3.2857142857142856,
+     "r1.24": -2.4000000000000003e-8,
+     "r1.25": 3.5714285714285716,
+     "r1.26": -2.6e-8,
+     "r1.27": 3.857142857142857,
+     "r1.28": -2.8000000000000003e-8,
+     "r1.29": 4.142857142857143,
+     "r1.30": -3.0000000000000004e-8,
+     "r1.31": 4.428571428571429,
+     "r1.32": -3.2e-8,
+     "r1.33": 4.714285714285714,
+     "r1.34": -3.4e-8,
+     "r1.35": 5,
+     "r1.36": -3.6000000000000005e-8,
+     "r1.37": 5.285714285714286,
+     "r1.38": -3.8e-8,
+     "r1.39": 5.571428571428571,
+     "r1.40": -4e-8,
+     "r1.41": 5.857142857142857,
+     "r1.42": -4.2000000000000006e-8,
+     "r1.43": 6.142857142857143,
+     "r1.44": -4.4000000000000004e-8,
+     "r1.45": 6.428571428571429,
+     "r1.46": -4.6e-8,
+     "r1.47": 6.714285714285714,
+     "r1.48": -4.8000000000000006e-8,
+     "r1.49": 7,
+     "r1.50": -5.0000000000000004e-8,
+     "r1.51": 7.285714285714286,
+     "r1.52": -5.2e-8,
+     "r1.53": 7.571428571428571,
+     "r1.54": -5.4e-8,
+     "r1.55": 7.857142857142857,
+     "r1.56": -5.6000000000000005e-8,
+     "r1.57": 8.142857142857142,
+     "r1.58": -5.8e-8,
+     "r1.59": 8.428571428571429,
+     "r1.60": -6.000000000000001e-8,
+     "r1.61": 8.714285714285714,
+     "r1.62": -6.2e-8,
+     "r1.63": 9,
+     "r1.64": -6.4e-8,
+     "r1.65": 9.285714285714286,
+     "r1.66": -6.600000000000001e-8,
+     "r1.67": 9.571428571428571,
+     "r1.68": -6.8e-8,
+     "r1.69": 9.857142857142858,
+     "r1.70": -7e-8,
+     "r1.71": 10.142857142857142,
+     "r1.72": -7.200000000000001e-8,
+     "r1.73": 10.428571428571429,
+     "r1.74": -7.4e-8,
+     "r1.75": 10.714285714285714,
+     "r1.76": -7.6e-8,
+     "r1.77": 11,
+     "r1.78": -7.800000000000001e-8,
+     "r1.79": 11.285714285714286,
+     "r1.80": -8e-8,
+     "r1.81": 11.571428571428571,
+     "r1.82": -8.2e-8,
+     "r1.83": 11.857142857142858,
+     "r1.84": -8.400000000000001e-8,
+     "r1.85": 12.142857142857142,
+     "r1.86": -8.6e-8,
+     "r1.87": 12.428571428571429,
+     "r1.88": -8.800000000000001e-8
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r1.0": 0,
+     "r1.1": 0.14285714285714285,
+     "r1.2": -2e-9,
+     "r1.3": 0.42857142857142855,
+     "r1.4": -4e-9,
+     "r1.5": 0.7142857142857143,
+     "r1.6": -6.000000000000001e-9,
+     "r1.7": 1,
+     "r1.8": -8e-9,
+     "r1.9": 1.2857142857142858,
+     "r1.10": -1e-8,
+     "r1.11": 1.5714285714285714,
+     "r1.12": -1.2000000000000002e-8,
+     "r1.13": 1.8571428571428572,
+     "r1.14": -1.4000000000000001e-8,
+     "r1.15": 2.142857142857143,
+     "r1.16": -1.6e-8,
+     "r1.17": 2.4285714285714284,
+     "r1.18": -1.8000000000000002e-8,
+     "r1.19": 2.7142857142857144,
+     "r1.20": -2e-8,
+     "r1.21": 3,
+     "r1.22": -2.2000000000000002e-8,
+     "r1.23": 3.2857142857142856,
+     "r1.24": -2.4000000000000003e-8,
+     "r1.25": 3.5714285714285716,
+     "r1.26": -2.6e-8,
+     "r1.27": 3.857142857142857,
+     "r1.28": -2.8000000000000003e-8,
+     "r1.29": 4.142857142857143,
+     "r1.30": -3.0000000000000004e-8,
+     "r1.31": 4.428571428571429,
+     "r1.32": -3.2e-8,
+     "r1.33": 4.714285714285714,
+     "r1.34": -3.4e-8,
+     "r1.35": 5,
+     "r1.36": -3.6000000000000005e-8,
+     "r1.37": 5.285714285714286,
+     "r1.38": -3.8e-8,
+     "r1.39": 5.571428571428571,
+     "r1.40": -4e-8,
+     "r1.41": 5.857142857142857,
+     "r1.42": -4.2000000000000006e-8,
+     "r1.43": 6.142857142857143,
+     "r1.44": -4.4000000000000004e-8,
+     "r1.45": 6.428571428571429,
+     "r1.46": -4.6e-8,
+     "r1.47": 6.714285714285714,
+     "r1.48": -4.8000000000000006e-8,
+     "r1.49": 7,
+     "r1.50": -5.0000000000000004e-8,
+     "r1.51": 7.285714285714286,
+     "r1.52": -5.2e-8,
+     "r1.53": 7.571428571428571,
+     "r1.54": -5.4e-8,
+     "r1.55": 7.857142857142857,
+     "r1.56": -5.6000000000000005e-8,
+     "r1.57": 8.142857142857142,
+     "r1.58": -5.8e-8,
+     "r1.59": 8.428571428571429,
+     "r1.60": -6.000000000000001e-8,
+     "r1.61": 8.714285714285714,
+     "r1.62": -6.2e-8,
+     "r1.63": 9,
+     "r1.64": -6.4e-8,
+     "r1.65": 9.285714285714286,
+     "r1.66": -6.600000000000001e-8,
+     "r1.67": 9.571428571428571,
+     "r1.68": -6.8e-8,
+     "r1.69": 9.857142857142858,
+     "r1.70": -7e-8,
+     "r1.71": 10.142857142857142,
+     "r1.72": -7.200000000000001e-8,
+     "r1.73": 10.428571428571429,
+     "r1.74": -7.4e-8,
+     "r1.75": 10.714285714285714,
+     "r1.76": -7.6e-8,
+     "r1.77": 11,
+     "r1.78": -7.800000000000001e-8,
+     "r1.79": 11.285714285714286,
+     "r1.80": -8e-8,
+     "r1.81": 11.571428571428571,
+     "r1.82": -8.2e-8,
+     "r1.83": 11.857142857142858,
+     "r1.84": -8.400000000000001e-8,
+     "r1.85": 12.142857142857142,
+     "r1.86": -8.6e-8,
+     "r1.87": 12.428571428571429,
+     "r1.88": -8.800000000000001e-8,
+     "r1.89": 12.714285714285714
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r2.0": 0,
+     "r2.1": true,
+     "r2.2": 2e+300,
+     "r2.3": true,
+     "r2.4": 4e+300,
+     "r2.5": true,
+     "r2.6": 6e+300,
+     "r2.7": true,
+     "r2.8": 8e+300,
+     "r2.9": true,
+     "r2.10": 1e+301,
+     "r2.11": true,
+     "r2.12": 1.2e+301,
+     "r2.13": true,
+     "r2.14": 1.4e+301,
+     "r2.15": true,
+     "r2.16": 1.6e+301,
+     "r2.17": true,
+     "r2.18": 1.8000000000000002e+301,
+     "r2.19": true,
+     "r2.20": 2e+301,
+     "r2.21": true,
+     "r2.22": 2.2e+301,
+     "r2.23": true,
+     "r2.24": 2.4e+301,
+     "r2.25": true,
+     "r2.26": 2.6000000000000003e+301,
+     "r2.27": true,
+     "r2.28": 2.8e+301,
+     "r2.29": true,
+     "r2.30": 3e+301,
+     "r2.31": true,
+     "r2.32": 3.2e+301,
+     "r2.33": true,
+     "r2.34": 3.4000000000000003e+301,
+     "r2.35": true,
+     "r2.36": 3.6000000000000004e+301,
+     "r2.37": true,
+     "r2.38": 3.8e+301,
+     "r2.39": true,
+     "r2.40": 4e+301,
+     "r2.41": true,
+     "r2.42": 4.2000000000000003e+301,
+     "r2.43": true,
+     "r2.44": 4.4e+301,
+     "r2.45": true,
+     "r2.46": 4.6e+301,
+     "r2.47": true,
+     "r2.48": 4.8e+301,
+     "r2.49": true,
+     "r2.50": 5e+301,
+     "r2.51": true,
+     "r2.52": 5.2000000000000005e+301,
+     "r2.53": true,
+     "r2.54": 5.400000000000001e+301,
+     "r2.55": true,
+     "r2.56": 5.6e+301,
+     "r2.57": true,
+     "r2.58": 5.8e+301,
+     "r2.59": true,
+     "r2.60": 6e+301,
+     "r2.61": true,
+     "r2.62": 6.2e+301,
+     "r2.63": true,
+     "r2.64": 6.4e+301,
+     "r2.65": true,
+     "r2.66": 6.6e+301,
+     "r2.67": true,
+     "r2.68": 6.800000000000001e+301,
+     "r2.69": true,
+     "r2.70": 7.000000000000001e+301,
+     "r2.71": true,
+     "r2.72": 7.200000000000001e+301,
+     "r2.73": true,
+     "r2.74": 7.4e+301,
+     "r2.75": true,
+     "r2.76": 7.6e+301,
+     "r2.77": true,
+     "r2.78": 7.8e+301,
+     "r2.79": true,
+     "r2.80": 8e+301,
+     "r2.81": true,
+     "r2.82": 8.200000000000001e+301,
+     "r2.83": true,
+     "r2.84": 8.400000000000001e+301,
+     "r2.85": true,
+     "r2.86": 8.6e+301,
+     "r2.87": true,
+     "r2.88": 8.8e+301,
+     "r2.89": true,
+     "r2.90": 9.000000000000001e+301,
+     "r2.91": true,
+     "r2.92": 9.2e+301,
+     "r2.93": true,
+     "r2.94": 9.400000000000001e+301,
+     "r2.95": true,
+     "r2.96": 9.6e+301,
+     "r2.97": true,
+     "r2.98": 9.8e+301,
+     "r2.99": true,
+     "r2.100": 1e+302,
+     "r2.101": true,
+     "r2.102": 1.02e+302,
+     "r2.103": true,
+     "r2.104": 1.0400000000000001e+302,
+     "r2.105": true,
+     "r2.106": 1.06e+302,
+     "r2.107": true,
+     "r2.108": 1.0800000000000001e+302,
+     "r2.109": true,
+     "r2.110": 1.1e+302,
+     "r2.111": true,
+     "r2.112": 1.12e+302,
+     "r2.113": true,
+     "r2.114": 1.14e+302,
+     "r2.115": true,
+     "r2.116": 1.16e+302,
+     "r2.117": true,
+     "r2.118": 1.1800000000000001e+302,
+     "r2.119": true
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "settings",
+     "rules": {
+      "r2.0": 0,
+      "r2.1": true,
+      "r2.2": 2e+300,
+      "r2.3": true,
+      "r2.4": 4e+300,
+      "r2.5": true,
+      "r2.6": 6e+300,
+      "r2.7": true,
+      "r2.8": 8e+300,
+      "r2.9": true,
+      "r2.10": 1e+301,
+      "r2.11": true,
+      "r2.12": 1.2e+301,
+      "r2.13": true,
+      "r2.14": 1.4e+301,
+      "r2.15": true,
+      "r2.16": 1.6e+301,
+      "r2.17": true,
+      "r2.18": 1.8000000000000002e+301,
+      "r2.19": true,
+      "r2.20": 2e+301,
+      "r2.21": true,
+      "r2.22": 2.2e+301,
+      "r2.23": true,
+      "r2.24": 2.4e+301,
+      "r2.25": true,
+      "r2.26": 2.6000000000000003e+301,
+      "r2.27": true,
+      "r2.28": 2.8e+301,
+      "r2.29": true,
+      "r2.30": 3e+301,
+      "r2.31": true,
+      "r2.32": 3.2e+301,
+      "r2.33": true,
+      "r2.34": 3.4000000000000003e+301,
+      "r2.35": true,
+      "r2.36": 3.6000000000000004e+301,
+      "r2.37": true,
+      "r2.38": 3.8e+301,
+      "r2.39": true,
+      "r2.40": 4e+301,
+      "r2.41": true,
+      "r2.42": 4.2000000000000003e+301,
+      "r2.43": true,
+      "r2.44": 4.4e+301,
+      "r2.45": true,
+      "r2.46": 4.6e+301,
+      "r2.47": true,
+      "r2.48": 4.8e+301,
+      "r2.49": true,
+      "r2.50": 5e+301,
+      "r2.51": true,
+      "r2.52": 5.2000000000000005e+301,
+      "r2.53": true,
+      "r2.54": 5.400000000000001e+301,
+      "r2.55": true,
+      "r2.56": 5.6e+301,
+      "r2.57": true,
+      "r2.58": 5.8e+301,
+      "r2.59": true,
+      "r2.60": 6e+301,
+      "r2.61": true,
+      "r2.62": 6.2e+301,
+      "r2.63": true,
+      "r2.64": 6.4e+301,
+      "r2.65": true,
+      "r2.66": 6.6e+301,
+      "r2.67": true,
+      "r2.68": 6.800000000000001e+301,
+      "r2.69": true,
+      "r2.70": 7.000000000000001e+301,
+      "r2.71": true,
+      "r2.72": 7.200000000000001e+301,
+      "r2.73": true,
+      "r2.74": 7.4e+301,
+      "r2.75": true,
+      "r2.76": 7.6e+301,
+      "r2.77": true,
+      "r2.78": 7.8e+301,
+      "r2.79": true,
+      "r2.80": 8e+301,
+      "r2.81": true,
+      "r2.82": 8.200000000000001e+301,
+      "r2.83": true,
+      "r2.84": 8.400000000000001e+301,
+      "r2.85": true,
+      "r2.86": 8.6e+301,
+      "r2.87": true,
+      "r2.88": 8.8e+301,
+      "r2.89": true,
+      "r2.90": 9.000000000000001e+301,
+      "r2.91": true,
+      "r2.92": 9.2e+301,
+      "r2.93": true,
+      "r2.94": 9.400000000000001e+301,
+      "r2.95": true,
+      "r2.96": 9.6e+301,
+      "r2.97": true,
+      "r2.98": 9.8e+301,
+      "r2.99": true,
+      "r2.100": 1e+302,
+      "r2.101": true,
+      "r2.102": 1.02e+302,
+      "r2.103": true,
+      "r2.104": 1.0400000000000001e+302,
+      "r2.105": true,
+      "r2.106": 1.06e+302,
+      "r2.107": true,
+      "r2.108": 1.0800000000000001e+302,
+      "r2.109": true,
+      "r2.110": 1.1e+302,
+      "r2.111": true,
+      "r2.112": 1.12e+302,
+      "r2.113": true,
+      "r2.114": 1.14e+302,
+      "r2.115": true,
+      "r2.116": 1.16e+302,
+      "r2.117": true,
+      "r2.118": 1.1800000000000001e+302,
+      "r2.119": true
+     }
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r2.0": 0,
+     "r2.1": true,
+     "r2.2": 2e+300,
+     "r2.3": true,
+     "r2.4": 4e+300,
+     "r2.5": true,
+     "r2.6": 6e+300,
+     "r2.7": true,
+     "r2.8": 8e+300,
+     "r2.9": true,
+     "r2.10": 1e+301,
+     "r2.11": true,
+     "r2.12": 1.2e+301,
+     "r2.13": true,
+     "r2.14": 1.4e+301,
+     "r2.15": true,
+     "r2.16": 1.6e+301,
+     "r2.17": true,
+     "r2.18": 1.8000000000000002e+301,
+     "r2.19": true,
+     "r2.20": 2e+301,
+     "r2.21": true,
+     "r2.22": 2.2e+301,
+     "r2.23": true,
+     "r2.24": 2.4e+301,
+     "r2.25": true,
+     "r2.26": 2.6000000000000003e+301,
+     "r2.27": true,
+     "r2.28": 2.8e+301,
+     "r2.29": true,
+     "r2.30": 3e+301,
+     "r2.31": true,
+     "r2.32": 3.2e+301,
+     "r2.33": true,
+     "r2.34": 3.4000000000000003e+301,
+     "r2.35": true,
+     "r2.36": 3.6000000000000004e+301,
+     "r2.37": true,
+     "r2.38": 3.8e+301,
+     "r2.39": true,
+     "r2.40": 4e+301,
+     "r2.41": true,
+     "r2.42": 4.2000000000000003e+301,
+     "r2.43": true,
+     "r2.44": 4.4e+301,
+     "r2.45": true,
+     "r2.46": 4.6e+301,
+     "r2.47": true,
+     "r2.48": 4.8e+301,
+     "r2.49": true,
+     "r2.50": 5e+301,
+     "r2.51": true,
+     "r2.52": 5.2000000000000005e+301,
+     "r2.53": true,
+     "r2.54": 5.400000000000001e+301,
+     "r2.55": true,
+     "r2.56": 5.6e+301,
+     "r2.57": true,
+     "r2.58": 5.8e+301,
+     "r2.59": true,
+     "r2.60": 6e+301,
+     "r2.61": true,
+     "r2.62": 6.2e+301,
+     "r2.63": true,
+     "r2.64": 6.4e+301,
+     "r2.65": true,
+     "r2.66": 6.6e+301,
+     "r2.67": true,
+     "r2.68": 6.800000000000001e+301,
+     "r2.69": true,
+     "r2.70": 7.000000000000001e+301,
+     "r2.71": true,
+     "r2.72": 7.200000000000001e+301,
+     "r2.73": true,
+     "r2.74": 7.4e+301,
+     "r2.75": true,
+     "r2.76": 7.6e+301,
+     "r2.77": true,
+     "r2.78": 7.8e+301,
+     "r2.79": true,
+     "r2.80": 8e+301,
+     "r2.81": true,
+     "r2.82": 8.200000000000001e+301,
+     "r2.83": true,
+     "r2.84": 8.400000000000001e+301,
+     "r2.85": true,
+     "r2.86": 8.6e+301,
+     "r2.87": true,
+     "r2.88": 8.8e+301,
+     "r2.89": true,
+     "r2.90": 9.000000000000001e+301,
+     "r2.91": true,
+     "r2.92": 9.2e+301,
+     "r2.93": true,
+     "r2.94": 9.400000000000001e+301,
+     "r2.95": true,
+     "r2.96": 9.6e+301,
+     "r2.97": true,
+     "r2.98": 9.8e+301,
+     "r2.99": true,
+     "r2.100": 1e+302,
+     "r2.101": true,
+     "r2.102": 1.02e+302,
+     "r2.103": true,
+     "r2.104": 1.0400000000000001e+302,
+     "r2.105": true,
+     "r2.106": 1.06e+302,
+     "r2.107": true,
+     "r2.108": 1.0800000000000001e+302,
+     "r2.109": true,
+     "r2.110": 1.1e+302,
+     "r2.111": true,
+     "r2.112": 1.12e+302,
+     "r2.113": true,
+     "r2.114": 1.14e+302,
+     "r2.115": true,
+     "r2.116": 1.16e+302,
+     "r2.117": true,
+     "r2.118": 1.1800000000000001e+302,
+     "r2.119": true,
+     "r2.120": 1.2e+302
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r2.0": 0,
+     "r2.1": true,
+     "r2.2": 2e+300,
+     "r2.3": true,
+     "r2.4": 4e+300,
+     "r2.5": true,
+     "r2.6": 6e+300,
+     "r2.7": true,
+     "r2.8": 8e+300,
+     "r2.9": true,
+     "r2.10": 1e+301,
+     "r2.11": true,
+     "r2.12": 1.2e+301,
+     "r2.13": true,
+     "r2.14": 1.4e+301,
+     "r2.15": true,
+     "r2.16": 1.6e+301,
+     "r2.17": true,
+     "r2.18": 1.8000000000000002e+301,
+     "r2.19": true,
+     "r2.20": 2e+301,
+     "r2.21": true,
+     "r2.22": 2.2e+301,
+     "r2.23": true,
+     "r2.24": 2.4e+301,
+     "r2.25": true,
+     "r2.26": 2.6000000000000003e+301,
+     "r2.27": true,
+     "r2.28": 2.8e+301,
+     "r2.29": true,
+     "r2.30": 3e+301,
+     "r2.31": true,
+     "r2.32": 3.2e+301,
+     "r2.33": true,
+     "r2.34": 3.4000000000000003e+301,
+     "r2.35": true,
+     "r2.36": 3.6000000000000004e+301,
+     "r2.37": true,
+     "r2.38": 3.8e+301,
+     "r2.39": true,
+     "r2.40": 4e+301,
+     "r2.41": true,
+     "r2.42": 4.2000000000000003e+301,
+     "r2.43": true,
+     "r2.44": 4.4e+301,
+     "r2.45": true,
+     "r2.46": 4.6e+301,
+     "r2.47": true,
+     "r2.48": 4.8e+301,
+     "r2.49": true,
+     "r2.50": 5e+301,
+     "r2.51": true,
+     "r2.52": 5.2000000000000005e+301,
+     "r2.53": true,
+     "r2.54": 5.400000000000001e+301,
+     "r2.55": true,
+     "r2.56": 5.6e+301,
+     "r2.57": true,
+     "r2.58": 5.8e+301,
+     "r2.59": true,
+     "r2.60": 6e+301,
+     "r2.61": true,
+     "r2.62": 6.2e+301,
+     "r2.63": true,
+     "r2.64": 6.4e+301,
+     "r2.65": true,
+     "r2.66": 6.6e+301,
+     "r2.67": true,
+     "r2.68": 6.800000000000001e+301,
+     "r2.69": true,
+     "r2.70": 7.000000000000001e+301,
+     "r2.71": true,
+     "r2.72": 7.200000000000001e+301,
+     "r2.73": true,
+     "r2.74": 7.4e+301,
+     "r2.75": true,
+     "r2.76": 7.6e+301,
+     "r2.77": true,
+     "r2.78": 7.8e+301,
+     "r2.79": true,
+     "r2.80": 8e+301,
+     "r2.81": true,
+     "r2.82": 8.200000000000001e+301,
+     "r2.83": true,
+     "r2.84": 8.400000000000001e+301,
+     "r2.85": true,
+     "r2.86": 8.6e+301,
+     "r2.87": true,
+     "r2.88": 8.8e+301,
+     "r2.89": true,
+     "r2.90": 9.000000000000001e+301,
+     "r2.91": true,
+     "r2.92": 9.2e+301,
+     "r2.93": true,
+     "r2.94": 9.400000000000001e+301,
+     "r2.95": true,
+     "r2.96": 9.6e+301,
+     "r2.97": true,
+     "r2.98": 9.8e+301,
+     "r2.99": true,
+     "r2.100": 1e+302,
+     "r2.101": true,
+     "r2.102": 1.02e+302,
+     "r2.103": true,
+     "r2.104": 1.0400000000000001e+302,
+     "r2.105": true,
+     "r2.106": 1.06e+302,
+     "r2.107": true,
+     "r2.108": 1.0800000000000001e+302,
+     "r2.109": true,
+     "r2.110": 1.1e+302,
+     "r2.111": true,
+     "r2.112": 1.12e+302,
+     "r2.113": true,
+     "r2.114": 1.14e+302,
+     "r2.115": true,
+     "r2.116": 1.16e+302,
+     "r2.117": true,
+     "r2.118": 1.1800000000000001e+302,
+     "r2.119": true,
+     "r2.120": 1.2e+302,
+     "r2.121": true
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "settings",
+    "rules": {
+     "r2.0": 0,
+     "r2.1": true,
+     "r2.2": 2e+300,
+     "r2.3": true,
+     "r2.4": 4e+300,
+     "r2.5": true,
+     "r2.6": 6e+300,
+     "r2.7": true,
+     "r2.8": 8e+300,
+     "r2.9": true,
+     "r2.10": 1e+301,
+     "r2.11": true,
+     "r2.12": 1.2e+301,
+     "r2.13": true,
+     "r2.14": 1.4e+301,
+     "r2.15": true,
+     "r2.16": 1.6e+301,
+     "r2.17": true,
+     "r2.18": 1.8000000000000002e+301,
+     "r2.19": true,
+     "r2.20": 2e+301,
+     "r2.21": true,
+     "r2.22": 2.2e+301,
+     "r2.23": true,
+     "r2.24": 2.4e+301,
+     "r2.25": true,
+     "r2.26": 2.6000000000000003e+301,
+     "r2.27": true,
+     "r2.28": 2.8e+301,
+     "r2.29": true,
+     "r2.30": 3e+301,
+     "r2.31": true,
+     "r2.32": 3.2e+301,
+     "r2.33": true,
+     "r2.34": 3.4000000000000003e+301,
+     "r2.35": true,
+     "r2.36": 3.6000000000000004e+301,
+     "r2.37": true,
+     "r2.38": 3.8e+301,
+     "r2.39": true,
+     "r2.40": 4e+301,
+     "r2.41": true,
+     "r2.42": 4.2000000000000003e+301,
+     "r2.43": true,
+     "r2.44": 4.4e+301,
+     "r2.45": true,
+     "r2.46": 4.6e+301,
+     "r2.47": true,
+     "r2.48": 4.8e+301,
+     "r2.49": true,
+     "r2.50": 5e+301,
+     "r2.51": true,
+     "r2.52": 5.2000000000000005e+301,
+     "r2.53": true,
+     "r2.54": 5.400000000000001e+301,
+     "r2.55": true,
+     "r2.56": 5.6e+301,
+     "r2.57": true,
+     "r2.58": 5.8e+301,
+     "r2.59": true,
+     "r2.60": 6e+301,
+     "r2.61": true,
+     "r2.62": 6.2e+301,
+     "r2.63": true,
+     "r2.64": 6.4e+301,
+     "r2.65": true,
+     "r2.66": 6.6e+301,
+     "r2.67": true,
+     "r2.68": 6.800000000000001e+301,
+     "r2.69": true,
+     "r2.70": 7.000000000000001e+301,
+     "r2.71": true,
+     "r2.72": 7.200000000000001e+301,
+     "r2.73": true,
+     "r2.74": 7.4e+301,
+     "r2.75": true,
+     "r2.76": 7.6e+301,
+     "r2.77": true,
+     "r2.78": 7.8e+301,
+     "r2.79": true,
+     "r2.80": 8e+301,
+     "r2.81": true,
+     "r2.82": 8.200000000000001e+301,
+     "r2.83": true,
+     "r2.84": 8.400000000000001e+301,
+     "r2.85": true,
+     "r2.86": 8.6e+301,
+     "r2.87": true,
+     "r2.88": 8.8e+301,
+     "r2.89": true,
+     "r2.90": 9.000000000000001e+301,
+     "r2.91": true,
+     "r2.92": 9.2e+301,
+     "r2.93": true,
+     "r2.94": 9.400000000000001e+301,
+     "r2.95": true,
+     "r2.96": 9.6e+301,
+     "r2.97": true,
+     "r2.98": 9.8e+301,
+     "r2.99": true,
+     "r2.100": 1e+302,
+     "r2.101": true,
+     "r2.102": 1.02e+302,
+     "r2.103": true,
+     "r2.104": 1.0400000000000001e+302,
+     "r2.105": true,
+     "r2.106": 1.06e+302,
+     "r2.107": true,
+     "r2.108": 1.0800000000000001e+302,
+     "r2.109": true,
+     "r2.110": 1.1e+302,
+     "r2.111": true,
+     "r2.112": 1.12e+302,
+     "r2.113": true,
+     "r2.114": 1.14e+302,
+     "r2.115": true,
+     "r2.116": 1.16e+302,
+     "r2.117": true,
+     "r2.118": 1.1800000000000001e+302,
+     "r2.119": true,
+     "r2.120": 1.2e+302,
+     "r2.121": true,
+     "r2.122": 1.2200000000000001e+302
+    }
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "settings.rules is too long"
+   }
+  },
+  {
+   "input": {
+    "type": "kick",
+    "member": 1
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "kick",
+     "member": 1
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "kick",
+    "member": 0
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "kick.member must be a whole number from 1 to 2147483647"
+   }
+  },
+  {
+   "input": {
+    "type": "kick"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "kick.member is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "start",
+    "weather": 3,
+    "computers": [
+     {
+      "name": "CPU 1",
+      "truck": "BIGFOOT.TRK",
+      "truckCrc": 7
+     },
+     {
+      "name": "CPU 2",
+      "truck": ""
+     }
+    ]
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "start",
+     "weather": 3,
+     "computers": [
+      {
+       "name": "CPU 1",
+       "truck": "BIGFOOT.TRK",
+       "truckCrc": 7
+      },
+      {
+       "name": "CPU 2",
+       "truck": ""
+      }
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "start",
+    "weather": 3,
+    "computers": [
+     {
+      "name": "",
+      "truck": "X"
+     }
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "start.computers[0].name must be 1 to 24 characters"
+   }
+  },
+  {
+   "input": {
+    "type": "start",
+    "weather": 3,
+    "computers": [
+     {
+      "name": "C"
+     }
+    ]
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "start.computers[0].truck is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "start"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "start.weather is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "loaded"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "loaded"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "finish"
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "finish"
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "result",
+    "laps": 3,
+    "total": 181.25,
+    "best": 58.5,
+    "lapsLed": 1
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "result",
+     "laps": 3,
+     "total": 181.25,
+     "best": 58.5,
+     "lapsLed": 1
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "result",
+    "laps": 3,
+    "total": -1,
+    "best": 58.5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "result.total must be a number"
+   }
+  },
+  {
+   "input": {
+    "type": "result",
+    "laps": 3,
+    "total": 10000000,
+    "best": -10000000
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "result",
+     "laps": 3,
+     "total": 10000000,
+     "best": -10000000
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "ping",
+    "t": 12345.678
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "ping",
+     "t": 12345.678
+    }
+   }
+  },
+  {
+   "input": {
+    "type": "ping",
+    "t": 10000000000000000
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "ping.t must be a number"
+   }
+  },
+  {
+   "input": {
+    "type": "ping"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "ping.t is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "race"
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": null
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e is missing"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": 5
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "e": []
+   },
+   "out": {
+    "ok": false,
+    "code": "bad-request",
+    "message": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": {
+    "type": "race",
+    "id": 9,
+    "e": {
+     "kind": "split",
+     "vehicle": 2,
+     "next": 3,
+     "split": 12.5,
+     "extra": true
+    }
+   },
+   "out": {
+    "ok": true,
+    "message": {
+     "type": "race",
+     "id": 9,
+     "e": {
+      "kind": "split",
+      "vehicle": 2,
+      "next": 3,
+      "split": 12.5
+     }
+    }
+   }
+  }
+ ],
+ "raceChecks": [
+  {
+   "input": {
+    "kind": "split",
+    "vehicle": 2,
+    "next": 3,
+    "split": 12.5
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "split",
+     "vehicle": 2,
+     "next": 3,
+     "split": 12.5
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "split",
+    "vehicle": 0,
+    "next": 3,
+    "split": 12.5
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(split).vehicle must be a whole number from 1 to 16"
+   }
+  },
+  {
+   "input": {
+    "kind": "split",
+    "vehicle": 17,
+    "next": 3,
+    "split": 12.5
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(split).vehicle must be a whole number from 1 to 16"
+   }
+  },
+  {
+   "input": {
+    "kind": "teleport",
+    "vehicle": 1
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     null,
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      4,
+      5,
+      6
+     ]
+    ]
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "positions",
+     "positions": [
+      null,
+      [
+       1,
+       2,
+       3
+      ],
+      [
+       4,
+       5,
+       6
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "positions are [x, y, z]"
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(positions).positions[0] must be a list of at most 3"
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": []
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "positions",
+     "positions": []
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "positions",
+     "positions": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(positions).positions must be a list of at most 17"
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      100000000,
+      0,
+      0
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(positions).positions[0][0] must be a number"
+   }
+  },
+  {
+   "input": {
+    "kind": "positions",
+    "positions": [
+     [
+      null,
+      0,
+      0
+     ]
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(positions).positions[0][0] is missing"
+   }
+  },
+  {
+   "input": {
+    "kind": "go"
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "go"
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "damage",
+    "vehicle": 1,
+    "code": 4294967295
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "damage",
+     "vehicle": 1,
+     "code": 4294967295
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "lights",
+    "vehicle": 16,
+    "lamps": 3
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "lights",
+     "vehicle": 16,
+     "lamps": 3
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "yeehaw",
+    "vehicle": 4
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "yeehaw",
+     "vehicle": 4
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "gone",
+    "vehicle": 4
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "gone",
+     "vehicle": 4
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "wheels",
+    "vehicle": 3,
+    "lost": 15,
+    "axles": 3
+   },
+   "out": {
+    "ok": true,
+    "value": {
+     "kind": "wheels",
+     "vehicle": 3,
+     "lost": 15,
+     "axles": 3
+    }
+   }
+  },
+  {
+   "input": {
+    "kind": "wheels",
+    "vehicle": 3,
+    "lost": 1,
+    "axles": 4
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(wheels).axles must be a whole number from 0 to 3"
+   }
+  },
+  {
+   "input": {
+    "kind": "wheels",
+    "vehicle": 3,
+    "lost": 1,
+    "axles": 0,
+    "wear": [
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(wheels).wear must be a list of at most 4"
+   }
+  },
+  {
+   "input": {
+    "kind": "mode",
+    "data": null
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e(mode).data is missing"
+   }
+  },
+  {
+   "input": {
+    "kind": 5
+   },
+   "out": {
+    "ok": false,
+    "why": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": null,
+   "out": {
+    "ok": false,
+    "why": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": [],
+   "out": {
+    "ok": false,
+    "why": "race.e.kind is not a race event"
+   }
+  },
+  {
+   "input": {},
+   "out": {
+    "ok": false,
+    "why": "race.e.kind is not a race event"
+   }
+  }
+ ],
+ "frames": [
+  {
+   "bytes": "010016c131d446741b7790457514aa428177d3c48fdb12c2f48d3ec1aebd32c2e6cf5140ca77363f9fad7b40e732483f4c46303fa6000d3f50eb7f3f01010000e80f8142",
+   "decoded": {
+    "vehicle": 0,
+    "seq": 49430,
+    "time": 1950798897,
+    "pos": [
+     4622.88818359375,
+     85.03995513916016,
+     -1691.7344970703125
+    ],
+    "bvel": [
+     -36.714412689208984,
+     -11.909656524658203,
+     -44.68523406982422
+    ],
+    "euler": [
+     3.2783141136169434,
+     0.7127653360366821,
+     3.932471990585327
+    ],
+    "steer": 0.7820267081260681,
+    "throttle": 0.6885726451873779,
+    "brakeRear": 0.5507911443710327,
+    "brakeFront": 0.9996843338012695,
+    "gear": 1,
+    "autoShift": true,
+    "score": 64.53106689453125
+   }
+  },
+  {
+   "bytes": "01018bc91e2cd6e97b7cdd44f89aec43cda707440d38f1409ecd4741ad790841233f5c405285e93e4c41d44032742b3cb12a653f5917c73e2d9e2a3f040000001870e443",
+   "decoded": {
+    "vehicle": 1,
+    "seq": 51595,
+    "time": 3923127326,
+    "pos": [
+     1771.8900146484375,
+     473.210693359375,
+     542.6218872070312
+    ],
+    "bvel": [
+     7.538092136383057,
+     12.487699508666992,
+     8.529706001281738
+    ],
+    "euler": [
+     3.4413535594940186,
+     0.45609527826309204,
+     6.632970809936523
+    ],
+    "steer": 0.010464714840054512,
+    "throttle": 0.8951826691627502,
+    "brakeRear": 0.38885000348091125,
+    "brakeFront": 0.6664760708808899,
+    "gear": 4,
+    "autoShift": false,
+    "score": 456.875732421875
+   }
+  },
+  {
+   "bytes": "0102978b29d4ef1c577087453a35774216488645a1e16cc1ce6d5841c919bb4237953fc0bb9b67c0d06aaf40cf1eb23efcdacb3d41dd293f427b553c00010000d2ee5244",
+   "decoded": {
+    "vehicle": 2,
+    "seq": 35735,
+    "time": 485479465,
+    "pos": [
+     4334.04248046875,
+     61.801979064941406,
+     4297.0107421875
+    ],
+    "bvel": [
+     -14.805085182189941,
+     13.52680778503418,
+     93.55036163330078
+    ],
+    "euler": [
+     -2.9934823513031006,
+     -3.618880033493042,
+     5.481788635253906
+    ],
+    "steer": 0.34789130091667175,
+    "throttle": 0.09953877329826355,
+    "brakeRear": 0.6635323166847229,
+    "brakeFront": 0.013029875233769417,
+    "gear": 0,
+    "autoShift": true,
+    "score": 843.7315673828125
+   }
+  },
+  {
+   "bytes": "01031a6c83470eea82906945b9486f43a95a84c5db5e27c2345b6141fbd264c2427d293f08a8173fa6ebbe3ffd67933ea4e8493edccda33e000d323f0700000039761744",
+   "decoded": {
+    "vehicle": 3,
+    "seq": 27674,
+    "time": 3926804355,
+    "pos": [
+     3737.03173828125,
+     239.28407287597656,
+     -4235.33251953125
+    ],
+    "bvel": [
+     -41.84263229370117,
+     14.084766387939453,
+     -57.20603561401367
+    ],
+    "euler": [
+     0.6620675325393677,
+     0.5924077033996582,
+     1.4915664196014404
+    ],
+    "steer": 0.28790274262428284,
+    "throttle": 0.1971765160560608,
+    "brakeRear": 0.31992995738983154,
+    "brakeFront": 0.6955108642578125,
+    "gear": 7,
+    "autoShift": false,
+    "score": 605.8472290039062
+   }
+  },
+  {
+   "bytes": "01041b36961de88444baa943bfe1f3435dee4045e6bfd4c1aa8e8d3f0d34754191dd6a4070296940493cadc03e41073faf7f363e3d994f3f99e73f3e02010000ef476243",
+   "decoded": {
+    "vehicle": 4,
+    "seq": 13851,
+    "time": 2229804438,
+    "pos": [
+     339.4552001953125,
+     487.7636413574219,
+     3086.897705078125
+    ],
+    "bvel": [
+     -26.593700408935547,
+     1.1059162616729736,
+     15.325207710266113
+    ],
+    "euler": [
+     3.6697733402252197,
+     3.6431541442871094,
+     -5.413609027862549
+    ],
+    "steer": 0.5283392667770386,
+    "throttle": 0.1782214492559433,
+    "brakeRear": 0.8109319806098938,
+    "brakeFront": 0.18740691244602203,
+    "gear": 2,
+    "autoShift": true,
+    "score": 226.28099060058594
+   }
+  },
+  {
+   "bytes": "0105a29440e7f860f3212ec589c783c2798fe744099403405c7d5dc17e83114386e661401269f1bea1268040cda7c2be792f9b3ea233f03e899e053e07000000905df743",
+   "decoded": {
+    "vehicle": 5,
+    "seq": 38050,
+    "time": 1626924864,
+    "pos": [
+     -2786.121826171875,
+     -65.88971710205078,
+     1852.4835205078125
+    ],
+    "bvel": [
+     2.055910348892212,
+     -13.84310531616211,
+     145.51364135742188
+    ],
+    "euler": [
+     3.5296950340270996,
+     -0.47150474786758423,
+     4.004715442657471
+    ],
+    "steer": -0.3801864683628082,
+    "throttle": 0.30309656262397766,
+    "brakeRear": 0.46914392709732056,
+    "brakeFront": 0.1304875761270523,
+    "gear": 7,
+    "autoShift": false,
+    "score": 494.73095703125
+   }
+  },
+  {
+   "bytes": "01061845777f011207102c45c1cf6a43228363c402b2acc148e582bed161a7c28ad86740f47ebfbf65883540a84fbfbd20a7553ff3984b3f2a9c763f05010000133b4044",
+   "decoded": {
+    "vehicle": 6,
+    "seq": 17688,
+    "time": 302088055,
+    "pos": [
+     2753.001708984375,
+     234.81153869628906,
+     -910.0489501953125
+    ],
+    "bvel": [
+     -21.586917877197266,
+     -0.25565552711486816,
+     -83.69104766845703
+    ],
+    "euler": [
+     3.622591495513916,
+     -1.4960618019104004,
+     2.8364498615264893
+    ],
+    "steer": -0.09341365098953247,
+    "throttle": 0.8345813751220703,
+    "brakeRear": 0.7953025698661804,
+    "brakeFront": 0.9633203744888306,
+    "gear": 5,
+    "autoShift": true,
+    "score": 768.9230346679688
+   }
+  },
+  {
+   "bytes": "010754e37e399fdc4ee51a4555fde1c0b8ec2f44a7b57240de1b92c1bdb185c2cda906c018fa24c0889188c07c5324bf3247143d07f9313f2af4523f04000000dc1d3c44",
+   "decoded": {
+    "vehicle": 7,
+    "seq": 58196,
+    "time": 3701422462,
+    "pos": [
+     2478.33154296875,
+     -7.062174320220947,
+     703.69873046875
+    ],
+    "bvel": [
+     3.79233717918396,
+     -18.263607025146484,
+     -66.8471450805664
+    ],
+    "euler": [
+     -2.104113817214966,
+     -2.5777645111083984,
+     -4.267765045166016
+    ],
+    "steer": -0.6418988704681396,
+    "throttle": 0.03620070964097977,
+    "brakeRear": 0.6952061057090759,
+    "brakeFront": 0.8240381479263306,
+    "gear": 4,
+    "autoShift": false,
+    "score": 752.466552734375
+   }
+  },
+  {
+   "bytes": "01081ce1d67031919b0b55c5551c8d436c383cc5db4ab0c173fff8c03eca5242aa2fddbfad8d584001ec60bf8b923f3f5676913c3b58423facd83e3f01010000f7960b44",
+   "decoded": {
+    "vehicle": 8,
+    "seq": 57628,
+    "time": 2435936470,
+    "pos": [
+     -3408.725341796875,
+     282.2213439941406,
+     -3011.5263671875
+    ],
+    "bvel": [
+     -22.036550521850586,
+     -7.781182765960693,
+     52.69750213623047
+    ],
+    "euler": [
+     -1.7280170917510986,
+     3.3836472034454346,
+     -0.8786011338233948
+    ],
+    "steer": 0.7483298182487488,
+    "throttle": 0.017756622284650803,
+    "brakeRear": 0.7591587901115417,
+    "brakeFront": 0.7454936504364014,
+    "gear": 1,
+    "autoShift": true,
+    "score": 558.3588256835938
+   }
+  },
+  {
+   "bytes": "010954e64fbb969cea504fc5e0c2f14339d4634434d232c280a20741b82030c1fa6c97bfbb6864409c28cb40d67c493e125b8e3e46e0713e6ec11f3fff000000ce12d843",
+   "decoded": {
+    "vehicle": 9,
+    "seq": 58964,
+    "time": 2627124047,
+    "pos": [
+     -3317.05712890625,
+     483.5224609375,
+     911.3159790039062
+    ],
+    "bvel": [
+     -44.70527648925781,
+     8.4771728515625,
+     -11.007987976074219
+    ],
+    "euler": [
+     -1.1830132007598877,
+     3.568892240524292,
+     6.34870719909668
+    ],
+    "steer": 0.19676527380943298,
+    "throttle": 0.27803856134414673,
+    "brakeRear": 0.23620709776878357,
+    "brakeFront": 0.6240452527999878,
+    "gear": -1,
+    "autoShift": false,
+    "score": 432.14691162109375
+   }
+  },
+  {
+   "bytes": "010a0297c1cd5cb02d859245d7cdcd42a78368c5dd64124234875d4190fda142cf72ce3fd82ff4bf434bb1c016036ebe8e93233fa03b323fa0dd613f00010000cdd6f442",
+   "decoded": {
+    "vehicle": 10,
+    "seq": 38658,
+    "time": 2958872001,
+    "pos": [
+     4688.64697265625,
+     102.90203094482422,
+     -3720.228271484375
+    ],
+    "bvel": [
+     36.5984992980957,
+     13.845508575439453,
+     80.9952392578125
+    ],
+    "euler": [
+     1.612878680229187,
+     -1.907710075378418,
+     -5.5404372215271
+    ],
+    "steer": -0.23243364691734314,
+    "throttle": 0.6389702558517456,
+    "brakeRear": 0.6962223052978516,
+    "brakeFront": 0.8822879791259766,
+    "gear": 0,
+    "autoShift": true,
+    "score": 122.4195327758789
+   }
+  },
+  {
+   "bytes": "010bb1a93e154ee5b1aed044205a8c43ff862345088c2242066210418c6f2d420e05c73f41320ac0d44fdac04adfbb3ecf7d2b3ff519573f4353dc3e060000004e7fed43",
+   "decoded": {
+    "vehicle": 11,
+    "seq": 43441,
+    "time": 3847099710,
+    "pos": [
+     1669.4591064453125,
+     280.7041015625,
+     2616.437255859375
+    ],
+    "bvel": [
+     40.636749267578125,
+     9.023931503295898,
+     43.35893249511719
+    ],
+    "euler": [
+     1.5548417568206787,
+     -2.1593172550201416,
+     -6.822244644165039
+    ],
+    "steer": 0.36693793535232544,
+    "throttle": 0.669888436794281,
+    "brakeRear": 0.8402398228645325,
+    "brakeFront": 0.4303227365016937,
+    "gear": 6,
+    "autoShift": false,
+    "score": 474.99456787109375
+   }
+  },
+  {
+   "bytes": "010cda71e79b7c78bce043c496ce2d439ffabfc4b288febfc3a004c109703242d2ea12c0b6d921408902293e150569be62d96d3fe172313fd952023f0701000091f73c44",
+   "decoded": {
+    "vehicle": 12,
+    "seq": 29146,
+    "time": 2021432295,
+    "pos": [
+     -783.511474609375,
+     173.80697631835938,
+     -1535.8319091796875
+    ],
+    "bvel": [
+     -1.98854660987854,
+     -8.2892484664917,
+     44.60940933227539
+    ],
+    "euler": [
+     -2.2955822944641113,
+     2.5289130210876465,
+     0.1650487333536148
+    ],
+    "steer": -0.2275584489107132,
+    "throttle": 0.9290982484817505,
+    "brakeRear": 0.6931591629981995,
+    "brakeFront": 0.5090766549110413,
+    "gear": 7,
+    "autoShift": true,
+    "score": 755.8682250976562
+   }
+  },
+  {
+   "bytes": "010d5086b3041b8a9f7876c5a9a6ba43fb6d34c534ff02c218154a405ea9a94155dd13402ae6cbbf07b3a3bf3ca12dbfd81a4a3ff61fb63df936f03e0000000052ac0143",
+   "decoded": {
+    "vehicle": 13,
+    "seq": 34384,
+    "time": 2317026483,
+    "pos": [
+     -3943.538818359375,
+     373.3020324707031,
+     -2886.873779296875
+    ],
+    "bvel": [
+     -32.74922180175781,
+     3.1575374603271484,
+     21.207698822021484
+    ],
+    "euler": [
+     2.3103840351104736,
+     -1.5929615497589111,
+     -1.2789009809494019
+    ],
+    "steer": -0.678241491317749,
+    "throttle": 0.7894721031188965,
+    "brakeRear": 0.08892814815044403,
+    "brakeFront": 0.46916940808296204,
+    "gear": 0,
+    "autoShift": false,
+    "score": 129.67312622070312
+   }
+  },
+  {
+   "bytes": "010e3792cfa20d956bec414465bbf143d55287455d5bfabf0b37f740958a5e42a42f47bf2747e23e804a77c0e3d837bd60c7343f8f8e733f87f0d33e000100000325e143",
+   "decoded": {
+    "vehicle": 14,
+    "seq": 37431,
+    "time": 2500698831,
+    "pos": [
+     775.6940307617188,
+     483.4640197753906,
+     4330.35400390625
+    ],
+    "bvel": [
+     -1.9559131860733032,
+     7.72546911239624,
+     55.63533401489258
+    ],
+    "euler": [
+     -0.7780706882476807,
+     0.44194909930229187,
+     -3.863922119140625
+    ],
+    "steer": -0.0448845736682415,
+    "throttle": 0.7061672210693359,
+    "brakeRear": 0.9513940215110779,
+    "brakeFront": 0.41394445300102234,
+    "gear": 0,
+    "autoShift": true,
+    "score": 450.2891540527344
+   }
+  },
+  {
+   "bytes": "010f9f08f8300cd387954c44cd857843ebe9f043b11b0abf2cb9cc401fccf0c1ec8a464045d2f13f020c0a405b6b90bee644493d7cb7513fe6904f3fff000000239b5241",
+   "decoded": {
+    "vehicle": 15,
+    "seq": 2207,
+    "time": 3540791544,
+    "pos": [
+     818.3363647460938,
+     248.5226593017578,
+     481.8274841308594
+    ],
+    "bvel": [
+     -0.5394850373268127,
+     6.397603988647461,
+     -30.099668502807617
+    ],
+    "euler": [
+     3.102229118347168,
+     1.889229416847229,
+     2.156982898712158
+    ],
+    "steer": -0.28206905722618103,
+    "throttle": 0.04913797229528427,
+    "brakeRear": 0.8192059993743896,
+    "brakeFront": 0.8108047246932983,
+    "gear": -1,
+    "autoShift": false,
+    "score": 13.162875175476074
+   }
+  },
+  {
+   "bytes": "0110004d986bfacbadc88d453f20cb4303cdecc44e215dc194408ac1b3c1c4411942504086d62fbfd3608e40c89163bd3f549d3e9ce07d3f73a3073ffe01000045b42b44",
+   "decoded": {
+    "vehicle": 16,
+    "seq": 19712,
+    "time": 3422186392,
+    "pos": [
+     4537.08447265625,
+     406.2519226074219,
+     -1894.4066162109375
+    ],
+    "bvel": [
+     -13.82063102722168,
+     -17.281532287597656,
+     24.594579696655273
+    ],
+    "euler": [
+     3.2540342807769775,
+     -0.6868671178817749,
+     4.449319362640381
+    ],
+    "steer": -0.0555589497089386,
+    "throttle": 0.3072833716869354,
+    "brakeRear": 0.991708517074585,
+    "brakeFront": 0.5298377871513367,
+    "gear": -2,
+    "autoShift": true,
+    "score": 686.8167114257812
+   }
+  },
+  {
+   "bytes": "0100d86a3ca8eecae2b82e453367e742d29e9245324bdcc1a44498c129a5e6423054b7bfec516a40966dbac0f92a34be7a03883e6de4703fb789613f0000000031826143",
+   "decoded": {
+    "vehicle": 0,
+    "seq": 27352,
+    "time": 3404638268,
+    "pos": [
+     2795.55517578125,
+     115.7015609741211,
+     4691.8525390625
+    ],
+    "bvel": [
+     -27.53671646118164,
+     -19.03351593017578,
+     115.32257843017578
+    ],
+    "euler": [
+     -1.4322566986083984,
+     3.661250114440918,
+     -5.8258771896362305
+    ],
+    "steer": -0.17594517767429352,
+    "throttle": 0.26565152406692505,
+    "brakeRear": 0.9409855008125305,
+    "brakeFront": 0.8810076117515564,
+    "gear": 0,
+    "autoShift": false,
+    "score": 225.50856018066406
+   }
+  },
+  {
+   "bytes": "01016d40e58168d2f17c654500a6104367189b456cdc0b420d28ebc00820ae41d99f0d401a141fbf2faa87c061be143e8d8efd3eb342ff3e8544853d07010000c7955243",
+   "decoded": {
+    "vehicle": 1,
+    "seq": 16493,
+    "time": 3530064357,
+    "pos": [
+     3671.808837890625,
+     144.6484375,
+     4963.05029296875
+    ],
+    "bvel": [
+     34.96525573730469,
+     -7.348639011383057,
+     21.765640258789062
+    ],
+    "euler": [
+     2.212881326675415,
+     -0.6214004755020142,
+     -4.2395243644714355
+    ],
+    "steer": 0.14525748789310455,
+    "throttle": 0.49522820115089417,
+    "brakeRear": 0.4985557496547699,
+    "brakeFront": 0.06507209688425064,
+    "gear": 7,
+    "autoShift": true,
+    "score": 210.58506774902344
+   }
+  },
+  {
+   "bytes": "0102f896f6e842d824492fc47b671543b8508b453a3809c2ced733c1e480cf42a51091bea33e4640c63ea6c06daa2abf49a5213ff3f7503fc220193f01000000b4792b44",
+   "decoded": {
+    "vehicle": 2,
+    "seq": 38648,
+    "time": 3628263670,
+    "pos": [
+     -701.142822265625,
+     149.4042205810547,
+     4458.08984375
+    ],
+    "bvel": [
+     -34.304908752441406,
+     -11.24018669128418,
+     103.75173950195312
+    ],
+    "euler": [
+     -0.28333011269569397,
+     3.0975730419158936,
+     -5.195162773132324
+    ],
+    "steer": -0.6666629910469055,
+    "throttle": 0.6314283013343811,
+    "brakeRear": 0.8162834048271179,
+    "brakeFront": 0.5981560945510864,
+    "gear": 1,
+    "autoShift": false,
+    "score": 685.901611328125
+   }
+  },
+  {
+   "bytes": "010315752c96790514dd4e442f5a6a4234041ac483c235423b1ec7be10140d431cf151c09c0d3e3d52b47cc08aa84bbfaa60233fa6e0293fb1458c3efd0100001f465b42",
+   "decoded": {
+    "vehicle": 3,
+    "seq": 29973,
+    "time": 91854380,
+    "pos": [
+     827.454345703125,
+     58.588069915771484,
+     -616.065673828125
+    ],
+    "bvel": [
+     45.4399528503418,
+     -0.3889025151729584,
+     141.078369140625
+    ],
+    "euler": [
+     -3.280341148376465,
+     0.04639969766139984,
+     -3.9485058784484863
+    ],
+    "steer": -0.795540452003479,
+    "throttle": 0.6381937265396118,
+    "brakeRear": 0.6635841131210327,
+    "brakeFront": 0.27396920323371887,
+    "gear": -3,
+    "autoShift": true,
+    "score": 54.818477630615234
+   }
+  },
+  {
+   "bytes": "0104dcee849f897090d979c523348943547b78c5b4d582c166dd84c1aa87c6c2db5acfbf1f35ff3f8786dac0280d7a3d888f5f3f94d6cc3ef3ff6e3efe0000003bc91244",
+   "decoded": {
+    "vehicle": 4,
+    "seq": 61148,
+    "time": 1888067460,
+    "pos": [
+     -3997.59765625,
+     274.4073181152344,
+     -3975.7080078125
+    ],
+    "bvel": [
+     -16.354347229003906,
+     -16.608104705810547,
+     -99.26496887207031
+    ],
+    "euler": [
+     -1.6199601888656616,
+     1.993808627128601,
+     -6.828921794891357
+    ],
+    "steer": 0.06104770302772522,
+    "throttle": 0.873283863067627,
+    "brakeRear": 0.4000746011734009,
+    "brakeFront": 0.23339824378490448,
+    "gear": -2,
+    "autoShift": false,
+    "score": 587.1442260742188
+   }
+  },
+  {
+   "bytes": "0105244d87094e95569c84c5eee88ec244546045ddbc1ec2d9833941f209ed3f92342340caba3240a02212c0470e83be5e34323f385bb93d8fa7363ffd010000e41c2844",
+   "decoded": {
+    "vehicle": 5,
+    "seq": 19748,
+    "time": 2504919431,
+    "pos": [
+     -4243.5419921875,
+     -71.45494079589844,
+     3589.2666015625
+    ],
+    "bvel": [
+     -39.6844367980957,
+     11.59468936920166,
+     1.8518660068511963
+    ],
+    "euler": [
+     2.550083637237549,
+     2.7926506996154785,
+     -2.2833633422851562
+    ],
+    "steer": -0.255968302488327,
+    "throttle": 0.6961115598678589,
+    "brakeRear": 0.09050601720809937,
+    "brakeFront": 0.7134942412376404,
+    "gear": -3,
+    "autoShift": true,
+    "score": 672.451416015625
+   }
+  },
+  {
+   "bytes": "0106112ea59042e32c5632c54cce804251e72042d5013541dd567e418aaa1543ce5fd13e4879fd3ec74462408060453f80b3453e093ef73d6d23793c000000007e507444",
+   "decoded": {
+    "vehicle": 6,
+    "seq": 11793,
+    "time": 3812790437,
+    "pos": [
+     -2853.3857421875,
+     64.40292358398438,
+     40.225894927978516
+    ],
+    "bvel": [
+     11.312947273254395,
+     15.896206855773926,
+     149.66616821289062
+    ],
+    "euler": [
+     0.4089340567588806,
+     0.49506592750549316,
+     3.535447835922241
+    ],
+    "steer": 0.7710037231445312,
+    "throttle": 0.1930675506591797,
+    "brakeRear": 0.12072379142045975,
+    "brakeFront": 0.015206200070679188,
+    "gear": 0,
+    "autoShift": false,
+    "score": 977.2576904296875
+   }
+  },
+  {
+   "bytes": "010761143dab25b1a79a1c45bd727442791d7c456e2006c2014de540403625c0a5e4374054fb52befa46c7bf4f74a73e87d6633f5aa06e3f472c783f050100009ed05844",
+   "decoded": {
+    "vehicle": 7,
+    "seq": 5217,
+    "time": 2972035901,
+    "pos": [
+     2505.665771484375,
+     61.1120491027832,
+     4033.842041015625
+    ],
+    "bvel": [
+     -33.53166961669922,
+     7.165649890899658,
+     -2.5814361572265625
+    ],
+    "euler": [
+     2.8733303546905518,
+     -0.20603686571121216,
+     -1.5568535327911377
+    ],
+    "steer": 0.32705923914909363,
+    "throttle": 0.8899921774864197,
+    "brakeRear": 0.9321342706680298,
+    "brakeFront": 0.969425618648529,
+    "gear": 5,
+    "autoShift": true,
+    "score": 867.2596435546875
+   }
+  },
+  {
+   "bytes": "0108be10b0d6b2de21653ec5513452436e9f7b459fe63cc1d0e29dc1c90f30c2355345c0bec210408c0c9bbf0ecd9ebe0bf2693f77083f3e5093dc3e04000000127c1a44",
+   "decoded": {
+    "vehicle": 8,
+    "seq": 4286,
+    "time": 3736262320,
+    "pos": [
+     -3046.320556640625,
+     210.20436096191406,
+     4025.96435546875
+    ],
+    "bvel": [
+     -11.806303977966309,
+     -19.735748291015625,
+     -44.01541519165039
+    ],
+    "euler": [
+     -3.0832035541534424,
+     2.2618861198425293,
+     -1.211320400238037
+    ],
+    "steer": -0.3101581931114197,
+    "throttle": 0.9138495326042175,
+    "brakeRear": 0.18655572831630707,
+    "brakeFront": 0.43081140518188477,
+    "gear": 4,
+    "autoShift": false,
+    "score": 617.9385986328125
+   }
+  },
+  {
+   "bytes": "0109ad7e4cec8945f1afa84422e4f343c464f4c43ce7f1c1d37085411c6ae64267db0fc023c306c0a50d9e406320a93d13f66d3f000b483f863ae93efe01000069da5d44",
+   "decoded": {
+    "vehicle": 9,
+    "seq": 32429,
+    "time": 1166666828,
+    "pos": [
+     1349.4981689453125,
+     487.78228759765625,
+     -1955.14892578125
+    ],
+    "bvel": [
+     -30.23790740966797,
+     16.680089950561523,
+     115.20724487304688
+    ],
+    "euler": [
+     -2.2477662563323975,
+     -2.1056602001190186,
+     4.9391655921936035
+    ],
+    "steer": 0.0825813040137291,
+    "throttle": 0.9295360445976257,
+    "brakeRear": 0.7814178466796875,
+    "brakeFront": 0.45552462339401245,
+    "gear": -2,
+    "autoShift": true,
+    "score": 887.4126586914062
+   }
+  },
+  {
+   "bytes": "010a3dca6a577afc14a422450cd5d8c0c45a9a453c3809c2550f8cc17db85dc0d56423c098e312406ed4d2c0434a4b3f88cb983da9406a3fc0ed153e04000000fdb34244",
+   "decoded": {
+    "vehicle": 10,
+    "seq": 51773,
+    "time": 4235876202,
+    "pos": [
+     2602.2548828125,
+     -6.776006698608398,
+     4939.345703125
+    ],
+    "bvel": [
+     -34.30491638183594,
+     -17.50748634338379,
+     -3.4643852710723877
+    ],
+    "euler": [
+     -2.5530292987823486,
+     2.2951412200927734,
+     -6.588431358337402
+    ],
+    "steer": 0.794101893901825,
+    "throttle": 0.07460695505142212,
+    "brakeRear": 0.915049135684967,
+    "brakeFront": 0.14641475677490234,
+    "gear": 4,
+    "autoShift": false,
+    "score": 778.8123168945312
+   }
+  },
+  {
+   "bytes": "010b8f80c2cf714f5e6baa441feabb43ffc316c5a4082d41c10cc440031805c397bbaf3fccbe68c04098b14009ce343d3a64c83e15d4203f7442573dff010000126f3a42",
+   "decoded": {
+    "vehicle": 11,
+    "seq": 32911,
+    "time": 1332858818,
+    "pos": [
+     1363.355224609375,
+     375.8290710449219,
+     -2412.249755859375
+    ],
+    "bvel": [
+     10.81460952758789,
+     6.126556873321533,
+     -133.0937957763672
+    ],
+    "euler": [
+     1.3729122877120972,
+     -3.6366453170776367,
+     5.549835205078125
+    ],
+    "steer": 0.044141802936792374,
+    "throttle": 0.3913896679878235,
+    "brakeRear": 0.6282361149787903,
+    "brakeFront": 0.052553609013557434,
+    "gear": -1,
+    "autoShift": true,
+    "score": 46.60846710205078
+   }
+  },
+  {
+   "bytes": "010c624e6b2a01d411e85fc56d75c74390e696c526600a419cf685c1f491ea421bc0183f147774c00890a0c0631d3c3f9b5c473ca1a4503fd0e3513f0600000049699c43",
+   "decoded": {
+    "vehicle": 12,
+    "seq": 20066,
+    "time": 3556846187,
+    "pos": [
+     -3582.504150390625,
+     398.9173889160156,
+     -4828.8203125
+    ],
+    "bvel": [
+     8.648473739624023,
+     -16.74541473388672,
+     117.28506469726562
+    ],
+    "euler": [
+     0.5966812968254089,
+     -3.819767951965332,
+     -5.017581939697266
+    ],
+    "steer": 0.7348234057426453,
+    "throttle": 0.01216807495802641,
+    "brakeRear": 0.8150120377540588,
+    "brakeFront": 0.8198823928833008,
+    "gear": 6,
+    "autoShift": false,
+    "score": 312.8225402832031
+   }
+  }
+ ],
+ "badFrames": [
+  {
+   "note": "67 bytes",
+   "bytes": "010000000000000000803f0000004000004040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "69 bytes",
+   "bytes": "01010000000000000000803f000000400000404000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "kind 2",
+   "bytes": "02010000000000000000803f0000004000004040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 8",
+   "bytes": "01010000000000000000c07f0000004000004040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 20",
+   "bytes": "01010000000000000000803f00000040000040400000807f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 32",
+   "bytes": "01010000000000000000803f00000040000040400000000000000000000000000000c07f0000000000000000000000000000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 44",
+   "bytes": "01010000000000000000803f00000040000040400000000000000000000000000000000000000000000000000000807f0000000000000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 48",
+   "bytes": "01010000000000000000803f0000004000004040000000000000000000000000000000000000000000000000000000000000c07f00000000000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 52",
+   "bytes": "01010000000000000000803f000000400000404000000000000000000000000000000000000000000000000000000000000000000000807f000000000000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 56",
+   "bytes": "01010000000000000000803f00000040000040400000000000000000000000000000000000000000000000000000000000000000000000000000c07f0000000000000000",
+   "decoded": null
+  },
+  {
+   "note": "non-finite at 64",
+   "bytes": "01010000000000000000803f000000400000404000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c07f",
+   "decoded": null
+  },
+  {
+   "note": "flags without bit 0, reserved set, gear -128",
+   "bytes": "01010000000000000000803f00000040000040400000000000000000000000000000000000000000000000000000000000000000000000000000000080fe090000000000",
+   "decoded": {
+    "vehicle": 1,
+    "seq": 0,
+    "time": 0,
+    "pos": [
+     1,
+     2,
+     3
+    ],
+    "bvel": [
+     0,
+     0,
+     0
+    ],
+    "euler": [
+     0,
+     0,
+     0
+    ],
+    "steer": 0,
+    "throttle": 0,
+    "brakeRear": 0,
+    "brakeFront": 0,
+    "gear": -128,
+    "autoShift": false,
+    "score": 0
+   }
+  }
+ ],
+ "seq": [
+  {
+   "a": 1,
+   "b": 65535,
+   "newer": true
+  },
+  {
+   "a": 65535,
+   "b": 1,
+   "newer": false
+  },
+  {
+   "a": 5,
+   "b": 5,
+   "newer": false
+  },
+  {
+   "a": 32768,
+   "b": 0,
+   "newer": false
+  },
+  {
+   "a": 32767,
+   "b": 0,
+   "newer": true
+  },
+  {
+   "a": 0,
+   "b": 32768,
+   "newer": false
+  },
+  {
+   "a": 100,
+   "b": 99,
+   "newer": true
+  },
+  {
+   "a": 99,
+   "b": 100,
+   "newer": false
+  }
+ ],
+ "relays": [
+  {
+   "flags": 0,
+   "member": 0,
+   "payload": "",
+   "bytes": "c3000000"
+  },
+  {
+   "flags": 1,
+   "member": 7,
+   "payload": "ba38c32b804245139895",
+   "bytes": "c3010700ba38c32b804245139895"
+  },
+  {
+   "flags": 0,
+   "member": 43981,
+   "payload": "643e837588919fd7fb19a98232b661276f841f4c466808e01fd44ef23391a85f498ed8d4a6a2232be162bfc2ca6a1ba6974d594ad4bbc659cd4428362b43da35523df438e79f81256ecd81b7941c68fc04a6cb0a24dbbe80310f8fe924bacb9aa353885e4c0153911c8c9f038a3999dacc9767744f392ff90c4bc9046dcbf28c6e9e4224db7a1ff888b50f49cb0a998c29b8fdeab4a0ed7cfcc28b6103b1fd0bfb2a25484ff6b1b3e5e90c0a3d986820781e98ea3f1e17ac1cf0b54ce8e5672e13a3994656af6ad4a0feb6f469a8223d6e9bf9482d552508bb322cfb02edc7de0f41e81e4a5a9d4065a68adc51abc5a6000e1308cfc550151ccb136510747c8c124513caa49c2e56bee82fbb1841402a50c3a0ebba898890778de507dabf19638f99b3eec60f0700de2ea31e41e1dda19300a6641766045f1194f316211aec1019b38bc40350025ab6067be2ed1bc14b10cdec480d8d02fc670056954d9e9db5904faab076815df8de499c1eed21c72fde707b8ada633521baaec615dc3b16d07d5da0f7bbab515fbac58c7c7ecd9f6196ef91a143f260365458038890dd013db276eccca636012b99ad6c29b500c23868de24b4040548c66f7d4850a037a73025807ca24e2e918366850cd435f67d982742e07b66acece464f12a8717a9f5ef39d339ae2fe42b6596ebc2a75b7be7b45d3823735240c35414ba07197b18575251688c8aebfb2ad2276bf8296da6dedebb623b208902a7d61b48cda273347690e426b9d165782dbb98de5114904afa6383d749d1017a2d9d725011d7d626a78cfc963ebb8852aad6d50b70df46f6eec0e926d518e09045154acd9ec94e2fcc948a4082580d17db491aeeab9acca36f5f075b1ee9d7ea2239a4a28f8e14b5b052ab15e05f5368ec8ba718c21e8ff01406c9fafa35041bfc82e7a8d19864a33c0eac289efa558fd0eb99fcf4c4d6e398d6b3d75f0614ec20526cc40092ae7efba4c44babeddb7d960e20126221cb3543dd3d1f3ba1619aa2e47bb06571582998c186212b5148dba32a63dd535041d981732c925a886e44663114437a6bda5b6d09d25842f53aedb9a9ac0076c49b57d6c02dddbb43030ecf9fbddb1fedc8fd2858659ffb94335ba6daeb52cd297b2947ce73317db63542945221d78bba64c7d5a3ee582e280a2490e41e4a7316a95598ce161bd10410b5771a686f2cb65321c4ee2d4bd6e9a14a23b798934a12b598b0858db02be8558b60d7365cdcee7c2e7410804a7fdf311170e7365f91973698f929aa3c2efc5c8509916cc00403355b278ad2899fccdef8196147cbc288c2b9d8d7a25257adfd0b11c21c3d1147419bceca036a6755b211877b5e996c6a5d25584e5f18f079fd23f21e4efaa4ef3b0e055160c39d1144438837bbef11a96b06049acce098b0eb19514cb2ecb9ea87a99ac06eb67e8b4092b68536ffbcfe78131f2fa907937fc934612866033de5dbb60246623543162b27640046a23204adf923371f11ec281c43cfa27ba20a34787f99be327be13131a4199cee1285bf3bce8a310c820092e1a4e757fd6d82b3c14e6bfacea3f0c72dcfbece9787f3e9d5f3d14034d6f22b69059393f00e6ad6eb981305d30b1f95261986f6ae7feb62eca2043969f9e77458c59951e419bef8d3a733b42b9a21da662a11c0bc6a04d6e70c1269",
+   "bytes": "c300cdab643e837588919fd7fb19a98232b661276f841f4c466808e01fd44ef23391a85f498ed8d4a6a2232be162bfc2ca6a1ba6974d594ad4bbc659cd4428362b43da35523df438e79f81256ecd81b7941c68fc04a6cb0a24dbbe80310f8fe924bacb9aa353885e4c0153911c8c9f038a3999dacc9767744f392ff90c4bc9046dcbf28c6e9e4224db7a1ff888b50f49cb0a998c29b8fdeab4a0ed7cfcc28b6103b1fd0bfb2a25484ff6b1b3e5e90c0a3d986820781e98ea3f1e17ac1cf0b54ce8e5672e13a3994656af6ad4a0feb6f469a8223d6e9bf9482d552508bb322cfb02edc7de0f41e81e4a5a9d4065a68adc51abc5a6000e1308cfc550151ccb136510747c8c124513caa49c2e56bee82fbb1841402a50c3a0ebba898890778de507dabf19638f99b3eec60f0700de2ea31e41e1dda19300a6641766045f1194f316211aec1019b38bc40350025ab6067be2ed1bc14b10cdec480d8d02fc670056954d9e9db5904faab076815df8de499c1eed21c72fde707b8ada633521baaec615dc3b16d07d5da0f7bbab515fbac58c7c7ecd9f6196ef91a143f260365458038890dd013db276eccca636012b99ad6c29b500c23868de24b4040548c66f7d4850a037a73025807ca24e2e918366850cd435f67d982742e07b66acece464f12a8717a9f5ef39d339ae2fe42b6596ebc2a75b7be7b45d3823735240c35414ba07197b18575251688c8aebfb2ad2276bf8296da6dedebb623b208902a7d61b48cda273347690e426b9d165782dbb98de5114904afa6383d749d1017a2d9d725011d7d626a78cfc963ebb8852aad6d50b70df46f6eec0e926d518e09045154acd9ec94e2fcc948a4082580d17db491aeeab9acca36f5f075b1ee9d7ea2239a4a28f8e14b5b052ab15e05f5368ec8ba718c21e8ff01406c9fafa35041bfc82e7a8d19864a33c0eac289efa558fd0eb99fcf4c4d6e398d6b3d75f0614ec20526cc40092ae7efba4c44babeddb7d960e20126221cb3543dd3d1f3ba1619aa2e47bb06571582998c186212b5148dba32a63dd535041d981732c925a886e44663114437a6bda5b6d09d25842f53aedb9a9ac0076c49b57d6c02dddbb43030ecf9fbddb1fedc8fd2858659ffb94335ba6daeb52cd297b2947ce73317db63542945221d78bba64c7d5a3ee582e280a2490e41e4a7316a95598ce161bd10410b5771a686f2cb65321c4ee2d4bd6e9a14a23b798934a12b598b0858db02be8558b60d7365cdcee7c2e7410804a7fdf311170e7365f91973698f929aa3c2efc5c8509916cc00403355b278ad2899fccdef8196147cbc288c2b9d8d7a25257adfd0b11c21c3d1147419bceca036a6755b211877b5e996c6a5d25584e5f18f079fd23f21e4efaa4ef3b0e055160c39d1144438837bbef11a96b06049acce098b0eb19514cb2ecb9ea87a99ac06eb67e8b4092b68536ffbcfe78131f2fa907937fc934612866033de5dbb60246623543162b27640046a23204adf923371f11ec281c43cfa27ba20a34787f99be327be13131a4199cee1285bf3bce8a310c820092e1a4e757fd6d82b3c14e6bfacea3f0c72dcfbece9787f3e9d5f3d14034d6f22b69059393f00e6ad6eb981305d30b1f95261986f6ae7feb62eca2043969f9e77458c59951e419bef8d3a733b42b9a21da662a11c0bc6a04d6e70c1269"
+  },
+  {
+   "flags": 1,
+   "member": 65535,
+   "payload": "8291dde8f984691aef1833eeafed78f0afba5e7f574e533ad02e7fbb9a430e1064a6ed91e76e6944b7ad1c2e072cfa77ce52a0989c4fcffe3b15d88fc0acb3839633986127e891cd36b0ab861a94bb24a8f60bb5937c6e05d295cb272ac52e015dcc441da0eca7a4321decfeea5d495258c735c39c0ccd2fa9a12ec0d1b5d8dbf404191a8fce934221f29c497503abee2c35c412ed59b0987a204b15216ea4bb6300517ed4673f97a13368fc018d042edb9730ef6263b79cb6b7fdcaf7c937b803abe316acf5fbbf00dbb0b803cc7190658291aa455660f50f36d9148eaa3e3360ab5f1538ec5a1a035d875bf68e97c0cf3e5d6829829c8c6f88f8ea3513f81680d11297c222251901952dadfe0eabea296f4febcb7b82c4d81609cd0197cca86d1f8daa08b3ed1b34cedeb6432d44925270067897ca2f049c0acc044ae53b05b8a024d2814ebb6337584fd855b59c2fc9661e450255b3eb97110d7645614695c55bc6305681e2dfa4514b050f5c47e3339603fc1ab7d2a65734e4d519db718e33b463cd8f6d1fdd3e6e1c4b6e9ec8689af407d7d15ded5d15f0ba641927ffd89d3bad1f1c28f2c2777c9503c7407793839089e7a9fc69a65306c7a8964165accfd04714d9c0e5e69f67a1e0f6b772bd2d80ad91fc3be7b29eed2a01441dc7d5fbde59e159abb1ea5afddad8290370f6bfd0c38c78718b17c2b3a54a2070420bf5bd84a90d3cc5e72b455e22452eca5b0e53759bdef2d4723f85232df827c5267f79e37912aa03d0479dd0b49bb72cfe5f1eefc516e074d76bf5ebb6d967bbba2c0f2c6768e67f0d0e1c2b70282480703f0867a46c32df2a90ebb5c38c908506d6b4b5d4930ba7d610dcb23ad5ba4200499562e354806d1b16498686580d75323270babed98c77912784ebf1cfb01ee3e54cdaefa99867e5eafa1b9afaac3a5e8dbacf846ec3b367fefddfadad1607e2acbb48dfb95cc04410e305866aa432fd221bbeabb9e96cd75cc3d9c10799a174b96d538b061c1e4ed564aa3b4d0b71ef42670bd5ebd6a1f423f6f46999e41f9035e183db9e5b4c5f5e6b6ee1e445a1711882f84d92388303c07a5379bc139d85b7b53ebb3e2648f3b9a8480b09da8161c6d0454994e20dacd39a47134c655a0156eaa961054428e16f4bac33c19d2eb8b52abebfae4a05bd05ab21960c904405db8eca00556f046c4fa6de44c6664c878a84a457dc2cc248b0ee3ddad608030caa61a938fd6fe14310de137d2be47aa94ec52e806b01becb5e959354cfcd5b26fca9143acbd4d1b9354e88bc68ee8b8bafd643fa08e392f7e216a85098c977ed65f0c0bb2d72e821cce01c03d191f3c22d29af026eaf9b16eebd6d1e6d4c34b3d405e73e8957618147c2e756b381ba40f3a50023c0e7a45af57e5f4e9ad210202d7af546c453d1f35dadc9d7fa8442fb",
+   "bytes": "c301ffff8291dde8f984691aef1833eeafed78f0afba5e7f574e533ad02e7fbb9a430e1064a6ed91e76e6944b7ad1c2e072cfa77ce52a0989c4fcffe3b15d88fc0acb3839633986127e891cd36b0ab861a94bb24a8f60bb5937c6e05d295cb272ac52e015dcc441da0eca7a4321decfeea5d495258c735c39c0ccd2fa9a12ec0d1b5d8dbf404191a8fce934221f29c497503abee2c35c412ed59b0987a204b15216ea4bb6300517ed4673f97a13368fc018d042edb9730ef6263b79cb6b7fdcaf7c937b803abe316acf5fbbf00dbb0b803cc7190658291aa455660f50f36d9148eaa3e3360ab5f1538ec5a1a035d875bf68e97c0cf3e5d6829829c8c6f88f8ea3513f81680d11297c222251901952dadfe0eabea296f4febcb7b82c4d81609cd0197cca86d1f8daa08b3ed1b34cedeb6432d44925270067897ca2f049c0acc044ae53b05b8a024d2814ebb6337584fd855b59c2fc9661e450255b3eb97110d7645614695c55bc6305681e2dfa4514b050f5c47e3339603fc1ab7d2a65734e4d519db718e33b463cd8f6d1fdd3e6e1c4b6e9ec8689af407d7d15ded5d15f0ba641927ffd89d3bad1f1c28f2c2777c9503c7407793839089e7a9fc69a65306c7a8964165accfd04714d9c0e5e69f67a1e0f6b772bd2d80ad91fc3be7b29eed2a01441dc7d5fbde59e159abb1ea5afddad8290370f6bfd0c38c78718b17c2b3a54a2070420bf5bd84a90d3cc5e72b455e22452eca5b0e53759bdef2d4723f85232df827c5267f79e37912aa03d0479dd0b49bb72cfe5f1eefc516e074d76bf5ebb6d967bbba2c0f2c6768e67f0d0e1c2b70282480703f0867a46c32df2a90ebb5c38c908506d6b4b5d4930ba7d610dcb23ad5ba4200499562e354806d1b16498686580d75323270babed98c77912784ebf1cfb01ee3e54cdaefa99867e5eafa1b9afaac3a5e8dbacf846ec3b367fefddfadad1607e2acbb48dfb95cc04410e305866aa432fd221bbeabb9e96cd75cc3d9c10799a174b96d538b061c1e4ed564aa3b4d0b71ef42670bd5ebd6a1f423f6f46999e41f9035e183db9e5b4c5f5e6b6ee1e445a1711882f84d92388303c07a5379bc139d85b7b53ebb3e2648f3b9a8480b09da8161c6d0454994e20dacd39a47134c655a0156eaa961054428e16f4bac33c19d2eb8b52abebfae4a05bd05ab21960c904405db8eca00556f046c4fa6de44c6664c878a84a457dc2cc248b0ee3ddad608030caa61a938fd6fe14310de137d2be47aa94ec52e806b01becb5e959354cfcd5b26fca9143acbd4d1b9354e88bc68ee8b8bafd643fa08e392f7e216a85098c977ed65f0c0bb2d72e821cce01c03d191f3c22d29af026eaf9b16eebd6d1e6d4c34b3d405e73e8957618147c2e756b381ba40f3a50023c0e7a45af57e5f4e9ad210202d7af546c453d1f35dadc9d7fa8442fb"
+  },
+  {
+   "flags": 254,
+   "member": 3,
+   "payload": "11b1205dd8",
+   "bytes": "c3fe030011b1205dd8"
+  },
+  {
+   "flags": 255,
+   "member": 3,
+   "payload": "eb232763794ca157b50d08e512740421b5ea6de3b30a49f6a50e69ac0ff70f25e8f5c832e3072c1dc967450548da3e7555853f80e3570fe4dba5028918f22f72cb748a317f8a14587f74fa734a2ac0bf8fe9ee8da0028d79995fd37d4b1718a5899007efd092fa656edc7977617e70e15d045f461ddd126ba564cd79285586f57c31210a214ad44006b9a05006e992871e1a069c9f9a525c18845ab5944692621940d8153dda1f8442db0ff9633d910a6768bf39adcd9b8074c1b6d73360a9eb4eb0e7916ff61ddf79f763b496b852c8464aaa2aaf979dffcb30077b40497239444d38cff6711e7ed613e7d36c17b254bde2a7af468a44d1871f59a361bfe9706175096c508e444a46676291c4630410aef44cb871291f31067ce1aa8046f80b5e47886d6c4793b5981852908c339bf40fc4fa0ee73c0372177a52c4991ded4c5be0f1732f9d9c6276e6e839c43ccf2d6081fad8473eeb053656338934da5989786972a21a203aefa8afbe3c6eb1cc232cc17bcd50c5683f5d7686960f8bfb220e4708a7bef99c342462c7e61ad4232e5c0e86b2fab106486b8f5717b4d12bd80112f0d7a9e783ddece43ce9474cdec13853a91c871813d7bccd9abc5344d4b6ddc6dd9effc785c2fb6cc9588c9cc3f98177361b3124569188e8844e01fe6ba0e6b89d8b768d5171002aa7c3df7a8adea582a9f580f2c19ae4d89b42f7c6174d40e88e5993d3e523a73d56b4f1f313f90edf52bd287f8588dd6d9445a0d312671d5d76680c58357d090f2b70b53f30d2613cfedf9fd8076e7a1812e1cfe1a6b5565b731d6740895dda246a57eab3794593254e0fc702ce73abd5bab2830d16458ed1ae3e807e19df86a46d16abecdb2dad7a3c3e6b75ec2e22a03b868a9579be186f2a30916a556377377d2eadd093cde660df442ac1a66e4da9dafaeaf902fba9b0be23d2057ed8268e5632008e8abc992adc831c5586daa37b5e581a02cd133871606c78a4abf8542ebe397354127b43d61fb221e62a19b35a63aa036b24c3c1df4e4bf63d18b20dd1b921ce9c983a0b999bdafcdb2602d2d78efdb72e8710606a073197e6bb10b02f0d90aee77b1daa8be864d8b46f244e6f964b05fc20baade2d0a7f319a4538b24a31fae59668b4e6a1d8f4075b4eb11ecec10182164ddef664965953fb45bf6e98ad252b2c648b9eb9aef3cd1a9a986d32c42e3aa696dc2f6278ee0e9772d9ae7f0cf46fec9c1575aaaf0eece7191e022d1daa8788ceab220affce75334519b40e98b9b4ed7180b7425587f2341bcacb4d8e1e5cff73a3b48acfbb52e50177ccb85157c7119dd9c3a0e4f4f73f07526dbbdcfdc42794a2993d386974e325e5da63cfc6a949623645cbea9c9d1f653bde610d62195eb6e651a39d37bbe0bb7056d957e66334c9dea00326bf488d011250cafd5575f1429",
+   "bytes": "c3ff0300eb232763794ca157b50d08e512740421b5ea6de3b30a49f6a50e69ac0ff70f25e8f5c832e3072c1dc967450548da3e7555853f80e3570fe4dba5028918f22f72cb748a317f8a14587f74fa734a2ac0bf8fe9ee8da0028d79995fd37d4b1718a5899007efd092fa656edc7977617e70e15d045f461ddd126ba564cd79285586f57c31210a214ad44006b9a05006e992871e1a069c9f9a525c18845ab5944692621940d8153dda1f8442db0ff9633d910a6768bf39adcd9b8074c1b6d73360a9eb4eb0e7916ff61ddf79f763b496b852c8464aaa2aaf979dffcb30077b40497239444d38cff6711e7ed613e7d36c17b254bde2a7af468a44d1871f59a361bfe9706175096c508e444a46676291c4630410aef44cb871291f31067ce1aa8046f80b5e47886d6c4793b5981852908c339bf40fc4fa0ee73c0372177a52c4991ded4c5be0f1732f9d9c6276e6e839c43ccf2d6081fad8473eeb053656338934da5989786972a21a203aefa8afbe3c6eb1cc232cc17bcd50c5683f5d7686960f8bfb220e4708a7bef99c342462c7e61ad4232e5c0e86b2fab106486b8f5717b4d12bd80112f0d7a9e783ddece43ce9474cdec13853a91c871813d7bccd9abc5344d4b6ddc6dd9effc785c2fb6cc9588c9cc3f98177361b3124569188e8844e01fe6ba0e6b89d8b768d5171002aa7c3df7a8adea582a9f580f2c19ae4d89b42f7c6174d40e88e5993d3e523a73d56b4f1f313f90edf52bd287f8588dd6d9445a0d312671d5d76680c58357d090f2b70b53f30d2613cfedf9fd8076e7a1812e1cfe1a6b5565b731d6740895dda246a57eab3794593254e0fc702ce73abd5bab2830d16458ed1ae3e807e19df86a46d16abecdb2dad7a3c3e6b75ec2e22a03b868a9579be186f2a30916a556377377d2eadd093cde660df442ac1a66e4da9dafaeaf902fba9b0be23d2057ed8268e5632008e8abc992adc831c5586daa37b5e581a02cd133871606c78a4abf8542ebe397354127b43d61fb221e62a19b35a63aa036b24c3c1df4e4bf63d18b20dd1b921ce9c983a0b999bdafcdb2602d2d78efdb72e8710606a073197e6bb10b02f0d90aee77b1daa8be864d8b46f244e6f964b05fc20baade2d0a7f319a4538b24a31fae59668b4e6a1d8f4075b4eb11ecec10182164ddef664965953fb45bf6e98ad252b2c648b9eb9aef3cd1a9a986d32c42e3aa696dc2f6278ee0e9772d9ae7f0cf46fec9c1575aaaf0eece7191e022d1daa8788ceab220affce75334519b40e98b9b4ed7180b7425587f2341bcacb4d8e1e5cff73a3b48acfbb52e50177ccb85157c7119dd9c3a0e4f4f73f07526dbbdcfdc42794a2993d386974e325e5da63cfc6a949623645cbea9c9d1f653bde610d62195eb6e651a39d37bbe0bb7056d957e66334c9dea00326bf488d011250cafd5575f1429"
+  }
+ ],
+ "relayErrors": [
+  {
+   "flags": 0,
+   "len": 1201,
+   "error": "A relay payload is at most 1200 bytes."
+  },
+  {
+   "flags": 1,
+   "len": 1025,
+   "error": "A reliable relay payload is at most 1024 bytes."
+  },
+  {
+   "flags": 3,
+   "len": 1025,
+   "error": "A reliable relay payload is at most 1024 bytes."
+  },
+  {
+   "flags": 2,
+   "len": 1201,
+   "error": "A relay payload is at most 1200 bytes."
+  }
+ ],
+ "relayDecode": [
+  {
+   "bytes": "",
+   "decoded": null
+  },
+  {
+   "bytes": "c30001",
+   "decoded": null
+  },
+  {
+   "bytes": "c3000102",
+   "decoded": {
+    "flags": 0,
+    "member": 513,
+    "payload": ""
+   }
+  },
+  {
+   "bytes": "c200010205",
+   "decoded": null
+  },
+  {
+   "bytes": "0100010205",
+   "decoded": null
+  },
+  {
+   "bytes": "c3813412090807",
+   "decoded": {
+    "flags": 129,
+    "member": 4660,
+    "payload": "090807"
+   }
+  },
+  {
+   "bytes": "c3000500",
+   "length": 1204,
+   "decoded": {
+    "flags": 0,
+    "member": 5,
+    "payloadLength": 1200
+   }
+  },
+  {
+   "bytes": "c3000500",
+   "length": 1205,
+   "decoded": null
+  },
+  {
+   "bytes": "c3010500",
+   "length": 1028,
+   "decoded": {
+    "flags": 1,
+    "member": 5,
+    "payloadLength": 1024
+   }
+  },
+  {
+   "bytes": "c3010500",
+   "length": 1029,
+   "decoded": null
+  },
+  {
+   "bytes": "c3020500",
+   "length": 1205,
+   "decoded": null
+  }
+ ],
+ "codes": [
+  {
+   "random": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "code": "AAAAAA"
+  },
+  {
+   "random": [
+    0.999999999,
+    0.999999999,
+    0.999999999,
+    0.999999999,
+    0.999999999,
+    0.999999999
+   ],
+   "code": "999999"
+  },
+  {
+   "random": [
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+   ],
+   "code": "SSSSSS"
+  },
+  {
+   "random": [
+    0.3222491373308003,
+    0.48429447738453746,
+    0.9837514837272465,
+    0.29609640897251666,
+    0.9420603341422975,
+    0.7903133577201515
+   ],
+   "code": "LR9K83"
+  },
+  {
+   "random": [
+    0.9099780411925167,
+    0.06971656810492277,
+    0.8296197145245969,
+    0.5848655891604722,
+    0.7929790697526187,
+    0.08603560971096158
+   ],
+   "code": "7C4U3C"
+  },
+  {
+   "random": [
+    0.8059764539357275,
+    0.46272547962144017,
+    0.33944532950408757,
+    0.2832394556608051,
+    0.970482163829729,
+    0.7205568165518343
+   ],
+   "code": "3QLK9Z"
+  },
+  {
+   "random": [
+    0.4255028939805925,
+    0.7002265257760882,
+    0.21226648101583123,
+    0.13894521119073033,
+    0.8319190922193229,
+    0.11997967166826129
+   ],
+   "code": "PYGE4D"
+  },
+  {
+   "random": [
+    0.8934379736892879,
+    0.7203855374827981,
+    0.7837927285581827,
+    0.8464820089284331,
+    0.22453282168135047,
+    0.0183901225682348
+   ],
+   "code": "6Z35HA"
+  },
+  {
+   "random": [
+    0.781927716685459,
+    0.8403830893803388,
+    0.9696030067279935,
+    0.45789420465007424,
+    0.9841969644185156,
+    0.12100453628227115
+   ],
+   "code": "349Q9D"
+  },
+  {
+   "random": [
+    0.7648012430872768,
+    0.8232583603821695,
+    0.942680656677112,
+    0.9901771058794111,
+    0.6001553840469569,
+    0.6598779291380197
+   ],
+   "code": "2489VX"
+  }
+ ],
+ "isCode": [
+  {
+   "input": "ABCDEF",
+   "ok": true
+  },
+  {
+   "input": "ABCDE0",
+   "ok": false
+  },
+  {
+   "input": "ABCDE",
+   "ok": false
+  },
+  {
+   "input": "ABCDEFG",
+   "ok": false
+  },
+  {
+   "input": "abcdef",
+   "ok": false
+  },
+  {
+   "input": "AB2345",
+   "ok": true
+  },
+  {
+   "input": "ZZZZ99",
+   "ok": true
+  },
+  {
+   "input": "I23456",
+   "ok": false
+  },
+  {
+   "input": "O23456",
+   "ok": false
+  },
+  {
+   "input": "",
+   "ok": false
+  },
+  {
+   "input": "ABCDEÉ",
+   "ok": false
+  },
+  {
+   "input": 5,
+   "ok": false
+  },
+  {
+   "input": null,
+   "ok": false
+  }
+ ],
+ "constants": {
+  "protocol": 1,
+  "path": "/play",
+  "limits": {
+   "playerName": 24,
+   "roomName": 40,
+   "password": 32,
+   "chat": 160,
+   "truck": 40,
+   "sit": 20,
+   "trackName": 80,
+   "mode": 32,
+   "maxPlayers": 16,
+   "computers": 15,
+   "laps": 99,
+   "textFrame": 8192,
+   "code": 6,
+   "rules": 2048
+  },
+  "error": {
+   "BAD_REQUEST": "bad-request",
+   "PROTOCOL": "protocol",
+   "HELLO_FIRST": "hello-first",
+   "NOT_FOUND": "not-found",
+   "FULL": "full",
+   "PASSWORD": "password",
+   "NOT_OWNER": "not-owner",
+   "STATE": "state",
+   "NOT_IN_ROOM": "not-in-room",
+   "RATE": "rate-limited",
+   "LIMIT": "limit",
+   "SHUTDOWN": "shutting-down",
+   "CAPABILITY": "capability"
+  },
+  "caps": {
+   "CP3_RELAY": "cp3-relay/1",
+   "ROOM_RACE": "room-race/1"
+  },
+  "capsMax": 16,
+  "capLength": 32,
+  "close": {
+   "PROTOCOL": 4000,
+   "BANNED": 4003,
+   "KICKED": 4004,
+   "RATE": 4008,
+   "TOO_MANY": 4009,
+   "IDLE": 4010
+  },
+  "roomState": {
+   "LOBBY": "lobby",
+   "LOADING": "loading",
+   "RACING": "racing"
+  },
+  "raceEvents": [
+   "positions",
+   "go",
+   "split",
+   "damage",
+   "lights",
+   "horn",
+   "yeehaw",
+   "gone",
+   "mode",
+   "modeTruck",
+   "wheels"
+  ],
+  "codeAlphabet": "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
+  "stateFrame": 1,
+  "stateSize": 68,
+  "stateMaxHz": 30,
+  "relayTag": 195,
+  "relayHeader": 4,
+  "relayMaxPayload": 1200,
+  "relayReliable": 1,
+  "relayMaxReliable": 1024,
+  "relayRate": {
+   "bytesPerSecond": 49152,
+   "burst": 65536
+  }
+ },
+ "relayOnly": [
+  {
+   "caps": [],
+   "relayOnly": false
+  },
+  {
+   "caps": [
+    "cp3-relay/1"
+   ],
+   "relayOnly": true
+  },
+  {
+   "caps": [
+    "room-race/1"
+   ],
+   "relayOnly": false
+  },
+  {
+   "caps": [
+    "cp3-relay/1",
+    "room-race/1"
+   ],
+   "relayOnly": false
+  },
+  {
+   "caps": [
+    "other"
+   ],
+   "relayOnly": false
+  }
+ ]
+}

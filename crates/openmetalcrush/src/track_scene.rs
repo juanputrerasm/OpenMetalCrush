@@ -1,0 +1,1100 @@
+//! The track build's picture as the renderer's scene, ported from what OpenMTM2's `src/render/track-scene.js`
+//! (`createTrackWorld`, `createTerrain`, `createGroundBoxes`, `createRoad`, `createModelLibrary`, `placeObjects`,
+//! `createWater`, `createSky`, `createBackdrops`, `setStartLights`) and `src/render/truck-object.js`
+//! (`createTruckObject`'s parts) make of the asset worker's build at the "Off" preset.
+//!
+//! The textures are packed into 2D texture arrays by size (render/part-merge.js's texture stacks); a cycling texture's
+//! frames take consecutive layers. Also the base look's truck lamps (truck-object.js `createLamps`), Community Patch 4's
+//! 3D cockpits (render/cockpit3d.js `createCockpit3d`), the drag tree's face (render/drag-tree-lamps.js) and the drag
+//! strip's lines (render/drag-beams.js). Both looks are here: "classic" (unlit ground darkened by the `.LTE`, faceted models,
+//! point sampling) and "enhanced" (the default: lit ground and smooth models, filtered textures).
+
+use openphotex::model::bin::mrglmat;
+use omc_assets::render_data::{Mesh, Model, ModelMesh, RenderData, TextureId, TruckRender};
+use omc_render::{Beam, CockpitModel, Lighting, Material, MeshPart, PlacedModel, Placement, SceneMesh, Sky, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
+use std::collections::HashMap;
+
+/// The look (Options, Display: `settings.look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Classic,
+    Enhanced,
+}
+
+/// Layers an array holds at most (WebGPU's default `maxTextureArrayLayers`).
+const MAX_LAYERS: usize = 256;
+
+/// Packs textures into arrays by size.
+#[derive(Default)]
+struct Packer {
+    arrays: Vec<TextureArray>,
+    single: HashMap<TextureId, TextureRef>,
+    runs: HashMap<Vec<TextureId>, TextureRef>,
+    /// The layers a model's picture takes in the enhanced look, which get Community Patch 4's mipmaps
+    /// (track-scene.js `modelTexture`: `cp4MipChain`).
+    cp4_mips: std::collections::BTreeSet<(u32, u32)>,
+    /// Packing a backdrop's pictures (`createBackdrops`): sealed copies, in arrays of their own whose V is clamped.
+    backdrop: bool,
+    backdrop_arrays: std::collections::BTreeSet<u32>,
+    backdrop_single: HashMap<TextureId, TextureRef>,
+    backdrop_runs: HashMap<Vec<TextureId>, TextureRef>,
+    /// The race's sky is mirrored by the reflective Community Patch 3 materials (track-scene.js `setReflectionSky`:
+    /// Reflections on, the enhanced look, not over a stadium).
+    reflect_sky: bool,
+    /// Community Patch 4's `normalStrength` over 100 (track-scene.js `setNormalMapStrength`, 0 to 3).
+    normal_strength: f32,
+    /// A normal map's or occlusion's layer in an array (`data_layer`), by its texture and the array.
+    data_layers: HashMap<(TextureId, u32), u32>,
+}
+
+/// The sRGB byte whose reading through an sRGB array gives back `b` (a normal map or occlusion is data, not colour:
+/// three.js reads it as `NoColorSpace`).
+fn data_byte(b: u8) -> u8 {
+    srgb_byte(b as f64 / 255.0)
+}
+
+impl Packer {
+    /// Community Patch 3's normal map or occlusion (track-scene.js `normalFor`) as a layer of the array its part's
+    /// texture is in, `like`: scaled to that array's size (bilinear), its colour stored so the array's sRGB reading gives
+    /// the data back. None where the array is full.
+    fn data_layer(&mut self, r: &RenderData, id: TextureId, like: TextureRef) -> Option<u32> {
+        if let Some(&l) = self.data_layers.get(&(id, like.array)) {
+            return Some(l);
+        }
+        let t = r.textures.get(id).filter(|t| t.width > 0 && t.height > 0 && t.rgba.len() == (t.width * t.height * 4) as usize)?;
+        let a = self.arrays.get(like.array as usize)?;
+        if a.layers.len() >= MAX_LAYERS {
+            return None;
+        }
+        let (w, h) = (a.width as usize, a.height as usize);
+        let (tw, th) = (t.width as usize, t.height as usize);
+        let lut: Vec<u8> = (0..=255u8).map(data_byte).collect();
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let fy = ((y as f32 + 0.5) * th as f32 / h as f32 - 0.5).max(0.0);
+            let (y0, ty) = (fy.floor() as usize, fy.fract());
+            let y1 = (y0 + 1).min(th - 1);
+            for x in 0..w {
+                let fx = ((x as f32 + 0.5) * tw as f32 / w as f32 - 0.5).max(0.0);
+                let (x0, tx) = (fx.floor() as usize, fx.fract());
+                let x1 = (x0 + 1).min(tw - 1);
+                let (x0, y0) = (x0.min(tw - 1), y0.min(th - 1));
+                for c in 0..4 {
+                    let at = |xx: usize, yy: usize| t.rgba[(yy * tw + xx) * 4 + c] as f32;
+                    let v = (at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx) * (1.0 - ty) + (at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx) * ty;
+                    let b = v.round().clamp(0.0, 255.0) as u8;
+                    out[(y * w + x) * 4 + c] = if c == 3 { b } else { lut[b as usize] };
+                }
+            }
+        }
+        let a = &mut self.arrays[like.array as usize];
+        let layer = a.layers.len() as u32;
+        a.layers.push(out);
+        self.data_layers.insert((id, like.array), layer);
+        Some(layer)
+    }
+
+    /// `layers` in consecutive layers of one array of their size (a backdrop's in a backdrop's array).
+    fn add(&mut self, w: u32, h: u32, layers: Vec<Vec<u8>>) -> TextureRef {
+        let n = layers.len();
+        let backdrop = self.backdrop;
+        let own = |k: usize, arrays: &std::collections::BTreeSet<u32>| arrays.contains(&(k as u32)) == backdrop;
+        let k = match self.arrays.iter().enumerate().position(|(k, a)| own(k, &self.backdrop_arrays) && a.width == w && a.height == h && a.layers.len() + n <= MAX_LAYERS) {
+            Some(k) => k,
+            None => {
+                self.arrays.push(TextureArray { width: w, height: h, layers: Vec::new() });
+                if backdrop {
+                    self.backdrop_arrays.insert(self.arrays.len() as u32 - 1);
+                }
+                self.arrays.len() - 1
+            }
+        };
+        let a = &mut self.arrays[k];
+        let layer = a.layers.len() as u32;
+        a.layers.extend(layers);
+        TextureRef { array: k as u32, layer }
+    }
+
+    fn texture(&mut self, r: &RenderData, id: TextureId) -> Option<TextureRef> {
+        if let Some(t) = if self.backdrop { &self.backdrop_single } else { &self.single }.get(&id) {
+            return Some(*t);
+        }
+        let t = r.textures.get(id)?;
+        if t.width == 0 || t.height == 0 || t.rgba.len() != (t.width * t.height * 4) as usize {
+            return None;
+        }
+        let rgba = self.picture(t);
+        let at = self.add(t.width, t.height, vec![rgba]);
+        if self.backdrop { &mut self.backdrop_single } else { &mut self.single }.insert(id, at);
+        Some(at)
+    }
+
+    /// A texture's pixels as this packing draws them: a backdrop's see-through picture sealed (track-scene.js
+    /// `createBackdrops`), the game's keyed RAW art bled (`bleedCutout`), an HD picture's panels sealed (`sealPanels`).
+    fn picture(&self, t: &omc_assets::render_data::Texture) -> Vec<u8> {
+        let mut rgba = t.rgba.clone();
+        if self.backdrop && rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
+            if t.source == omc_assets::render_data::ArtSource::Raw {
+                bleed_cutout(&mut rgba, t.width as usize, t.height as usize, 3);
+            } else {
+                seal_panels(&mut rgba, t.width as usize, t.height as usize, 3);
+            }
+        }
+        rgba
+    }
+
+    /// A texture cycle's frames, when every frame is loaded and of one size.
+    fn cycle(&mut self, r: &RenderData, frames: &[Option<TextureId>]) -> Option<(TextureRef, u8)> {
+        let ids: Vec<TextureId> = frames.iter().copied().collect::<Option<Vec<_>>>()?;
+        if ids.len() < 2 || ids.len() > 31 {
+            return None;
+        }
+        if let Some(t) = if self.backdrop { &self.backdrop_runs } else { &self.runs }.get(&ids) {
+            return Some((*t, ids.len() as u8));
+        }
+        let first = r.textures.get(ids[0])?;
+        let (w, h) = (first.width, first.height);
+        let mut layers = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let t = r.textures.get(id)?;
+            if t.width != w || t.height != h || t.rgba.len() != (w * h * 4) as usize {
+                return None;
+            }
+            layers.push(self.picture(t));
+        }
+        let at = self.add(w, h, layers);
+        if self.backdrop { &mut self.backdrop_runs } else { &mut self.runs }.insert(ids.clone(), at);
+        Some((at, ids.len() as u8))
+    }
+}
+
+/// Give the see-through texels of a cut-out picture the colour of the picture beside them, `passes` texels out; what is
+/// see-through stays so, and the picture repeats, so its edges are neighbours (OpenMTM2 `src/game/cutouts.js`
+/// `bleedCutout`).
+fn bleed_cutout(rgba: &mut [u8], width: usize, height: usize, passes: usize) {
+    let mut solid: Vec<bool> = rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128).collect();
+    for _ in 0..passes {
+        let mut next = solid.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * width + x;
+                if solid[at] {
+                    continue;
+                }
+                let (mut sum, mut n) = ([0u32; 3], 0u32);
+                for dy in [height - 1, 0, 1] {
+                    for dx in [width - 1, 0, 1] {
+                        let o = ((y + dy) % height) * width + (x + dx) % width;
+                        if solid[o] {
+                            (0..3).for_each(|c| sum[c] += rgba[o * 4 + c] as u32);
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    (0..3).for_each(|c| rgba[at * 4 + c] = ((sum[c] as f64 / n as f64).round()) as u8);
+                    next[at] = true;
+                }
+            }
+        }
+        solid = next;
+    }
+}
+
+/// An HD backdrop picture's panels sealed: the see-through texels within `reach` of a solid one take its colour and
+/// become solid, so filtering at the edge of a face reads the panel and not the ring round it, and two faces that meet
+/// show no line of sky between them (OpenMTM2 `src/render/track-scene.js` `sealPanels`). The picture's edges are not
+/// neighbours here.
+fn seal_panels(rgba: &mut [u8], width: usize, height: usize, reach: usize) {
+    let mut solid: Vec<bool> = rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 250).collect();
+    for _ in 0..reach {
+        let mut next = solid.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * width + x;
+                if solid[at] {
+                    continue;
+                }
+                let (mut sum, mut n) = ([0u32; 3], 0u32);
+                for oy in y.saturating_sub(1)..(y + 2).min(height) {
+                    for ox in x.saturating_sub(1)..(x + 2).min(width) {
+                        let o = oy * width + ox;
+                        if solid[o] {
+                            (0..3).for_each(|c| sum[c] += rgba[o * 4 + c] as u32);
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    // Uint8Array stores truncate.
+                    (0..3).for_each(|c| rgba[at * 4 + c] = (sum[c] / n) as u8);
+                    rgba[at * 4 + 3] = 255;
+                    next[at] = true;
+                }
+            }
+        }
+        solid = next;
+    }
+}
+
+fn rgb(c: u32) -> [u8; 4] {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]
+}
+
+/// The start lights' lamps by their texture (track-scene.js `LAMPS`).
+fn lamp_of(texture: &str) -> Option<StartLamp> {
+    let stem = texture.to_uppercase();
+    let stem = stem.rsplit(['\\', '/']).next().unwrap_or("");
+    let stem = stem.split('.').next().unwrap_or("");
+    match stem {
+        "STRTRED" => Some(StartLamp::Red),
+        "STRTGRN" => Some(StartLamp::Green),
+        _ => None,
+    }
+}
+
+/// A linear 0 to 1 colour channel as an sRGB byte (three.js `new Color(r, g, b)` takes linear values; `Material::color`
+/// is sRGB).
+fn srgb_byte(c: f64) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// A model mesh's material (track-scene.js `modelMaterial`). Without a Community Patch 3 record: Lambert, faceted in the
+/// classic look; a flat-coloured part in its colour, grey without one; emissive faces unlit. With one (MRGL_MATERIAL),
+/// as the record says: LIT off draws unshaded, ALPHATEST (or TEXSOLID) cuts out at half or at ALPHAREF, BLEND blends
+/// (not with TEXSOLID, whose glass is a second part: `texsolid_glass`) at the base alpha, TWOSIDED draws both sides,
+/// TINT colours the texture, ADDITIVE adds, NOZWRITE leaves depth alone, and EMISSIVE adds its light to a lit face.
+/// Not ported: the record's specular power (a shiny facet's highlight), reflectivity and Fresnel term, which OMC's
+/// world shader has no light for.
+fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> Material {
+    let (texture, frames) = match p.cycle(r, &m.frame_textures) {
+        Some((t, n)) => (Some(t), n),
+        None => (m.texture.and_then(|id| p.texture(r, id)), 1),
+    };
+    // In the enhanced look a model's see-through picture takes Community Patch 4's mipmaps (`modelTexture`).
+    if let (Some(t), true) = (texture, look != Look::Classic) {
+        p.cp4_mips.extend((t.layer..t.layer + frames.max(1) as u32).map(|l| (t.array, l)));
+    }
+    let lit = if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth };
+    let plain = Material {
+        texture,
+        color: if texture.is_some() { [255; 4] } else { rgb(m.color.unwrap_or(0x808080)) },
+        cutout: m.cutout,
+        double_sided: m.double_sided,
+        lamp: lamp_of(&m.texture_name),
+        blended: m.blended,
+        lighting: if m.emissive { Lighting::Unlit } else { lit },
+        depth_bias: false,
+        frames,
+        weather_shade: false,
+        // Foliage (`foliage`): a leaf or a blade of grass lit from behind, in sixteenths.
+        translucency: (m.translucency * 16.0).round().clamp(0.0, 16.0) as u8,
+        ..Default::default()
+    };
+    // Community Patch 3's normal map and occlusion, in the part's own array (`normalFor`).
+    let normal_layer = m.normal_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+    let ao_layer = m.ao_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+    let Some(rec) = &m.material else {
+        // Lambert with the normal map and occlusion; shiny only with Community Patch 3 art (a shiny facet with its normal
+        // map) in the enhanced look, at `CP3_SHINE` to the power 32.
+        let cp3 = (normal_layer.is_some() || ao_layer.is_some()).then(|| omc_render::Cp3 {
+            normal_layer,
+            normal_scale: p.normal_strength,
+            ao_layer,
+            specular: if m.shiny && look != Look::Classic && normal_layer.is_some() { omc_render::Specular::Shine } else { omc_render::Specular::None },
+            shininess: 32.0,
+            ..Default::default()
+        });
+        return Material { cp3: cp3.filter(|_| plain.lighting != Lighting::Unlit), ..plain };
+    };
+    let f = rec.flags;
+    let alpha_tested = f & (mrglmat::ALPHATEST | mrglmat::TEXSOLID) != 0;
+    // TEXSOLID's glass is a second part (`texsolid_glass`); a plain ALPHATEST with BLEND blends what it keeps.
+    let blended = f & mrglmat::BLEND != 0 && f & mrglmat::TEXSOLID == 0;
+    let alpha_test = if !alpha_tested {
+        0.0
+    } else if f & mrglmat::ALPHAREF != 0 {
+        (rec.alpha_ref as f64 / 255.0).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let tint = if f & mrglmat::TINT != 0 { rec.tint } else { [1.0; 3] };
+    // The tint colours a texture; a flat-coloured face keeps its colour.
+    let color = if texture.is_some() { tint.map(srgb_byte) } else { [plain.color[0], plain.color[1], plain.color[2]] };
+    let lit_record = f & mrglmat::LIT != 0;
+    Material {
+        color: [color[0], color[1], color[2], if blended { (rec.base_alpha.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 255 }],
+        cutout: alpha_test > 0.0,
+        // Half is the default (0); another alpha test in sixteenths.
+        alpha_ref: if (alpha_test - 0.5).abs() < 1e-9 { 0 } else { (alpha_test * 16.0).round().clamp(1.0, 15.0) as u8 },
+        blended,
+        additive: f & mrglmat::ADDITIVE != 0,
+        depth_write: Some((alpha_tested && !blended) || f & mrglmat::NOZWRITE == 0),
+        // LIT off is three.js's MeshBasicMaterial: unshaded.
+        lighting: if lit_record { lit } else { Lighting::Unlit },
+        // A lit record's EMISSIVE: white at the record's intensity (`emissiveIntensity`), in fifteenths.
+        emissive: if lit_record && f & mrglmat::EMISSIVE != 0 { (rec.emissive.clamp(0.0, 1.0) * 15.0).round() as u8 } else { 0 },
+        // A lit record is three.js's Phong: the sun's highlight (black but for Schlick's term, Community Patch 3's shine on
+        // a shiny facet in the enhanced look) at the record's power, the normal map at the material's strength times the
+        // engine's, the occlusion, the sky mirrored by the reflectivity (at most 0.8) and the Fresnel term.
+        cp3: lit_record.then(|| omc_render::Cp3 {
+            normal_layer,
+            normal_scale: m.normal_strength.unwrap_or(1.0) * p.normal_strength,
+            ao_layer,
+            specular: if m.shiny && look != Look::Classic { omc_render::Specular::Shine } else { omc_render::Specular::Black },
+            shininess: if rec.spec_power > 0.5 { rec.spec_power as f32 } else { 32.0 },
+            reflectivity: if p.reflect_sky && rec.reflectivity.clamp(0.0, 1.0) > 0.01 { rec.reflectivity.clamp(0.0, 0.8) as f32 } else { 0.0 },
+            fresnel: (rec.fresnel_strength > 0.0 && look != Look::Classic).then(|| (rec.fresnel_bias.clamp(0.0, 1.0) as f32, rec.fresnel_strength as f32)),
+            fresnel_alpha: blended,
+        }),
+        ..plain
+    }
+}
+
+/// A TEXSOLID ("Mesh") material's glass (track-scene.js `createModelLibrary`): drawn again over the whole face, tinted
+/// (the record's TINT, else a pale blue) and see-through (its base alpha within 0.15 to 0.6), lit, without its texture
+/// and without writing depth, after the solid texels (`modelMaterial`'s alpha-tested part): Phong at three.js's default
+/// specular, and the sky at 0.35 where it is mirrored.
+fn texsolid_glass(p: &Packer, m: &ModelMesh, look: Look) -> Option<Material> {
+    let rec = m.material.as_ref().filter(|r| r.flags & mrglmat::TEXSOLID != 0)?;
+    let tint = if rec.flags & mrglmat::TINT != 0 { rec.tint } else { [0.85, 0.9, 1.0] };
+    let [r, g, b] = tint.map(srgb_byte);
+    Some(Material {
+        color: [r, g, b, (rec.base_alpha.clamp(0.15, 0.6) * 255.0).round() as u8],
+        double_sided: rec.flags & mrglmat::TWOSIDED != 0,
+        blended: true,
+        depth_write: Some(false),
+        lighting: if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth },
+        cp3: Some(omc_render::Cp3 {
+            specular: omc_render::Specular::Glass,
+            shininess: rec.spec_power.max(30.0) as f32,
+            reflectivity: if p.reflect_sky { 0.35 } else { 0.0 },
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+/// A model's meshes as one scene mesh, a part each (unindexed triangles, indexed in order). The parts are ordered by
+/// how they are drawn, so the renderer joins neighbours that share a texture array and a pipeline into one draw
+/// (render/part-merge.js joins a model's parts by texture stack the same way).
+fn model_mesh(p: &mut Packer, r: &RenderData, model: &Model, look: Look) -> SceneMesh {
+    model_mesh_ordered(p, r, model, look).0
+}
+
+/// `model_mesh`, with the model's meshes in the order the scene's mesh holds their vertices (those with none left out).
+fn model_mesh_ordered(p: &mut Packer, r: &RenderData, model: &Model, look: Look) -> (SceneMesh, Vec<usize>) {
+    let mut out = SceneMesh::default();
+    let mut order = Vec::new();
+    let mut meshes: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().map(|(i, m)| (model_material(p, r, m, look), m, i)).collect();
+    // Each TEXSOLID part's glass, a part of its own over the same triangles (`createModelLibrary`).
+    meshes.extend(model.meshes.iter().enumerate().filter_map(|(i, m)| texsolid_glass(p, m, look).map(|g| (g, m, i))));
+    meshes.sort_by_key(|(mat, _, _)| (mat.blended, mat.double_sided, mat.depth_bias, mat.texture.map(|t| t.array as i64).unwrap_or(-1)));
+    for (material, m, i) in meshes {
+        let n = m.positions.len() / 3;
+        if n == 0 {
+            continue;
+        }
+        order.push(i);
+        let base = out.vertex_count() as u32;
+        let first = out.indices.len() as u32;
+        out.positions.extend_from_slice(&m.positions[..n * 3]);
+        if m.normals.len() >= n * 3 {
+            out.normals.extend_from_slice(&m.normals[..n * 3]);
+        } else {
+            out.normals.extend(std::iter::repeat_n([0.0, 1.0, 0.0], n).flatten());
+        }
+        if m.uvs.len() >= n * 2 {
+            out.uvs.extend_from_slice(&m.uvs[..n * 2]);
+        } else {
+            out.uvs.resize(out.uvs.len() + n * 2, 0.0);
+        }
+        out.indices.extend(base..base + n as u32);
+        out.parts.push(MeshPart { first_index: first, index_count: n as u32, material });
+    }
+    (out, order)
+}
+
+/// An animated model for the morph drawer (omc-render `evo_life`: the AI life's bird, the pterodactyl): its mesh as the
+/// look draws a model, and each keyframe's positions and normals in the mesh's vertex order (the mesh's own for a still
+/// model), for `count` instances.
+fn morph_scene(p: &mut Packer, r: &RenderData, model: &Model, look: Look, count: usize) -> omc_render::evo_life::EvoLifeScene {
+    let (mesh, order) = model_mesh_ordered(p, r, model, look);
+    let frames: Vec<(Vec<f32>, Vec<f32>)> = if model.keyframes.is_empty() {
+        vec![(mesh.positions.clone(), mesh.normals.clone())]
+    } else {
+        model
+            .keyframes
+            .iter()
+            .map(|k| {
+                let mut f = (Vec::new(), Vec::new());
+                for &i in &order {
+                    let n = model.meshes[i].positions.len() / 3;
+                    let (pos, nor) = k.meshes.get(i).map(|(a, b)| (a.as_slice(), b.as_slice())).unwrap_or((&[], &[]));
+                    let own = &model.meshes[i];
+                    f.0.extend_from_slice(if pos.len() >= n * 3 { &pos[..n * 3] } else { &own.positions[..n * 3] });
+                    f.1.extend((0..n * 3).map(|j| nor.get(j).or(own.normals.get(j)).copied().unwrap_or(if j % 3 == 1 { 1.0 } else { 0.0 })));
+                }
+                f
+            })
+            .collect()
+    };
+    omc_render::evo_life::EvoLifeScene { mesh, frames, birds: count }
+}
+
+/// An indexed surface (terrain, ground boxes, road) under one material; its baked shade as grey vertex colours.
+fn surface(m: &Mesh, material: Material, shade: bool) -> SceneMesh {
+    let colors = if shade && !m.shade.is_empty() {
+        m.shade.iter().flat_map(|s| {
+            let v = (s.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [v, v, v, 255]
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    SceneMesh {
+        positions: m.positions.clone(),
+        normals: m.normals.clone(),
+        uvs: m.uvs.clone(),
+        colors,
+        indices: m.indices.clone(),
+        parts: vec![MeshPart { first_index: 0, index_count: m.indices.len() as u32, material }],
+    }
+}
+
+/// The HD tiles' stacks (`buildTileStacks`) handed to the scene, moved rather than copied: they can take hundreds of
+/// megabytes, held once.
+pub fn move_tile_stacks(stacks: &mut Option<omc_assets::render_data::TileStacks>, scene: &mut TrackScene) {
+    if let (Some(tiles), Some(s)) = (scene.ground_tiles.as_mut(), stacks.take()) {
+        tiles.stacks = Some(omc_render::GroundStacks {
+            stacks: s.stacks.into_iter().map(|t| omc_render::GroundStack { side: t.side, slots: t.slots, data: t.data }).collect(),
+            place: s.place,
+        });
+    }
+}
+
+/// What the ground in the weather reads (render/scenery.js): the puddle and shelter maps, the settled snow's depth on the
+/// ground's mesh (its colours' alpha, over `SNOW_DEPTH_SCALE_FT`, as track-scene.js keeps it in a byte a vertex), each
+/// ground box point's share of the open ground's snow (`snowShare`: a box's top along the course is as thin as the
+/// road), and the ground's own colour taken broadly (`meanTone`). The race's weather is the caller's to set.
+fn ground_weather(r: &RenderData, scene: &mut TrackScene) {
+    use omc_rules::snow_cover::SNOW_DEPTH_SCALE_FT;
+    let maps = &r.ground_maps;
+    let gw = &mut scene.ground_weather;
+    gw.puddles = maps.puddles.as_ref().map(|p| (p.side as u32, p.depth.clone()));
+    gw.shelter = maps.cover.as_ref().map(|c| (c.side as u32, c.shelter.clone()));
+    gw.ground_tone = if r.terrain.atlas.rgba.is_empty() { omc_rules::lighting::DEFAULT_GROUND } else { omc_rules::lighting::mean_tone(Some(&r.terrain.atlas.rgba)) }.map(|v| v as f32);
+    let alpha = |mesh: &mut SceneMesh, values: &[f32], scale: f64| {
+        let n = mesh.vertex_count();
+        if values.len() != n {
+            return;
+        }
+        if mesh.colors.len() != n * 4 {
+            mesh.colors = vec![255; n * 4];
+        }
+        for (i, v) in values.iter().enumerate() {
+            mesh.colors[i * 4 + 3] = ((*v as f64 / scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    };
+    if let (Some(levels), Some(k)) = (scene.ground_levels.as_mut(), scene.ground) {
+        if !levels.fine.snow.is_empty() {
+            gw.snow_depth = true;
+            alpha(&mut levels.fine.mesh, &levels.fine.snow, SNOW_DEPTH_SCALE_FT);
+            let coarse = levels.coarse.snow.clone();
+            alpha(&mut scene.terrain[k], &coarse, SNOW_DEPTH_SCALE_FT);
+        }
+    }
+    // The boxes' share (scenery.js: `settled.courseShareAt` at each point of the boxes, game z the scene's mirrored).
+    if let (Some(snow), Some(&k)) = (maps.snow.as_ref(), scene.casting_terrain.first()) {
+        let cover = omc_rules::snow_cover::SnowCover::new(|_, _| 0.0, &snow.calm, None, None);
+        let mesh = &scene.terrain[k];
+        let share: Vec<f32> = mesh.positions.as_chunks::<3>().0.iter().map(|p| cover.course_share_at(p[0] as f64, -p[2] as f64) as f32).collect();
+        alpha(&mut scene.terrain[k], &share, 1.0);
+    }
+}
+
+/// The colour of the sky art's top rows (`skyCapColor`).
+pub(crate) fn sky_cap(w: u32, h: u32, rgba: &[u8]) -> [u8; 3] {
+    let row = (2.min(h.saturating_sub(1)) * w * 4) as usize;
+    let mut s = [0u64; 3];
+    for x in 0..w as usize {
+        for (k, v) in s.iter_mut().enumerate() {
+            *v += rgba.get(row + x * 4 + k).copied().unwrap_or(0) as u64;
+        }
+    }
+    s.map(|v| (v / w.max(1) as u64) as u8)
+}
+
+/// What the app draws a track with: the scene, each built truck's model (by `RenderData::trucks`), the sky's average
+/// colour for the haze (sRGB 0..1), and the triangles placed.
+pub struct Adapted {
+    pub scene: TrackScene,
+    pub trucks: Vec<TruckModel>,
+    pub sky_average: [f32; 3],
+    pub triangles: u64,
+    pub looks: RaceLooks,
+}
+
+/// What the race's frames need of the build to draw the lamps, the 3D cockpit and the drag tree.
+#[derive(Clone, Debug, Default)]
+pub struct RaceLooks {
+    /// The 3D cockpits' layouts (by `TrackScene::cockpits`), and each built truck's cockpit there.
+    pub cockpit_layouts: Vec<omc_rules::cockpit3d::Layout>,
+    pub truck_cockpits: Vec<Option<usize>>,
+    /// The TRK lamps of each built truck, as the rules read them.
+    pub truck_lamps: Vec<Vec<omc_rules::truck_lights::Lamp>>,
+    /// The drag tree's layer and its level palette colours (track-build.js `dragTreeColours`).
+    pub drag_tree: Option<TextureRef>,
+    pub drag_tree_colours: Vec<(u8, [u8; 3])>,
+    /// The race draws the drag strip's lines (a drag race: `TrackScene::drag_beams`).
+    pub drag_beams: bool,
+}
+
+/// `createTrackWorld` at the Off preset. `sky_shown` is false in a weather that hides the sky (Foggy, Dense Fog,
+/// Snow, Pitch Black: `noSky`).
+pub fn adapt(r: &RenderData, look: Look, sky_shown: bool) -> Adapted {
+    adapt_with(r, look, sky_shown, true, 100.0)
+}
+
+/// `adapt` with Options' Reflections (`reflections`: the sky Community Patch 3's reflective materials mirror) and
+/// Community Patch 4's normal map strength in percent (`cp4NormalMapStrength`).
+pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64) -> Adapted {
+    let mut p = Packer {
+        reflect_sky: reflections && look != Look::Classic && r.stadium.is_none() && r.sky.is_some(),
+        normal_strength: if normal_strength.is_finite() { (normal_strength / 100.0).clamp(0.0, 3.0) as f32 } else { 1.0 },
+        ..Default::default()
+    };
+    // The drag tree's face in an array of its own, which is sampled point by point without mips as
+    // render/drag-tree-lamps.js samples its texture (NearestFilter, no mipmaps), so the lit lamps keep their edges.
+    if let Some(t) = r.texture_index.get(omc_rules::drag_tree_face::TREE_FACE_TEXTURE).and_then(|&id| r.textures.get(id).map(|t| (id, t))) {
+        let (id, t) = t;
+        if t.width > 0 && t.height > 0 && t.rgba.len() == (t.width * t.height * 4) as usize {
+            p.arrays.push(TextureArray { width: t.width, height: t.height, layers: vec![t.rgba.clone()] });
+            p.single.insert(id, TextureRef { array: p.arrays.len() as u32 - 1, layer: 0 });
+        }
+    }
+    let surface_lighting = if look == Look::Classic { Lighting::Unlit } else { Lighting::Smooth };
+    // The enhanced look draws the sun's shadows at every graphics preset (race.js: `if (look === "enhanced")
+    // enableSunShadows(...)`).
+    let mut scene = TrackScene {
+        world_ft: r.world_ft as f32,
+        single_copy: r.stadium.is_some(),
+        indoor: r.stadium.is_some(),
+        sun_shadows: look == Look::Enhanced,
+        ..Default::default()
+    };
+
+    // The ground: the atlas, the `.LTE`'s shade in the classic look (`surfaceMaterial`).
+    let atlas = (r.terrain.atlas.width > 0).then(|| p.add(r.terrain.atlas.width, r.terrain.atlas.height, vec![r.terrain.atlas.rgba.clone()]));
+    // In the classic look the unlit ground takes the weather's light (weather-scene.js `applyLight`).
+    let ground = Material { texture: atlas, lighting: surface_lighting, weather_shade: look == Look::Classic, ..Default::default() };
+    let shade = look == Look::Classic && r.terrain.has_lte;
+    scene.ground_art = atlas;
+    if !r.terrain.mesh.indices.is_empty() {
+        // The ground itself (track-scene.js's mesh "terrain"), which casts the sun's shadow with Natural light.
+        scene.ground = Some(scene.terrain.len());
+        scene.terrain.push(surface(&r.terrain.mesh, ground, shade));
+        // The drawn ground (track-scene.js `createTerrain`, `terrain.relief`): its fine level and its coarse one, whose
+        // mesh is the ground's own above; the renderer draws the near chunks fine.
+        if let Some(relief) = &r.terrain.relief {
+            let chunks = |c: &[omc_assets::relief_mesh::ReliefChunk]| -> Vec<omc_render::GroundChunk> {
+                c.iter().map(|c| omc_render::GroundChunk { row: c.row, col: c.col, first_index: c.start, index_count: c.count, low: c.low as f32, high: c.high as f32 }).collect()
+            };
+            scene.ground_levels = Some(omc_render::GroundLevels {
+                fine: omc_render::GroundLevel { mesh: surface(&relief.fine.mesh, ground, shade), chunks: chunks(&relief.fine.chunks), snow: relief.fine.snow.clone() },
+                // The coarse level's mesh is `terrain[ground]` (not stored twice): its chunks index that mesh.
+                coarse: omc_render::GroundLevel { mesh: SceneMesh::default(), chunks: chunks(&relief.coarse_chunks), snow: relief.coarse_snow.clone() },
+            });
+        }
+    }
+    // How the ground's tiles lie in the atlas and what ground each is, for its tiles' stack (render/ground-detail.js).
+    if r.terrain.atlas.width > 0 && r.terrain.atlas.tile_side > 0 {
+        let a = &r.terrain.atlas;
+        scene.ground_tiles = Some(omc_render::GroundTiles {
+            width: a.width,
+            height: a.height,
+            tile_side: a.tile_side,
+            padding: a.padding,
+            slots: a.slots,
+            slot_values: a.slot_values.iter().map(|&v| v.max(0) as u32).collect(),
+            stacks: None,
+        });
+    }
+    if let Some(b) = &r.ground_boxes {
+        // The ground boxes cast the sun's shadow; the ground, the water and CPR's road do not (`enableSunShadows`).
+        scene.casting_terrain.push(scene.terrain.len());
+        scene.terrain.push(surface(b, ground, shade));
+    }
+    ground_weather(r, &mut scene);
+    // CPR's road (`createRoad`): a mesh a texture, walls one-sided, the road two-sided, the fence a cut-out, drawn a
+    // little toward the eye.
+    if let Some(road) = &r.road {
+        for rm in &road.meshes {
+            let id = match rm.slot {
+                Some(s) => road.textures.get(s).copied().flatten(),
+                None => road.fence,
+            };
+            let fence = rm.slot.is_none();
+            let texture = id.and_then(|i| p.texture(r, i));
+            let material = Material {
+                texture,
+                color: if texture.is_some() {
+                    [255; 4]
+                } else if fence {
+                    [0x9a, 0x9a, 0x9a, 77]
+                } else {
+                    rgb(0x717178)
+                },
+                cutout: fence && texture.is_some(),
+                blended: fence && texture.is_none(),
+                double_sided: !rm.wall,
+                lighting: surface_lighting,
+                depth_bias: true,
+                ..Default::default()
+            };
+            scene.terrain.push(surface(&rm.mesh, material, false));
+        }
+    }
+    // The water and the lakes (omc-render water.rs: render/water-effects.js, render/lakes.js), drawn by passes of their
+    // own: the game's frames, its ice in Snow, each lake's sheet and shore.
+    if r.water_level_ft.is_some() || !r.lakes.is_empty() || r.falls.is_some() {
+        let art = r.water_art.as_ref();
+        let frames = art.map(|a| a.frames.iter().map(|f| f.rgba.clone()).collect()).unwrap_or_default();
+        let sheet = |id: u8, level_ft: f64, reflective: bool, s: &omc_assets::lake_sheets::Sheet| omc_render::water::LakeSheet {
+            id,
+            level_ft: level_ft as f32,
+            reflective,
+            positions: s.positions.clone(),
+            indices: s.indices.clone(),
+            dry: s.dry.clone(),
+        };
+        let mut lakes = Vec::new();
+        for b in &r.lakes {
+            lakes.push(sheet(b.id, b.level_ft, b.reflective, &b.sheet));
+            if let Some(shore) = &b.shore {
+                lakes.push(sheet(b.id, b.level_ft, b.reflective, shore));
+            }
+        }
+        let (lake_tiles, lake_cells, lake_levels) = r.lake_map.clone().unwrap_or_default();
+        scene.water = Some(omc_render::water::WaterScene {
+            level_ft: r.water_level_ft.map(|l| l as f32),
+            frames,
+            frame_side: art.and_then(|a| a.frames.first()).map(|f| f.width as u32).unwrap_or(0),
+            ice: art.and_then(|a| a.ice.as_ref()).map(|i| (i.width as u32, i.rgba.clone())),
+            blob: art.and_then(|a| a.blob.as_ref()).filter(|i| i.width == 64 && i.height == 64).map(|i| i.rgba.clone()),
+            ripple: art.and_then(|a| a.ripple.as_ref()).filter(|i| i.width == 64 && i.height == 64).map(|i| i.rgba.clone()),
+            lakes,
+            lake_tiles,
+            lake_cells,
+            lake_levels,
+            filtered: look == Look::Enhanced,
+            land_tones: None,
+            detail: None,
+            // Community Patch 4's waterfalls (cp4-falls.js `buildTrackFalls`'s `list`), opacity a share of 100.
+            falls: r.falls.as_ref().map(|m| omc_render::water_falls::FallsScene {
+                vertices: m.vertices.clone(),
+                indices: m.indices.clone(),
+                list: m
+                    .falls
+                    .iter()
+                    .map(|f| omc_render::water_falls::FallDraw {
+                        first_index: f.first_index as u32,
+                        index_count: f.index_count as u32,
+                        anchor_ft: f.anchor_ft,
+                        bounds: [f.bounds.min, f.bounds.max],
+                        opacity: (f.opacity as f32 / 100.0).clamp(0.0, 1.0),
+                        crest_speed: f.crest_speed_ft_per_sec as f32,
+                        flags: f.flags,
+                        world_ft: f.world_ft,
+                        texture: None,
+                        rough_from: f.rough_from,
+                    })
+                    .collect(),
+                textures: Vec::new(),
+                droplets: Vec::new(),
+            })
+            .map(|mut fs| {
+                // The falls' own textures (`fallTextures`), one copy a distinct picture, each with its frames and delay.
+                fs.textures = r.fall_textures.iter().map(|t| omc_render::water_falls::FallTex { frames: t.frames.iter().map(|f| (f.width, f.height, f.rgba.clone())).collect(), delay: t.delay }).collect();
+                for (d, of) in fs.list.iter_mut().zip(&r.fall_texture_of) {
+                    d.texture = *of;
+                }
+                fs
+            }),
+            wraps: r.stadium.is_none(),
+        });
+    }
+    // Community Patch 4's fog volumes and the falls' mist (track-scene.js `createFogVolumes`), in both looks.
+    // Community Patch 3's track lights (render/track-lights.js), drawn by omc-render track_lights.rs.
+    scene.track_lights = r.track_lights.clone();
+    if !r.fog_volumes.is_empty() {
+        scene.fog_volumes = Some(omc_render::fog_volumes::FogVolumesScene { volumes: r.fog_volumes.clone(), wraps: r.stadium.is_none(), world_ft: r.world_ft });
+    }
+
+    // Community Patch 4's trees and grass (render/vegetation.js `createVegetation`): each species' model and its card,
+    // which share its instances.
+    if !r.vegetation.is_empty() {
+        let mut v = omc_render::vegetation::VegetationScene { world_ft: r.world_ft as f32, wraps: r.stadium.is_none(), ..Default::default() };
+        let band = |b: [f64; 4]| b.map(|x| x as f32);
+        for sp in &r.vegetation {
+            let Some(model) = r.model_index.get(&sp.model).and_then(|&m| r.models.get(m)) else { continue };
+            let place = v.places.len();
+            v.places.push(sp.place.clone());
+            v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, model, look), band: band(sp.model_band), card: false, casts: sp.cast_shadow, place });
+            if let (Some(card), Some(cb)) = (sp.card.as_ref().and_then(|c| r.model_index.get(c)).and_then(|&m| r.models.get(m)), sp.card_band) {
+                v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, card, look), band: band(cb), card: true, casts: sp.card_shadow, place });
+            }
+        }
+        if !v.layers.is_empty() {
+            scene.vegetation = Some(v);
+        }
+    }
+
+    // The placed objects: a model's placements one instanced draw a part (`placeObjects`), camera-facing cards turned
+    // toward the camera.
+    let mut placed: HashMap<(usize, bool), usize> = HashMap::new();
+    let mut triangles = scene.terrain.iter().map(|m| m.triangle_count() as u64).sum::<u64>();
+    // 4x4 Evolution's trees (track-scene.js `createForest`): by chunks at the copy nearest the eye, each tree with a card
+    // drawn as its model near the eye and as its card far off; not over every copy of the world.
+    let mut forest = omc_render::forest::ForestScene::new(r.world_ft as f32, r.stadium.is_none());
+    let mut forest_models: HashMap<usize, usize> = HashMap::new();
+    let mut forest_model = |p: &mut Packer, forest: &mut omc_render::forest::ForestScene, id: usize, card: bool| -> Option<usize> {
+        let model = r.models.get(id)?;
+        // An animated model is not drawn in the forest (`frameCount > 1`).
+        if !model.keyframes.is_empty() {
+            return None;
+        }
+        Some(*forest_models.entry(id).or_insert_with(|| {
+            forest.models.push(omc_render::forest::ForestModel { mesh: model_mesh(p, r, model, look), card });
+            forest.models.len() - 1
+        }))
+    };
+    for o in r.objects.iter().filter(|o| o.forest) {
+        let Some(m) = forest_model(&mut p, &mut forest, o.model, false) else { continue };
+        let card = o.far.and_then(|(c, matrix)| forest_model(&mut p, &mut forest, c, true).map(|c| (c, matrix)));
+        triangles += forest.models[m].mesh.triangle_count() as u64;
+        forest.add(m, o.matrix, card);
+    }
+    if !forest.chunks.is_empty() {
+        scene.forest = Some(forest);
+    }
+    // AI life's bird (render/evo-life.js): its mesh as the look draws a model, and its frames in the mesh's order.
+    if let Some(model) = r.evo_life.as_ref().and_then(|l| r.models.get(l.model)) {
+        scene.evo_life = Some(morph_scene(&mut p, r, model, look, omc_rules::evo_life::FLOCKS * omc_rules::evo_life::BIRDS));
+    }
+    // The recovery helicopter and the pterodactyl (render/heli-object.js), one of each a truck.
+    let airframe = r.heli.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
+    let teryl = r.teryl.and_then(|id| r.models.get(id)).map(|m| (morph_scene(&mut p, r, m, look, r.trucks.len().max(1)), m.frame_seconds.unwrap_or(0.0)));
+    if airframe.is_some() || teryl.is_some() {
+        let (teryl, teryl_frame_seconds) = teryl.map_or((None, 0.0), |(t, s)| (Some(t), s));
+        scene.heli = Some(omc_render::heli::HeliScene { airframe, teryl, teryl_frame_seconds });
+    }
+    for o in r.objects.iter().filter(|o| !o.forest) {
+        let Some(model) = r.models.get(o.model) else { continue };
+        let k = *placed.entry((o.model, o.billboard)).or_insert_with(|| {
+            scene.objects.push(PlacedModel { mesh: model_mesh(&mut p, r, model, look), placements: Vec::new(), facing: o.billboard });
+            scene.objects.len() - 1
+        });
+        let obj = &mut scene.objects[k];
+        triangles += obj.mesh.triangle_count() as u64;
+        obj.placements.push(Placement { matrix: o.matrix, sit_index: o.sit_index.map(|s| s as i64), local_scale: [1.0; 3] });
+    }
+    // Community Patch 4 beta 0.53's shadow shells (track-scene.js `world.userData.shadowShells`), by their model's draw.
+    scene.shadow_shells = r.shadow_shells.iter().filter_map(|s| Some((*placed.get(&(*r.model_index.get(&s.model)?, false))?, s.clone()))).collect();
+    // The backdrops: drawn unlit, from both sides, behind the world, their see-through pictures sealed in arrays of
+    // their own, which are sampled with V clamped (track-scene.js `createBackdrops`).
+    p.backdrop = true;
+    for &b in &r.backdrops {
+        if let Some(model) = r.models.get(b) {
+            let mut m = model_mesh(&mut p, r, model, look);
+            for part in &mut m.parts {
+                part.material.lighting = Lighting::Unlit;
+                part.material.double_sided = true;
+            }
+            scene.backdrops.push(m);
+        }
+    }
+    p.backdrop = false;
+
+    // The sky (`createSky`), not over a stadium (MONSTER.EXE draws the stadium instead), nor in a weather without one.
+    let mut sky_average = omc_render::fog::sky_average(&[]);
+    if let Some((sky, s)) = r.sky.as_ref().and_then(|sky| r.textures.get(sky.texture).map(|s| (sky, s))) {
+        // A flat sky fades into its horizon colour, which is then the clear colour and the fog's (`skyColor`).
+        let flat = sky.flat_horizon.map(|horizon| omc_render::scene::FlatSky { horizon, ceiling_ft: sky.flat_ceiling_ft.map(|c| c as f32) });
+        sky_average = match flat {
+            Some(f) => f.horizon.map(|c| c as f32 / 255.0),
+            None => omc_render::fog::sky_average(&s.rgba),
+        };
+        if r.stadium.is_none() && sky_shown {
+            scene.sky = Some(Sky { width: s.width, height: s.height, rgba: s.rgba.clone(), cap_color: sky_cap(s.width, s.height, &s.rgba), flat });
+        }
+    }
+    scene.lamp_colours = r.start_light_colours;
+    // The sun (race.js): the light stands at (-v0, -v1, v2) of the level's vector, in the scene.
+    let v = r.sun_vector.unwrap_or([46333.0, -46333.0, 0.0]);
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+    scene.sun_dir = [(-v[0] / len) as f32, (-v[1] / len) as f32, (v[2] / len) as f32];
+
+    let trucks = r.trucks.iter().map(|t| truck_model(&mut p, r, t, look)).collect();
+    // The 3D cockpits (render/cockpit3d.js `createCockpit3d`): the cab and the parts drawn as the look draws a model, the
+    // lamps lit by themselves (`selfLit`). A quad lamp's colour is not known (CP4_EXE_ANALYSIS.md 6): not drawn.
+    for c in &r.cockpits {
+        let l = &c.layout;
+        let mesh = |p: &mut Packer, name: Option<&str>, lit: bool| -> SceneMesh {
+            let Some(m) = name.and_then(|n| c.model(n)) else { return SceneMesh::default() };
+            let mut out = model_mesh(p, r, m, look);
+            if lit {
+                for part in &mut out.parts {
+                    part.material.lighting = Lighting::Unlit;
+                }
+            }
+            out
+        };
+        let part = |p: &mut Packer, part: &Option<omc_rules::cockpit3d::Part>| part.as_ref().map(|x| (mesh(p, Some(&x.model), false), x.pivot));
+        let parts = [part(&mut p, &l.speedo), part(&mut p, &l.tach), part(&mut p, &l.wheel), part(&mut p, &l.shifter)];
+        let gear_lamps = std::array::from_fn(|i| mesh(&mut p, l.gear_lamps[i].as_ref().and_then(|g| g.model.as_deref()), true));
+        let shift_light = mesh(&mut p, l.shift_light.as_ref().and_then(|g| g.model.as_deref()), true);
+        scene.cockpits.push(CockpitModel { cab: mesh(&mut p, l.cab.as_deref(), false), parts, gear_lamps, shift_light });
+    }
+    // The drag tree's face (render/drag-tree-lamps.js): the layer every material drawn with TRLFACE.RAW samples, which
+    // shines by itself; repainted as the tree runs.
+    if let Some(&id) = r.texture_index.get(omc_rules::drag_tree_face::TREE_FACE_TEXTURE) {
+        scene.drag_tree = p.single.get(&id).copied();
+        let layer = scene.drag_tree;
+        for o in &mut scene.objects {
+            for part in &mut o.mesh.parts {
+                if part.material.texture.is_some() && part.material.texture == layer {
+                    part.material.lighting = Lighting::Unlit;
+                }
+            }
+        }
+    }
+    scene.textures = TextureSet { arrays: p.arrays, cp4_mips: p.cp4_mips.into_iter().collect(), clamp_v: p.backdrop_arrays.into_iter().collect() };
+    let truck_lamps = r
+        .trucks
+        .iter()
+        .map(|t| {
+            t.lights
+                .iter()
+                .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius })
+                .collect()
+        })
+        .collect();
+    let looks = RaceLooks {
+        cockpit_layouts: r.cockpits.iter().map(|c| c.layout.clone()).collect(),
+        truck_cockpits: r.trucks.iter().map(|t| t.cockpit).collect(),
+        truck_lamps,
+        drag_tree: scene.drag_tree,
+        drag_tree_colours: r.drag_tree_colours.clone().unwrap_or_default(),
+        drag_beams: false,
+    };
+    scene.ground_weather.sky_average = sky_average;
+    Adapted { scene, trucks, sky_average, triangles, looks }
+}
+
+/// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place`): each centred on its position, turned
+/// by its angles, sized by its model's bounds when it has one, else by the SIT; one with no size or no place is left out.
+pub fn collision_boxes(sim: &omc_assets::sim_data::TrackSim) -> Vec<omc_render::collision_overlay::OverlayBox> {
+    let place = |pos: [f64; 3], (theta, phi, psi): (f64, f64, f64), bounds: Option<omc_assets::render_data::Bounds>, size: Option<[f64; 3]>, ramp: bool| {
+        // `overlaySize`: the model's bounds, else the SIT's size.
+        let size = bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]).or(size).unwrap_or([0.0; 3]);
+        if size.iter().all(|v| *v == 0.0) {
+            return None;
+        }
+        let mut m = [0.0; 9];
+        openphotex_sim::mtm2::euler_to_matrix(theta, phi, psi, &mut m);
+        // `matrix.scale(size)`: each axis' column times its size.
+        let mut matrix = omc_assets::render_data::to_scene_matrix(&m, &pos);
+        for (k, v) in matrix.iter_mut().take(12).enumerate() {
+            *v *= size[k / 4] as f32;
+        }
+        Some(omc_render::collision_overlay::OverlayBox { matrix, ramp })
+    };
+    let boxes = sim.boxes.iter().filter_map(|b| place(b.position_ft, (b.theta, b.phi, b.psi), b.bounds, b.size_ft, false));
+    boxes.chain(sim.ramps.iter().filter_map(|r| place(r.position_ft, (r.theta, r.phi, r.psi), r.bounds, r.size_ft, true))).collect()
+}
+
+/// Community Patch 3's racing line (render/race-line.js `createRaceLine`, Options' "Racing line"): the course's straights
+/// in 24 ft pieces 0.35 ft over the drawn ground (`height` at game x, z), yellow (`0xffd400`), drawn with the debug view's
+/// lines, in a Circuit or a Rally only. As the port, every straight is drawn, the fog and the draw distance taking the
+/// far ones.
+pub fn race_line(on: bool, mode: &str, straights: &[omc_rules::cameras::Straight], height: &dyn Fn(f64, f64) -> f64) -> Vec<omc_render::SceneLine> {
+    if !on || !(mode == "circuit" || mode == "rally") {
+        return Vec::new();
+    }
+    let points = omc_rules::race_line::race_line_points(straights, height);
+    points.as_chunks::<2>().0.iter().map(|p| omc_render::SceneLine { points: p.iter().map(|q| [q[0] as f32, q[1] as f32, -q[2] as f32]).collect(), color: [0xff, 0xd4, 0x00, 255], closed: false }).collect()
+}
+
+/// The drag strip's lines on the ground (render/drag-beams.js `createDragBeams`): every checkpoint's line
+/// (`drag_strip_lines`) as a white band 0.4 ft wide laid 0.3 ft over the ground (`height` at game x, z), in pieces of
+/// 2 ft so it follows the ground; drawn from both sides, over what it lies on, not writing depth. `None` with no line.
+/// Each terrain cell's colour as the land in "Reflective water" shows it (game/water.js `landTones` over
+/// game/lighting.js `tileTones`: the mean of the texture the cell's `.CLR` word names), for omc-render's water.
+pub fn land_tones(r: &RenderData, clr: &[u16]) -> Option<Vec<u8>> {
+    let a = &r.terrain.atlas;
+    if a.rgba.is_empty() || clr.len() != 256 * 256 {
+        return None;
+    }
+    let tones = omc_rules::lighting::tile_tones(&a.rgba, a.width, a.tile_side, a.padding, a.slots as usize);
+    let mean = omc_rules::lighting::mean_tone(Some(&a.rgba));
+    Some(omc_rules::water::land_tones(Some(clr), Some(&tones), mean, 256))
+}
+
+/// Community Patch 4's Normal-Water for the race (track-build.js `loadWaterDetail`): the track's `_WMSK` (its red channel)
+/// at full strength, else with Always On Normal-Water a black mask at the slider's strength; the track's `_WDTL` or the
+/// generated map. None when neither asks.
+pub fn water_detail(r: &RenderData, n: &omc_rules::settings::Cp4Normals) -> Option<omc_render::water::WaterDetail> {
+    let (mask, strength) = match &r.water_mask {
+        Some(m) => ((m.width as u32, m.height as u32, m.rgba.chunks(4).map(|p| p[0]).collect()), 1.0),
+        None if n.water_always => ((4, 4, vec![0; 16]), (n.water_strength / 100.0) as f32),
+        None => return None,
+    };
+    let normal = r.water_detail.as_ref().map(|d| (d.width as u32, d.height as u32, d.rgba.clone()));
+    Some(omc_render::water::WaterDetail { mask, normal, strength, world_ft: r.world_ft as f32 })
+}
+
+/// CLOUDENV for MTM2's truck reflections in `weather` (worker/env-map.js `truckEnvMap`), for the renderer; it draws them
+/// only while Options asks.
+pub fn truck_env(vfs: &omc_assets::pod_set::PodSet, weather: i32) -> Option<(u32, Vec<u8>)> {
+    omc_assets::effects_art::truck_env_map(vfs, weather).filter(|i| i.width == i.height).map(|i| (i.width as u32, i.rgba))
+}
+
+pub fn drag_beams_mesh(checkpoints: &[openphotex_sim::mtm2::world::checkpoints::Mtm2Checkpoint], height: &dyn Fn(f64, f64) -> f64) -> Option<SceneMesh> {
+    const WIDTH_FT: f64 = 0.4;
+    const LIFT_FT: f64 = 0.3;
+    const PIECE_FT: f64 = 2.0;
+    let lines = omc_sim::drag_race::drag_strip_lines(checkpoints);
+    if lines.is_empty() {
+        return None;
+    }
+    let mut out = SceneMesh::default();
+    for line in &lines {
+        let (dx, dz) = (line.b[0] - line.a[0], line.b[1] - line.a[1]);
+        let pieces = (dx.hypot(dz) / PIECE_FT).ceil().max(1.0) as usize;
+        let half = [line.across[0] * WIDTH_FT / 2.0, line.across[1] * WIDTH_FT / 2.0];
+        let first = out.vertex_count() as u32;
+        for k in 0..=pieces {
+            let (x, z) = (line.a[0] + dx * k as f64 / pieces as f64, line.a[1] + dz * k as f64 / pieces as f64);
+            for side in [-1.0, 1.0] {
+                let (px, pz) = (x + half[0] * side, z + half[1] * side);
+                // Game feet to the scene: z is mirrored.
+                out.positions.extend([px as f32, (height(px, pz) + LIFT_FT) as f32, -pz as f32]);
+                out.normals.extend([0.0, 1.0, 0.0]);
+            }
+            let v = first + k as u32 * 2;
+            if k < pieces {
+                out.indices.extend([v, v + 1, v + 2, v + 1, v + 3, v + 2]);
+            }
+        }
+    }
+    let material = Material { double_sided: true, blended: true, depth_bias: true, lighting: Lighting::Unlit, ..Default::default() };
+    out.parts.push(MeshPart { first_index: 0, index_count: out.indices.len() as u32, material });
+    Some(out)
+}
+
+/// A truck's parts by role (`createTruckObject`): the body at the origin, each corner's tire (its own, else the left
+/// or right one by the side it is on) about its hub, the axles about their middles.
+fn truck_model(p: &mut Packer, r: &RenderData, t: &TruckRender, look: Look) -> TruckModel {
+    let part = |role: &str| t.parts.iter().find(|x| x.role == role).map(|x| &x.model);
+    let mesh = |p: &mut Packer, m: Option<&Model>| m.map(|m| model_mesh(p, r, m, look)).unwrap_or_default();
+    let hubs: [[f64; 3]; 4] = std::array::from_fn(|i| t.anchors.get(i).copied().flatten().unwrap_or([0.0; 3]));
+    let corners = ["tireFR", "tireFL", "tireRR", "tireRL"];
+    let wheels = std::array::from_fn(|i| {
+        let side = if hubs[i][0] < 0.0 { part("tireLeft") } else { part("tireRight") };
+        mesh(p, part(corners[i]).or(side))
+    });
+    let axles = [mesh(p, part("axleFront").or(part("axle"))), mesh(p, part("axleRear").or(part("axle")))];
+    let lift = t.tire_lift.clone().unwrap_or_default();
+    // The bars and shocks (truck-object.js `ribbons`): Lambert, from both sides, grey without their art.
+    let ribbon = |p: &mut Packer, id: Option<TextureId>| {
+        let texture = id.and_then(|id| p.texture(r, id));
+        Material {
+            texture,
+            color: if texture.is_some() { [255; 4] } else { rgb(0x606060) },
+            double_sided: true,
+            lighting: if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth },
+            ..Default::default()
+        }
+    };
+    let suspension = t.suspension.as_ref().map(|s| TruckRibbons { axlebar: s.axlebar, driveshaft: s.driveshaft, bar: ribbon(p, s.bar_texture), shock: ribbon(p, s.shock_texture) });
+    // The lamps as the base look draws them (truck-object.js `createLamps`): a lens where the lamp has its bitmap and a
+    // radius, a beam where it has a cone (the base look's needs its fuzz too).
+    let lamps = t
+        .lights
+        .iter()
+        .map(|l| TruckLamp {
+            lens: l.source_texture.and_then(|id| p.texture(r, id)),
+            radius: l.radius as f32,
+            beam: (l.cone_length > 0.0).then(|| Beam { length: l.cone_length as f32, base: l.cone_base as f32, rim: l.cone_rim as f32, fuzz: l.cone_texture_id.and_then(|id| p.texture(r, id)) }),
+        })
+        .collect();
+    TruckModel {
+        lamps,
+        body: mesh(p, part("body")),
+        wheels,
+        axles,
+        hubs,
+        tire_lift: std::array::from_fn(|i| lift.get(i).copied().unwrap_or(0.0)),
+        driveshaft: if suspension.is_some() { mesh(p, part("driveshaft")) } else { SceneMesh::default() },
+        suspension,
+        hull: t.scrape_points.clone(),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openphotex::model::bin::BinMaterial;
+
+    fn record(flags: u32) -> BinMaterial {
+        BinMaterial { id: 1, flags, reflectivity: 0.0, fresnel_bias: 0.0, fresnel_strength: 0.0, base_alpha: 0.5, spec_power: 32.0, emissive: 0.6, tint: [1.0, 0.0, 0.0], alpha_ref: 64, translucency: 0 }
+    }
+
+    fn material_of(flags: u32) -> Material {
+        let mesh = ModelMesh { material: Some(record(flags)), color: Some(0x00ff00), ..Default::default() };
+        model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced)
+    }
+
+    /// track-scene.js `modelMaterial`'s record mapping.
+    #[test]
+    fn a_community_patch_3_record_draws_as_it_says() {
+        // A solid lit face writes depth; NOZWRITE leaves it alone; a blend writes it unless NOZWRITE says not.
+        assert!(material_of(mrglmat::LIT).writes_depth());
+        assert!(!material_of(mrglmat::LIT | mrglmat::NOZWRITE).writes_depth());
+        let blend = material_of(mrglmat::LIT | mrglmat::BLEND);
+        assert!(blend.blended && blend.writes_depth());
+        assert_eq!(blend.color[3], 128, "the base alpha");
+        assert!(!material_of(mrglmat::BLEND | mrglmat::NOZWRITE).writes_depth());
+        // The alpha test: half, or ALPHAREF (64 / 255, a quarter: 4 sixteenths); an alpha-tested face writes depth.
+        let cut = material_of(mrglmat::ALPHATEST | mrglmat::NOZWRITE);
+        assert!(cut.cutout && cut.alpha_ref == 0 && cut.writes_depth());
+        assert_eq!(material_of(mrglmat::ALPHATEST | mrglmat::ALPHAREF).alpha_ref, 4);
+        // LIT off is unshaded; EMISSIVE adds its light to a lit face only; ADDITIVE adds.
+        assert_eq!(material_of(0).lighting, Lighting::Unlit);
+        assert_eq!(material_of(mrglmat::LIT | mrglmat::EMISSIVE).emissive, 9);
+        assert_eq!(material_of(mrglmat::EMISSIVE).emissive, 0);
+        assert!(material_of(mrglmat::ADDITIVE).additive);
+        // TINT colours a texture, not a flat colour.
+        assert_eq!(material_of(mrglmat::TINT).color[..3], [0, 255, 0]);
+        // TEXSOLID: the solid texels alpha tested, not blended, and a glass part over them.
+        let solid = material_of(mrglmat::TEXSOLID | mrglmat::BLEND);
+        assert!(solid.cutout && !solid.blended);
+        let mesh = ModelMesh { material: Some(record(mrglmat::TEXSOLID)), ..Default::default() };
+        let glass = texsolid_glass(&Packer::default(), &mesh, Look::Enhanced).expect("a glass part");
+        assert!(glass.blended && !glass.writes_depth() && glass.texture.is_none());
+        assert_eq!(glass.color[3], 128);
+        assert!(texsolid_glass(&Packer::default(), &ModelMesh::default(), Look::Enhanced).is_none());
+        assert_eq!(glass.cp3.map(|c| c.specular), Some(omc_render::Specular::Glass));
+        // A lit record is Phong (Community Patch 3's shading); an unlit one and the game's own art are not.
+        let lit = material_of(mrglmat::LIT | mrglmat::BLEND).cp3.expect("Phong");
+        assert_eq!((lit.specular, lit.shininess, lit.fresnel_alpha), (omc_render::Specular::Black, 32.0, true));
+        assert!(material_of(0).cp3.is_none());
+        let plain = ModelMesh { color: Some(0x00ff00), ..Default::default() };
+        assert!(model_material(&mut Packer::default(), &RenderData::default(), &plain, Look::Enhanced).cp3.is_none());
+    }
+}

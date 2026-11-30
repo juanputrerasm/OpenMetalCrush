@@ -1,0 +1,133 @@
+//! The ground a race is drawn on with "Smooth terrain" (OpenMTM2 race.js and replay.js: `relief`, `seat`, `seated`;
+//! render/scenery.js `groundAt`): the drawn ground (omc-rules `terrain_relief`) made once as the race starts from the
+//! build's relief data, read off its fine mesh where one is drawn (omc-rules `drawn_ground`), and each drawn truck seated
+//! on it wheel by wheel (`conform_pose`). The simulation's trucks stay on the game's own ground.
+
+use omc_assets::render_data::{RenderData, TruckRender};
+use omc_assets::sim_data::TrackSim;
+use omc_render::TruckPose;
+use omc_rules::drawn_ground::DrawnGround;
+use omc_rules::terrain_relief::{conform_pose, create_relief, tire_radius_ft, Relief, ReliefHeights, SeatAxle, SeatGround, SeatPose};
+
+/// The drawn ground of a race.
+pub struct RaceGround {
+    relief: Relief,
+    /// Smooth terrain: the drawn trucks are seated on the drawn ground (without it the relief is the game's own and the
+    /// mesh is cut only for the snow).
+    smoothed: bool,
+    drawn: Option<DrawnGround>,
+    water_level_ft: Option<f64>,
+}
+
+impl RaceGround {
+    /// The drawn ground the build was made with (race.js: `build.relief ? createRelief(...) : null`, scenery.js `drawn`
+    /// off the mesh); None when the ground drawn is the game's own two triangles a cell with no snow on them.
+    pub fn from_build(render: &RenderData, sim: &TrackSim) -> Option<RaceGround> {
+        let data = render.relief.as_ref();
+        if data.is_none() && render.terrain.relief.is_none() {
+            return None;
+        }
+        let heights = match (&sim.heights, &sim.heights_ft) {
+            (Some(h), _) => ReliefHeights::Steps(h),
+            (None, Some(ft)) => ReliefHeights::Feet(ft),
+            _ => return None,
+        };
+        let relief = create_relief(heights, data);
+        // The ground as it is drawn, read off its mesh (scenery.js `drawn`).
+        let drawn = render.terrain.relief.as_ref().and_then(|l| DrawnGround::new(&l.fine.mesh.positions, &l.fine.mesh.indices, &l.fine.snow));
+        Some(RaceGround { relief, smoothed: data.is_some(), drawn, water_level_ft: sim.water_level_ft })
+    }
+
+    /// The drawn ground's height at game (x, z), feet, without snow: its mesh's where it has one, else the surface the
+    /// mesh was cut from (scenery.js `groundAt`).
+    pub fn ground_at(&self, x: f64, z: f64) -> f64 {
+        self.drawn.as_ref().and_then(|d| d.height_at(x, z)).unwrap_or_else(|| self.relief.height_at(x, z))
+    }
+
+    /// The height of what is drawn at game (x, z), feet: the drawn ground and the settled snow that is `down` (0 to 1,
+    /// the ground's clock) on it, as the mesh has it (scenery.js `surfaceAt`). What follows the ground follows this.
+    pub fn surface_at(&self, x: f64, z: f64, down: f64) -> f64 {
+        let ground = self.ground_at(x, z);
+        match &self.drawn {
+            Some(d) if d.has_snow() && down > 0.0 => ground + d.snow_at(x, z) * down,
+            _ => ground,
+        }
+    }
+
+    /// How deep the settled snow lies at game (x, z), feet, where the drawn mesh carries it (a race begun in Snow with
+    /// Smooth terrain and Snow cover: scenery.js `drawn.snowAt`), or none.
+    pub fn settled_snow_at(&self, x: f64, z: f64) -> Option<f64> {
+        self.drawn.as_ref().filter(|d| d.has_snow()).map(|d| d.snow_at(x, z))
+    }
+
+    /// In Snow the water is ice, level over its bed (race.js `weatherScene.weather === 5 ? build.waterLevelFt`): a wheel
+    /// over it is left alone.
+    pub fn ice_level_ft(&self, weather: i32) -> Option<f64> {
+        if weather == 5 {
+            self.water_level_ft
+        } else {
+            None
+        }
+    }
+}
+
+/// Seated on the ground as its mesh is drawn, against the game's own ground under the wheel (race.js `seat`).
+impl SeatGround for RaceGround {
+    fn sim_at(&self, x: f64, z: f64) -> f64 {
+        self.relief.sim_at(x, z)
+    }
+    fn sim_slope_at(&self, x: f64, z: f64) -> f64 {
+        self.relief.sim_slope_at(x, z)
+    }
+    fn offset_at(&self, x: f64, z: f64) -> f64 {
+        self.ground_at(x, z) - self.relief.sim_at(x, z)
+    }
+}
+
+/// A truck model's wheels for seating (race.js `seats`): its hubs (the TRK's anchors, FR FL RR RL) and its tire's radius;
+/// its own tire's size (radius, width, feet) where it has one (a 4x4 Evolution or CART vehicle: the build's `tire`), for
+/// how much it throws and how wide its tracks are (race.js `wheels: wheelShare(model.tire)`, `tread: treadShare`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Seat {
+    pub hubs: [Option<[f64; 3]>; 4],
+    pub radius: f64,
+    pub tire: Option<(f64, f64)>,
+}
+
+impl Seat {
+    /// How much it throws against a stock truck (game/tire-effects.js `wheelShare`).
+    pub fn wheels(&self) -> f64 {
+        omc_rules::tire_effects::wheel_share(self.tire)
+    }
+    /// How wide its tracks are against a stock truck's (game/tire-effects.js `treadShare`).
+    pub fn tread(&self) -> f64 {
+        omc_rules::tire_effects::tread_share(self.tire.map(|t| t.1))
+    }
+}
+
+/// Each built truck's seat, by `RenderData::trucks`, with its tire's size from the build's simulation figures.
+pub fn seats(render: &RenderData, sim: &omc_assets::sim_data::TrackSim) -> Vec<Seat> {
+    render.trucks.iter().map(|t| Seat { tire: sim.truck(&t.file).and_then(|s| s.tire).map(|t| (t.radius_ft, t.width_ft)), ..seat_of(t) }).collect()
+}
+
+fn seat_of(t: &TruckRender) -> Seat {
+    let tire = t.parts.iter().find(|p| p.role == "tireRight").or_else(|| t.parts.iter().find(|p| p.role == "tireLeft"));
+    let radius = tire_radius_ft(tire.and_then(|p| p.model.bounds).map(|b| (b.min[1], b.max[1])));
+    Seat { hubs: std::array::from_fn(|i| t.anchors.get(i).copied().flatten()), radius, tire: None }
+}
+
+/// A drawn truck's pose seated on the drawn ground (`conformPose`); `ice_level_ft` in Snow the water's level.
+pub fn seated(pose: &TruckPose, ground: &RaceGround, seat: &Seat, ice_level_ft: Option<f64>) -> TruckPose {
+    // Without Smooth terrain the trucks stand on the ground drawn (race.js: `seat` only with `relief`).
+    if !ground.smoothed {
+        return *pose;
+    }
+    let given = SeatPose {
+        pos: pose.pos,
+        matrix: pose.matrix,
+        axles: pose.axles.map(|(articulation, travel)| SeatAxle { articulation, travel }),
+        seat_lift: 0.0,
+    };
+    let moved = conform_pose(&given, ground, &seat.hubs, seat.radius, ice_level_ft);
+    TruckPose { pos: moved.pos, axles: moved.axles.map(|a| (a.articulation, a.travel)), ..*pose }
+}

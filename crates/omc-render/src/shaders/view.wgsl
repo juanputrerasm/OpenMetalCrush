@@ -1,0 +1,124 @@
+// The frame's view, fog and start lamps, shared by every world shader (omc::view).
+#define_import_path omc::view
+
+struct View {
+    view_proj: mat4x4<f32>,
+    // The eye, scene feet; w unused.
+    eye: vec4<f32>,
+    // The way the camera looks (the fog's depth is along it).
+    forward: vec4<f32>,
+    // Linear RGB.
+    fog_color: vec4<f32>,
+    // near, far, on (0 or 1), unused.
+    fog: vec4<f32>,
+    lamp_red: vec4<f32>,
+    lamp_green: vec4<f32>,
+    // The way to the sun (scene), and its strength in w.
+    sun: vec4<f32>,
+    // x: the ambient light's strength; y: the texture cycles' frame (15 a second); z: the instances in a world copy; w: the
+    // classic look's unlit ground's brightness by the weather's light.
+    light: vec4<f32>,
+    // The nine copies of the world (render/track-scene.js `WORLD_COPIES`): x, z offset in scene feet, w 1 when drawn.
+    copies: array<vec4<f32>, 9>,
+    // The sun's shadow cascades (render/sun-shadows.js): each one's light matrix, the view depth its band ends at
+    // (feet), its normal offset (feet) and depth bias; x of `shadow` their strength (0: none), y the map's texels.
+    shadow_matrices: array<mat4x4<f32>, 4>,
+    shadow_ends: vec4<f32>,
+    shadow_normal_bias: vec4<f32>,
+    shadow_depth_bias: vec4<f32>,
+    shadow: vec4<f32>,
+    // Natural light (render/light-rig.js, light.wgsl): the sun's colour times its strength, w 1 where the materials
+    // apply the curve themselves; the hemisphere light's sky colour from above and ground colour from below.
+    sun_light: vec4<f32>,
+    sky_light: vec4<f32>,
+    ground_light: vec4<f32>,
+    // Glossy paint (render/gloss.js, gloss.wgsl): the sky art's colours overhead (w: how much more paint shines wet)
+    // and at the horizon, the ground's below the horizon, and the sun's light for the glint.
+    gloss_zenith: vec4<f32>,
+    gloss_horizon: vec4<f32>,
+    gloss_ground: vec4<f32>,
+    gloss_sun: vec4<f32>,
+    // The lights on the ground (light.wgsl `pools_light`; renderer.rs `PoolLight`): each one's place (scene) and strength,
+    // its aim and reach (0 without end), the cosines of its edge (three.js `coneCos`, `penumbraCos`) and its decay, its
+    // colour; x of `pools` how many are summed (0 while none is lit), y 1 where the classic ground is lit (the weathers
+    // that light the lamps: weather-scene.js `set`).
+    pool_at: array<vec4<f32>, 16>,
+    pool_way: array<vec4<f32>, 16>,
+    pool_cone: array<vec4<f32>, 16>,
+    pool_colour: array<vec4<f32>, 16>,
+    pools: vec4<f32>,
+    // The start gantry with "Truck lamps" (world.wgsl `START_LAMPS`, start-lamps.js): the red and the green bar's face
+    // (`uLampBar`: from x, to x, its middle's height, how many lamps, in the model's frame) and lit colour (`uLampLit`).
+    gantry_face: array<vec4<f32>, 2>,
+    gantry_lit: array<vec4<f32>, 2>,
+    // Each bar's own box in its model's frame (start-lamps.js: a `uLampBar` a bar; start_lamps.rs `GANTRY_BARS`):
+    // min.xyz and its lamps, max.xyz and its colour (1 red, 2 green); how many in `gantry_bar_count.x`.
+    gantry_bars: array<vec4<f32>, 16>,
+    gantry_bar_count: vec4<f32>,
+    // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
+    // of renderer.rs `ViewUniform`.
+};
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(2) var shadow_maps: texture_depth_2d_array;
+@group(0) @binding(3) var shadow_sampler: sampler_comparison;
+
+// three.js's linear Fog, by the view depth.
+fn fog_mix(color: vec3<f32>, depth: f32) -> vec3<f32> {
+    let f = clamp((depth - view.fog.x) / max(view.fog.y - view.fog.x, 1e-3), 0.0, 1.0) * view.fog.z;
+    return mix(color, view.fog_color.rgb, f);
+}
+
+fn view_depth(world: vec3<f32>) -> f32 {
+    return dot(world - view.eye.xyz, view.forward.xyz);
+}
+
+// The lit materials' light and the curve are light.wgsl's (omc::light).
+
+// One compared read of cascade `i` at `uv`: the share of the four texels about it that the point at depth `z` is not
+// behind (bilinear, as the graphics card weighs a compared read).
+fn shadow_read(uv: vec2<f32>, i: u32, z: f32) -> f32 {
+    return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, i, z);
+}
+
+// How much of the sun reaches `world` (normal `n`, view depth `depth`): 1 in the open (sun-shadows.js COMPARED_PARS).
+// The cascade is the one whose band of view depth the point lies in; past the last, none. Cascade 0 is read as
+// three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`), the others in one.
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    let strength = view.shadow.x;
+    if strength <= 0.0 || depth < 0.0 || depth >= view.shadow_ends.w {
+        return 1.0;
+    }
+    var i = 3u;
+    if depth < view.shadow_ends.x {
+        i = 0u;
+    } else if depth < view.shadow_ends.y {
+        i = 1u;
+    } else if depth < view.shadow_ends.z {
+        i = 2u;
+    }
+    let c = view.shadow_matrices[i] * vec4<f32>(world + n * view.shadow_normal_bias[i], 1.0);
+    let ndc = c.xyz / c.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let z = ndc.z + view.shadow_depth_bias[i];
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || z > 1.0 {
+        return 1.0;
+    }
+    var s: f32;
+    if i == 0u {
+        // Along each axis the texels left of the point's lower neighbour weigh 1 - f, 1, 1 and f: two pairs, each one read.
+        let size = view.shadow.y;
+        let t = uv * size + 0.5;
+        let f = fract(t);
+        let m = t - f;
+        let first = 2.0 - f;
+        let second = 1.0 + f;
+        let a = (m - 1.5 + 1.0 / first) / size;
+        let b = (m + 0.5 + f / second) / size;
+        s = (first.x * first.y * shadow_read(a, i, z) + second.x * first.y * shadow_read(vec2<f32>(b.x, a.y), i, z)
+            + first.x * second.y * shadow_read(vec2<f32>(a.x, b.y), i, z) + second.x * second.y * shadow_read(b, i, z)) / 9.0;
+    } else {
+        s = shadow_read(uv, i, z);
+    }
+    return mix(1.0, s, strength);
+}

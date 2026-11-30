@@ -1,0 +1,191 @@
+//! The trucks' lamps, ported from OpenMTM2 `src/render/truck-object.js` (`createLamps`'s and `createRichLamps`'s lens
+//! sprites and beams, `lensTexture`) and `src/render/light-beam.js` (`beamGeometry`, `beamMaterial`, and with "Truck
+//! lamps" `shaftGeometry`, `shaftMaterial`, `aimShaft`): the frame's lenses and beams as world-space triangles, drawn by
+//! `shaders/glow.wgsl` added to the picture. Which lamp is lit, how bright and where it aims are the app's
+//! (`omc_rules::truck_lights`); this only draws them.
+
+use crate::scene::Beam;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Quat, Vec3};
+
+/// The cone's sides, and how its fuzz repeats: twice around, once every 12 ft along (at least once).
+const BEAM_SIDES: usize = 24;
+const BEAM_TEXTURE_FEET: f32 = 12.0;
+const BEAM_TEXTURE_AROUND: f32 = 2.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
+pub(crate) struct GlowVertex {
+    pub pos: [f32; 3],
+    pub uv: [f32; 2],
+    pub along: f32,
+    pub strength: f32,
+    pub layer: u32,
+    pub kind: u32,
+    pub normal: [f32; 3],
+}
+
+/// A run of the frame's glow vertices drawn with one texture array.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GlowRun {
+    pub array: usize,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// Appends `verts` as a run of `array`, joined to the last run when it is the same array.
+pub(crate) fn push_run(runs: &mut Vec<GlowRun>, out: &mut Vec<GlowVertex>, array: usize, verts: &[GlowVertex]) {
+    let first = out.len() as u32;
+    out.extend_from_slice(verts);
+    match runs.last_mut() {
+        Some(r) if r.array == array && r.first + r.count == first => r.count += verts.len() as u32,
+        _ => runs.push(GlowRun { array, first, count: verts.len() as u32 }),
+    }
+}
+
+/// How a lens is drawn (glow.wgsl `kind`): the base look's, its bitmap at an opacity; with "Truck lamps" its bitmap
+/// glowing past white, or for a lamp without one a soft round glow in its tone (truck-object.js `lensTexture`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LensKind {
+    Base,
+    Soft([f32; 3]),
+    Bitmap,
+}
+
+/// A lens: a sprite `half * 2` across facing the camera (`right`, `up` its axes in the scene) at `centre`, its bitmap
+/// at `strength` (the base look's opacity, "Truck lamps"' glow). three.js's sprite puts its bitmap's first row at the
+/// bottom.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lens_quad(centre: Vec3, half: f32, right: Vec3, up: Vec3, strength: f32, layer: u32, kind: LensKind) -> [GlowVertex; 6] {
+    let (kind, tone) = match kind {
+        LensKind::Base => (0, [0.0, 1.0, 0.0]),
+        LensKind::Soft(tone) => (2, tone),
+        LensKind::Bitmap => (3, [0.0, 1.0, 0.0]),
+    };
+    let corner = |sx: f32, sy: f32, uv: [f32; 2]| GlowVertex {
+        pos: (centre + right * (sx * half) + up * (sy * half)).to_array(),
+        uv,
+        along: 0.0,
+        strength,
+        layer,
+        kind,
+        normal: tone,
+    };
+    let (a, b, c, d) = (corner(-1.0, -1.0, [0.0, 0.0]), corner(1.0, -1.0, [1.0, 0.0]), corner(1.0, 1.0, [1.0, 1.0]), corner(-1.0, 1.0, [0.0, 1.0]));
+    [a, b, c, a, c, d]
+}
+
+/// A beam (`beamGeometry`): an open cone of 24 sides from `at` along `dir` (both in the body's scene frame), placed by
+/// the body's matrix, at `intensity`. three.js's `CylinderGeometry` laid along +z: the rim at v = 1, the lamp at 0.
+pub(crate) fn beam_cone(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, intensity: f32) -> Vec<GlowVertex> {
+    let rot = Quat::from_rotation_arc(Vec3::Z, dir.normalize_or(Vec3::Z));
+    let place = *body * Mat4::from_rotation_translation(rot, at);
+    let turn = glam::Mat3::from_mat4(place);
+    let (len, base, rim) = (beam.length.max(1e-3), beam.base.max(0.01), beam.rim.max(0.01));
+    let slope = (base - rim) / len;
+    let repeat = [BEAM_TEXTURE_AROUND, (len / BEAM_TEXTURE_FEET).max(1.0)];
+    let vertex = |i: usize, top: bool| {
+        let u = i as f32 / BEAM_SIDES as f32;
+        let theta = u * std::f32::consts::TAU;
+        let (s, c) = theta.sin_cos();
+        let r = if top { rim } else { base };
+        // The cylinder's (r sin, y, r cos), turned by rotateX(pi / 2): (x, -z, y).
+        let local = Vec3::new(r * s, -r * c, if top { len } else { 0.0 });
+        let normal = turn * Vec3::new(s, -c, slope).normalize();
+        let v = if top { 1.0 } else { 0.0 };
+        GlowVertex { pos: place.transform_point3(local).to_array(), uv: [u * repeat[0], v * repeat[1]], along: v, strength: intensity, layer: beam.fuzz.map(|f| f.layer).unwrap_or(0), kind: 1, normal: normal.to_array() }
+    };
+    let mut out = Vec::with_capacity(BEAM_SIDES * 6);
+    for i in 0..BEAM_SIDES {
+        let (a, b, c, d) = (vertex(i, false), vertex(i + 1, false), vertex(i + 1, true), vertex(i, true));
+        out.extend([a, b, c, a, c, d]);
+    }
+    out
+}
+
+/// A vertex of a beam as light in the air (glow.wgsl `vs_shaft`): where it is (scene), where in the beam's own frame,
+/// the eye in that frame, the beam's shape (length, radius at the lamp and at its end, 1 with the eye inside) and its
+/// colour times its intensity.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
+pub(crate) struct ShaftVertex {
+    pub pos: [f32; 3],
+    pub local: [f32; 3],
+    pub eye: [f32; 3],
+    pub shape: [f32; 4],
+    pub tint: [f32; 3],
+}
+
+/// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
+/// along `dir` (the body's scene frame) placed by the body's matrix, for the eye at `eye` (scene), in `tint` (its tone
+/// times its intensity). The faces wind outward, so a face seen from outside is a front face.
+pub(crate) fn shaft(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, eye: Vec3, tint: [f32; 3]) -> Vec<ShaftVertex> {
+    let rot = Quat::from_rotation_arc(Vec3::Z, dir.normalize_or(Vec3::Z));
+    let place = *body * Mat4::from_rotation_translation(rot, at);
+    let (len, base, rim) = (beam.length.max(1e-3), beam.base.max(0.01), beam.rim.max(0.01));
+    let e = place.inverse().transform_point3(eye);
+    let radius = base + (rim - base) / len * e.z;
+    let inside = e.z > 0.0 && e.z < len && e.x.hypot(e.y) < radius;
+    let shape = [len, base, rim, inside as u32 as f32];
+    let vertex = |local: Vec3| ShaftVertex { pos: place.transform_point3(local).to_array(), local: local.to_array(), eye: e.to_array(), shape, tint };
+    let ring = |i: usize, top: bool| {
+        let (s, c) = (i as f32 / BEAM_SIDES as f32 * std::f32::consts::TAU).sin_cos();
+        let r = if top { rim } else { base };
+        Vec3::new(r * s, -r * c, if top { len } else { 0.0 })
+    };
+    let mut out = Vec::with_capacity(BEAM_SIDES * 12);
+    let (lamp, end) = (Vec3::ZERO, Vec3::new(0.0, 0.0, len));
+    for i in 0..BEAM_SIDES {
+        let (a, b, c, d) = (ring(i, false), ring(i + 1, false), ring(i + 1, true), ring(i, true));
+        out.extend([a, b, c, a, c, d, lamp, b, a, end, d, c].map(vertex));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::TextureRef;
+
+    #[test]
+    fn a_beam_runs_from_the_lamp_along_its_aim() {
+        let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: Some(TextureRef { array: 0, layer: 3 }) };
+        let v = beam_cone(&Mat4::IDENTITY, Vec3::new(1.0, 3.0, -8.0), Vec3::new(0.0, 0.0, -1.0), &beam, 0.14);
+        assert_eq!(v.len(), 24 * 6);
+        let lamp = v.iter().filter(|p| p.along == 0.0).map(|p| (Vec3::from(p.pos) - Vec3::new(1.0, 3.0, -8.0)).length()).fold(0.0f32, f32::max);
+        assert!((lamp - 0.5).abs() < 1e-4, "the lamp's end is the base radius about it");
+        assert!(v.iter().filter(|p| p.along == 1.0).all(|p| (p.pos[2] - (-83.0)).abs() < 1e-3), "the rim 75 ft along the aim");
+        assert_eq!(v[0].layer, 3);
+        assert!((v.iter().map(|p| p.uv[1]).fold(0.0f32, f32::max) - 75.0 / 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_lens_faces_the_camera() {
+        let q = lens_quad(Vec3::new(0.0, 5.0, 0.0), 0.5, Vec3::X, Vec3::Y, 0.7, 2, LensKind::Base);
+        assert_eq!(q[0].pos, [-0.5, 4.5, 0.0]);
+        assert_eq!(q[2].pos, [0.5, 5.5, 0.0]);
+        assert!(q.iter().all(|v| v.strength == 0.7 && v.kind == 0));
+        let soft = lens_quad(Vec3::ZERO, 1.3, Vec3::X, Vec3::Y, 7.0, 0, LensKind::Soft([1.0, 0.92, 0.8]));
+        assert!(soft.iter().all(|v| v.kind == 2 && v.normal == [1.0, 0.92, 0.8] && v.strength == 7.0));
+    }
+
+    #[test]
+    fn a_shaft_is_its_beams_frustum_closed_and_wound_outward() {
+        let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
+        let v = shaft(&Mat4::IDENTITY, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 0.0, -1.0), &beam, Vec3::new(0.0, 3.0, 20.0), [1.0; 3]);
+        assert_eq!(v.len(), 24 * 12);
+        // Behind the lamp: outside it; the eye in the beam's frame on its axis, 20 ft behind.
+        assert_eq!(v[0].shape[3], 0.0);
+        assert!((v[0].eye[2] + 20.0).abs() < 1e-3 && v[0].eye[0].abs() < 1e-3);
+        // Every face's normal (by its winding) points away from the beam's axis or out of its ends.
+        for t in v.chunks(3) {
+            let (a, b, c) = (Vec3::from(t[0].local), Vec3::from(t[1].local), Vec3::from(t[2].local));
+            let n = (b - a).cross(c - a);
+            let mid = (a + b + c) / 3.0;
+            let out = if n.z.abs() > n.truncate().length() { Vec3::new(0.0, 0.0, if mid.z < 1.0 { -1.0 } else { 1.0 }) } else { Vec3::new(mid.x, mid.y, 0.0) };
+            assert!(n.dot(out) > 0.0, "a face wound inward at {mid}");
+        }
+        let inside = shaft(&Mat4::IDENTITY, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), &beam, Vec3::new(0.0, 0.0, -30.0), [1.0; 3]);
+        assert_eq!(inside[0].shape[3], 1.0);
+    }
+}

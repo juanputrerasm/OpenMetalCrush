@@ -1,0 +1,96 @@
+// The light every lit material takes (OpenMTM2 src/render/light-rig.js with "Natural light"; race.js's white sun of
+// 2.2 and ambient light of 0.9, scaled by the weather, without it), and the curve. The hook the other parts call: a
+// surface that shades itself (the ground's detail and weather, the water) takes `lambert`, `ambient_light` and
+// `sun_light` from here and `tone` before its fog, so it is lit and rolled off as the rest of the world is.
+#define_import_path omc::light
+#import omc::view::view
+#import omc::tone::tone_curve
+
+const PI: f32 = 3.14159265;
+
+// The sun's light on a face square to it: its colour times its strength (`sun.color * sun.intensity`).
+fn sun_light() -> vec3<f32> {
+#ifdef NATURAL_LIGHT
+    return view.sun_light.rgb;
+#else
+    return vec3<f32>(view.sun.w);
+#endif
+}
+
+// The light with no direction on a face turned to `n`: the white ambient light, or with Natural light the hemisphere
+// light (three.js `HemisphereLight`: the ground's colour from below, the sky's from above, mixed by the face's lean).
+fn ambient_light(n: vec3<f32>) -> vec3<f32> {
+#ifdef NATURAL_LIGHT
+    return mix(view.ground_light.rgb, view.sky_light.rgb, 0.5 * n.y + 0.5);
+#else
+    return vec3<f32>(view.light.x);
+#endif
+}
+
+// three.js's Lambert of a surface of colour `c` facing `n` at the scene's lights, the sun let through by `shadow`
+// (CSM: `directLight.color *= getShadow(...)`): each light's irradiance through the Lambert BRDF (c / pi).
+fn lambert(c: vec3<f32>, n: vec3<f32>, shadow: f32) -> vec3<f32> {
+#ifdef NATURAL_LIGHT
+    let direct = max(dot(n, view.sun.xyz), 0.0) * shadow;
+    return c * (ambient_light(n) + sun_light() * direct) / PI;
+#else
+    let direct = max(dot(n, view.sun.xyz), 0.0) * view.sun.w * shadow;
+    return c * (view.light.x + direct) / PI;
+#endif
+}
+
+// `lambert` with Community Patch 4's foliage (track-scene.js `foliage`, CP4_EXE_ANALYSIS.md 15.12): a translucency `t`
+// lights a face by `mix(I, max(I, I_back), t)`, the sun's cosine taken as `mix(max(n.l, 0), |n.l|, t)`, so a leaf lit
+// from behind glows instead of going dark. With `t` 0 it is `lambert`.
+fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32) -> vec3<f32> {
+    let nl = dot(n, view.sun.xyz);
+    let cosine = mix(max(nl, 0.0), abs(nl), t);
+#ifdef NATURAL_LIGHT
+    return c * (ambient_light(n) + sun_light() * cosine * shadow) / PI;
+#else
+    return c * (view.light.x + cosine * view.sun.w * shadow) / PI;
+#endif
+}
+
+// The curve, where the materials go to the screen themselves (light-rig.js: three.js's custom tone mapping, applied on
+// the way to the screen): with the lens its final pass applies it, and the mirror's picture, a target of its own, takes
+// none (`view.sun_light.w` 0). Without Natural light nothing is curved.
+fn tone(color: vec3<f32>) -> vec3<f32> {
+#ifdef NATURAL_LIGHT
+    if view.sun_light.w > 0.5 {
+        return tone_curve(color);
+    }
+#endif
+    return color;
+}
+
+#ifdef POOLS
+// The spot lights on what is lit (three.js `SpotLight` in a Lambert material; render/weather-scene.js's headlight pools,
+// start-lamps.js's light): each one's irradiance at `world` on a face turned to `n`, no shadow, summed for every light
+// shown, put out or not (game/truck-lights.js `placeHeadlightPools`). It goes through the Lambert BRDF as the rest:
+// `c * pools_light(world, n) / PI` beside `lambert`.
+fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = u32(view.pools.x);
+    for (var i = 0u; i < count; i++) {
+        let to = view.pool_at[i].xyz - world;
+        let d = max(length(to), 1e-4);
+        let l = to / d;
+        let cone = view.pool_cone[i];
+        // three.js `getSpotAttenuation` and `getDistanceAttenuation`.
+        let spot = smoothstep(cone.x, cone.y, dot(-l, view.pool_way[i].xyz));
+        var fall = 1.0;
+        if cone.z > 0.0 {
+            fall = 1.0 / max(pow(d, cone.z), 0.01);
+        }
+        let cutoff = view.pool_way[i].w;
+        if cutoff > 0.0 {
+            let r = d / cutoff;
+            let s = clamp(1.0 - r * r * r * r, 0.0, 1.0);
+            fall *= s * s;
+        }
+        sum += view.pool_colour[i].rgb * (view.pool_at[i].w * spot * fall * max(dot(n, l), 0.0));
+    }
+    return sum;
+}
+#endif

@@ -1,0 +1,439 @@
+//! Vehicles of the other Terminal Reality games in the shape a truck is drawn in: CART Precision Racing's cars
+//! (`VEHICLE\<name>.CAR`) and 4x4 Evolution 1 and 2's trucks (`TRUCK\<name>.TRK`). Ports OpenMTM2
+//! `src/worker/foreign-truck-build.js` (`parseForeignTruckId`, `foreignTruckId`, `decodeCmdModel`, `tireSize`,
+//! `takeAxle`, `evoTruckMaterials`, `withHelmet`, `cprWheelPlaces`, `buildForeignTruckRender`) and `cprAnchorsForSag`
+//! of `src/shared/cpr-anchors.js` (its per-axle form).
+//!
+//! A vehicle of another game is named `<GAME>:<file>`; its files are looked up as its own game sees them
+//! (`PodSet::scoped`). A CPR car is its `.CMD` body (the road-course wing package) with the driver's helmet and four
+//! wheels; an Evolution truck its `.SMF` body and tires, its axle groups taken out and scaled to their track, its
+//! stock parts fitted to its figures.
+//!
+//! PHASE 5: an Evolution truck's bump maps as normal maps, its lamps and their glow, its axle bars and shocks (the
+//! suspension art); a CPR car has no lamps.
+
+use crate::art::{load_art_texture, ArtOptions};
+use crate::evo_models::{decode_smf_model, load_evo_model_textures, stem_upper, SmfMeshInfo};
+use crate::model::decode_model;
+use crate::palette::PaletteResolver;
+use crate::pod_set::PodSet;
+use crate::render_data::{Bounds, Model, ModelMesh, Texture, TruckPart, TruckRender};
+use crate::truck::{BuiltTruck, TireSize, TruckSim};
+use openphotex::cpr::cmd::{cmd_face_triangles, cmd_wing_packages, parse_cpr_cmd, CMD_NORMAL_SCALE, CMD_POSITION_SCALE, CMD_UV_SCALE};
+use openphotex::cpr::garage::cpr_default_setup;
+use openphotex::evo::parts::parse_evo_parts;
+use openphotex::evo::trk::EVO_WHEEL_KEYS;
+use openphotex::pod::pod_path_title;
+use openphotex::truck::common::Vec3;
+use openphotex::truck::manifest::{parse_truck_manifest, TruckManifest};
+use openphotex::truck::mtm_trk::MTM_WHEEL_KEYS;
+use openphotex_sim::cpr::rules::CPR_CAR;
+use openphotex_sim::evo::spec::{apply_evo_parts, evo_spec_from_trk};
+use std::collections::{HashMap, HashSet};
+
+/// An Evolution truck with an axle-bar texture has its axles drawn this share of their track (`EVO_BAR_AXLE_SPAN`).
+const EVO_BAR_AXLE_SPAN: f64 = 0.93;
+/// How a lamp group is moved off the body (`EVO_LAMP_NUDGE`, game frame).
+const EVO_LAMP_NUDGE: [(&str, [f64; 3]); 9] = [
+    ("BC", [0.0, 0.0, -0.04]),
+    ("BL", [-0.02, 0.0, -0.04]),
+    ("BR", [0.02, 0.0, -0.04]),
+    ("FL", [0.0, 0.0, 0.02]),
+    ("FR", [0.0, 0.0, 0.02]),
+    ("HL", [-0.02, 0.0, 0.04]),
+    ("HR", [0.02, 0.0, 0.04]),
+    ("RL", [-0.02, 0.0, -0.04]),
+    ("RR", [0.02, 0.0, -0.04]),
+];
+const CPR_SUSPENSION_GROUPS: [&str; 4] = ["RFSUSP", "LFSUSP", "RRSUSP", "LRSUSP"];
+
+/// `<GAME>:<file>` for a vehicle of another game (`foreignTruckId`).
+pub fn foreign_truck_id(game: &str, file: &str) -> String {
+    format!("{game}:{}", pod_path_title(file))
+}
+
+/// `(game, file)` of a `<GAME>:<file>` name (`parseForeignTruckId`).
+pub fn parse_foreign_truck_id(id: &str) -> Option<(String, String)> {
+    let (game, file) = id.split_once(':')?;
+    let game = game.to_uppercase();
+    (matches!(game.as_str(), "CPR" | "EVO1" | "EVO2") && !file.is_empty()).then(|| (game, pod_path_title(file)))
+}
+
+fn xyz(v: &Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// A CPR `.CMD` body as a model (`decodeCmdModel`): fixed point, x lateral, y up, z forward, z mirrored for the
+/// scene; the speedway wing package left out.
+pub fn decode_cmd_model(bytes: &[u8], name: &str) -> Option<Model> {
+    let cmd = parse_cpr_cmd(bytes, name).ok()?;
+    let texture_name = cmd.texture_name.to_uppercase();
+    let speedway: HashSet<String> =
+        cmd_wing_packages(cmd.parts.iter().map(|p| p.name.as_str())).map(|w| w.speedway.into_iter().collect()).unwrap_or_default();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut meshes = Vec::new();
+    for part in &cmd.parts {
+        if speedway.contains(&part.name) {
+            continue;
+        }
+        let at = |i: usize| -> Vec3 {
+            let g = |k: usize| part.vertices.get(i * 3 + k).copied().unwrap_or(f64::NAN);
+            Vec3 {
+                x: (g(0) + part.center.x) * CMD_POSITION_SCALE,
+                y: (g(1) + part.center.y) * CMD_POSITION_SCALE,
+                z: (g(2) + part.center.z + cmd.low_detail_center_z) * CMD_POSITION_SCALE,
+            }
+        };
+        let mut mesh = ModelMesh {
+            group_name: part.name.clone(),
+            texture_name: texture_name.clone(),
+            color: if texture_name.is_empty() { Some(0x9b9b9b) } else { None },
+            double_sided: true,
+            ..Default::default()
+        };
+        for face in &part.faces {
+            let points: Vec<Vec3> = face.corners.iter().map(|c| at(c.vertex_index)).collect();
+            for tri in cmd_face_triangles(&points) {
+                for k in tri {
+                    let (corner, p) = (&face.corners[k], points[k]);
+                    let n = corner.vertex_index * 3;
+                    let g = |k: usize| part.normals.get(n + k).copied().unwrap_or(f64::NAN) * CMD_NORMAL_SCALE;
+                    let (nx, ny, nz) = (g(0), g(1), g(2));
+                    let l = (nx * nx + ny * ny + nz * nz).sqrt();
+                    let l = if l == 0.0 || l.is_nan() { 1.0 } else { l };
+                    mesh.positions.extend([p.x as f32, p.y as f32, -p.z as f32]);
+                    mesh.normals.extend([(nx / l) as f32, (ny / l) as f32, (-nz / l) as f32]);
+                    mesh.uvs.extend([(corner.u / CMD_UV_SCALE) as f32, (corner.v / CMD_UV_SCALE) as f32]);
+                    for (a, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                        if v < lo[a] {
+                            lo[a] = v;
+                        }
+                        if v > hi[a] {
+                            hi[a] = v;
+                        }
+                    }
+                }
+            }
+        }
+        if !mesh.positions.is_empty() {
+            meshes.push(mesh);
+        }
+    }
+    let bounds = (!meshes.is_empty()).then_some(Bounds { min: lo, max: hi });
+    Some(Model {
+        name: name.into(),
+        meshes,
+        texture_names: if texture_name.is_empty() { Vec::new() } else { vec![texture_name] },
+        bounds,
+        ..Default::default()
+    })
+}
+
+/// A tire model's size in feet: half its height, its width across (`tireSize`).
+pub fn tire_size(model: Option<&Model>) -> Option<TireSize> {
+    let b = model?.bounds?;
+    let radius_ft = (b.max[1] - b.min[1]).max(b.max[2] - b.min[2]) / 2.0;
+    let width_ft = b.max[0] - b.min[0];
+    (radius_ft > 0.0 && width_ft > 0.0).then_some(TireSize { radius_ft, width_ft })
+}
+
+/// The body's group matching `pattern` (AXLEF, AXLER) taken out as a model of its own, recentred and scaled to
+/// `span` feet across (`takeAxle`).
+fn take_axle(body: &mut Model, info: &mut Vec<SmfMeshInfo>, is_axle: impl Fn(&str) -> bool, span: f64, name: &str) -> Option<Model> {
+    if !body.meshes.iter().any(|m| is_axle(&m.group_name)) || !(span > 0.0) {
+        return None;
+    }
+    let mut taken = Vec::new();
+    let (mut keep, mut keep_info) = (Vec::new(), Vec::new());
+    for (m, i) in std::mem::take(&mut body.meshes).into_iter().zip(std::mem::take(info)) {
+        if is_axle(&m.group_name) {
+            taken.push(m);
+        } else {
+            keep.push(m);
+            keep_info.push(i);
+        }
+    }
+    body.meshes = keep;
+    *info = keep_info;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for m in &taken {
+        for (i, &v) in m.positions.iter().enumerate() {
+            let (a, v) = (i % 3, v as f64);
+            lo[a] = lo[a].min(v);
+            hi[a] = hi[a].max(v);
+        }
+    }
+    let centre: [f64; 3] = std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0);
+    let w = hi[0] - lo[0];
+    let scale = span / if w == 0.0 { 1.0 } else { w };
+    for m in &mut taken {
+        for (i, v) in m.positions.iter_mut().enumerate() {
+            *v = ((*v as f64 - centre[i % 3]) * scale) as f32;
+        }
+    }
+    let half: [f64; 3] = std::array::from_fn(|a| (hi[a] - lo[a]) / 2.0 * scale);
+    let mut texture_names: Vec<String> = Vec::new();
+    for m in &taken {
+        if !m.texture_name.is_empty() && !texture_names.contains(&m.texture_name) {
+            texture_names.push(m.texture_name.clone());
+        }
+    }
+    Some(Model { name: name.into(), meshes: taken, texture_names, bounds: Some(Bounds { min: half.map(|v| -v), max: half }), ..Default::default() })
+}
+
+fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
+    let bytes = view.read(&format!("TRUCK\\{file}")).ok().flatten()?;
+    let TruckManifest::Evo(manifest) = parse_truck_manifest(&bytes, Some(file)) else { return None };
+    let smf = |stem: &str| -> Option<(Model, Vec<SmfMeshInfo>)> {
+        if stem.is_empty() {
+            return None;
+        }
+        let data = view.read(&format!("MODELS\\{stem}.SMF")).ok().flatten()?;
+        decode_smf_model(&data, &format!("{stem}.SMF"))
+    };
+    let base_spec = evo_spec_from_trk(&manifest);
+    let (spec, lift_ft, tire_model_base) = if manifest.stock_parts.is_empty() {
+        (base_spec, 0.0, None)
+    } else {
+        let parts = view.read("PARTS\\PARTS.TXT").ok().flatten().map(|b| parse_evo_parts(&b)).unwrap_or_default();
+        let r = apply_evo_parts(&base_spec, &manifest.stock_parts, &parts);
+        (r.spec, r.lift_ft, r.tire_model_base)
+    };
+    let tire_base = tire_model_base.unwrap_or_else(|| stem_upper(manifest.tire_model_base_name.as_deref().unwrap_or("")));
+    let tire = |side: &str| -> Option<Model> {
+        if tire_base.is_empty() {
+            return None;
+        }
+        ["16", "12", "08"].iter().find_map(|d| smf(&format!("{tire_base}{d}{side}")).map(|(m, _)| m).filter(|m| !m.meshes.is_empty()))
+    };
+    let (mut body, mut body_info) = smf(&stem_upper(manifest.truck_model_base_name.as_deref().unwrap_or("")))?;
+    if body.meshes.is_empty() {
+        return None;
+    }
+    let (mut tire_left, mut tire_right) = (tire("L"), tire("R"));
+    let anchors: Vec<Option<[f64; 3]>> = EVO_WHEEL_KEYS
+        .iter()
+        .map(|k| manifest.wheel_anchors.get(k).map(xyz))
+        .map(|a| a.map(|a| if lift_ft != 0.0 && !lift_ft.is_nan() { [a[0], a[1] - lift_ft, a[2]] } else { a }))
+        .collect();
+    let tire_ft = tire_size(tire_left.as_ref().or(tire_right.as_ref()));
+    let bar = stem_upper(manifest.bar_texture_name.as_deref().unwrap_or(""));
+    let bars = file == "AMT.TRK" || (!bar.is_empty() && bar != "NULL");
+    let (mut axle_front, mut axle_rear) = (None, None);
+    if anchors.iter().all(Option::is_some) {
+        let a: Vec<[f64; 3]> = anchors.iter().flatten().copied().collect();
+        let span = |r: [f64; 3], l: [f64; 3]| (r[0] - l[0]) * if bars { EVO_BAR_AXLE_SPAN } else { 1.0 };
+        let is = |g: &str, x: &str| {
+            let g = g.to_uppercase();
+            g == x || g == format!("{x}L")
+        };
+        let body_name = body.name.clone();
+        axle_front = take_axle(&mut body, &mut body_info, |g| is(g, "AXLEF"), span(a[0], a[1]), &format!("{body_name}#AXLEF"));
+        axle_rear = take_axle(&mut body, &mut body_info, |g| is(g, "AXLER"), span(a[2], a[3]), &format!("{body_name}#AXLER"));
+    }
+    let mut missing = HashSet::new();
+    let textures = {
+        let models = [Some(&mut body), tire_left.as_mut(), tire_right.as_mut(), axle_front.as_mut(), axle_rear.as_mut()];
+        load_evo_model_textures(view, models.into_iter().flatten(), &mut missing)
+    };
+    // 4x42.exe's materials (`evoTruckMaterials`): drawn from the front only, a transparent group blended by its art's
+    // alpha, a lamp group moved off the body.
+    for m in [Some(&mut body), tire_left.as_mut(), tire_right.as_mut(), axle_front.as_mut(), axle_rear.as_mut()].into_iter().flatten() {
+        for mesh in &mut m.meshes {
+            mesh.double_sided = false;
+        }
+    }
+    for (mesh, info) in body.meshes.iter_mut().zip(&body_info) {
+        if info.transparent && textures.get(&mesh.texture_name).is_some_and(|t| t.has_alpha) {
+            mesh.blended = true;
+            mesh.cutout = false;
+        }
+        let g = mesh.group_name.to_uppercase();
+        if let Some((_, [dx, dy, dz])) = g.strip_prefix("LIGHT").and_then(|l| EVO_LAMP_NUDGE.iter().find(|(k, _)| *k == l)) {
+            for p in mesh.positions.as_chunks_mut::<3>().0 {
+                p[0] = (p[0] as f64 + dx) as f32;
+                p[1] = (p[1] as f64 + dy) as f32;
+                p[2] = (p[2] as f64 - dz) as f32;
+            }
+        }
+    }
+    let mut parts = vec![TruckPart { role: "body".into(), model: body }];
+    for (role, m) in [("tireLeft", tire_left), ("tireRight", tire_right), ("axleFront", axle_front), ("axleRear", axle_rear)] {
+        if let Some(model) = m {
+            parts.push(TruckPart { role: role.into(), model });
+        }
+    }
+    let textures: Vec<Texture> = textures.into_iter().map(|(k, mut t)| {
+        t.name = k;
+        t
+    }).collect();
+    Some(BuiltTruck {
+        sim: TruckSim {
+            anchors: anchors.clone(),
+            scrape_points: manifest.scrape_points.iter().map(xyz).collect(),
+            tire: tire_ft,
+            evo_spec: Some(spec),
+            rest_hubs: None,
+            game: Some(game.into()),
+        },
+        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, ..Default::default() },
+        textures,
+    })
+}
+
+/// The body with the driver's helmet in it at `at` (`withHelmet`).
+pub fn with_helmet(body: Model, helmet: Option<Model>, at: Option<[f64; 3]>) -> Model {
+    let (Some(helmet), Some(at)) = (helmet, at) else { return body };
+    if helmet.meshes.is_empty() {
+        return body;
+    }
+    let offset = [at[0], at[1], -at[2]];
+    let mut out = body;
+    let bounds = match (out.bounds, helmet.bounds) {
+        (Some(b), Some(h)) => Some(Bounds {
+            min: std::array::from_fn(|a| b.min[a].min(h.min[a] + at[a])),
+            max: std::array::from_fn(|a| b.max[a].max(h.max[a] + at[a])),
+        }),
+        (b, _) => b,
+    };
+    for n in &helmet.texture_names {
+        if !out.texture_names.contains(n) {
+            out.texture_names.push(n.clone());
+        }
+    }
+    for mut mesh in helmet.meshes {
+        mesh.group_name = "HELMET".into();
+        for (i, v) in mesh.positions.iter_mut().enumerate() {
+            *v = (*v as f64 + offset[i % 3]) as f32;
+        }
+        out.meshes.push(mesh);
+    }
+    out.bounds = bounds;
+    out
+}
+
+/// Where a CPR car's wheels go and the one tire the simulation rolls on (`cprWheelPlaces`): `(anchors, rest_hubs,
+/// tire, tire_lift)`. `parts` are tireFR, tireFL, tireRR, tireRL, then the fallback left and right.
+fn cpr_wheel_places(
+    body: &Model,
+    corners: [Option<&Model>; 4],
+    fallback: Option<&Model>,
+    manifest_anchors: Vec<Option<[f64; 3]>>,
+) -> (Vec<Option<[f64; 3]>>, Option<Vec<[f64; 3]>>, Option<TireSize>, Option<Vec<f64>>) {
+    let sizes: Vec<Option<TireSize>> = corners.iter().map(|m| tire_size(*m)).collect();
+    let tire = sizes[2].or(sizes[3]).or(sizes[0]).or(sizes[1]).or_else(|| tire_size(fallback));
+    let arms: Vec<Option<([f64; 3], [f64; 3])>> = CPR_SUSPENSION_GROUPS
+        .iter()
+        .map(|name| {
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for mesh in body.meshes.iter().filter(|m| m.group_name == *name) {
+                for (i, &v) in mesh.positions.iter().enumerate() {
+                    lo[i % 3] = lo[i % 3].min(v as f64);
+                    hi[i % 3] = hi[i % 3].max(v as f64);
+                }
+            }
+            (lo[0] <= hi[0]).then_some((lo, hi))
+        })
+        .collect();
+    let Some(tire) = tire.filter(|_| arms.iter().all(Option::is_some)) else { return (manifest_anchors, None, tire, None) };
+    let setup = cpr_default_setup();
+    let weight = CPR_CAR.dry_weight_lb + setup.fuel_amount * CPR_CAR.fuel_lb_per_gallon;
+    let sag = |axle: usize| {
+        let k = if axle == 0 { 0 } else { 2 };
+        (weight * if axle == 0 { 0.45 } else { 0.55 } / 2.0) / (setup.spring_rate[k] * setup.installation_ratio[k])
+    };
+    let rest_hubs: Vec<[f64; 3]> = arms
+        .iter()
+        .enumerate()
+        .map(|(i, arm)| {
+            let (lo, hi) = arm.unwrap();
+            let (axle, right) = (if i < 2 { 0 } else { 1 }, i % 2 == 0);
+            let half = sizes[i].unwrap_or(tire).width_ft / 2.0;
+            let x = if right { hi[0] + half } else { lo[0] - half };
+            let z = -(lo[2] + hi[2]) / 2.0;
+            [x, tire.radius_ft - setup.static_ride_height[axle], z]
+        })
+        .collect();
+    // `cprAnchorsForSag` with one sag an axle.
+    let anchors = rest_hubs.iter().enumerate().map(|(i, h)| Some([h[0], h[1] - sag(if i < 2 { 0 } else { 1 }), h[2]])).collect();
+    let tire_lift = sizes.iter().map(|own| own.map_or(0.0, |o| o.radius_ft - tire.radius_ft)).collect();
+    (anchors, Some(rest_hubs), Some(tire), Some(tire_lift))
+}
+
+fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
+    let bytes = view.read(&format!("VEHICLE\\{file}")).ok().flatten()?;
+    let TruckManifest::CprCar(manifest) = parse_truck_manifest(&bytes, Some(file)) else { return None };
+    let palettes = PaletteResolver::new(view, "CPR", None);
+    let model = |name: Option<&str>| -> Option<Model> {
+        let title = pod_path_title(name.unwrap_or(""));
+        if title.is_empty() {
+            return None;
+        }
+        let data = view.read(&format!("MODELS\\{title}")).ok().flatten()?;
+        if title.ends_with(".CMD") { decode_cmd_model(&data, &title) } else { decode_model(&data, &title, 1.0) }
+    };
+    let wheel = |key: &str| model(manifest.wheel_model_names.get(key).map(String::as_str));
+    let body = model(manifest.truck_model_name.as_deref()).filter(|b| !b.meshes.is_empty())?;
+    let (fr, fl, rr, rl) = (
+        wheel("faxle.rtire.static_bpos"),
+        wheel("faxle.ltire.static_bpos"),
+        wheel("raxle.rtire.static_bpos"),
+        wheel("raxle.ltire.static_bpos"),
+    );
+    let helmet = manifest.helmet_position.and_then(|_| model(manifest.helmet_model_name.as_deref()));
+    let body = with_helmet(body, helmet, manifest.helmet_position.as_ref().map(xyz));
+    let tire_left = fl.clone().or_else(|| rl.clone());
+    let tire_right = fr.clone().or_else(|| rr.clone());
+    let manifest_anchors = MTM_WHEEL_KEYS.iter().map(|k| manifest.wheel_anchors.get(k).map(xyz)).collect();
+    let (anchors, rest_hubs, tire, tire_lift) =
+        cpr_wheel_places(&body, [fr.as_ref(), fl.as_ref(), rr.as_ref(), rl.as_ref()], tire_left.as_ref().or(tire_right.as_ref()), manifest_anchors);
+    let parts: Vec<TruckPart> = [("body", Some(body)), ("tireFR", fr), ("tireFL", fl), ("tireRR", rr), ("tireRL", rl), ("tireLeft", tire_left), ("tireRight", tire_right)]
+        .into_iter()
+        .filter_map(|(role, m)| m.map(|model| TruckPart { role: role.into(), model }))
+        .collect();
+    let mut textures: HashMap<String, Option<Texture>> = HashMap::new();
+    let mut order = Vec::new();
+    for part in &parts {
+        for mesh in &part.model.meshes {
+            if !mesh.texture_name.is_empty() && !textures.contains_key(&mesh.texture_name) {
+                let t = load_art_texture(view, &mesh.texture_name, Some(&palettes), ArtOptions { cutout: mesh.cutout, ..Default::default() });
+                textures.insert(mesh.texture_name.clone(), t);
+                order.push(mesh.texture_name.clone());
+            }
+        }
+    }
+    let textures = order
+        .into_iter()
+        .filter_map(|n| {
+            textures.remove(&n).flatten().map(|mut t| {
+                t.name = n;
+                t
+            })
+        })
+        .collect();
+    Some(BuiltTruck {
+        sim: TruckSim {
+            anchors: anchors.clone(),
+            scrape_points: manifest.scrape_points.iter().map(xyz).collect(),
+            tire,
+            evo_spec: None,
+            rest_hubs,
+            game: Some("CPR".into()),
+        },
+        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some("CPR".into()), parts, anchors, tire_lift, ..Default::default() },
+        textures,
+    })
+}
+
+/// A vehicle of another game, or `None` when its files are not mounted or a wheel has no anchor
+/// (`buildForeignTruckRender`).
+pub fn build_foreign_truck_render(vfs: &PodSet, id: &str) -> Option<BuiltTruck> {
+    let (game, file) = parse_foreign_truck_id(id)?;
+    let view = vfs.scoped(&game);
+    let mut built = if game == "CPR" { cpr_car(&view, &file)? } else { evo_truck(&view, &file, &game)? };
+    if built.sim.anchors.iter().any(Option::is_none) {
+        return None;
+    }
+    built.render.file = foreign_truck_id(&game, &file);
+    Some(built)
+}

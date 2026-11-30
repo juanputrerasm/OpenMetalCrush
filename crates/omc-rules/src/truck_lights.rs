@@ -1,0 +1,681 @@
+//! A truck's lamps, the switch and the base look's rules, ported from OpenMTM2 `src/game/truck-lights.js`
+//! (MONSTER_EXE_ANALYSIS.md 11b, 0x579f10 and 0x57a080): `lampsAtStart`, `toggleLamps`, `lightIntensity`, `blinkOn`,
+//! `lampHeading`, `freshKnock`, `knockLamp`, `beamShows`, `lensFacesViewer`, and the base look's lens and beam as
+//! src/render/truck-object.js `createLamps` draws them (`lampDirection`, the lens's fade toward the eye and its pull).
+//! The port's own enhanced lamps (`lampLevel`, `lensGlow`, `headlightPool`, `placeHeadlightPools`, the start gantry). Pure.
+
+/// The lamp switch the truck starts a race with: on (2) when the weather lights the lamps.
+pub fn lamps_at_start(weather_headlights: bool) -> u8 {
+    if weather_headlights {
+        2
+    } else {
+        0
+    }
+}
+
+/// The Headlights key: the switch goes from off to on and from on to off.
+pub fn toggle_lamps(lamps: u8) -> u8 {
+    if lamps != 0 {
+        0
+    } else {
+        2
+    }
+}
+
+/// A lamp as the rules read it (the TRK's light).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Lamp {
+    pub kind: i32,
+    pub pos: [f64; 3],
+    pub heading: f64,
+    pub pitch: f64,
+    pub spin: f64,
+    pub ms_on: f64,
+    pub ms_off: f64,
+    pub cone_length: f64,
+    /// The cone's radius at the lamp and at its far end, feet (`coneBase`, `coneRim`).
+    pub cone_base: f64,
+    pub cone_rim: f64,
+    /// The lens bitmap's radius, feet.
+    pub radius: f64,
+}
+
+/// What a lamp's brightness depends on: the switch, the brakes, the gear, the viewer sitting in this truck's cockpit,
+/// and the weather's lamps flag.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LampState {
+    pub lamps: u8,
+    pub braking: bool,
+    pub reverse: bool,
+    pub cockpit: bool,
+    pub night: bool,
+}
+
+/// Rear brake pressure above this lights a brake lamp (`0x617e80`).
+pub const BRAKE_ON: f64 = 0.01;
+
+/// `lightIntensity`: how bright a lamp is, 0 to 1.
+pub fn light_intensity(light: &Lamp, s: &LampState) -> f64 {
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    match light.kind {
+        0 | 3 => on(s.lamps == 2),
+        1 => {
+            if s.cockpit {
+                0.0
+            } else if light.pos[0] == 0.0 {
+                // The cab's third brake light shines only when braking.
+                if s.braking {
+                    if s.lamps > 0 {
+                        1.0
+                    } else {
+                        0.6
+                    }
+                } else {
+                    0.0
+                }
+            } else {
+                (if s.braking { 0.6 } else { 0.0 }) + if s.lamps > 0 { 0.4 } else { 0.0 }
+            }
+        }
+        2 => on(!s.cockpit && s.lamps > 0),
+        5 => on(!s.cockpit && s.reverse),
+        k if k < 0 => on(s.night),
+        _ => on(s.lamps > 1),
+    }
+}
+
+/// A blinking lamp (`ms_off` above 0) is on for `ms_on` of every `ms_on + ms_off` milliseconds.
+pub fn blink_on(light: &Lamp, ms: f64) -> bool {
+    if light.ms_off <= 0.0 {
+        return true;
+    }
+    ms % (light.ms_on + light.ms_off) < light.ms_on
+}
+
+/// A lamp's heading at `seconds`: a beacon turns by its spin speed.
+pub fn lamp_heading(light: &Lamp, seconds: f64) -> f64 {
+    light.heading + light.spin * seconds
+}
+
+/// A lamp within this of the dented zone's point (feet, the current position) is knocked (MONSTER_EXE_ANALYSIS.md
+/// 11b, `0x5323e0`).
+pub const LAMP_KNOCK_REACH_FT: f64 = 2.0;
+/// The most a knock turns a lamp's heading or pitch away from its own, and the most one knock turns it, radians (20
+/// degrees).
+pub const LAMP_KNOCK_RAD: f64 = 0.349066;
+
+/// How far damage has knocked a lamp from the TRK's: its position (body axes, feet), heading and pitch (radians).
+/// `Default` is a lamp not knocked yet (`freshKnock`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Knock {
+    pub pos: [f64; 3],
+    pub heading: f64,
+    pub pitch: f64,
+}
+
+/// `knockLamp`: one damage call on zone point `point` with the zone's direction `direction` (body axes). A lamp near it
+/// turns by a random step either way, held within LAMP_KNOCK_RAD of its own aim (only a lamp with a cone), and moves
+/// along the direction by up to half a foot on x and y and a fifth of that on z. `random()` is in [0, 1). Whether it
+/// was near.
+pub fn knock_lamp(knock: &mut Knock, light: &Lamp, point: [f64; 3], direction: [f64; 3], random: &mut dyn FnMut() -> f64) -> bool {
+    let at: [f64; 3] = std::array::from_fn(|k| light.pos[k] + knock.pos[k]);
+    let d2: f64 = (0..3).map(|k| (at[k] - point[k]).powi(2)).sum();
+    if d2.is_nan() || d2 >= LAMP_KNOCK_REACH_FT * LAMP_KNOCK_REACH_FT {
+        return false;
+    }
+    if light.cone_length > 0.0 {
+        let mut turn = |now: f64| (now + random() * 2.0 * LAMP_KNOCK_RAD - LAMP_KNOCK_RAD).clamp(-LAMP_KNOCK_RAD, LAMP_KNOCK_RAD);
+        knock.heading = turn(knock.heading);
+        knock.pitch = turn(knock.pitch);
+    }
+    let u = random() * 0.5;
+    knock.pos[0] += direction[0] * u;
+    knock.pos[1] += direction[1] * u;
+    knock.pos[2] += direction[2] * u * 0.2;
+    true
+}
+
+/// A lamp's direction in the body's game axes: heading about the vertical, pitch up from the horizon (truck-object.js
+/// `lampDirection`).
+pub fn lamp_direction(heading: f64, pitch: f64) -> [f64; 3] {
+    [heading.sin() * pitch.cos(), pitch.sin(), heading.cos() * pitch.cos()]
+}
+
+fn smoothstep(a: f64, b: f64, v: f64) -> f64 {
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The base look's lens (truck-object.js `createLamps`): a sprite `radius * 2` across in the lamp's own bitmap, added
+/// to the view, drawn while the lamp is lit and the viewer is not in this truck's cockpit. Where it is drawn: its
+/// opacity (full when the lamp faces the eye, gone when it faces away) and its centre, pulled toward the eye a little so
+/// the body it sits on does not cut it in half. Body axes, feet; `at` the lamp's place now (knocked), `dir` its aim
+/// (`lamp_direction`), `viewer` the eye.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    pub opacity: f64,
+    pub centre: [f64; 3],
+}
+
+/// `None` where the base look draws no lens (`level` 0, or the viewer in the cockpit).
+pub fn base_lens(radius: f64, level: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
+    if level <= 0.0 || cockpit {
+        return None;
+    }
+    let toward: [f64; 3] = std::array::from_fn(|k| viewer[k] - at[k]);
+    let mut distance = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+    if distance == 0.0 {
+        distance = 1.0;
+    }
+    let t = toward.map(|v| v / distance);
+    let facing = dir[0] * t[0] + dir[1] * t[1] + dir[2] * t[2];
+    let pull = (radius * 0.6).min(distance * 0.5);
+    Some(Lens { opacity: level * smoothstep(-0.2, 0.35, facing), centre: std::array::from_fn(|k| at[k] + t[k] * pull) })
+}
+
+/// A beam's intensity at full level (render/light-beam.js `BEAM_INTENSITY`): the base look's cone at `level` is drawn
+/// at `BEAM_INTENSITY * level`.
+pub const BEAM_INTENSITY: f64 = 0.14;
+
+/// The cone shows at night for a lit lamp that has a length.
+pub fn beam_shows(light: &Lamp, intensity: f64, night: bool) -> bool {
+    night && intensity > 0.0 && light.cone_length > 0.0
+}
+
+/// Is the viewer (body axes) in the half space the lamp faces? Only the heading counts, as in the game.
+pub fn lens_faces_viewer(light: &Lamp, viewer: [f64; 3]) -> bool {
+    let (dx, dz) = (viewer[0] - light.pos[0], viewer[2] - light.pos[2]);
+    dx * light.heading.sin() + dz * light.heading.cos() > 0.0
+}
+
+// The port's own lamps, with "Truck lamps" (docs/VISUALS.md, "Lamps"; game/truck-lights.js): a tail lamp that runs dim
+// and brakes bright, lenses several times white so the lens flares them, beams seen by what is in the air, headlights
+// that light the ground as the day lets them, and the start gantry's lamps.
+
+/// A lit lamp's own colour, linear, by its type (`lampTone`): a headlight's warm white, a tail or brake lamp's red, a
+/// reversing lamp's white; none for another kind, which keeps its art's colour.
+pub fn lamp_tone(light: &Lamp) -> Option<[f64; 3]> {
+    match light.kind {
+        0 | 3 => Some([1.0, 0.92, 0.8]),
+        1 => Some([1.0, 0.045, 0.02]),
+        5 => Some([1.0, 0.97, 0.92]),
+        _ => None,
+    }
+}
+
+/// With the lamps on and the brakes off a tail lamp burns at this share of its brake light (`TAIL_RUNNING`).
+pub const TAIL_RUNNING: f64 = 0.22;
+
+/// How bright a lamp is, 0 to 1 (`lampLevel`): as `light_intensity`, but a tail lamp runs at `TAIL_RUNNING` with the
+/// switch on and burns full under the brakes, switch on or off; the cab's third lamp, on the centre line, is a brake
+/// lamp only.
+pub fn lamp_level(light: &Lamp, s: &LampState) -> f64 {
+    if light.kind != 1 {
+        return light_intensity(light, s);
+    }
+    if s.cockpit {
+        return 0.0;
+    }
+    if s.braking {
+        return 1.0;
+    }
+    if light.pos[0] == 0.0 || s.lamps == 0 {
+        0.0
+    } else {
+        TAIL_RUNNING
+    }
+}
+
+/// How brightly a lit lamp's lens glows against the screen's white (`lensGlow`): a headlight 7 times, a tail lamp 4.5,
+/// others 3, and by day (`daylight` 1) 0.45 of that.
+pub fn lens_glow(light: &Lamp, level: f64, daylight: f64) -> f64 {
+    let full = match light.kind {
+        0 | 3 => 7.0,
+        1 => 4.5,
+        _ => 3.0,
+    };
+    level * full * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
+}
+
+/// The lens with "Truck lamps" (truck-object.js `createRichLamps`): its glow (`lens_glow`, full when the lamp faces
+/// the eye, gone when it faces away) and its centre, pulled toward the eye by up to half its radius; none in the cockpit
+/// or below a hundredth.
+pub fn rich_lens(light: &Lamp, level: f64, daylight: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
+    let toward: [f64; 3] = std::array::from_fn(|k| viewer[k] - at[k]);
+    let mut distance = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+    if distance == 0.0 {
+        distance = 1.0;
+    }
+    let t = toward.map(|v| v / distance);
+    let facing = dir[0] * t[0] + dir[1] * t[1] + dir[2] * t[2];
+    let glow = lens_glow(light, level, daylight) * smoothstep(-0.15, 0.4, facing);
+    if glow <= 0.01 || cockpit {
+        return None;
+    }
+    let pull = (light.radius * 0.5).min(distance * 0.5);
+    Some(Lens { opacity: glow, centre: std::array::from_fn(|k| at[k] + t[k] * pull) })
+}
+
+/// How much there is in the air to show a beam, by weather (`BEAM_AIR`).
+pub const BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.4, 0.5, 0.55, 0.04];
+pub fn beam_air(weather: i32) -> f64 {
+    usize::try_from(weather).ok().and_then(|w| BEAM_AIR.get(w).copied()).unwrap_or(BEAM_AIR[0])
+}
+
+/// How strongly a lit headlight lights the ground, against its strength in the dark (`headlightReach`).
+pub fn headlight_reach(daylight: f64) -> f64 {
+    (1.2 - 1.15 * daylight).clamp(0.06, 1.0)
+}
+
+/// How far past its drawn cone a lamp's light still reaches the ground, as a share of the cone's length (`POOL_REACH`).
+pub const POOL_REACH: f64 = 2.0;
+
+/// A beam as light in the air at full level and in air that shows it fully (render/light-beam.js `SHAFT_INTENSITY`).
+pub const SHAFT_INTENSITY: f64 = 0.2;
+
+/// Whether a lamp throws light ahead of the truck (`throwsBeam`): a headlight or a roof lamp, with a cone.
+pub fn throws_beam(light: &Lamp) -> bool {
+    (light.kind == 0 || light.kind == 3) && light.cone_length > 0.0
+}
+
+/// The light a truck's own lamps throw on the ground (`headlightPool`), body game axes: from the middle of its
+/// headlights (its roof lamps when it has none), along their mean aim, in a cone of half-angle `angle` that holds each
+/// lamp's cone widened by how far apart the lamps stand, reaching `reach` feet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadlightPool {
+    pub pos: [f64; 3],
+    pub dir: [f64; 3],
+    pub angle: f64,
+    pub reach: f64,
+}
+
+/// `headlightPool`: none for a truck whose lamps throw no beam.
+pub fn headlight_pool(lights: &[Lamp]) -> Option<HeadlightPool> {
+    let beams: Vec<&Lamp> = lights.iter().filter(|l| throws_beam(l)).collect();
+    let heads: Vec<&Lamp> = beams.iter().copied().filter(|l| l.kind == 0).collect();
+    let lamps = if heads.is_empty() { beams } else { heads };
+    if lamps.is_empty() {
+        return None;
+    }
+    let n = lamps.len() as f64;
+    let pos: [f64; 3] = std::array::from_fn(|k| lamps.iter().map(|l| l.pos[k]).sum::<f64>() / n);
+    let mut dir = [0.0; 3];
+    for l in &lamps {
+        dir[0] += l.heading.sin() * l.pitch.cos();
+        dir[1] += l.pitch.sin();
+        dir[2] += l.heading.cos() * l.pitch.cos();
+    }
+    let length = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    let length = if length > 0.0 { length } else { 1.0 };
+    let dir = dir.map(|v| v / length);
+    let spread = lamps.iter().map(|l| (l.pos[0] - pos[0]).hypot(l.pos[1] - pos[1])).fold(f64::NEG_INFINITY, f64::max);
+    let cone_length = lamps.iter().map(|l| l.cone_length).fold(f64::NEG_INFINITY, f64::max);
+    let angle = lamps.iter().map(|l| (l.cone_rim.max(l.cone_base) + spread).atan2(l.cone_length)).fold(f64::NEG_INFINITY, f64::max);
+    Some(HeadlightPool { pos, dir, angle: angle.min(std::f64::consts::PI / 3.0), reach: cone_length * POOL_REACH })
+}
+
+/// A headlight pool's strength in the dark (render/weather-scene.js `SPOT_INTENSITY`): about a clear day's sun.
+pub const POOL_STRENGTH: f64 = 2.4;
+/// The scene's pools, one a truck that can be lit at once (weather-scene.js `SPOTS`).
+pub const POOL_SLOTS: usize = 4;
+/// The pool of the game's own lamps, the same for every truck (`DEFAULT_POOL`): its half-angle (rad) and reach (feet).
+pub const DEFAULT_POOL_ANGLE: f64 = 0.55;
+pub const DEFAULT_POOL_DISTANCE: f64 = 300.0;
+/// The pools' soft edge (weather-scene.js: three.js `SpotLight` penumbra 0.65) and colour (0xfff2d8, linear).
+pub const POOL_PENUMBRA: f64 = 0.65;
+pub const POOL_COLOUR: [f64; 3] = [1.0, 0.887_923, 0.686_685];
+
+/// A truck as the pools see it (`placeHeadlightPools`'s `trucks`): game feet, its heading (rad), whether its lamps are
+/// lit, its own pool and its body's rotation (row-major, body to world, game axes). `own_pool` false is a truck given
+/// without its lamps (replay.js passes the weather's lamps alone): it takes the game's pool.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolTruck {
+    pub pos: [f64; 3],
+    pub heading: f64,
+    pub lit: bool,
+    pub own_pool: bool,
+    pub pool: Option<HeadlightPool>,
+    pub matrix: Option<[f64; 9]>,
+}
+
+/// What the pools are placed by (`placeHeadlightPools`'s `env`): "Truck lamps" (`rich`), the weather's lamps flag
+/// (`headlights`), its daylight, a pool's strength in the dark, and the scene camera's x and z.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolEnv {
+    pub rich: bool,
+    pub headlights: bool,
+    pub daylight: f64,
+    pub strength: f64,
+    pub camera_x: f64,
+    pub camera_z: f64,
+}
+
+/// A pool as placed: the spot light's place and target in the scene's axes (z mirrored), half-angle, reach and
+/// strength (0: put out).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PoolSlot {
+    pub position: [f64; 3],
+    pub target: [f64; 3],
+    pub angle: f64,
+    pub distance: f64,
+    pub intensity: f64,
+}
+
+/// `placeHeadlightPools`: whether the pools are shown (all of them while any is lit, none while none is: a shader
+/// sums every pool shown) and `slots` pools, the nearest lit trucks' first, the spare ones put out. As the game has
+/// it a weather that lights the lamps lights every truck's ground; with "Truck lamps" each truck's own switch does, as
+/// strongly as the day leaves it to be seen (`headlight_reach`), its pool its own lamps' (none for lamps that throw no
+/// beam).
+pub fn place_headlight_pools(trucks: &[PoolTruck], env: &PoolEnv, slots: usize) -> (bool, Vec<PoolSlot>) {
+    let on = if env.rich { trucks.iter().any(|t| t.lit) } else { env.headlights };
+    let reach = if env.rich { env.strength * headlight_reach(env.daylight) } else { env.strength };
+    let mut nearest: Vec<(&PoolTruck, f64)> = if on {
+        trucks.iter().filter(|t| !env.rich || (t.lit && (!t.own_pool || t.pool.is_some()))).map(|t| (t, (t.pos[0] - env.camera_x).hypot(t.pos[2] + env.camera_z))).collect()
+    } else {
+        Vec::new()
+    };
+    nearest.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let out = (0..slots)
+        .map(|i| {
+            let Some((t, _)) = nearest.get(i) else { return PoolSlot::default() };
+            if let (true, true, Some(pool), Some(m)) = (env.rich, t.own_pool, t.pool, t.matrix) {
+                // The truck's own lamps: from their middle, along their aim, as wide and as far as their cones.
+                let turn = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]) };
+                let (at, way, far) = (turn(pool.pos), turn(pool.dir), pool.reach);
+                let (x, y, z) = (t.pos[0] + at[0], t.pos[1] + at[1], t.pos[2] + at[2]);
+                return PoolSlot { position: [x, y, -z], target: [x + way[0] * far, y + way[1] * far, -(z + way[2] * far)], angle: pool.angle, distance: far, intensity: reach };
+            }
+            let (fx, fz) = (t.heading.sin(), t.heading.cos());
+            PoolSlot {
+                position: [t.pos[0] + fx * 6.0, t.pos[1] + 3.0, -(t.pos[2] + fz * 6.0)],
+                target: [t.pos[0] + fx * 90.0, t.pos[1] - 2.0, -(t.pos[2] + fz * 90.0)],
+                angle: DEFAULT_POOL_ANGLE,
+                distance: DEFAULT_POOL_DISTANCE,
+                intensity: reach,
+            }
+        })
+        .collect();
+    (on, out)
+}
+
+/// The start gantry's light in the dark (start-lamps.js): a spot light of the lit bar's colour, `START_LAMPS.reach_ft`
+/// long, of half-angle 1.15 with its edge soft all the way in (penumbra 1) and falling off with the distance (decay 1),
+/// aimed from the bar's middle forward and down by `START_LIGHT_AIM` (the bar's model axes, feet).
+pub const START_LIGHT_ANGLE: f64 = 1.15;
+pub const START_LIGHT_AIM: [f64; 3] = [0.0, -6.0, 10.0];
+
+/// The start gantry's lamps (`START_LAMPS`): the lit colours, the pitch and radius of the lamps on a bar, a lit lamp's
+/// face and glow against white, its light in the dark and how far it reaches.
+pub struct StartLamps {
+    pub red: [f64; 3],
+    pub green: [f64; 3],
+    pub pitch_ft: f64,
+    pub radius_ft: f64,
+    pub face: f64,
+    pub glow: f64,
+    pub light: f64,
+    pub reach_ft: f64,
+}
+pub const START_LAMPS: StartLamps = StartLamps { red: [1.0, 0.045, 0.02], green: [0.1, 1.0, 0.32], pitch_ft: 2.2, radius_ft: 0.72, face: 3.0, glow: 5.0, light: 2.2, reach_ft: 70.0 };
+/// Which bar is lit (`startLampsLit`): the red through the countdown, the green from the start, as `(red, green)`.
+pub fn start_lamps_lit(counting: bool) -> (f64, f64) {
+    if counting {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    }
+}
+/// How many lamps a bar `length_ft` long holds (`startLampCount`).
+pub fn start_lamp_count(length_ft: f64) -> u32 {
+    ((length_ft / START_LAMPS.pitch_ft).round() as u32).max(1)
+}
+/// How bright a lit start lamp's glow is against white (`startLampGlow`).
+pub fn start_lamp_glow(lit: f64, daylight: f64) -> f64 {
+    lit * START_LAMPS.glow * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OFF: LampState = LampState { lamps: 0, braking: false, reverse: false, cockpit: false, night: false };
+    const LIT: LampState = LampState { lamps: 2, night: true, ..OFF };
+    fn lamp(kind: i32, x: f64) -> Lamp {
+        Lamp { kind, pos: [x, 2.0, 3.0], ..Default::default() }
+    }
+
+    #[test]
+    fn the_switch() {
+        assert_eq!((lamps_at_start(true), lamps_at_start(false)), (2, 0));
+        assert_eq!((toggle_lamps(0), toggle_lamps(2)), (2, 0));
+    }
+
+    #[test]
+    fn intensities() {
+        let head = lamp(0, 1.0);
+        assert_eq!(light_intensity(&head, &OFF), 0.0);
+        assert_eq!(light_intensity(&head, &LIT), 1.0);
+        assert_eq!(light_intensity(&head, &LampState { cockpit: true, ..LIT }), 1.0);
+        let side = lamp(1, 1.0);
+        assert_eq!(light_intensity(&side, &OFF), 0.0);
+        assert_eq!(light_intensity(&side, &LampState { braking: true, ..OFF }), 0.6);
+        assert_eq!(light_intensity(&side, &LampState { lamps: 2, ..OFF }), 0.4);
+        assert_eq!(light_intensity(&side, &LampState { braking: true, ..LIT }), 1.0);
+        assert_eq!(light_intensity(&side, &LampState { braking: true, cockpit: true, ..OFF }), 0.0);
+        let centre = lamp(1, 0.0);
+        assert_eq!(light_intensity(&centre, &LIT), 0.0);
+        assert_eq!(light_intensity(&centre, &LampState { braking: true, ..OFF }), 0.6);
+        assert_eq!(light_intensity(&centre, &LampState { braking: true, ..LIT }), 1.0);
+        assert_eq!(light_intensity(&lamp(5, 0.0), &LampState { reverse: true, ..OFF }), 1.0);
+        assert_eq!(light_intensity(&lamp(5, 0.0), &OFF), 0.0);
+        assert_eq!(light_intensity(&lamp(4, 0.0), &LIT), 1.0);
+        assert_eq!(light_intensity(&lamp(4, 0.0), &OFF), 0.0);
+        assert_eq!(light_intensity(&lamp(2, 0.0), &LIT), 1.0);
+        assert_eq!(light_intensity(&lamp(-1, 0.0), &LampState { night: true, ..OFF }), 1.0);
+    }
+
+    #[test]
+    fn blinking_spin_and_beams() {
+        let blink = Lamp { ms_on: 300.0, ms_off: 700.0, ..Default::default() };
+        assert!(blink_on(&blink, 100.0));
+        assert!(!blink_on(&blink, 300.0));
+        assert!(blink_on(&blink, 1100.0));
+        assert!(blink_on(&Lamp::default(), 5000.0));
+        let beacon = Lamp { heading: 1.0, spin: -std::f64::consts::TAU, ..Default::default() };
+        assert_eq!(lamp_heading(&beacon, 0.25), 1.0 - std::f64::consts::FRAC_PI_2);
+        let cone = Lamp { cone_length: 75.0, ..Default::default() };
+        assert!(beam_shows(&cone, 1.0, true));
+        assert!(!beam_shows(&cone, 1.0, false));
+        assert!(lens_faces_viewer(&Lamp::default(), [0.0, 0.0, 5.0]));
+        assert!(!lens_faces_viewer(&Lamp::default(), [0.0, 0.0, -5.0]));
+    }
+
+    // tests/lamp-knock.test.mjs
+    const HEADLIGHT: Lamp = Lamp { kind: 0, pos: [1.0, 3.0, 8.0], heading: 0.0, pitch: 0.0, spin: 0.0, ms_on: 0.0, ms_off: 0.0, cone_length: 75.0, cone_base: 0.0, cone_rim: 0.0, radius: 0.5 };
+
+    #[test]
+    fn a_lamp_near_the_zone_turns_and_moves_one_farther_is_left_alone() {
+        let mut knock = Knock::default();
+        assert!(knock_lamp(&mut knock, &HEADLIGHT, [1.0, 3.0, 9.9], [1.0, 1.0, -1.0], &mut || 0.75));
+        assert!((knock.heading - 0.5 * LAMP_KNOCK_RAD).abs() < 1e-9);
+        assert!((knock.pitch - 0.5 * LAMP_KNOCK_RAD).abs() < 1e-9);
+        let pos = knock.pos.map(|v| (v * 1e4).round() / 1e4);
+        assert_eq!(pos, [0.375, 0.375, -0.075]);
+        let mut far = Knock::default();
+        assert!(!knock_lamp(&mut far, &HEADLIGHT, [1.0, 3.0, 10.5], [1.0, 1.0, -1.0], &mut || 0.5));
+        assert_eq!(far, Knock::default());
+    }
+
+    #[test]
+    fn knocks_build_up_but_the_aim_never_strays_past_20_degrees() {
+        let mut knock = Knock::default();
+        for _ in 0..20 {
+            knock_lamp(&mut knock, &HEADLIGHT, [1.0, 3.0, 8.0], [0.0; 3], &mut || 0.999);
+        }
+        assert!((knock.heading - LAMP_KNOCK_RAD).abs() < 1e-9 && (knock.pitch - LAMP_KNOCK_RAD).abs() < 1e-9);
+        let mut tail = Knock::default();
+        let lamp = Lamp { pos: [0.0, 3.0, -8.0], ..Default::default() };
+        knock_lamp(&mut tail, &lamp, [0.0, 3.0, -8.0], [0.0, 1.0, 0.0], &mut || 0.5);
+        assert_eq!(tail.heading, 0.0);
+        assert_eq!(tail.pos[1], 0.25);
+    }
+
+    #[test]
+    fn the_base_lens_fades_away_from_the_eye_and_is_pulled_toward_it() {
+        let dir = lamp_direction(0.0, 0.0);
+        assert_eq!(dir, [0.0, 0.0, 1.0]);
+        let ahead = base_lens(0.5, 1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).unwrap();
+        assert_eq!(ahead.opacity, 1.0);
+        assert!((ahead.centre[2] - 8.3).abs() < 1e-9, "pulled 0.6 of its radius toward the eye");
+        assert_eq!(base_lens(0.5, 1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, -30.0]).unwrap().opacity, 0.0);
+        assert!(base_lens(0.5, 1.0, true, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none(), "not from the cockpit");
+        assert!(base_lens(0.5, 0.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none());
+        // Close to the eye the pull is at most half the way.
+        assert!((base_lens(4.0, 1.0, false, [0.0; 3], dir, [0.0, 0.0, 2.0]).unwrap().centre[2] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tail_lamp_runs_dim_with_the_lamps_on_and_burns_full_under_the_brakes() {
+        let side = Lamp { kind: 1, pos: [-3.0, 2.0, -9.0], ..Default::default() };
+        let centre = Lamp { kind: 1, pos: [0.0, 5.0, -6.0], ..Default::default() };
+        let lit = LampState { lamps: 2, ..OFF };
+        assert_eq!(TAIL_RUNNING, 0.22);
+        assert_eq!(lamp_level(&side, &OFF), 0.0);
+        assert_eq!(lamp_level(&side, &lit), TAIL_RUNNING);
+        assert_eq!(lamp_level(&side, &LampState { braking: true, ..OFF }), 1.0);
+        assert_eq!(lamp_level(&side, &LampState { braking: true, ..lit }), 1.0);
+        assert_eq!(lamp_level(&centre, &lit), 0.0);
+        assert_eq!(lamp_level(&centre, &LampState { braking: true, ..OFF }), 1.0);
+        assert_eq!(lamp_level(&side, &LampState { braking: true, cockpit: true, ..lit }), 0.0);
+        for kind in [0, 2, 3, 5] {
+            let lamp = Lamp { kind, ..Default::default() };
+            for state in [OFF, lit, LampState { reverse: true, ..lit }] {
+                assert_eq!(lamp_level(&lamp, &state), light_intensity(&lamp, &state), "type {kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lamp_glows_in_its_own_colour_far_brighter_than_white() {
+        let [r, g, b] = lamp_tone(&Lamp { kind: 1, ..Default::default() }).unwrap();
+        assert!(r > 0.9 && g < 0.1 && b < 0.1);
+        for kind in [0, 3] {
+            let t = lamp_tone(&Lamp { kind, ..Default::default() }).unwrap();
+            assert!(t[2] < t[0], "warm");
+        }
+        assert!(lamp_tone(&Lamp { kind: 5, ..Default::default() }).unwrap().iter().all(|c| *c > 0.9));
+        assert_eq!(lamp_tone(&Lamp { kind: 2, ..Default::default() }), None);
+        let head = Lamp { kind: 0, ..Default::default() };
+        let tail = Lamp { kind: 1, ..Default::default() };
+        assert!(lens_glow(&head, 1.0, 0.0) > lens_glow(&tail, 1.0, 0.0) && lens_glow(&tail, 1.0, 0.0) > 1.0);
+        assert!(lens_glow(&head, 1.0, 1.0) < lens_glow(&head, 1.0, 0.1));
+        assert!(lens_glow(&tail, TAIL_RUNNING, 0.0) < lens_glow(&tail, 1.0, 0.0) / 3.0);
+        assert_eq!(lens_glow(&head, 0.0, 0.0), 0.0);
+        // Facing away, or from the cockpit: no lens.
+        let r = Lamp { radius: 1.0, ..head };
+        assert!(rich_lens(&r, 1.0, 0.0, false, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 30.0]).is_some());
+        assert!(rich_lens(&r, 1.0, 0.0, false, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, -30.0]).is_none());
+        assert!(rich_lens(&r, 1.0, 0.0, true, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 30.0]).is_none());
+    }
+
+    #[test]
+    fn a_beam_is_seen_by_what_is_in_the_air_and_the_pools_as_the_day_lets_them() {
+        const { assert!(BEAM_AIR[3] > BEAM_AIR[2] && BEAM_AIR[2] > BEAM_AIR[5] && BEAM_AIR[5] > BEAM_AIR[4]) };
+        for dark in [6, 7, 8] {
+            assert!(BEAM_AIR[dark] > BEAM_AIR[0] * 5.0 && BEAM_AIR[dark] < BEAM_AIR[2]);
+        }
+        const { assert!(BEAM_AIR[0] <= 0.05 && BEAM_AIR[1] < 0.1) };
+        assert_eq!(beam_air(99), BEAM_AIR[0]);
+        assert_eq!(headlight_reach(0.0), 1.0);
+        assert!(headlight_reach(1.0) > 0.0 && headlight_reach(1.0) < 0.1);
+    }
+
+    #[test]
+    fn the_start_gantry_red_through_the_countdown_and_green_from_the_start() {
+        assert_eq!(start_lamps_lit(true), (1.0, 0.0));
+        assert_eq!(start_lamps_lit(false), (0.0, 1.0));
+        assert_eq!(start_lamp_count(13.2), 6);
+        assert_eq!(start_lamp_count(0.5), 1);
+        assert!(start_lamp_glow(1.0, 1.0) < start_lamp_glow(1.0, 0.0));
+    }
+
+    fn trk(kind: i32, x: f64) -> Lamp {
+        Lamp { kind, pos: [x, 2.0, 8.7], pitch: -0.1745, cone_length: 75.0, cone_base: 0.7, cone_rim: 11.0, ..Default::default() }
+    }
+    const DAY: PoolEnv = PoolEnv { rich: true, headlights: false, daylight: 1.0, strength: 2.4, camera_x: 0.0, camera_z: 0.0 };
+    fn truck(pos: [f64; 3], heading: f64, lit: bool) -> PoolTruck {
+        PoolTruck { pos, heading, lit, own_pool: true, pool: None, matrix: None }
+    }
+
+    #[test]
+    fn headlights_and_roof_lamps_with_a_cone_throw_a_beam() {
+        assert!(throws_beam(&Lamp { kind: 0, cone_length: 40.0, ..Default::default() }));
+        assert!(throws_beam(&Lamp { kind: 3, cone_length: 40.0, ..Default::default() }));
+        assert!(!throws_beam(&Lamp { kind: 0, ..Default::default() }));
+        assert!(!throws_beam(&Lamp { kind: 1, cone_length: 40.0, ..Default::default() }));
+    }
+
+    #[test]
+    fn switching_the_headlights_on_puts_a_pool_on_the_ground_shown_together_and_hidden_together() {
+        // The pool's own lamps aside (none here: the base look's pool), by day with the switch off nothing is shown.
+        let mut t = truck([10.0, 4.0, 20.0], 0.0, false);
+        t.pool = headlight_pool(&[trk(0, 0.0)]);
+        let env = PoolEnv { rich: false, headlights: true, ..DAY };
+        let (on, slots) = place_headlight_pools(&[t], &PoolEnv { headlights: false, ..env }, 4);
+        assert!(!on && slots.iter().all(|s| s.intensity == 0.0));
+        let (on, slots) = place_headlight_pools(&[t], &env, 4);
+        assert!(on);
+        assert_eq!(slots[0].intensity, 2.4);
+        assert!(slots[1..].iter().all(|s| s.intensity == 0.0));
+        // Thrown forward from just ahead of the truck; the scene's z is the game's mirrored.
+        assert_eq!(slots[0].position, [10.0, 7.0, -26.0]);
+        assert_eq!(slots[0].target, [10.0, 2.0, -110.0]);
+        // "Truck lamps": the truck's own switch, as strongly as the day lets it be seen.
+        t.matrix = Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let (on, slots) = place_headlight_pools(&[t], &DAY, 4);
+        assert!(!on && slots[0].intensity == 0.0);
+        t.lit = true;
+        let (on, slots) = place_headlight_pools(&[t], &DAY, 4);
+        assert!(on);
+        assert_eq!(slots[0].intensity, 2.4 * headlight_reach(1.0));
+    }
+
+    #[test]
+    fn the_pools_light_the_nearest_trucks_and_without_truck_lamps_only_a_weather_that_lights_the_lamps() {
+        let base = [truck([0.0, 0.0, 300.0], 0.0, true), truck([0.0, 0.0, 40.0], std::f64::consts::FRAC_PI_2, true), truck([0.0, 0.0, 80.0], 0.0, false)];
+        let (_, slots) = place_headlight_pools(&base, &PoolEnv { rich: false, headlights: true, daylight: 0.25, ..DAY }, 2);
+        assert_eq!((slots[0].intensity, slots[1].intensity), (2.4, 2.4));
+        assert!((slots[0].position[0] - 6.0).abs() < 1e-9);
+        assert_eq!(slots[1].position[2], -86.0);
+        let (on, slots) = place_headlight_pools(&base, &PoolEnv { rich: false, headlights: false, ..DAY }, 2);
+        assert!(!on && slots.iter().all(|s| s.intensity == 0.0));
+        // With "Truck lamps", an unlit truck and one whose lamps throw no beam light no ground.
+        let (_, slots) = place_headlight_pools(&base, &PoolEnv { daylight: 0.0, ..DAY }, 2);
+        assert!(slots.iter().all(|s| s.intensity == 0.0));
+    }
+
+    #[test]
+    fn a_trucks_pool_is_its_own_lamps() {
+        let roof = Lamp { kind: 3, pos: [0.0, 5.0, -0.5], cone_length: 40.0, cone_rim: 3.0, ..trk(3, 0.0) };
+        let tail = Lamp { kind: 1, cone_length: 0.0, ..trk(1, 3.0) };
+        let lights = [trk(0, -2.4), trk(0, 2.4), roof, tail];
+        let pool = headlight_pool(&lights).unwrap();
+        assert!(pool.pos.iter().zip([0.0, 2.0, 8.7]).all(|(a, b)| (a - b).abs() < 1e-9));
+        assert!((pool.dir[1] - (-0.1745f64).sin()).abs() < 1e-9 && pool.dir[2] > 0.98);
+        assert!((pool.angle - (11.0f64 + 2.4).atan2(75.0)).abs() < 1e-9);
+        assert_eq!(pool.reach, 150.0);
+        assert_eq!(headlight_pool(&[roof]).unwrap().reach, 80.0);
+        assert!(headlight_pool(&[tail]).is_none() && headlight_pool(&[]).is_none());
+        // Placed by the truck's rotation: turned to face +x, it throws along +x from its own lamps.
+        let turned = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];
+        let t = PoolTruck { pos: [100.0, 10.0, 50.0], heading: std::f64::consts::FRAC_PI_2, lit: true, own_pool: true, pool: Some(pool), matrix: Some(turned) };
+        let (_, slots) = place_headlight_pools(&[t], &PoolEnv { daylight: 0.0, ..DAY }, 1);
+        let p = slots[0].position;
+        assert!((p[0] - 108.7).abs() < 1e-9 && (p[1] - 12.0).abs() < 1e-9 && (p[2] + 50.0).abs() < 1e-9);
+        assert!(slots[0].target[0] > 200.0);
+        assert_eq!((slots[0].angle, slots[0].distance), (pool.angle, 150.0));
+        // A replay's truck, given without its lamps, takes the game's pool 6 ft ahead of it.
+        let (_, slots) = place_headlight_pools(&[PoolTruck { own_pool: false, pool: None, ..t }], &PoolEnv { daylight: 0.0, ..DAY }, 1);
+        assert_eq!((slots[0].intensity, slots[0].angle), (2.4, DEFAULT_POOL_ANGLE));
+    }
+}

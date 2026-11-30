@@ -1,0 +1,377 @@
+[
+ {
+  "title": "Getting started",
+  "topics": [
+   {
+    "id": "overview",
+    "title": "Racing overview",
+    "body": [
+     "OpenMTM2 plays Monster Truck Madness 2 from your own copy of the game, in the browser. Pick the game's folder once; its archives are copied into the browser's storage and every race is read from there.",
+     "You can race the computer's trucks on any installed track, play with friends online, or try the modes OpenMTM2 adds to the game."
+    ]
+   },
+   {
+    "id": "start-race",
+    "title": "Starting a race",
+    "body": [
+     {
+      "list": [
+       "On the Start screen, click Driver Check-in.",
+       "Type a new name or pick yours, choose a skill level and a truck.",
+       "Click Races and pick a track. The number beside it is the laps, or the minutes of a Summit Rumble.",
+       "Choose the weather, and click Computer Opponents to choose the trucks you race against.",
+       "Click Go."
+      ]
+     }
+    ]
+   },
+   {
+    "id": "pause",
+    "title": "Pausing, restarting and leaving a race",
+    "body": [
+     "Press the Pause key to stop the race. The pause menu resumes it, restarts it, shows the instant replay, opens the options or ends the race.",
+     "Save race keeps the race as it is in a .mtm file, the Monster Truck Madness 2 saved game; Options, Game, Load race starts it again where it was left. Leave and watch hands your truck to the autopilot and lets you watch the race to its end, with no points for it.",
+     "Ending a race takes you to the Winner's Circle with the results so far."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Controls",
+  "topics": [
+   {
+    "id": "driving",
+    "title": "Driving",
+    "body": [
+     "With automatic shifting (Options, Game) the truck changes gear by itself: hold Brake to stop, and keep holding it to back up. Without it, shift up and down yourself, through reverse and neutral.",
+     {
+      "keys": [
+       [
+        "accelerate",
+        "Accelerate"
+       ],
+       [
+        "brake",
+        "Brake"
+       ],
+       [
+        "left",
+        "Turn Left"
+       ],
+       [
+        "right",
+        "Turn Right"
+       ],
+       [
+        "shiftUp",
+        "Shift Up"
+       ],
+       [
+        "shiftDown",
+        "Shift Down"
+       ]
+      ]
+     },
+     "A gamepad drives the same way: the left stick steers, the triggers (or the stick) are the pedals, RB and LB shift, Y calls the helicopter, X changes the camera, A the dashboard, B the map, Start pauses, D-pad up is Drive Mode and D-pad down the Emergency Brake. Options, Keys changes any key and any gamepad button."
+    ]
+   },
+   {
+    "id": "keys",
+    "title": "Keys in a race",
+    "body": [
+     {
+      "keys": [
+       [
+        "helicopter",
+        "Call the rescue helicopter"
+       ],
+       [
+        "horn",
+        "Horn"
+       ],
+       [
+        "yeehaw",
+        "YeeHaw"
+       ],
+       [
+        "camera",
+        "Next view (with Shift, the view before)"
+       ],
+       [
+        "map",
+        "Course map: on, with names, off"
+       ],
+       [
+        "names",
+        "Names over the trucks"
+       ],
+       [
+        "finder",
+        "Checkpoint finder"
+       ],
+       [
+        "dashboard",
+        "Dashboard"
+       ],
+       [
+        "hud",
+        "Timing display"
+       ],
+       [
+        "headlights",
+        "Headlights"
+       ],
+       [
+        "crashDamage",
+        "Crash damage on and off (off repairs every truck)"
+       ],
+       [
+        "pause",
+        "Pause"
+       ]
+      ]
+     },
+     {
+      "fixed": [
+       [
+        "1 - 9, 0",
+        "Pick one of the ten views"
+       ],
+       [
+        "Backspace",
+        "Look back while held"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "helicopter",
+    "title": "The rescue helicopter",
+    "body": [
+     "Stuck on your roof, lost off the course or wedged against a wall? Call the helicopter. It lifts the truck, rights it and sets it down on the course near where you left it."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Views",
+  "topics": [
+   {
+    "id": "cab",
+    "title": "Looking around from the cab",
+    "body": [
+     "In the cockpit view, hold a View key to look out of the side windows or the back; let go to look ahead again. With the head turned you see only the cab, as the game drew it.",
+     {
+      "keys": [
+       [
+        "viewLeft",
+        "Look left"
+       ],
+       [
+        "viewRight",
+        "Look right"
+       ],
+       [
+        "cameraDown",
+        "Look behind"
+       ],
+       [
+        "cameraUp",
+        "Rear-view mirror on and off"
+       ]
+      ]
+     },
+     "The mirror starts off, as it did in the game. The Dashboard key goes round the full cockpit, the gauges alone, and no dashboard."
+    ]
+   },
+   {
+    "id": "external",
+    "title": "The external views",
+    "body": [
+     "Chase Near and Chase Far follow the truck from behind, nearer or farther. Chase Front, Left and Right look at it from those sides, and the two Big views fill the screen with it.",
+     "BlimpCam watches from the blimp over the course. RaceCam picks the trackside camera nearest the truck, as television does.",
+     "The Camera key, or a digit, picks a view. In a chase view the View keys swing the camera round the truck and tilt it; choosing a view puts it back.",
+     {
+      "keys": [
+       [
+        "viewLeft",
+        "Camera to the left"
+       ],
+       [
+        "viewRight",
+        "Camera to the right"
+       ],
+       [
+        "cameraUp",
+        "Camera higher"
+       ],
+       [
+        "cameraDown",
+        "Camera lower"
+       ]
+      ]
+     },
+     "The mouse looks round as well, and its wheel zooms; Options, Advanced has the switches."
+    ]
+   },
+   {
+    "id": "map",
+    "title": "The course map and the names",
+    "body": [
+     "The Map key shows the course from above, turning with your truck, with every truck on it and its place; press it again for the drivers' names, and once more to hide it.",
+     "The Names key labels the trucks themselves, with their names or their drivers'."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Before the race",
+  "topics": [
+   {
+    "id": "skill",
+    "title": "Skill levels",
+    "body": [
+     "Rookie trucks forgive a lot and the computer's drivers make mistakes. Intermediate trucks are faster and handle like the real thing. Professional trucks are faster still, and the computer drives to win."
+    ]
+   },
+   {
+    "id": "garage",
+    "title": "The Garage",
+    "body": [
+     "Tune your truck before a race. A deeper tire cut grips soft ground better; a stiffer suspension holds the truck flatter in turns and on landings; the transfer gear trades acceleration for top speed.",
+     "A track with big jumps wants a higher transfer setting, so the truck reaches the ramps fast enough."
+    ]
+   },
+   {
+    "id": "aids",
+    "title": "Driving aids and opponents",
+    "body": [
+     "Options, Game has automatic shifting and the autopilot, which can work the pedals or drive the whole way. It also sets how many computer opponents a new race starts with, up to seven."
+    ]
+   },
+   {
+    "id": "weather",
+    "title": "Weather and time of day",
+    "body": [
+     "Each track lists the weather it allows: clear, cloudy, fog, dense fog, rain, snow, dusk, night and pitch black, or Random. Rain and snow make the ground slippery; the others change only what you can see. In the dark, switch your headlights on.",
+     "In the rain the cockpit has its own sound: the rain on the roof, out in the open."
+    ]
+   },
+   {
+    "id": "damage",
+    "title": "Crash damage",
+    "body": [
+     "With crash damage on, trucks dent where they hit things, and a knock can turn a headlight askew. The Crash Damage key switches it off again, and that repairs every truck."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "The races",
+  "topics": [
+   {
+    "id": "circuits",
+    "title": "Circuits and rallies",
+    "body": [
+     "Pass through every checkpoint, in order, on every lap. Miss one and the lap does not count: the finder points you back to it.",
+     "The finder ring shows the next checkpoint's number, with a dot that circles to its direction; it turns green when you are headed straight for it.",
+     "The timing display shows the lap, the best lap, the race clock, the gap to the truck ahead (or the lead), your place and the lap count."
+    ]
+   },
+   {
+    "id": "rumble",
+    "title": "Summit Rumbles",
+    "body": [
+     "King of the hill: hold the scoring zone on the summit for as long as you can, and knock the others off.",
+     {
+      "list": [
+       "10 points for each second in the scoring zone.",
+       "1 point lost for each second off the summit.",
+       "50 points lost each time you fall or are pushed off it."
+      ]
+     },
+     "The Timing display key shows the standings: every truck's score, the leader first."
+    ]
+   },
+   {
+    "id": "scoring",
+    "title": "Points and the Hall of Fame",
+    "body": [
+     "A race pays 900, 700, 500, 400, 300, 200, 150 and 100 points for the places. In a race of more than one lap the fastest lap earns 100 more, and the winner 100 divided by the number of laps.",
+     "The Hall of Fame keeps the best results of every track. Options, Data imports the game's own drivers and Hall of Fame (player.pro and MTM2 High Scores from its folder) and saves OpenMTM2's in the same files."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "OpenMTM2's own modes",
+  "topics": [
+   {
+    "id": "modes",
+    "title": "Extension modes",
+    "body": [
+     "Besides Circuit, Rally and Summit Rumble, OpenMTM2 has modes of its own, which the original game never had. Pick one in the Mode list on the Races screen; the tracks it can be played on are listed for it, and the number beside the track becomes its own length: minutes, laps or goals.",
+     "Options, Extensions holds each mode's settings, such as its teams, time limits and rules. The modes for several trucks play in online rooms too, judged on the room owner's machine; Freestyle is driven alone.",
+     {
+      "extensions": true
+     }
+    ]
+   },
+   {
+    "id": "teams",
+    "title": "Teams and roles",
+    "body": [
+     "In Hockey, Soccer, Combat and Race & Rumble the Computer Opponents dialog puts each truck, yours included, on a team or in a role, such as a racer or a blocker in Race & Rumble. A truck left unpicked is placed by the mode.",
+     "The names over the trucks show their team or role, and the mode's own score and calls are on the screen during the game and in the Winner's Circle after it."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Instant replay",
+  "topics": [
+   {
+    "id": "replay",
+    "title": "Watching and saving replays",
+    "body": [
+     "Every race is recorded. Pause and choose Instant Replay, or click Instant Replay in the Winner's Circle, to play it with the VCR buttons from any truck and any view.",
+     "Save keeps the whole replay as a .rpl file with OpenMTM2's extra detail, which Community Patch 3 plays as well. Save to classic MTM2 keeps only the last 2240 records, as much as Monster Truck Madness 2 itself plays back. Options, Instant Replay opens a saved one, the game's included.",
+     "Free mouse look, off at first, lets the mouse turn the outside cameras; the wheel zooms either way."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Playing with others",
+  "topics": [
+   {
+    "id": "online",
+    "title": "Online rooms",
+    "body": [
+     "Multiplayer, Online rooms creates a room and gives you a code and a link to send. Everyone in the room races together; the room's owner picks the track and starts the race.",
+     "Press Enter in a race to chat, or K to chat to your team in a team mode. Tab changes who the line goes to, Page Up and Page Down scroll back through the last 20 lines, and /help lists the commands (/w to whisper, /r to reply, /mute). With a gamepad, hold View and point the right stick at a quick message. Options, Multiplayer sets how much chat shows over the race."
+    ]
+   }
+  ]
+ },
+ {
+  "title": "Troubleshooting",
+  "topics": [
+   {
+    "id": "trouble",
+    "title": "If something does not work",
+    "body": [
+     {
+      "list": [
+       "No sound: browsers start sound only after a click or a key. Check the volumes in Options, Sound.",
+       "The race is slow: lower the draw distance in Options, or choose a lighter Scenery preset.",
+       "A gamepad does nothing: press one of its buttons once the page is open, so the browser lets the game see it.",
+       "A track will not load: OpenMTM2 lists what it could not find. Options, Data, Reload POD.INI copies the game's archives again."
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

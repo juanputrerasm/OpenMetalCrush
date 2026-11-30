@@ -1,0 +1,9 @@
+/target/
+/target-win/
+.DS_Store
+# Generated from local game files (tools/sim-traces.mjs): never committed.
+/fixtures/
+# The release zips (tools/release).
+/dist/
+# graphify's local knowledge graph (graphify update .).
+/graphify-out/

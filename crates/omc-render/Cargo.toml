@@ -1,0 +1,23 @@
+[package]
+name = "omc-render"
+description = "OpenMetalCrush renderer (wgpu), ported from OpenMTM2 src/render. The only crate that uses the graphics API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+omc-rules = { path = "../omc-rules" }
+# Community Patch 4's waterfall droplets' emitter (water_spray.rs, render/waterfall-spray.js runs it in the renderer).
+openphotex-sim.workspace = true
+# Metal on macOS, Direct3D 12 with Vulkan as the fallback on Windows. Never OpenGL: the instance is made with those
+# backends only (renderer.rs `backends`).
+wgpu = { workspace = true, features = ["naga-ir"] }
+naga_oil = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+glam.workspace = true
+bytemuck.workspace = true
+serde_json = "1"
+pollster.workspace = true

@@ -1,0 +1,1559 @@
+//! The game shell's flow: the menus, the loading board, the race, the results and back, as OpenMTM2's router runs
+//! them (`src/app/main.js`, `src/app/router.js`, `src/app/flow.js`; the race screen's loading and leaving in
+//! `src/ui/screens/race.js`). The window and the renderer are made once and kept across every screen and race; the
+//! menus are the bitmap UI (`omc_ui::bitmap`) drawn through the renderer's 2D layer, the egui panels (Options, the POD
+//! manager) over them (`panels`). A race is built on a worker thread while the loading board is up, then run by
+//! `app::App` in the same window; its results come back to the Winner's Circle.
+//!
+//! `--track`, `--pod` and `--fixture` still start a race at once without the menus (`main.rs`); `--menu <screen>`
+//! opens the menus on that screen (with `--shot`, a hidden run that saves its picture).
+//!
+//! The sound (the mixer handed to each race and back, the menu music, the buttons' sounds) and the start videos before
+//! the first screen are `menu_sound`'s.
+
+use crate::app::{open_window, App, MenuFlow, Race};
+use crate::cli::Args;
+use crate::load::LoadTimes;
+use crate::menu_race::{self, Built};
+use crate::pads::Pads;
+use crate::track_scene::Look;
+use crate::user_data::UserData;
+use omc_assets::install::{find_case_insensitive, mount_file, mount_install};
+use omc_assets::pod_set::PodSet;
+use omc_assets::ui_art;
+use omc_render::{CameraInput, FrameInput, Hud, Layer2d, Light, Renderer, Sprite, SpriteImage};
+use omc_rules::catalog::Catalog;
+use omc_rules::loading_bar::{race_and_skill, race_info_lines, RaceInfo, LOAD_MESSAGES, LOAD_STEPS};
+use omc_rules::menu_data::race_type_name;
+use omc_rules::winners::ResultRow;
+use omc_ui::bitmap::context::{Art, GameData, MenuAction, MenuContext, PreviewRequest, RaceConfig, RaceRequest, RaceResults};
+use omc_ui::bitmap::draw::{DrawList, Image};
+use omc_ui::bitmap::font::{Font, Glyph};
+use omc_ui::bitmap::menus::{Menus, Route};
+use omc_ui::bitmap::nav::{Dir, NavPress, PadNav};
+use omc_ui::bitmap::screens::loading::{self, Board};
+use omc_ui::bitmap::screens::results::take_results;
+use omc_ui::bitmap::ui::{Fonts, Input, Key, Skin, StageMap, Ui, UiState};
+use omc_ui::panels::{PanelAction, Screen as PanelScreen};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+/// The menus' art, read from the mounted archives once and kept (the `images` cache of OpenMTM2's `ui/frame.js`).
+struct ArtCache {
+    vfs: PodSet,
+    images: HashMap<String, Option<Image>>,
+    texts: HashMap<String, Option<String>>,
+    next: u64,
+}
+
+impl ArtCache {
+    fn new(vfs: PodSet) -> ArtCache {
+        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new(), next: 1000 }
+    }
+
+    fn image(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<omc_assets::image::Image>) -> Option<Image> {
+        if let Some(i) = self.images.get(&key) {
+            return i.clone();
+        }
+        let id = self.next;
+        self.next += 1;
+        let img = load(&self.vfs).map(|i| Image::new(id, i.width as u32, i.height as u32, i.rgba));
+        self.images.insert(key, img.clone());
+        img
+    }
+
+    fn text(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<String>) -> Option<String> {
+        if !self.texts.contains_key(&key) {
+            let t = load(&self.vfs);
+            self.texts.insert(key.clone(), t);
+        }
+        self.texts[&key].clone()
+    }
+}
+
+impl Art for ArtCache {
+    fn ui_image(&mut self, name: &str) -> Option<Image> {
+        self.image(format!("ui:{}", name.to_uppercase()), |v| ui_art::ui_image(v, name))
+    }
+    fn track_picture(&mut self, stem: &str) -> Option<Image> {
+        self.image(format!("track:{}", stem.to_uppercase()), |v| ui_art::track_picture(v, stem))
+    }
+    fn ui_text(&mut self, name: &str) -> Option<String> {
+        self.text(format!("ui:{name}"), |v| ui_art::ui_text(v, name))
+    }
+    fn text_file(&mut self, path: &str) -> Option<String> {
+        self.text(path.to_string(), |v| ui_art::text_file(v, path))
+    }
+}
+
+fn load_fonts(vfs: &PodSet) -> Fonts {
+    let font = |stem: &str, id: u64| {
+        ui_art::bitmap_font(vfs, stem).map(|f| Font::new(id, f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask))
+    };
+    // The menus' text in the system's fonts, as OpenMTM2's page writes it (omc_ui::bitmap::ttf); the game's for the board.
+    Fonts { body: font("FNT1_480", 11), small: font("FNTO_480", 12), title: font("FNT2_480", 13), system: omc_ui::bitmap::ttf::SystemFonts::shared() }
+}
+
+/// The game folder `mount` reads (`game_folder`): `--install`, Options' folder, the executable's, or the development one.
+fn install_folder(settings: &omc_rules::settings::Settings) -> PathBuf {
+    crate::game_folder::game_folder(&settings.mounts)
+}
+
+/// The archives for the menus: the game folder and the add-ons, order and unmounted archives Options keeps
+/// (`addons::mount_all`, as the POD manager lists them); with `--pod`, those archives first, then the install's in
+/// POD.INI order, as `load.rs` mounts them.
+fn mount(args: &Args, settings: &omc_rules::settings::Settings) -> Result<PodSet, String> {
+    if args.pods.is_empty() {
+        let mounts = crate::game_folder::effective_mounts(&settings.mounts);
+        let m = omc_assets::addons::mount_all(&mounts);
+        for w in &m.warnings {
+            eprintln!("{w}");
+        }
+        if m.pods.mounts().next().is_none() {
+            return Err(format!("{}: no archives mounted (no POD.INI listing them)", install_folder(settings).display()));
+        }
+        return Ok(m.pods);
+    }
+    let folder = install_folder(settings);
+    let install = mount_install(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut mounts = Vec::new();
+    for pod in &args.pods {
+        let path = Path::new(pod);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        mounts.push(mount_file(path, &name).map_err(|e| format!("{pod}: {e}"))?);
+    }
+    for key in &install.ini.keys {
+        if let Some(path) = find_case_insensitive(&install.folder, key) {
+            if let Ok(m) = mount_file(&path, key) {
+                mounts.push(m);
+            }
+        }
+    }
+    Ok(PodSet::new(mounts))
+}
+
+/// A screen by its name in OpenMTM2's router (`--menu`).
+fn route_named(name: &str) -> Option<Route> {
+    Some(match name {
+        "start" => Route::Start,
+        "drivers" => Route::Drivers,
+        "race-select" | "races" => Route::Races,
+        "garage" => Route::Garage,
+        "hall" => Route::Hall,
+        "about" => Route::About,
+        "manual" => Route::Manual { topic: None },
+        "tournament" => Route::Tournament,
+        "drag-event" => Route::DragEvent,
+        "net-connect" | "multiplayer" => Route::NetConnect,
+        "rooms" => Route::Rooms { invite: None },
+        _ => return None,
+    })
+}
+
+/// The race being built while the loading board is up.
+struct Loading {
+    request: RaceRequest,
+    rx: Receiver<Result<(Race, LoadTimes, Built), String>>,
+    board: Board,
+    art: Option<Image>,
+    began: Instant,
+    /// A network race built and waiting for every machine to have loaded (race.js `await net.link.sync()`).
+    synced: Option<(Race, LoadTimes, Built)>,
+}
+
+/// The race running.
+struct Racing {
+    app: Box<App>,
+    request: RaceRequest,
+    built: Built,
+}
+
+enum Phase {
+    Menus,
+    Loading(Box<Loading>),
+    Racing(Box<Racing>),
+}
+
+pub struct Game {
+    args: Args,
+    launched: Instant,
+    /// Options' frame rate limit in the menus (app.rs `FramePacer`).
+    pacer: crate::app::FramePacer,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    /// The settings and the egui panels; the race holds them while it runs.
+    panels: Option<crate::panels::Shell>,
+    pads: Pads,
+    pad_nav: PadNav,
+    vfs: Option<PodSet>,
+    catalog: Catalog,
+    art: Option<ArtCache>,
+    fonts: Fonts,
+    data: Option<GameData>,
+    user: UserData,
+    race_config: Option<RaceConfig>,
+    results: Option<RaceResults>,
+    menus: Option<Menus>,
+    ui_state: UiState,
+    phase: Phase,
+    input: Input,
+    modifiers: ModifiersState,
+    cursor: Option<[f32; 2]>,
+    /// The truck previews (`menu_preview`).
+    preview: crate::menu_preview::MenuPreview,
+    rng: u64,
+    frames: u64,
+    first: Route,
+    last_frame: Option<Instant>,
+    alerts: Vec<String>,
+    /// The race side's hand-overs (`RaceSide`): a loaded race's state, the overlap, the last race's replay.
+    side: RaceSide,
+    /// The mixer, the menu music, the buttons' sounds and the start videos (`menu_sound`); made when the menus open.
+    menu_sound: Option<crate::menu_sound::MenuSound>,
+    /// The sounds the screens and the controls named this frame, and the screen's loop.
+    frame_sounds: Vec<(&'static str, f32)>,
+    frame_loop: Option<&'static str>,
+    /// The second preview the screen asked for this frame.
+    frame_preview_second: Option<PreviewRequest>,
+    /// A file the player picked, for the screen that asked (`MenuAction::OpenFile`).
+    picked_file: Option<omc_ui::bitmap::context::PickedFile>,
+    /// The network game (`context.net`, `context.netRooms`; `net`), shared with a network race.
+    net: std::rc::Rc<std::cell::RefCell<crate::net::Net>>,
+    /// What the multiplayer screens read this frame, and the screen whose Status location was told.
+    net_view: omc_ui::bitmap::net::NetView,
+    net_route: Option<Route>,
+    /// The hidden harness's network game (`net_test`).
+    net_test: Option<crate::net_test::NetTest>,
+    /// The hidden harness is done: the app quits.
+    quit: bool,
+    pub exit_code: i32,
+}
+
+fn xorshift(s: &mut u64) -> f64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    (*s >> 11) as f64 / (1u64 << 53) as f64
+}
+
+impl Game {
+    pub fn new(args: Args, launched: Instant) -> Game {
+        // An invite link (`?room=CODE&server=address`, app/net.js `inviteLink`) goes straight to that room (main.js).
+        let invite = args.invite.as_deref().and_then(crate::cli::invite_of);
+        let first = match invite {
+            Some(i) => Route::Rooms { invite: Some(i) },
+            None => args.menu.as_deref().and_then(route_named).unwrap_or(Route::Start),
+        };
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+        Game {
+            args,
+            launched,
+            pacer: crate::app::FramePacer::default(),
+            window: None,
+            renderer: None,
+            panels: Some(crate::panels::Shell::load()),
+            pads: Pads::new(),
+            pad_nav: PadNav::default(),
+            vfs: None,
+            catalog: Catalog::default(),
+            art: None,
+            fonts: Fonts::default(),
+            data: None,
+            user: UserData::new(&crate::storage::config_dir()),
+            race_config: None,
+            results: None,
+            menus: None,
+            ui_state: UiState::default(),
+            phase: Phase::Menus,
+            input: Input::default(),
+            modifiers: ModifiersState::default(),
+            cursor: None,
+            preview: Default::default(),
+            rng: seed,
+            frames: 0,
+            first,
+            last_frame: None,
+            alerts: Vec::new(),
+            side: RaceSide::default(),
+            menu_sound: None,
+            frame_sounds: Vec::new(),
+            frame_loop: None,
+            frame_preview_second: None,
+            picked_file: None,
+            net: Default::default(),
+            net_view: Default::default(),
+            net_route: None,
+            net_test: crate::net_test::NetTest::from_env(),
+            quit: false,
+            exit_code: 0,
+        }
+    }
+
+    /// The archives, the catalogue, the fonts and the stock tournaments, read afresh (at start, after the POD manager).
+    fn remount(&mut self) -> Result<(), String> {
+        let panels = self.panels.as_ref().expect("the panels");
+        let vfs = mount(&self.args, &panels.settings)?;
+        self.catalog = omc_assets::catalog::build_catalog(&vfs);
+        for p in self.catalog.problems.iter().take(8) {
+            eprintln!("{p}");
+        }
+        self.fonts = load_fonts(&vfs);
+        // What Options and the skin "auto" read of the install: the game the menus just mounted, the default folder
+        // too (OpenMTM2's `context.exeVersion`).
+        let info = crate::panels::InstallInfo::of_install(Some(&install_folder(&panels.settings)), &vfs);
+        if let Some(ui) = self.panels.as_mut().and_then(|p| p.ui.as_mut()) {
+            ui.info = info;
+        }
+        let stock = ui_art::tournaments(&vfs)
+            .into_iter()
+            .map(|(path, trn, description)| {
+                let mut t = omc_rules::tournament::tournament_from_trn(&trn, &self.catalog.tracks, Some(path), true);
+                t.description = description;
+                t
+            })
+            .collect();
+        if let Some(d) = self.data.as_mut() {
+            d.stock_tournaments = stock;
+            d.own_tournaments = self.user.tournaments(&self.catalog);
+        } else {
+            self.data = Some(GameData {
+                settings: Default::default(),
+                profiles: self.user.profiles(),
+                hall: self.user.hall(),
+                own_tournaments: self.user.tournaments(&self.catalog),
+                stock_tournaments: stock,
+                tournament: self.user.tournament_run(),
+                drag_weekend: None,
+                dirty: Default::default(),
+            });
+        }
+        self.art = Some(ArtCache::new(vfs.clone()));
+        self.net.borrow_mut().set_archives(Some(vfs.clone()));
+        if let Some(m) = self.menu_sound.as_mut() {
+            m.reload(&vfs, &self.catalog);
+        }
+        self.vfs = Some(vfs);
+        self.preview.forget();
+        if let Some(r) = self.renderer.as_mut() {
+            r.unload_track();
+        }
+        Ok(())
+    }
+
+    /// The window, the archives and the player's data, then the first screen.
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let panels = self.panels.as_mut().expect("the panels");
+        let filtered = panels.settings.look.as_str() != "classic";
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None)?;
+        panels.attach(&window, &renderer);
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.remount()?;
+        // The sound, and the start videos before the first screen (main.js); the menu music once they are over.
+        if let (Some(vfs), Some(panels)) = (self.vfs.as_ref(), self.panels.as_ref()) {
+            let quiet = self.args.hidden() || self.args.bench.is_some();
+            let install = crate::menu_sound::install_folder(&panels.settings);
+            let mut sound = crate::menu_sound::MenuSound::new(vfs, &self.catalog, &panels.settings, quiet, install);
+            if !sound.start_intro(&panels.settings) {
+                sound.start_music();
+            }
+            self.menu_sound = Some(sound);
+        }
+        let first = self.first.clone();
+        self.run_menus(|menus, _ui, ctx| *menus = Some(Menus::new(first, ctx)));
+        Ok(())
+    }
+
+    /// Runs `f` with the menus and a context over the game's state, then stores what changed; the actions and the
+    /// preview the screens asked for come back.
+    fn run_menus<R>(&mut self, f: impl FnOnce(&mut Option<Menus>, &mut UiState, &mut MenuContext) -> R) -> (R, Vec<MenuAction>, Option<PreviewRequest>) {
+        let panels = self.panels.as_mut().expect("the panels");
+        let data = self.data.as_mut().expect("the player's data");
+        data.settings = std::mem::take(&mut panels.settings);
+        let exe = panels.ui.as_ref().and_then(|u| u.info.exe_version.clone());
+        let today = crate::storage::iso_now()[..10].to_string();
+        let mut rng = self.rng;
+        let mut random = move || xorshift(&mut rng);
+        let art = self.art.as_mut().expect("the art");
+        let mut ctx = MenuContext {
+            art,
+            catalog: &self.catalog,
+            data,
+            race_config: &mut self.race_config,
+            results: self.results.as_ref(),
+            product: (crate::product::NAME, crate::product::VERSION),
+            exe_version: exe.as_deref(),
+            preview: None,
+            preview_second: None,
+            actions: Vec::new(),
+            sounds: Vec::new(),
+            looped: None,
+            file: self.picked_file.take(),
+            now_ms: self.launched.elapsed().as_secs_f64() * 1e3,
+            today,
+            random: &mut random,
+            net: &self.net_view,
+        };
+        let out = f(&mut self.menus, &mut self.ui_state, &mut ctx);
+        let actions = std::mem::take(&mut ctx.actions);
+        let preview = ctx.preview.take();
+        self.frame_preview_second = ctx.preview_second.take();
+        self.frame_sounds.append(&mut ctx.sounds);
+        self.frame_loop = self.frame_loop.or(ctx.looped);
+        drop(ctx);
+        self.frame_sounds.append(&mut self.ui_state.sounds);
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let data = self.data.as_mut().expect("the player's data");
+        self.panels.as_mut().expect("the panels").settings = std::mem::take(&mut data.settings);
+        self.save_data();
+        (out, actions, preview)
+    }
+
+    /// What the screens changed, written to the config folder.
+    fn save_data(&mut self) {
+        let (Some(data), Some(panels)) = (self.data.as_mut(), self.panels.as_ref()) else { return };
+        let d = std::mem::take(&mut data.dirty);
+        let report = |r: Result<(), String>| {
+            if let Err(e) = r {
+                eprintln!("{}: {e}", crate::product::NAME);
+            }
+        };
+        if d.settings {
+            report(panels.storage.save_settings(&panels.settings).map_err(|e| e.to_string()));
+        }
+        if d.profiles {
+            report(self.user.write("profiles", &serde_json::to_value(&data.profiles).unwrap_or_default()));
+        }
+        if d.hall {
+            report(self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default()));
+        }
+        if d.tournaments {
+            report(self.user.save_tournaments(&data.own_tournaments, data.stock_tournaments.len()));
+        }
+        if d.run {
+            report(self.user.save_tournament_run(data.tournament.as_ref()));
+        }
+    }
+
+    /// The frame's input, taken; the gamepad's menu presses added.
+    fn take_input(&mut self) -> Input {
+        self.pads.update();
+        let now = self.launched.elapsed().as_secs_f64() * 1e3;
+        let captured = self.panels.as_ref().and_then(|p| p.ui.as_ref()).is_some_and(|u| u.pad_captured());
+        match self.pads.pad().filter(|_| !captured) {
+            Some(p) => {
+                let presses = self.pad_nav.poll(&p.pressed, [p.axes[0], p.axes[1]], now);
+                self.input.keys.extend(presses.into_iter().map(Key::Nav));
+            }
+            None => self.pad_nav.reset(),
+        }
+        let mut input = std::mem::take(&mut self.input);
+        input.pointer = self.cursor;
+        input.now_ms = now;
+        input.down = self.input.down || input.down;
+        self.input.down = input.down;
+        input
+    }
+
+    /// One frame of the menus, or of the loading board.
+    fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let dt = self.last_frame.map(|t| (now - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
+        self.last_frame = Some(now);
+        self.frames += 1;
+        // The start videos, over everything, before the menus (ui/video-player.js).
+        if self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) {
+            self.pads.update();
+            let pad_down = self.pads.pad().is_some_and(|p| p.pressed.iter().any(|b| *b));
+            let (Some(m), Some(r)) = (self.menu_sound.as_mut(), self.renderer.as_mut()) else { return };
+            if m.video_frame(r, pad_down) {
+                return;
+            }
+            m.start_music();
+            self.input = Input::default();
+        }
+        let input = self.take_input();
+        self.net_frame();
+        if self.quit {
+            event_loop.exit();
+            return;
+        }
+        let Some((w, h)) = self.renderer.as_ref().map(|r| r.size()) else { return };
+        // The dialogs' page pixels at the display's scale (ui::FontKind::DialogTitle).
+        let css_px = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
+        let map = StageMap::fit(w as f32, h as f32).with_css_px(css_px);
+        let mut out = DrawList::default();
+        let fonts = self.fonts.clone();
+        let mut actions = Vec::new();
+        let mut preview = None;
+        let blocked = self.panels.as_ref().is_some_and(|p| p.blocks_game_input());
+        let input = if blocked { Input { now_ms: input.now_ms, ..Default::default() } } else { input };
+        if let Phase::Loading(l) = &self.phase {
+            let mut state = UiState::default();
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+            loading::draw(&mut ui, l.art.as_ref(), &l.board);
+            ui.finish();
+        } else {
+            let skin = {
+                let s = self.panels.as_ref().map(|p| p.settings.skin.as_str()).unwrap_or("auto");
+                let exe = self.panels.as_ref().and_then(|p| p.ui.as_ref()).and_then(|u| u.info.exe_version.clone());
+                if omc_rules::about::resolve_skin(s, exe.as_deref()) == "classic" {
+                    Skin::Classic
+                } else {
+                    Skin::Modern
+                }
+            };
+            let alerts = std::mem::take(&mut self.alerts);
+            let ((), a, p) = self.run_menus(|menus, state, ctx| {
+                ctx.actions.extend(alerts.into_iter().map(MenuAction::Alert));
+                let mut ui = Ui::new(&input, state, &mut out, &fonts, map, skin);
+                if let Some(m) = menus.as_mut() {
+                    m.frame(&mut ui, ctx);
+                }
+                ui.finish();
+            });
+            actions = a;
+            preview = p;
+        }
+        // The menus' sound for this frame: the buttons' sounds, the screen's loop, the music to match the options.
+        let sounds = std::mem::take(&mut self.frame_sounds);
+        let looped = self.frame_loop.take().filter(|_| matches!(self.phase, Phase::Menus));
+        if let (Some(m), Some(p)) = (self.menu_sound.as_mut(), self.panels.as_mut()) {
+            m.frame(&p.settings, &sounds, looped);
+            if let Some(ui) = p.ui.as_mut().filter(|u| u.jukebox.is_open()) {
+                ui.jukebox.view = m.jukebox_view();
+            }
+        }
+        // The panels' egui pass, over the menus, with the version mark in the corner (ui/watermark.js `mountWatermark`:
+        // FNT1_480, or OpenMTM2's own font with "OpenMTM2 font in-game").
+        let window = self.window.clone().expect("the window");
+        let mut mark = Hud::default();
+        {
+            let size = window.inner_size();
+            let system = self.panels.as_ref().is_some_and(|p| p.settings.system_font);
+            let font = self.fonts.body.as_ref().map(|f| if system { omc_ui::bitmap::font::Font::system(f.line_height) } else { f.clone() });
+            crate::hud_draw::watermark(&mut mark, [size.width as f64, size.height as f64], window.scale_factor(), font.as_ref(), 0.0);
+        }
+        let panel_actions = {
+            let (Some(panels), Some(renderer)) = (self.panels.as_mut(), self.renderer.as_mut()) else { return };
+            panels.frame(&window, renderer, &mut self.pads, &mark)
+        };
+        let pf = self.preview_frame(preview.as_ref(), dt, map, &mut out);
+        let layer = to_layer(&out);
+        if let Some(r) = self.renderer.as_mut() {
+            // A still preview is drawn once into the hidden picture and read back (`menu_preview`).
+            r.draw_offscreen = self.args.hidden() || pf.capture.is_some();
+            // Options' V-sync, at once (render/xr/xr-host.js reads it every frame); `--vsync` overrides it.
+            r.set_vsync(crate::app::wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.panels.as_ref().is_none_or(|p| p.settings.vsync)));
+            let input = FrameInput {
+                camera: pf.camera,
+                trucks: &pf.trucks,
+                moved: &pf.moved,
+                start_lights_on: false,
+                fog: omc_render::fog::weather_fog(0, omc_render::fog::sky_average(&[]), 2000.0),
+                draw_distance_ft: 2000.0,
+                time_s: self.launched.elapsed().as_secs_f64(),
+                light: Light::default(),
+                backdrops: false,
+                hud: &mark,
+                layer: Some(&layer),
+                race: Default::default(),
+            };
+            r.render(&input);
+            if let Some((truck, rect)) = &pf.capture {
+                r.wait_idle();
+                if let Some((w, h, px)) = r.read_hidden_frame() {
+                    self.preview.keep_still(truck, *rect, w, h, &px);
+                }
+            }
+        }
+        for a in panel_actions {
+            self.panel_action(a, event_loop);
+        }
+        for a in actions {
+            self.menu_action(a, event_loop);
+        }
+        self.poll_loading();
+        // The hidden picture of a screen (`--menu <screen> --shot <file>`).
+        if let (Some(path), true, true) = (self.args.shot.clone(), matches!(self.phase, Phase::Menus), self.args.menu.is_some()) {
+            if self.frames >= 40 {
+                if let Some(r) = self.renderer.as_ref() {
+                    r.wait_idle();
+                    match r.read_hidden_frame() {
+                        Some((w, h, px)) => {
+                            if let Err(e) = crate::bench::write_bmp(&path, w, h, &px) {
+                                eprintln!("{path}: {e}");
+                                self.exit_code = 1;
+                            }
+                        }
+                        None => {
+                            eprintln!("--shot: no picture was drawn");
+                            self.exit_code = 1;
+                        }
+                    }
+                }
+                event_loop.exit();
+            }
+        }
+    }
+
+    /// The truck previews the screen asked for: loaded into the renderer when they changed, this frame's view.
+    fn preview_frame(&mut self, req: Option<&PreviewRequest>, dt: f64, map: StageMap, out: &mut DrawList) -> crate::menu_preview::PreviewFrame {
+        let reqs: Vec<PreviewRequest> = req.into_iter().cloned().chain(self.frame_preview_second.take()).collect();
+        let look = if self.panels.as_ref().is_some_and(|p| p.settings.look.as_str() == "classic") { Look::Classic } else { Look::Enhanced };
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
+            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None };
+        };
+        self.preview.frame(renderer, vfs, look, &reqs, (dt, map), out)
+    }
+
+    fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
+        match a {
+            MenuAction::StartRace(req) => self.start_loading(req),
+            MenuAction::OpenOptions => {
+                let (Some(panels), Some(window), Some(renderer)) = (self.panels.as_mut(), self.window.as_ref(), self.renderer.as_ref()) else { return };
+                let adapter = renderer.adapter_name().to_string();
+                let settings = panels.settings.clone();
+                if let Some(ui) = panels.ui.as_mut() {
+                    ui.open_options(window, &mut self.pads, &adapter, &settings, None, None);
+                }
+            }
+            MenuAction::OpenExtensionOptions(id) => {
+                let (Some(panels), Some(window), Some(renderer)) = (self.panels.as_mut(), self.window.as_ref(), self.renderer.as_ref()) else { return };
+                let adapter = renderer.adapter_name().to_string();
+                let settings = panels.settings.clone();
+                if let Some(ui) = panels.ui.as_mut() {
+                    ui.open_options(window, &mut self.pads, &adapter, &settings, Some("Extensions"), Some(&id));
+                }
+            }
+            MenuAction::OpenUrl(url) => open_url(&url),
+            MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
+            MenuAction::InstantReplay => match self.side.last_replay.clone() {
+                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension),
+                None => self.alert("There is no replay to show."),
+            },
+            MenuAction::Alert(m) => self.alert(&m),
+            MenuAction::OpenFile { purpose, title, extensions } => {
+                let pick = rfd::FileDialog::new().set_title(title).add_filter(extensions.join(", "), extensions).pick_file();
+                if let Some(path) = pick {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    match std::fs::read(&path) {
+                        Ok(bytes) => self.picked_file = Some(omc_ui::bitmap::context::PickedFile { purpose, name, bytes }),
+                        Err(e) => self.alert(&format!("{}: {e}", path.display())),
+                    }
+                }
+            }
+            MenuAction::SaveFile { title, name, bytes, extensions } => {
+                let pick = rfd::FileDialog::new().set_title(title).set_file_name(&name).add_filter(extensions.join(", "), extensions).save_file();
+                if let Some(path) = pick {
+                    if let Err(e) = std::fs::write(&path, bytes) {
+                        self.alert(&format!("{}: {e}", path.display()));
+                    }
+                }
+            }
+            MenuAction::Net(r) => {
+                self.net_request(r);
+                self.net_outs();
+            }
+            MenuAction::Quit => event_loop.exit(),
+        }
+    }
+
+    /// The network game's turn this frame (app/net.js's promises and listeners): what it ended in, then the view the
+    /// screens read, and the Status location of the screen shown (frame.js `NET_LOCATIONS`).
+    fn net_frame(&mut self) {
+        let (Some(panels), Some(data)) = (self.panels.as_ref(), self.data.as_ref()) else { return };
+        let strings = panels.strings();
+        let t = |tag: &str, args: &[String]| strings.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut rng = self.rng ^ 0x1405_7b7e_f767_814f;
+        let mut random = move || xorshift(&mut rng);
+        let driver = data.profiles.current_driver().clone();
+        {
+            let mut env = crate::net::Env { settings: &panels.settings, driver: &driver, catalog: &self.catalog, race_config: self.race_config.as_ref(), t: &t, random: &mut random };
+            let mut n = self.net.borrow_mut();
+            n.update(&mut env);
+            n.fill_view(&env);
+            self.net_view = n.view.clone();
+        }
+        let route = self.menus.as_ref().map(|m| m.route().clone());
+        if route != self.net_route {
+            if let Some(l) = route.as_ref().and_then(crate::net::location_of) {
+                self.net.borrow_mut().set_location(l);
+            }
+            self.net_route = route;
+        }
+        self.net_outs();
+        if let Some(mut test) = self.net_test.take() {
+            // The host's track, as the Races screen would keep it (`setRaceConfig`).
+            if test.is_host() && self.race_config.as_ref().is_none_or(|c| c.track != test.track) {
+                if let Some(t) = self.catalog.track(&test.track) {
+                    self.race_config = Some(omc_ui::bitmap::context::RaceConfig {
+                        mode: t.race_type.clone(),
+                        track: t.file.clone(),
+                        laps: t.default_laps.max(1),
+                        difficulty: 1,
+                        game_mode: if test.mode.is_empty() { "default".into() } else { test.mode.clone() },
+                        opponents: Vec::new(),
+                        weather: Some(0),
+                        free_roam: false,
+                        spectator: false,
+                        playable: true,
+                    });
+                }
+            }
+            let loading = !matches!(self.phase, Phase::Menus);
+            for r in test.menus_frame(&self.net_view, self.menus.as_ref().map(|m| m.route()), loading) {
+                self.net_request(r);
+            }
+            if test.done() {
+                self.exit_code = test.report(&self.net.borrow());
+                self.quit = true;
+            }
+            self.net_test = Some(test);
+            self.net_outs();
+        }
+    }
+
+    /// A screen's request of the network game.
+    fn net_request(&mut self, r: omc_ui::bitmap::net::NetRequest) {
+        let (Some(panels), Some(data)) = (self.panels.as_mut(), self.data.as_ref()) else { return };
+        let strings = panels.strings();
+        let t = |tag: &str, args: &[String]| strings.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut rng = self.rng ^ 0x2f1a_9c3b_77e0_4d21;
+        let mut random = move || xorshift(&mut rng);
+        let driver = data.profiles.current_driver().clone();
+        let snapshot = panels.settings.clone();
+        let mut env = crate::net::Env { settings: &snapshot, driver: &driver, catalog: &self.catalog, race_config: self.race_config.as_ref(), t: &t, random: &mut random };
+        self.net.borrow_mut().request(r, &mut env, &mut panels.settings);
+        if panels.settings != snapshot {
+            if let Err(e) = panels.storage.save_settings(&panels.settings) {
+                eprintln!("{}: {e}", crate::product::NAME);
+            }
+        }
+        let view = {
+            let mut n = self.net.borrow_mut();
+            let mut random = || 0.5;
+            let env = crate::net::Env { settings: &panels.settings, driver: &driver, catalog: &self.catalog, race_config: self.race_config.as_ref(), t: &t, random: &mut random };
+            n.fill_view(&env);
+            n.view.clone()
+        };
+        self.net_view = view;
+    }
+
+    /// A screen in place of the current one, with what it asked as it was made (rooms.js connecting at once,
+    /// multiplayer.js's `applyRaceConfig`).
+    fn go_screen(&mut self, route: Route) {
+        let (_, actions, _) = self.run_menus(|menus, _, ctx| {
+            if let Some(m) = menus.as_mut() {
+                m.go(route, true, ctx);
+            }
+        });
+        for a in actions {
+            match a {
+                MenuAction::Net(r) => self.net_request(r),
+                MenuAction::Alert(m) => self.alert(&m),
+                _ => {}
+            }
+        }
+    }
+
+    /// What the network game asks of the app: a screen, a message, a race, the clipboard.
+    fn net_outs(&mut self) {
+        let outs = self.net.borrow_mut().take_out();
+        for o in outs {
+            match o {
+                crate::net::NetOut::Go(route) => self.go_screen(route),
+                crate::net::NetOut::Alert(text) => self.alert(&text),
+                crate::net::NetOut::StartRace(req) => {
+                    if let Some(t) = self.net_test.as_mut() {
+                        t.raced();
+                    }
+                    if matches!(self.phase, Phase::Menus) {
+                        self.start_loading(*req);
+                    }
+                }
+                crate::net::NetOut::Copy(text) => {
+                    if let Some(p) = self.panels.as_mut() {
+                        p.copy = Some(text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A message over the menus (`showAlert`), on their next frame.
+    fn alert(&mut self, message: &str) {
+        self.alerts.push(message.to_string());
+    }
+
+    fn panel_action(&mut self, a: PanelAction, _event_loop: &ActiveEventLoop) {
+        match a {
+            PanelAction::JukeboxCommand(c) => {
+                if let Some(m) = self.menu_sound.as_mut() {
+                    m.jukebox_command(c);
+                }
+            }
+            PanelAction::Go(s) => {
+                let route = match s {
+                    PanelScreen::HallOfFame => Route::Hall,
+                    PanelScreen::Start => Route::Start,
+                    PanelScreen::About => Route::About,
+                };
+                let replace = route == Route::Start;
+                self.run_menus(|menus, _, ctx| {
+                    if let Some(m) = menus.as_mut() {
+                        m.go(route, replace, ctx);
+                    }
+                });
+            }
+            PanelAction::Remount => {
+                if let Err(e) = self.remount() {
+                    self.alert(&e);
+                }
+            }
+            PanelAction::ImportGameSaves(paths) => {
+                let lines = self.import_game_saves(&paths);
+                self.alert(&lines.join("\n"));
+            }
+            PanelAction::ExportGameSaves(folder) => {
+                let m = self.export_game_saves(&folder);
+                self.alert(&m);
+            }
+            // Load race (Options, Game): the saved race started where it was left (`loadRace`).
+            PanelAction::LoadRace(path) => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::saved_races::load(&b, &self.catalog)) {
+                Ok((req, saved)) => {
+                    self.side.resume = Some(saved);
+                    self.start_loading(req);
+                }
+                Err(e) => self.alert(&format!("The race could not be loaded: {e}")),
+            },
+            // Options, Instant Replay: a saved replay played on its track.
+            PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
+                Ok(r) => self.start_replay(r, None, None),
+                Err(e) => self.alert(&e),
+            },
+            _ => {}
+        }
+    }
+
+    /// Options, Data: the game's `player.pro` and `MTM2 High Scores` added to the drivers and the Hall of Fame
+    /// (`game/mtm2-saves.js`).
+    fn import_game_saves(&mut self, paths: &[PathBuf]) -> Vec<String> {
+        use omc_rules::mtm2_saves::{drivers_from_player_pro, merge_drivers, merge_high_scores};
+        let mut lines = Vec::new();
+        let today = crate::storage::iso_now()[..10].to_string();
+        let Some(data) = self.data.as_mut() else { return lines };
+        for p in paths {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let Ok(bytes) = std::fs::read(p) else {
+                lines.push(format!("{name} could not be read."));
+                continue;
+            };
+            if let Some(pro) = openphotex::mtm::player_pro::parse_mtm_player_pro(&bytes) {
+                let (added, kept) = merge_drivers(&mut data.profiles, drivers_from_player_pro(&pro, &self.catalog.trucks));
+                data.dirty.profiles = true;
+                lines.push(format!("Drivers added: {}{}", if added.is_empty() { "none".into() } else { added.join(", ") }, if kept.is_empty() { String::new() } else { format!(" (kept: {})", kept.join(", ")) }));
+            } else if let Some(boards) = openphotex::mtm::high_scores::parse_mtm_high_scores(&bytes) {
+                let (added, skipped) = merge_high_scores(&mut data.hall, &boards, &self.catalog, &today);
+                data.dirty.hall = true;
+                lines.push(format!("Hall of Fame entries added: {added}{}", if skipped.is_empty() { String::new() } else { format!(" (tracks not installed: {})", skipped.join(", ")) }));
+            } else {
+                lines.push(format!("{name} is not a Monster Truck Madness 2 player.pro or MTM2 High Scores file."));
+            }
+        }
+        self.save_data();
+        lines
+    }
+
+    /// Options, Data: the drivers and the Hall of Fame written as the game's two files.
+    fn export_game_saves(&mut self, folder: &Path) -> String {
+        use omc_rules::mtm2_saves::{high_scores_from_hall, player_pro_from_profiles};
+        let Some(data) = self.data.as_ref() else { return String::new() };
+        let pro_path = folder.join("player.pro");
+        let previous = std::fs::read(&pro_path).ok().and_then(|b| openphotex::mtm::player_pro::parse_mtm_player_pro(&b));
+        let (selected, drivers) = player_pro_from_profiles(&data.profiles, &self.catalog, previous.as_ref());
+        let pro = openphotex::mtm::player_pro::write_mtm_player_pro(Some(selected), &drivers);
+        let scores = openphotex::mtm::high_scores::write_mtm_high_scores(&high_scores_from_hall(&data.hall, &self.catalog));
+        let r = std::fs::write(&pro_path, pro).and_then(|_| std::fs::write(folder.join(openphotex::mtm::high_scores::HIGH_SCORES_FILE), scores));
+        match r {
+            Ok(()) => format!("Saved player.pro and MTM2 High Scores in {}.", folder.display()),
+            Err(e) => format!("{}: {e}", folder.display()),
+        }
+    }
+
+    /// A race, a replay or a fly-by begins to load: Auto picks the graphics preset again for this machine and a stored
+    /// preset writes its switches (race.js, replay.js, fly-by.js `applyGraphics`), and the renderer starts building
+    /// the pipelines they ask for while the track is built (`Renderer::prepare_visuals`), for the race's weather where it
+    /// begins in (`RenderVisuals::in_weather`: the pools on the ground in a weather that lights the lamps, the rain's and
+    /// snow's fields). A race's Random weather is picked before this (`start_loading`); a fly-by's is picked as its
+    /// track is built, and its pipelines are made again as it starts where that weather asks for others.
+    fn prepare_graphics(&mut self, weather: Option<i32>) {
+        let (Some(panels), Some(window), Some(renderer)) = (self.panels.as_mut(), self.window.as_ref(), self.renderer.as_mut()) else { return };
+        self.args.override_graphics(&mut panels.settings);
+        omc_rules::graphics::apply_graphics(&mut panels.settings, &crate::panels::graphics_hardware(window, renderer.adapter_name()));
+        let enhanced = panels.settings.look.as_str() != "classic";
+        renderer.prepare_visuals(&omc_render::RenderVisuals::from_settings(&panels.settings, enhanced).in_weather(weather.unwrap_or(0)));
+    }
+
+    /// The race asked for, built on a worker thread behind the loading board.
+    fn start_loading(&mut self, req: RaceRequest) {
+        // A Random weather is picked here, before the build (menu_race.rs picks it the same way where none is given), so
+        // the pipelines are prepared for the weather the race begins in (a dark one's pools: VISUALS.md "Cost").
+        let mut req = req;
+        if req.weather.is_none() {
+            if let Some(t) = self.catalog.track(&req.track) {
+                let list = omc_rules::weather::allowed_weathers(t.weather_mask);
+                let mut seed = self.rng ^ 0x2545_f491_4f6c_dd1d;
+                req.weather = Some(list[((xorshift(&mut seed) * list.len() as f64).floor() as usize).min(list.len() - 1)] as u32);
+            }
+        }
+        let weather = req.weather.zip(self.catalog.track(&req.track)).map(|(w, t)| omc_rules::weather::resolve_weather(w as i32, t.weather_mask));
+        self.prepare_graphics(weather);
+        let (Some(vfs), Some(panels), Some(data)) = (self.vfs.clone(), self.panels.as_ref(), self.data.as_ref()) else { return };
+        // A network race runs by the owner's rules over this player's settings, for that race only (race.js
+        // `raceRules`, game/host-rules.js `withHostRules`).
+        let settings = omc_rules::host_rules::with_host_rules(&panels.settings, req.net.as_ref().and_then(|n| n.rules.as_ref()));
+        let name = data.profiles.current_driver().name.clone();
+        let catalog = self.catalog.clone();
+        let track = catalog.track(&req.track).cloned();
+        let truck_name = catalog.truck_name(&req.truck);
+        let (tx, rx) = channel();
+        let r = req.clone();
+        let mut seed = self.rng ^ 0x5851_f42d_4c95_7f2d;
+        let overlap = self.side.overlap.take();
+        std::thread::spawn(move || {
+            let mut random = move || xorshift(&mut seed);
+            let _ = tx.send(menu_race::build_with(&vfs, &catalog, &settings, &name, &r, &mut random, overlap));
+        });
+        let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(900, i.width as u32, i.height as u32, i.rgba));
+        let strings = panels.strings();
+        let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
+        let info = race_info_lines(&RaceInfo {
+            track: track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+            track_type: track.as_ref().map(|t| t.type_label.clone().unwrap_or_else(|| race_type_name(&t.race_type).to_string())).unwrap_or_default(),
+            truck: truck_name,
+            mode: if req.free_roam { "Free Roam".into() } else { "Default".into() },
+            physics: omc_rules::settings::physics_model(omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str()).label.to_string(),
+            ai: panels.settings.ai_behaviour.label().to_string(),
+            cameras: panels.settings.camera_system_id().to_uppercase(),
+        });
+        let board = Board { info, race, skill, bar: Some((1, LOAD_STEPS)), message: LOAD_MESSAGES[0].into() };
+        if let Some(r) = self.renderer.as_mut() {
+            r.unload_track();
+        }
+        self.preview.forget();
+        self.phase = Phase::Loading(Box::new(Loading { request: req, rx, board, art, began: Instant::now(), synced: None }));
+    }
+
+    /// The loading board's bar moves through the game's messages while the race builds; the race starts when it is in.
+    fn poll_loading(&mut self) {
+        if self.poll_sync() {
+            return;
+        }
+        let Phase::Loading(l) = &mut self.phase else { return };
+        let k = ((l.began.elapsed().as_secs_f64() / 0.25) as usize).min(LOAD_MESSAGES.len() - 1);
+        l.board.bar = Some((k as i64 + 1, LOAD_STEPS));
+        l.board.message = LOAD_MESSAGES[k].into();
+        let got = match l.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("The race could not be built.".into()),
+        };
+        // A network race waits for every machine to have loaded (the `sync` barrier), behind the board.
+        if let (Ok(b), true) = (&got, l.request.net.is_some()) {
+            let _ = b;
+            let Ok(built) = got else { return };
+            l.board.message = format!("{}…", self.panels.as_ref().map(|p| p.strings().tr("Waiting for other players")).unwrap_or_default());
+            l.synced = Some(built);
+            if let Some(g) = self.net.borrow_mut().game.as_mut() {
+                g.session.race_sync(crate::net::now_ms());
+            }
+            return;
+        }
+        let Phase::Loading(l) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
+        match got {
+            Ok((race, times, built)) => self.start_race(race, times, built, l.request),
+            Err(e) => {
+                eprintln!("{}: {e}", crate::product::NAME);
+                self.alert(&e);
+            }
+        }
+    }
+
+    /// The network race's loading barrier (race.js after the build: `await net.link.sync()`; then the host gives the
+    /// start positions): the board says who it still waits for. True while it waits.
+    fn poll_sync(&mut self) -> bool {
+        let Phase::Loading(l) = &mut self.phase else { return false };
+        if l.synced.is_none() {
+            return false;
+        }
+        let mut synced = false;
+        let mut gone = false;
+        {
+            let mut n = self.net.borrow_mut();
+            match n.game.as_mut() {
+                Some(g) => {
+                    let strings = self.panels.as_ref().map(|p| p.strings());
+                    let tr = |tag: &str| strings.as_ref().map(|s| s.tr(tag)).unwrap_or_else(|| tag.to_string());
+                    // The barrier's own news is the board's; the race's events stay for the race.
+                    let news = std::mem::take(&mut g.race_news);
+                    for e in news {
+                        match e {
+                            omc_net::game::RaceNews::Waiting { left } => {
+                                l.board.message = if left.is_empty() { format!("{}…", tr("Getting ready")) } else { format!("{} ({})…", tr("Waiting for other players"), left.join(", ")) };
+                            }
+                            omc_net::game::RaceNews::Synced => synced = true,
+                            other => g.race_news.push(other),
+                        }
+                    }
+                    if synced && l.request.net.as_ref().is_some_and(|p| p.host) {
+                        let (Some(p), Some((_, _, built))) = (l.request.net.as_ref(), l.synced.as_ref()) else { return true };
+                        // Indexed by vehicle number, index 0 unused: 9 entries as the classic packet has them, more in
+                        // a big room.
+                        let classic = p.policy != "smooth";
+                        let count = if classic { 9 } else { p.entrants.iter().map(|e| e.vehicle as usize + 1).max().unwrap_or(0).max(9) };
+                        let mut positions: Vec<Option<[f64; 3]>> = vec![Some([0.0; 3]); count];
+                        for e in &p.entrants {
+                            let slot = (e.vehicle as usize).saturating_sub(1);
+                            if let (Some(pos), true) = (built.grid.get(slot), (e.vehicle as usize) < count) {
+                                positions[e.vehicle as usize] = Some(*pos);
+                            }
+                        }
+                        g.session.race_send_positions(&positions);
+                    }
+                }
+                None => gone = true,
+            }
+        }
+        if gone {
+            // The game ended while loading: the menus, where the network game's news leads.
+            self.phase = Phase::Menus;
+            return true;
+        }
+        if !synced {
+            return true;
+        }
+        let Phase::Loading(l) = std::mem::replace(&mut self.phase, Phase::Menus) else { return true };
+        let l = *l;
+        if let Some((race, times, built)) = l.synced {
+            self.start_race(race, times, built, l.request);
+        }
+        true
+    }
+
+    fn start_race(&mut self, mut race: Race, times: LoadTimes, built: Built, request: RaceRequest) {
+        let (Some(window), Some(renderer), Some(panels)) = (self.window.take(), self.renderer.take(), self.panels.take()) else { return };
+        // The install's folder for the result videos.
+        if let Some(m) = self.menu_sound.as_ref() {
+            race.sound.install = m.install();
+        }
+        let mut args = self.args.clone();
+        args.camera_system = panels.settings.camera_system_id().to_string();
+        args.backdrops = panels.settings.backdrops;
+        args.shot = None;
+        args.bench = None;
+        let mut app = Box::new(App::new(args, self.launched, race, times));
+        app.shell = panels;
+        // race.js and replay.js each make their own FPS counter (`createFpsCounter`): a race starts with a fresh one.
+        if let Some(ui) = app.shell.ui.as_mut() {
+            ui.fps = omc_ui::panels::fps_counter::FpsCounter::new(app.shell.settings.fps_counter);
+        }
+        // The menus' mixer goes to the race (its jukebox plays on); the menu music stops.
+        app.audio.sound = self.menu_sound.as_mut().and_then(|m| m.take_for_race());
+        let tournament = self.data.as_ref().and_then(|d| d.tournament.as_ref()).map(|t| t.run.clone());
+        if self.side.replaying {
+            self.side.replaying = false;
+            app.menu_flow = Some(MenuFlow { replay_only: true, ..Default::default() });
+        } else if self.side.fly_by.take().is_some() {
+            app.menu_race_from(&request, built.clone(), &self.catalog, None);
+            if let Some(f) = app.menu_flow.as_mut() {
+                f.fly_by = true;
+            }
+        } else {
+            app.menu_race_from(&request, built.clone(), &self.catalog, tournament);
+            app.resume = self.side.resume.take();
+        }
+        if let Err(e) = app.attach(window, renderer) {
+            eprintln!("{}: {e}", crate::product::NAME);
+            self.exit_code = 1;
+            return;
+        }
+        let slot = built.player_slot.unwrap_or(0);
+        app.watch(slot, if request.demo || request.spectator { Some(4) } else { None });
+        // A network race: its glue, its chat and its console (race.js `params.net`).
+        if let Some(p) = request.net.clone() {
+            app.attach_net(self.net.clone(), p, built.net.clone());
+            if let Some(t) = self.net_test.as_mut() {
+                t.raced();
+                app.net_test_leave = Some(Instant::now() + t.race_time());
+            }
+        }
+        self.phase = Phase::Racing(Box::new(Racing { app, request, built }));
+    }
+
+    /// The race left (its end, Escape, a key in the demo): the window back to the menus, the results to their screen.
+    fn end_race(&mut self, results: Option<omc_sim::session::RaceView>) {
+        let Phase::Racing(mut r) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
+        // The race side's way out (`RaceExit`), and the whole race's replay for the Winner's Circle.
+        let flow = r.app.menu_flow.clone().unwrap_or_default();
+        if results.is_some() && !flow.replay_only {
+            self.side.last_replay = r.app.last_replay();
+        }
+        let left_race = r.app.left_race();
+        // Time Attack's best lap, banked on leaving (race.js `bankTimeAttack`: `addEntry` then `saveHall`).
+        if let (Some(entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
+            if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry).is_some() {
+                data.dirty.hall = true;
+            }
+            self.save_data();
+        }
+        let detached = r.app.detach();
+        // The mixer back to the menus, and their music.
+        if let Some(m) = self.menu_sound.as_mut() {
+            m.give_back(r.app.audio.sound.take());
+        }
+        let Some((window, mut renderer)) = detached else { return };
+        renderer.unload_track();
+        let shell = std::mem::replace(&mut r.app.shell, crate::panels::Shell::load());
+        self.panels = Some(shell);
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.ui_state.reset();
+        if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some()) {
+            return;
+        }
+        let demo = r.request.demo;
+        // A drag weekend's pass goes back to the weekend's screen, not to the Winner's Circle (`race.js` `eventPass`).
+        if let Some(pass) = r.request.drag.clone() {
+            let got = results.as_ref().map(|view| crate::drag_pass::pass_results(view, &r.built, &pass));
+            self.run_menus(|menus, _, ctx| {
+                if let (Some(w), Some(got)) = (ctx.data.drag_weekend.as_mut(), got) {
+                    omc_rules::drag_weekend::take_pass(w, pass.kind, pass.number, &got, &mut *ctx.random);
+                }
+                if let Some(m) = menus.as_mut() {
+                    m.go(Route::DragEvent, true, ctx);
+                }
+            });
+            return;
+        }
+        match results {
+            Some(view) if !demo => {
+                let mut rows = result_rows(&view, &r.built, &self.catalog);
+                // An extension supplies the result time shown, its score as shown and the lines under the table
+                // (race.js `extensionResultTime`, `extensionResult`).
+                if let (Some((m, _)), Some(panels)) = (&r.built.mode, self.panels.as_ref()) {
+                    let strings = panels.strings();
+                    let t = |tag: &str, args: &[&str]| strings.t(tag, args);
+                    let state = view.extension.as_ref();
+                    let time = omc_rules::extensions::race_loader::extension_result_time_at(m.id, r.request.laps, state, view.clock);
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        if let Some(time) = time {
+                            row.race_time = time;
+                        }
+                        if let Some(x) = omc_rules::extensions::race_loader::extension_result(state, i, &t) {
+                            row.score_text = x.score_text;
+                            row.detail = x.detail;
+                        }
+                    }
+                }
+                for row in rows.iter_mut().filter(|row| row.player) {
+                    row.left = left_race;
+                }
+                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None };
+                if let Some(data) = self.data.as_mut() {
+                    let today = crate::storage::iso_now()[..10].to_string();
+                    res.note = take_results(data, &self.catalog, &res, &today);
+                }
+                self.save_data();
+                self.results = Some(res);
+                self.run_menus(|menus, _, ctx| {
+                    if let Some(m) = menus.as_mut() {
+                        m.show_results(ctx);
+                    }
+                });
+            }
+            // A demo that ran to its end: the next one, on another track.
+            Some(_) => {
+                let (_, actions, _) = self.run_menus(|menus, _, ctx| {
+                    if let Some(m) = menus.as_mut() {
+                        m.go_demo(ctx);
+                    }
+                });
+                for a in actions {
+                    if let MenuAction::StartRace(req) = a {
+                        self.start_loading(req);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// What the race side hands the screens between races (`app`, `saved_races`, `replay_race`).
+#[derive(Default)]
+struct RaceSide {
+    /// A loaded race's state and its trucks' crash codes, put back once it runs (Load race).
+    resume: Option<(omc_rules::saved_race::SavedRaceState, Vec<u32>)>,
+    /// The ground tiles' overlap for the next race (the console's `overlap`).
+    overlap: Option<bool>,
+    /// The last race's whole replay (race.js `context.lastReplay`).
+    last_replay: Option<crate::replay::ReplayFile>,
+    /// The race being loaded is a replay from the menus.
+    replaying: bool,
+    /// The race being started is a fly-by on this track.
+    fly_by: Option<String>,
+}
+
+impl Game {
+    /// A race left another way than its end (race.js `leave`, `restart`, `tourney`); true when it was.
+    fn race_exit(&mut self, exit: Option<crate::app::RaceExit>, tournament: bool, net: bool) -> bool {
+        use crate::app::RaceExit;
+        let Some(exit) = exit else { return false };
+        match exit {
+            RaceExit::Restart(req, overlap) => {
+                self.side.overlap = overlap;
+                self.start_loading(*req);
+            }
+            RaceExit::Leave if net => {
+                // Out of a network race, back to the game's screen (race.js `leave`); Connect when the game is over.
+                let route = if self.net.borrow().game.is_some() { Route::Multiplayer } else { Route::NetConnect };
+                self.go_screen(route);
+                self.net_outs();
+            }
+            RaceExit::Leave => {
+                let route = if tournament { Route::Tournament } else { Route::Races };
+                self.run_menus(|menus, _, ctx| {
+                    if let Some(m) = menus.as_mut() {
+                        m.go(route, true, ctx);
+                    }
+                });
+            }
+            RaceExit::FlyBy(track, weather, overlap) => self.start_fly_by(&track, weather, overlap),
+            RaceExit::Tourney(to) => {
+                self.run_menus(|menus, _, ctx| {
+                    if let Some(t) = ctx.data.tournament.as_mut() {
+                        t.run.goto_event(to);
+                        ctx.data.dirty.run = true;
+                    }
+                    if let Some(m) = menus.as_mut() {
+                        m.go(Route::Tournament, true, ctx);
+                    }
+                });
+                self.save_data();
+            }
+        }
+        true
+    }
+
+    /// Fly-by on a track (`fly-by.js`): the weather asked for as the track allows it, or Random.
+    fn start_fly_by(&mut self, track: &str, weather: Option<i32>, overlap: Option<bool>) {
+        let Some(t) = self.catalog.track(track).cloned() else { return self.alert(&format!("{track} is not installed.")) };
+        let weather = match weather {
+            Some(w) => omc_rules::weather::resolve_weather(w, t.weather_mask),
+            None => {
+                let list = omc_rules::weather::allowed_weathers(t.weather_mask);
+                list[((xorshift(&mut self.rng) * list.len() as f64) as usize).min(list.len() - 1)]
+            }
+        };
+        self.prepare_graphics(Some(weather));
+        let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
+        let settings = panels.settings.clone();
+        match crate::fly_by::build(&vfs, &settings, &t, weather, overlap) {
+            Ok((race, times)) => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.unload_track();
+                }
+                self.preview.forget();
+                self.side.fly_by = Some(t.file.clone());
+                let request = RaceRequest {
+                    track: t.file.clone(),
+                    mode: t.race_type.clone(),
+                    laps: 1,
+                    difficulty: 1,
+                    opponents: Vec::new(),
+                    weather: Some(weather.max(0) as u32),
+                    free_roam: true,
+                    truck: String::new(),
+                    setup: None,
+                    demo: false,
+                    spectator: false,
+                    tournament: false,
+                    ai_speed: None,
+                    drag: None,
+                    net: None,
+                    game_mode: String::new(),
+                };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
+                self.start_race(race, times, built, request);
+            }
+            Err(e) => self.alert(&e),
+        }
+    }
+
+    /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
+    fn start_replay(&mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>) {
+        self.prepare_graphics(Some(replay.weather as i32));
+        let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
+        let settings = panels.settings.clone();
+        match crate::replay_race::build(&vfs, &settings, replay, names, extension) {
+            Ok((race, times)) => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.unload_track();
+                }
+                self.preview.forget();
+                self.side.replaying = true;
+                let request = self.results.as_ref().map(|r| r.request.clone()).unwrap_or_else(|| RaceRequest {
+                    track: String::new(),
+                    mode: String::new(),
+                    laps: 1,
+                    difficulty: 1,
+                    opponents: Vec::new(),
+                    weather: None,
+                    free_roam: false,
+                    truck: String::new(),
+                    setup: None,
+                    demo: false,
+                    spectator: false,
+                    tournament: false,
+                    ai_speed: None,
+                    drag: None,
+                    net: None,
+                    game_mode: String::new(),
+                });
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
+                self.start_race(race, times, built, request);
+            }
+            Err(e) => self.alert(&e),
+        }
+    }
+}
+
+/// The race's rows as the Winner's Circle takes them, in grid order (`race.js` `leave`).
+fn result_rows(view: &omc_sim::session::RaceView, built: &Built, catalog: &Catalog) -> Vec<ResultRow> {
+    view.trucks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let e = built.entrants.get(i);
+            let file = e.map(|e| e.file.clone()).unwrap_or_default();
+            ResultRow {
+                place: t.place,
+                name: e.map(|e| e.name.clone()).unwrap_or_else(|| format!("Truck {}", i + 1)),
+                truck_name: catalog.truck_name(&file),
+                file,
+                player: Some(i) == built.player_slot,
+                score: t.score,
+                finished: t.finished,
+                race_time: t.race_time,
+                laps: t.laps,
+                best: t.best,
+                led: t.led,
+                dq: t.dq.is_some(),
+                rerun: t.rerun,
+                penalty_ms: t.penalty_ms,
+                lost_on_penalties: t.lost_on_penalties,
+                left: false,
+                score_text: None,
+                detail: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The menus' frame as the renderer's 2D layer.
+fn to_layer(d: &DrawList) -> Layer2d {
+    let q = |x: &omc_ui::bitmap::draw::Quad| Sprite { image: x.image, src: x.src, dst: x.dst, color: x.color, smooth: x.smooth, clip: x.clip };
+    Layer2d {
+        images: d.images.iter().map(|i| SpriteImage { id: i.id, width: i.width, height: i.height, rgba: i.rgba.clone() }).collect(),
+        under: d.under.iter().map(q).collect(),
+        over: d.over.iter().map(q).collect(),
+        world_viewport: d.world_viewport,
+        clear: d.clear,
+    }
+}
+
+/// The Web Page button: the browser.
+fn open_url(url: &str) {
+    let cmd = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(windows) {
+        ("cmd", vec!["/C", "start", "", url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    let _ = std::process::Command::new(cmd.0).args(cmd.1).spawn();
+}
+
+/// A key as the menus read it.
+fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
+    Some(match code {
+        KeyCode::ArrowUp => Key::Nav(NavPress::Move(Dir::Up)),
+        KeyCode::ArrowDown => Key::Nav(NavPress::Move(Dir::Down)),
+        KeyCode::ArrowLeft => Key::Nav(NavPress::Move(Dir::Left)),
+        KeyCode::ArrowRight => Key::Nav(NavPress::Move(Dir::Right)),
+        KeyCode::Enter | KeyCode::NumpadEnter => Key::Nav(NavPress::Accept),
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Tab if shift => Key::ShiftTab,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        _ => return None,
+    })
+}
+
+impl ApplicationHandler for Game {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() || !matches!(self.phase, Phase::Menus) {
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::Poll);
+        if let Err(e) = self.open(event_loop) {
+            eprintln!("{}: {e}", crate::product::NAME);
+            self.exit_code = 1;
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Phase::Racing(r) = &mut self.phase {
+            let redraw = matches!(event, WindowEvent::RedrawRequested);
+            r.app.window_event(event_loop, id, event);
+            if redraw {
+                let left = r.app.menu_flow.as_ref().is_some_and(|f| f.left || f.exit.is_some());
+                let over = r.app.race_over().cloned();
+                if left {
+                    self.end_race(None);
+                } else if over.is_some() {
+                    self.end_race(over);
+                }
+            }
+            return;
+        }
+        let taken = match (self.panels.as_mut(), self.window.as_ref()) {
+            (Some(p), Some(w)) => p.on_window_event(w, &event, self.modifiers),
+            _ => false,
+        };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let (Some(r), Some(w)) = (self.renderer.as_mut(), self.window.as_ref()) {
+                    r.resize(size.width, size.height, w.scale_factor());
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let (Some(r), Some(w)) = (self.renderer.as_mut(), self.window.as_ref()) {
+                    let s = w.inner_size();
+                    r.resize(s.width, s.height, scale_factor);
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            // A key or a click skips a start video, Escape the rest of them.
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat && self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
+                if let Some(m) = self.menu_sound.as_mut() {
+                    m.video_key(event.physical_key == PhysicalKey::Code(KeyCode::Escape));
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
+                if let Some(m) = self.menu_sound.as_mut() {
+                    m.video_key(false);
+                }
+            }
+            _ if taken => {}
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.input.down = state == ElementState::Pressed;
+                if state == ElementState::Pressed {
+                    self.input.pressed = true;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.input.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y,
+                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / 40.0,
+                };
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let command = self.modifiers.control_key() || self.modifiers.super_key();
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    // The desktop's own: quit (Cmd+Q, Alt+F4), full screen (F11, Alt+Enter).
+                    if (self.modifiers.super_key() && code == KeyCode::KeyQ) || (self.modifiers.alt_key() && code == KeyCode::F4) {
+                        event_loop.exit();
+                        return;
+                    }
+                    if !event.repeat && (code == KeyCode::F11 || (self.modifiers.alt_key() && code == KeyCode::Enter)) {
+                        if let Some(w) = &self.window {
+                            w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) });
+                        }
+                        return;
+                    }
+                    if let Some(k) = menu_key(code, self.modifiers.shift_key()) {
+                        self.input.keys.push(k);
+                    }
+                }
+                if let Some(t) = event.text.as_ref().filter(|_| !command) {
+                    self.input.text.extend(t.chars().filter(|c| !c.is_control()));
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
+                let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, hz));
+                if self.pacer.take(limit, self.launched) {
+                    self.menus_frame(event_loop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match &mut self.phase {
+            Phase::Racing(r) => r.app.about_to_wait(event_loop),
+            _ => {
+                if let Some(w) = &self.window {
+                    let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, crate::app::refresh_hz(w)));
+                    let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
+                    self.pacer.ask(limit, self.launched, event_loop, w, hidden);
+                }
+            }
+        }
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if let Phase::Racing(r) = &mut self.phase {
+            r.app.exiting(event_loop);
+            self.exit_code = r.app.exit_code;
+        }
+        self.save_data();
+        if let Some(r) = &self.renderer {
+            r.wait_idle();
+        }
+        crate::storage::save_pipeline_cache();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screens_by_name() {
+        assert_eq!(route_named("race-select"), Some(Route::Races));
+        assert_eq!(route_named("hall"), Some(Route::Hall));
+        assert_eq!(route_named("nope"), None);
+        assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
+        assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
+    }
+}

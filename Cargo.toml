@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/omc-rules",
+  "crates/omc-sim",
+  "crates/omc-assets",
+  "crates/omc-render",
+  "crates/omc-ui",
+  "crates/omc-audio",
+  "crates/omc-net",
+  "crates/mtmnet",
+  "crates/openmetalcrush",
+]
+
+[workspace.package]
+# Always the version of the OpenMTM2 release this matches (docs/PARITY.md). Never picked on its own.
+version = "0.7.5"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+# OpenPhotex's Rust port, from the OpenPhotex repository checked out next to this one.
+openphotex = { path = "../OpenPhotex/rust/crates/openphotex" }
+openphotex-sim = { path = "../OpenPhotex/rust/crates/openphotex-sim" }
+# Pinned for the whole workspace; upgraded on purpose only.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+winit = "0.30.13"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+gilrs = "0.11.2"
+rayon = "1.12.0"
+pollster = "1.0.3"
+crossbeam-channel = "0.5.17"
+# WGSL composed from modules (#import, #ifdef) on the naga wgpu 30 uses.
+naga_oil = { version = "0.23.0", default-features = false }
+# The race HUD (and later the Options, console and dev panels), on wgpu 30.
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.37.0", default-features = false }
+# The menus' text in the system's fonts (Trebuchet MS, Arial), rasterised as OpenMTM2's page draws it.
+ab_glyph = "=0.2.32"
+# Sound: the mixer, playback rate, panning; WAV, OGG and MP3 decoding (what a browser decodeAudioData does for OpenMTM2).
+kira = { version = "=0.12.6", default-features = false, features = ["cpal", "wav", "pcm", "ogg", "vorbis", "mp3", "adpcm"] }
+# Peak resident memory for the perf harness report (getrusage).
+libc = "0.2"
+# Online rooms (omc-net room_transport): one WebSocket per room server on a small tokio runtime thread, TLS by rustls
+# with ring and webpki's roots (no OpenSSL or aws-lc, so it cross-builds for Windows with cargo xwin).
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+url = "=2.5.9"
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2

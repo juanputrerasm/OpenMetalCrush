@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenMetalCrush
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenPhotex
+          path: OpenPhotex
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        working-directory: OpenMetalCrush
+        run: cargo test --workspace
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenMetalCrush
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenPhotex
+          path: OpenPhotex
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: The pure crates build for wasm32
+        working-directory: OpenMetalCrush
+        run: cargo build --target wasm32-unknown-unknown -p omc-rules -p mtmnet

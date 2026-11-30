@@ -1,0 +1,18 @@
+[package]
+name = "omc-ui"
+description = "OpenMetalCrush screens: bitmap menus in the game skins, egui panels. Ported from OpenMTM2 src/ui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+omc-rules = { path = "../omc-rules" }
+# The Options, POD manager, console, error dialog and FPS counter panels (`panels`).
+egui = { workspace = true }
+# The menus' text in the system's fonts (`bitmap::ttf`).
+ab_glyph = { workspace = true }
+serde_json = "1"
+# The tournament run as OpenMTM2 stores it (`bitmap::context`).
+serde = { version = "1", features = ["derive"] }

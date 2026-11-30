@@ -1,0 +1,15 @@
+[package]
+name = "mtmnet"
+description = "The game's packets, the room protocol and the track checksum, ported from the OpenMTM2 Server project's protocol/."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Room messages are JSON; packets read and write as the JavaScript protocol's objects (the fixtures, logs).
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Room text is NFC-normalised before it is checked, as room-messages.js does (`String.prototype.normalize`).
+unicode-normalization = { version = "0.1", default-features = false }

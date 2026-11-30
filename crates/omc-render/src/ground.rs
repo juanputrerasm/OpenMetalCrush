@@ -1,0 +1,1116 @@
+//! The ground and the ground boxes, drawn by a material of their own (ground.wgsl) after the rest of what is opaque
+//! (OpenMTM2 render/track-scene.js `GROUND_ORDER`), at every preset:
+//!
+//! - **Its tiles from a stack** (OpenMTM2 `src/render/ground-detail.js` `createGroundTiles`, `stackLayers`): in an atlas
+//!   a tile's neighbours are other tiles, so it cannot be shrunk for the distance without their colours running in.
+//!   The stack has a layer a tile, each filtered down by itself (its own smaller copies, sixteen samples across a slant).
+//!   A level with no atlas layout, or more slots than the card holds layers, keeps its atlas, unfiltered for the
+//!   distance (track-scene.js `createTerrainAtlas`: no smaller copies, clamped at its edges).
+//! - **The drawn ground's two levels** (Smooth terrain, snow with depth: worker/relief-mesh.js), each chunk fine within
+//!   `FINE_RANGE_FT` of the eye and coarse beyond (track-scene.js `updateTrackWorld`).
+//! - **"Ground detail"** (`createGroundDetail`), **"Rain puddles"** and **"Snow cover"** (render/ground-surface.js):
+//!   compiled in by their switches (`GroundKey`), each Off drawing the ground without them. The weather's clocks are
+//!   ground-surface.js `set` and `update` (`GroundClock`).
+//!
+//! The pipelines are built on a thread while the track loads (`prepare`), as the world's are.
+
+use crate::fog::srgb_to_linear;
+use crate::scene::{GroundChunk, GroundStack, GroundStacks, GroundTiles, TextureArray, TrackScene};
+use crate::shader::Shaders;
+use bytemuck::{Pod, Zeroable};
+use omc_rules::ground_weather::{ground_wetness, puddles_filled, snow_down, SNOW_START};
+use omc_rules::weather::weather_look;
+
+pub const GROUND: (&str, &str) = ("ground.wgsl", include_str!("shaders/ground.wgsl"));
+/// The shade under a truck with Natural light (render/contact-shade.js).
+pub const CONTACT: (&str, &str) = ("contact_shade.wgsl", include_str!("shaders/contact_shade.wgsl"));
+/// The patch reaches this far beyond the truck's wheels, feet, and lies this far over the ground (contact-shade.js
+/// `MARGIN_FT`, `LIFT_FT`).
+const SHADE_MARGIN_FT: f64 = 2.5;
+const SHADE_LIFT_FT: f64 = 0.12;
+/// The trucks a frame's patches are kept for.
+const SHADE_TRUCKS: usize = 16;
+
+/// A truck's shade patch this frame (contact-shade.js `update`): its four corners in the scene (uv (0,0), (1,0), (0,1),
+/// (1,1)), and how far the wheels' undersides are off the ground under it, feet.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ContactPatch {
+    pub corners: [[f32; 3]; 4],
+    pub clear_ft: f32,
+}
+
+/// The patch under a truck with wheel anchors `hubs` (body feet, game axes) and tires of `radius_ft`, drawn at `pose`,
+/// over `ground` (the height of what is drawn under a point, game feet: the ice in Snow over the water).
+pub fn contact_patch(hubs: &[Option<[f64; 3]>; 4], radius_ft: f64, pose: &crate::truck::TruckPose, ground: &dyn Fn(f64, f64) -> f64) -> Option<ContactPatch> {
+    let hubs: Vec<[f64; 3]> = hubs.iter().flatten().copied().collect();
+    if hubs.is_empty() {
+        return None;
+    }
+    let max_x = hubs.iter().map(|h| h[0].abs()).fold(f64::MIN, f64::max);
+    let (min_z, max_z) = hubs.iter().fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h[2]), b.max(h[2])));
+    let width = max_x * 2.0 + radius_ft + SHADE_MARGIN_FT * 2.0;
+    let length = max_z - min_z + radius_ft * 2.0 + SHADE_MARGIN_FT * 2.0;
+    let middle = (max_z + min_z) / 2.0;
+    let hub_y = hubs.iter().map(|h| h[1]).fold(f64::MAX, f64::min) - radius_ft;
+    let reach = width.max(length) / 2.0;
+    // The heading: the body's forward axis over the ground (`euler[2]`).
+    let m = &pose.matrix;
+    let (fx, fz) = (m[2], m[8]);
+    let h = fx.hypot(fz).max(1e-9);
+    let (sin, cos) = (fx / h, fz / h);
+    // The patch's middle is under the middle of the wheels; the ground's lie there from a point ahead and one to the side.
+    let (x, z) = (pose.pos[0] + sin * middle, pose.pos[2] + cos * middle);
+    let y = ground(x, z);
+    let d = reach * 0.6;
+    let ahead = ground(x + sin * d, z + cos * d) - ground(x - sin * d, z - cos * d);
+    let across = ground(x + cos * d, z - sin * d) - ground(x - cos * d, z + sin * d);
+    let norm = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let crossv = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    // Game axes to the scene's: z is mirrored.
+    let forward = norm([sin * 2.0 * d, ahead, -cos * 2.0 * d]);
+    let side = norm([cos * 2.0 * d, across, sin * 2.0 * d]);
+    let mut up = norm(crossv(side, forward));
+    if up[1] < 0.0 {
+        up = up.map(|v| -v);
+    }
+    let side = norm(crossv(forward, up));
+    let centre = [x, y + SHADE_LIFT_FT, -z];
+    let corner = |u: f64, v: f64| -> [f32; 3] {
+        let (lx, lz) = ((u - 0.5) * width, (v - 0.5) * length);
+        std::array::from_fn(|k| (centre[k] + side[k] * lx + forward[k] * lz) as f32)
+    };
+    Some(ContactPatch { corners: [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)], clear_ft: (pose.pos[1] + hub_y - y) as f32 })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadeVertex {
+    pos: [f32; 3],
+    uv: [f32; 2],
+    opacity: f32,
+}
+
+/// The drawn ground's chunks are drawn fine within this distance of the eye, with this much play (track-scene.js
+/// `FINE_RANGE_FT`, `FINE_PLAY_FT`).
+pub const FINE_RANGE_FT: f64 = 2400.0;
+pub const FINE_PLAY_FT: f64 = 160.0;
+/// A chunk's side, cells (worker/relief-mesh.js `CHUNK_CELLS`).
+const CHUNK_FT: f64 = 64.0 * 32.0;
+/// When the weather turns, the ground dries and the snow goes over this long, seconds (ground-surface.js `DRY_SECONDS`,
+/// `MELT_SECONDS`).
+const DRY_SECONDS: f64 = 45.0;
+const MELT_SECONDS: f64 = 12.0;
+const RAIN: i32 = 4;
+const SNOW: i32 = 5;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// What the ground's pipelines are built for: the world's picture and switches (`RenderVisuals::defines`), and the
+/// ground's own switches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GroundKey {
+    pub format: wgpu::TextureFormat,
+    pub samples: u32,
+    /// The world's defines the ground takes (NATURAL_LIGHT, VOLUMETRIC).
+    pub defines: Vec<&'static str>,
+    pub detail: bool,
+    /// With `detail`, the grain on the boxes too (`groundBoxGrain`); without, the boxes take their tiles plain.
+    pub box_grain: bool,
+    pub puddles: bool,
+    pub snow: bool,
+    /// "Reflective water" dresses the ground (not the boxes) as the water's bed (water.rs `Bed`, group 2).
+    pub water_bed: bool,
+    /// The puddles read the waves the trucks stir (water_ripples.rs through water.rs `Bed`, group 2: `GFX_RIPPLES`).
+    pub ripples: bool,
+    /// With the volume and the backdrops drawn, the ground and the boxes faded into them too (`FADE_SOLID`).
+    pub fade: bool,
+}
+
+impl GroundKey {
+    /// The shader's defines for the ground (`boxes` false) or the ground boxes.
+    pub fn shader_defines(&self, boxes: bool) -> Vec<&'static str> {
+        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS")).collect();
+        if self.detail && (!boxes || self.box_grain) {
+            d.push("GROUND_DETAIL");
+        }
+        if self.puddles {
+            d.push("GROUND_WET");
+        }
+        if self.snow {
+            d.push("GROUND_SNOW");
+        }
+        if self.puddles || self.snow {
+            d.push("GROUND_WEATHER");
+        }
+        if boxes {
+            d.push("BOXES");
+        } else {
+            if self.water_bed {
+                d.push("WATER_BED");
+            }
+            if self.ripples && self.puddles {
+                d.push("GROUND_RIPPLES");
+            }
+        }
+        d
+    }
+}
+
+/// The ground's uniform (ground.wgsl `Ground`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+struct GroundUniform {
+    atlas: [f32; 4],
+    tile: [f32; 4],
+    det_sun: [f32; 4],
+    gfx: [f32; 4],
+    gfx_sun: [f32; 4],
+    gfx_sky: [f32; 4],
+    gfx_has: [f32; 4],
+    sky_cap: [f32; 4],
+    horizon: [f32; 4],
+    mud: [f32; 4],
+    stack_sides: [f32; 4],
+}
+
+/// The ground's bind group layout (ground.wgsl group 1).
+pub fn bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let f = wgpu::ShaderStages::FRAGMENT;
+    let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+    let tex = |binding: u32, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: f,
+        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: dim, multisampled: false },
+        count: None,
+    };
+    let sampler = |binding: u32| wgpu::BindGroupLayoutEntry { binding, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
+    let d2 = wgpu::TextureViewDimension::D2;
+    let arr = wgpu::TextureViewDimension::D2Array;
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ground"),
+        entries: &[
+            tex(0, arr),
+            sampler(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: vf,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+            tex(3, d2),
+            tex(4, d2),
+            sampler(5),
+            sampler(6),
+            tex(7, d2),
+            tex(8, d2),
+            tex(9, d2),
+            sampler(10),
+            tex(11, arr),
+            sampler(12),
+            // The other stacks (`uDetTiles1` to 3) and the table of which stack and layer a slot is in (`uDetPlace`).
+            tex(13, arr),
+            tex(14, arr),
+            tex(15, arr),
+            tex(16, d2),
+        ],
+    })
+}
+
+/// The ground's two pipelines (the ground, the ground boxes) for one `GroundKey`.
+pub struct GroundPipelines {
+    pub key: GroundKey,
+    layout: wgpu::BindGroupLayout,
+    ground: wgpu::RenderPipeline,
+    boxes: wgpu::RenderPipeline,
+    /// The shade under the trucks, with Natural light.
+    contact: Option<wgpu::RenderPipeline>,
+    /// With the volume, the ground and the boxes drawn blended where the far fade dissolves them into a drawn backdrop
+    /// (atmosphere.js `fadesToBackdrop`, `solidWhenNear`; ground.wgsl `FADE_SOLID`).
+    fading: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+}
+
+impl GroundPipelines {
+    /// Builds them; `view_layout` is the world's group 0 and `vertex` its vertex layout.
+    pub fn new(d: &wgpu::Device, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout, key: GroundKey) -> Result<GroundPipelines, String> {
+        let since = std::time::Instant::now();
+        let built = Self::build(d, shaders, view_layout, vertex, key);
+        crate::shader::trace("ground", since);
+        built
+    }
+
+    fn build(d: &wgpu::Device, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout, key: GroundKey) -> Result<GroundPipelines, String> {
+        let layout = bind_layout(d);
+        let bed = crate::water::bed_layout(d);
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed)], immediate_size: 0 });
+        // Faded: source alpha over what is there, the picture's alpha kept (`fadesToBackdrop`).
+        let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        // The modules first (naga_oil), then each pipeline on a thread of its own (shader.rs `parallel`).
+        let fades: &[bool] = if key.fade { &[false, true] } else { &[false] };
+        let mut variants = Vec::new();
+        for &fade in fades {
+            for boxes in [false, true] {
+                let mut defs = key.shader_defines(boxes);
+                if fade {
+                    defs.push("FADE_SOLID");
+                }
+                variants.push((boxes, fade, shaders.module(d, GROUND, &defs)?));
+            }
+        }
+        let make_with = |boxes: bool, fade: bool, module: &wgpu::ShaderModule| -> wgpu::RenderPipeline {
+            let targets = [Some(wgpu::ColorTargetState { format: key.format, blend: fade.then_some(wgpu::BlendState { color: over, alpha: keep }), write_mask: wgpu::ColorWrites::ALL })];
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if boxes { "ground boxes" } else { "ground" }),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[Some(vertex.clone())] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: key.samples, ..Default::default() },
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &targets }),
+                multiview_mask: None,
+                cache: crate::pipeline_cache::get(d),
+            })
+        };
+        let contact_module = if key.defines.contains(&"NATURAL_LIGHT") {
+            let defs: Vec<&'static str> = key.defines.iter().copied().filter(|d| *d == "VOLUMETRIC").collect();
+            Some(shaders.module(d, CONTACT, &defs)?)
+        } else {
+            None
+        };
+        // The contact shade's pipeline is the last job (None), built beside the ground's.
+        let jobs: Vec<Option<(bool, bool, wgpu::ShaderModule)>> = variants.into_iter().map(Some).chain(contact_module.is_some().then_some(None)).collect();
+        let mut built = crate::shader::parallel(jobs, |job| match job {
+            Some((boxes, fade, module)) => Some(make_with(boxes, fade, &module)),
+            None => contact_module.as_ref().map(|module| contact_pipeline(d, view_layout, module, key.format, key.samples)),
+        })
+        .into_iter();
+        let mut next = || built.next().flatten().ok_or_else(|| "the ground's pipelines".to_string());
+        let ground = next()?;
+        let boxes = next()?;
+        let fading = if fades.len() > 1 { Some((next()?, next()?)) } else { None };
+        let contact = if contact_module.is_some() { Some(next()?) } else { None };
+        Ok(GroundPipelines { key, layout, ground, boxes, contact, fading })
+    }
+}
+
+/// The shade under the trucks' pipeline (contact-shade.js), with Natural light.
+fn contact_pipeline(d: &wgpu::Device, view_layout: &wgpu::BindGroupLayout, module: &wgpu::ShaderModule, format: wgpu::TextureFormat, samples: u32) -> wgpu::RenderPipeline {
+    let cpl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("contact shade"), bind_group_layouts: &[Some(view_layout)], immediate_size: 0 });
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32];
+    let vb = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<ShadeVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs };
+    let targets = [Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })];
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("contact shade"),
+        layout: Some(&cpl),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[Some(vb)] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+        // Not writing depth, drawn a little toward the eye (`polygonOffsetFactor` -2, `polygonOffsetUnits` -2).
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
+        }),
+        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &targets }),
+        multiview_mask: None,
+        cache: crate::pipeline_cache::get(d),
+    })
+}
+
+/// The pipelines being built on a thread while the track loads.
+pub struct PendingGround {
+    pub key: GroundKey,
+    handle: std::thread::JoinHandle<Result<GroundPipelines, String>>,
+}
+
+/// Starts building the ground's pipelines for `key` (`Renderer::prepare_visuals`).
+pub fn prepare(d: &wgpu::Device, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout<'static>, key: GroundKey) -> PendingGround {
+    let (d, view_layout, k) = (d.clone(), view_layout.clone(), key.clone());
+    let handle = std::thread::spawn(move || {
+        let mut shaders = Shaders::new()?;
+        GroundPipelines::new(&d, &mut shaders, &view_layout, vertex, k)
+    });
+    PendingGround { key, handle }
+}
+
+impl PendingGround {
+    pub fn join(self) -> Result<GroundPipelines, String> {
+        self.handle.join().unwrap_or_else(|_| Err("the ground's pipelines' thread stopped".into()))
+    }
+}
+
+/// The ground's weather (ground-surface.js `set`, `update`): how wet it is, how full its puddles, how much of the snow
+/// is down, and its clock.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GroundClock {
+    pub puddles: bool,
+    pub snow: bool,
+    pub weather: i32,
+    pub wet: f64,
+    pub filled: f64,
+    pub down: f64,
+    rain_seconds: f64,
+    snow_seconds: f64,
+    snow_start: f64,
+    pub seconds: f64,
+}
+
+impl GroundClock {
+    pub fn new(puddles: bool, snow: bool) -> GroundClock {
+        GroundClock { puddles, snow, weather: -1, ..Default::default() }
+    }
+
+    /// The weather changed (or began). `instant` at a race's start: in Rain the ground is wet and its puddles full
+    /// already, and in Snow part of the snow is already down; a change during a race comes on from nothing.
+    pub fn set(&mut self, next: i32, instant: bool) {
+        if next == SNOW && self.weather != SNOW {
+            self.snow_seconds = 0.0;
+            self.snow_start = if instant { SNOW_START } else { self.down };
+        }
+        if instant {
+            let raining = self.puddles && next == RAIN;
+            self.rain_seconds = if raining { 600.0 } else { 0.0 };
+            self.wet = if raining { 1.0 } else { 0.0 };
+            self.filled = self.wet;
+            self.down = if self.snow && next == SNOW { SNOW_START } else { 0.0 };
+        }
+        self.weather = next;
+    }
+
+    /// `dt` seconds on (`update`).
+    pub fn update(&mut self, dt: f64) {
+        if self.puddles && self.weather == RAIN {
+            self.rain_seconds += dt;
+            self.wet = self.wet.max(ground_wetness(self.rain_seconds));
+            self.filled = self.filled.max(puddles_filled(self.rain_seconds));
+        } else {
+            self.rain_seconds = 0.0;
+            self.wet = (self.wet - dt / DRY_SECONDS).max(0.0);
+            self.filled = (self.filled - dt / DRY_SECONDS).max(0.0);
+        }
+        if self.snow && self.weather == SNOW {
+            self.snow_seconds += dt;
+            self.down = snow_down(self.snow_seconds, self.snow_start);
+        } else {
+            self.down = (self.down - dt / MELT_SECONDS).max(0.0);
+        }
+        self.seconds = (self.seconds + dt) % 4096.0;
+    }
+
+    /// `uGfx`: wet, puddles filled (none while dry), snow down, seconds.
+    pub fn uniform(&self) -> [f32; 4] {
+        [self.wet as f32, if self.wet > 0.0 { self.filled as f32 } else { 0.0 }, self.down as f32, self.seconds as f32]
+    }
+}
+
+/// A run of the world's indices (renderer.rs `Draw`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IndexRun {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+}
+
+/// What the ground draws, in the world's vertex and index buffers: the ground itself (one run, or the drawn ground's
+/// chunks at two levels), the ground boxes.
+#[derive(Debug, Clone, Default)]
+pub struct GroundRuns {
+    pub plain: Option<IndexRun>,
+    /// Each chunk's fine and coarse run, its centre (game x, z) and its lowest and highest point.
+    pub chunks: Vec<ChunkRuns>,
+    pub boxes: Option<IndexRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChunkRuns {
+    pub fine: IndexRun,
+    pub coarse: IndexRun,
+    pub x: f64,
+    pub z: f64,
+    pub radius: f64,
+    /// Its lowest and highest point at either level, scene feet (its box for Skip hidden scenery, occlusion.rs).
+    pub low: f32,
+    pub high: f32,
+}
+
+impl ChunkRuns {
+    /// Chunk `fine` with its coarse twin `coarse` (the same cells), each level's mesh at `fine_base` / `coarse_base`.
+    pub fn of(fine: &GroundChunk, fine_base: IndexRun, coarse: &GroundChunk, coarse_base: IndexRun) -> ChunkRuns {
+        let run = |c: &GroundChunk, b: IndexRun| IndexRun { first_index: b.first_index + c.first_index, index_count: c.index_count, base_vertex: b.base_vertex };
+        let half = CHUNK_FT / 2.0;
+        let rise = ((fine.high.max(coarse.high) - fine.low.min(coarse.low)) / 2.0) as f64;
+        ChunkRuns {
+            fine: run(fine, fine_base),
+            coarse: run(coarse, coarse_base),
+            x: (fine.col as f64 + 0.5) * CHUNK_FT,
+            z: (fine.row as f64 + 0.5) * CHUNK_FT,
+            radius: (half * half * 2.0 + rise * rise).sqrt(),
+            low: fine.low.min(coarse.low),
+            high: fine.high.max(coarse.high),
+        }
+    }
+}
+
+/// One frame's input (`Renderer::render`).
+pub struct GroundFrame {
+    /// The eye, game feet (z not mirrored), for the levels of detail.
+    pub eye_game: [f64; 3],
+    /// The world copies this frame (view.copies: scene offsets, w 1 when drawn).
+    pub copies: [[f32; 4]; 9],
+    pub draw_distance_ft: f64,
+    pub time_s: f64,
+    pub weather: i32,
+    pub flash: f32,
+    /// The way to the sun (scene).
+    pub to_sun: [f32; 3],
+    /// The fog's colour, linear (`scene.fog.color`).
+    pub fog: [f32; 3],
+    /// The sky's dome is drawn this frame.
+    pub sky_shown: bool,
+}
+
+/// A loaded track's ground.
+pub struct Ground {
+    pipelines: GroundPipelines,
+    group: wgpu::BindGroup,
+    uniform_buf: wgpu::Buffer,
+    uniform: GroundUniform,
+    runs: GroundRuns,
+    /// Each chunk drawn fine in each copy (`chunk.near`).
+    near: Vec<[bool; 9]>,
+    clock: GroundClock,
+    last_time: Option<f64>,
+    single_copy: bool,
+    /// The eye (game feet) and the view's range this frame, for the chunks' levels and their range.
+    eye_game: [f64; 3],
+    draw_distance_ft: f64,
+    /// The sky's cap colour (linear), where the level has a dome.
+    sky_cap: Option<[f32; 3]>,
+    /// The sky art's mean colour, linear (`skyAverage`).
+    sky_average: [f32; 3],
+    /// The trucks' shade patches (two triangles each) and how many vertices are drawn this frame.
+    shade_buf: Option<wgpu::Buffer>,
+    shade_count: u32,
+    /// The puddle map and the cloud noise, for what goes under the puddles (ground-surface.js `pools`: the ruts), with
+    /// "Rain puddles" on a level that has puddles. The same textures the ground reads.
+    pools: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    pub bytes: u64,
+}
+
+/// The most stacks the ground reads (ground-detail.js `MAX_STACKS`).
+pub const MAX_STACKS: usize = 4;
+
+/// The ground's tiles in one stack, a layer a slot in slot order (`stackLayers` without the worker's own stacks), from
+/// the atlas.
+pub fn stack_layers(atlas: &TextureArray, tiles: &GroundTiles) -> Option<GroundStacks> {
+    let (side, slots, pad) = (tiles.tile_side as usize, tiles.slots as usize, tiles.padding as usize);
+    let px = atlas.layers.first()?;
+    if side == 0 || slots == 0 || atlas.width != tiles.width || px.len() < (atlas.width * atlas.height * 4) as usize {
+        return None;
+    }
+    let width = atlas.width as usize;
+    let pitch = side + pad * 2;
+    let cols = ((width as f64 / pitch as f64).round() as usize).max(1);
+    let mut data = vec![0u8; side * side * 4 * slots];
+    let mut place = vec![0u8; slots * 4];
+    for slot in 0..slots {
+        place[slot * 4 + 1] = (slot & 255) as u8;
+        place[slot * 4 + 2] = (slot >> 8) as u8;
+        let (ox, oy) = ((slot % cols) * pitch + pad, (slot / cols) * pitch + pad);
+        for y in 0..side {
+            let from = ((oy + y) * width + ox) * 4;
+            if let Some(row) = px.get(from..from + side * 4) {
+                let to = (slot * side + y) * side * 4;
+                data[to..to + side * 4].copy_from_slice(row);
+            }
+        }
+    }
+    Some(GroundStacks { stacks: vec![GroundStack { side: side as u32, slots: slots as u32, data }], place })
+}
+
+/// Whether the card holds `stacks` (`stackTextures`): at most `MAX_STACKS`, no more layers or texels than it allows.
+pub fn stacks_fit(stacks: &GroundStacks, limits: &wgpu::Limits) -> bool {
+    !stacks.stacks.is_empty()
+        && stacks.stacks.len() <= MAX_STACKS
+        && (stacks.place.len() / 4) as u32 <= limits.max_texture_dimension_2d
+        && stacks.stacks.iter().all(|s| s.slots <= limits.max_texture_array_layers && s.side <= limits.max_texture_dimension_2d && s.data.len() as u64 >= s.side as u64 * s.side as u64 * 4 * s.slots as u64)
+}
+
+/// A stack as a texture array with its smaller copies (box filtered, as `generateMipmaps`).
+fn upload_stack(d: &wgpu::Device, q: &wgpu::Queue, s: &GroundStack) -> (wgpu::TextureView, u64) {
+    let (side, layers) = (s.side.max(1), s.slots.max(1));
+    let mips = 32 - side.leading_zeros();
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ground tiles"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let layer_bytes = (side * side * 4) as usize;
+    let mut bytes = 0;
+    for (layer, px) in s.data.chunks_exact(layer_bytes).take(layers as usize).enumerate() {
+        bytes += crate::renderer::write_layer(q, &tex, layer as u32, side, side, mips, px);
+    }
+    (tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
+}
+
+/// What a shader needs to find a point's tile in the atlas (`atlasUniforms`): the atlas's size, a slot's pitch and the
+/// padding; the tile's side and slots a row.
+fn atlas_uniforms(t: &GroundTiles) -> ([f32; 4], [f32; 2]) {
+    let side = if t.tile_side > 0 { t.tile_side } else { 64 };
+    let pitch = side + t.padding * 2;
+    let cols = ((t.width as f64 / pitch as f64).round()).max(1.0);
+    ([t.width as f32, t.height as f32, pitch as f32, t.padding as f32], [side as f32, cols as f32])
+}
+
+/// The noises the port's scenery shares (render/noise-textures.js `cloudNoise`, `detailNoise`, `sharedNoiseUniforms`):
+/// made once a run, the first time a part asks, and read by every part that wants them (`Renderer::shared_noise`), as
+/// OpenMTM2 makes each once and shares it. Repeating, filtered, with their smaller copies.
+pub struct SharedNoise {
+    pub cloud: wgpu::TextureView,
+    pub detail: wgpu::TextureView,
+    pub bytes: u64,
+}
+
+impl SharedNoise {
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue) -> SharedNoise {
+        let side = omc_rules::noise_textures::NOISE_SIDE as u32;
+        let (cloud, b1) = crate::atmosphere::texture_with_mips(d, q, "cloud noise", side, side, &omc_rules::noise_textures::cloud_noise(), true);
+        let (detail, b2) = crate::atmosphere::texture_with_mips(d, q, "detail noise", side, side, &omc_rules::noise_textures::detail_noise(), true);
+        SharedNoise { cloud, detail, bytes: b1 + b2 }
+    }
+}
+
+/// What `Ground::new` takes from the renderer.
+pub struct GroundInput<'a> {
+    pub scene: &'a TrackScene,
+    pub runs: GroundRuns,
+    /// The classic look (point sampled up close) or the enhanced one.
+    pub classic: bool,
+    /// The sky's art as the dome draws it, for what the puddles mirror.
+    pub sky: Option<&'a wgpu::TextureView>,
+    /// The ground's atlas as the renderer uploaded it, read where its tiles are not stacked (its first level only).
+    pub atlas_texture: Option<&'a wgpu::Texture>,
+    /// The shared noises, where the ground's switches read them.
+    pub noise: Option<&'a SharedNoise>,
+    /// The tiles' stacks (the track's own, or `stack_layers`), where the card holds them (`stacks_fit`).
+    pub stacks: Option<&'a GroundStacks>,
+}
+
+fn texture_2d(d: &wgpu::Device, q: &wgpu::Queue, label: &str, w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]) -> wgpu::TextureView {
+    let bpp = format.block_copy_size(None).unwrap_or(4);
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    q.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    tex.create_view(&Default::default())
+}
+
+impl Ground {
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipelines: GroundPipelines, input: GroundInput) -> Ground {
+        let scene = input.scene;
+        let key = pipelines.key.clone();
+        let mut bytes = 0u64;
+        let blank_tiles = GroundTiles::default();
+        let tiles = scene.ground_tiles.as_ref().unwrap_or(&blank_tiles);
+        // The stacks (`stackTextures`), else the atlas.
+        let stacks = input.stacks;
+        let mut stack_sides = [1.0f32; 4];
+        let (tile_views, place, tile_sampler) = match (stacks, input.atlas_texture) {
+            (Some(s), _) => {
+                let mut views = Vec::new();
+                for (k, st) in s.stacks.iter().enumerate() {
+                    let (view, b) = upload_stack(d, q, st);
+                    bytes += b;
+                    views.push(view);
+                    stack_sides[k] = st.side as f32;
+                }
+                let place = texture_2d(d, q, "ground tile places", (s.place.len() / 4).max(1) as u32, 1, wgpu::TextureFormat::Rgba8Unorm, if s.place.len() >= 4 { &s.place } else { &[0; 4] });
+                // The classic look keeps its square texels close up (ground.wgsl `tile_read`); either look is
+                // filtered down for the distance, across a slant by sixteen samples (`anisotropy`).
+                let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("ground tiles"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    anisotropy_clamp: 16,
+                    ..Default::default()
+                });
+                (views, place, sampler)
+            }
+            (None, atlas) => {
+                // The atlas itself: no smaller copies (they would blend neighbouring tiles together), clamped, point
+                // sampled in the classic look (`createTerrainAtlas`).
+                let view = match atlas {
+                    Some(t) => t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), mip_level_count: Some(1), ..Default::default() }),
+                    None => crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0,
+                };
+                let filter = if input.classic { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
+                let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("ground atlas"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: filter,
+                    min_filter: filter,
+                    ..Default::default()
+                });
+                (vec![view], texture_2d(d, q, "ground tile places", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]), sampler)
+            }
+        };
+        let spare_tiles = if tile_views.len() < MAX_STACKS { Some(crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0) } else { None };
+        let tile_view = |k: usize| tile_views.get(k).or(spare_tiles.as_ref()).expect("a tile view");
+        let (atlas_u, tile_u) = atlas_uniforms(tiles);
+        let weathered = key.puddles || key.snow;
+        // The noises (render/noise-textures.js): repeating, filtered, with their smaller copies; the detail noise read
+        // across a slant by eight samples.
+        let (cloud, detail) = if let Some(n) = input.noise.filter(|_| key.detail || weathered) {
+            (n.cloud.clone(), n.detail.clone())
+        } else {
+            let one = texture_2d(d, q, "ground no noise", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[128; 4]);
+            (one.clone(), one)
+        };
+        let repeat = |label: &str, aniso: u16| {
+            d.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: aniso,
+                ..Default::default()
+            })
+        };
+        let noise_sampler = repeat("ground noise", 1);
+        let detail_sampler = repeat("ground detail noise", 8);
+        // Each slot's share of the grain (`grainShare`).
+        let shares: Vec<u8> = if key.detail {
+            (0..tiles.slots.max(1)).map(|s| (omc_rules::ground_detail::grain_share(tiles.slot_values.get(s as usize).copied().unwrap_or(0) as f64) * 255.0).round() as u8).collect()
+        } else {
+            vec![0]
+        };
+        let shares_view = texture_2d(d, q, "ground grain shares", shares.len() as u32, 1, wgpu::TextureFormat::R8Unorm, &shares);
+        let gw = &scene.ground_weather;
+        let map = |label: &str, m: Option<&(u32, Vec<u8>)>| match m.filter(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize) {
+            Some((s, v)) => texture_2d(d, q, label, *s, *s, wgpu::TextureFormat::R8Unorm, v),
+            None => texture_2d(d, q, label, 1, 1, wgpu::TextureFormat::R8Unorm, &[0]),
+        };
+        let puddles = map("puddle map", gw.puddles.as_ref().filter(|_| key.puddles));
+        let shelter = map("shelter map", gw.shelter.as_ref().filter(|_| weathered));
+        if key.puddles {
+            bytes += gw.puddles.as_ref().map_or(0, |p| p.1.len() as u64);
+        }
+        if weathered {
+            bytes += gw.shelter.as_ref().map_or(0, |p| p.1.len() as u64);
+        }
+        let map_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ground maps"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let blank_sky;
+        let sky_view = match input.sky.filter(|_| key.puddles) {
+            Some(v) => v,
+            None => {
+                let (v, _, _) = crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![0; 4]] });
+                blank_sky = v;
+                &blank_sky
+            }
+        };
+        let sky_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ground sky"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let uniform = GroundUniform {
+            atlas: atlas_u,
+            tile: [tile_u[0], tile_u[1], stacks.is_some() as u32 as f32, input.classic as u32 as f32],
+            stack_sides,
+            gfx_has: [0.0, gw.snow_depth as u32 as f32, (gw.puddles.is_some() && key.puddles) as u32 as f32, gw.shelter.is_some() as u32 as f32],
+            mud: [gw.ground_tone[0], gw.ground_tone[1], gw.ground_tone[2], 0.0],
+            ..Default::default()
+        };
+        let uniform_buf = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ground"),
+            size: std::mem::size_of::<GroundUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        q.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&uniform));
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ground"),
+            layout: &pipelines.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(tile_view(0)) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&tile_sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&cloud) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&detail) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&noise_sampler) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&detail_sampler) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&shares_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&puddles) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&shelter) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&map_sampler) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(sky_view) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&sky_sampler) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(tile_view(1)) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(tile_view(2)) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(tile_view(3)) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&place) },
+            ],
+        });
+        let contact_on = pipelines.contact.is_some();
+        let pools = (key.puddles && gw.puddles.as_ref().is_some_and(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize)).then(|| (puddles.clone(), cloud.clone()));
+        let mut clock = GroundClock::new(key.puddles, key.snow);
+        clock.set(scene.ground_weather.weather, true);
+        let near = vec![[false; 9]; input.runs.chunks.len()];
+        Ground {
+            pipelines,
+            group,
+            uniform_buf,
+            uniform,
+            runs: input.runs,
+            near,
+            clock,
+            last_time: None,
+            eye_game: [0.0; 3],
+            draw_distance_ft: f64::INFINITY,
+            single_copy: scene.single_copy,
+            // A flat sky has no dome, so no cap (track-scene.js: only the dome keeps `userData.cap`).
+            sky_cap: scene.sky.as_ref().filter(|s| s.flat.is_none()).map(|s| s.cap_color.map(|c| srgb_to_linear(c as f32 / 255.0))),
+            sky_average: scene.ground_weather.sky_average.map(srgb_to_linear),
+            shade_buf: contact_on.then(|| {
+                d.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("contact shade"),
+                    size: (SHADE_TRUCKS * 6 * std::mem::size_of::<ShadeVertex>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            }),
+            shade_count: 0,
+            pools,
+            bytes,
+        }
+    }
+
+    /// Its pipelines, kept for the next race (`Renderer::load_track`).
+    pub fn into_pipelines(self) -> GroundPipelines {
+        self.pipelines
+    }
+
+    /// Takes `pipelines` in place of its own, built for the same picture with other defines (a weather change:
+    /// `Renderer::light_weather`); the bind groups' layout is the same.
+    pub fn set_pipelines(&mut self, pipelines: GroundPipelines) {
+        self.pipelines = pipelines;
+    }
+
+    /// What the pipelines were built for.
+    pub fn key(&self) -> &GroundKey {
+        &self.pipelines.key
+    }
+
+    /// The ground's weather now (for what lies on it and what reads the puddles: `puddleAt`, `snowDown`).
+    pub fn clock(&self) -> &GroundClock {
+        &self.clock
+    }
+
+    /// Where water stands, for what lies on the ground and goes under it (ground-surface.js `pools`): the puddle map and
+    /// the cloud noise, or none without puddles.
+    pub fn pools(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        self.pools.as_ref().map(|(p, c)| (p, c))
+    }
+
+    /// Once a frame: the levels of detail by the eye, the weather's clocks and what it shows.
+    pub fn frame(&mut self, q: &wgpu::Queue, f: &GroundFrame) {
+        let dt = self.last_time.map(|l| (f.time_s - l).clamp(0.0, 0.25)).unwrap_or(0.0);
+        self.last_time = Some(f.time_s);
+        self.eye_game = f.eye_game;
+        self.draw_distance_ft = f.draw_distance_ft;
+        if f.weather != self.clock.weather {
+            self.clock.set(f.weather, false);
+        }
+        self.clock.update(dt);
+        let w = weather_look(f.weather);
+        let u = &mut self.uniform;
+        let sun = f.to_sun;
+        u.det_sun = [sun[0], sun[1], sun[2], (2.2 * w.sun) as f32];
+        u.gfx = self.clock.uniform();
+        u.gfx_sun = [sun[0], sun[1], sun[2], w.sun as f32];
+        // The weather's brightness (weather-scene.js: `min(1.6, w.light + lightning)`).
+        let light = (w.light as f32 + if w.lightning { f.flash } else { 0.0 }).min(1.6);
+        // What wet ground and puddles mirror (water-common.js `mirrorSky`): without a dome to show it, the sky's colour
+        // overhead, greyed toward the fog.
+        let sky_on = f.sky_shown && self.sky_cap.is_some();
+        let horizon = f.fog.map(|c| c * if sky_on { 1.0 } else { light });
+        let dark = omc_rules::atmosphere::backdrop_dark(f.weather).unwrap_or(0.0) as f32;
+        // The dome's cap where there is a dome (shown or not); without one, the sky's mean colour greyed toward the fog in
+        // the weathers that have one (scenery.js `background: skyAverage`).
+        let cap = match self.sky_cap {
+            Some(c) => c,
+            None => {
+                let k = if w.fog_end_ft.is_some() { 0.6 } else { 0.0 };
+                std::array::from_fn(|i| self.sky_average[i] + (f.fog[i] - self.sky_average[i]) * k)
+            }
+        };
+        u.gfx_sky = [light, sky_on as u32 as f32, dark, 0.0];
+        u.gfx_has[0] = (f.weather == RAIN) as u32 as f32;
+        u.sky_cap = [cap[0], cap[1], cap[2], 0.0];
+        u.horizon = [horizon[0], horizon[1], horizon[2], 0.0];
+        q.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniform));
+
+        // Each chunk fine within range of its nearest edge in each copy, with play (`updateTrackWorld`). A copy's offset
+        // is `copies[k]` (scene x, -game z).
+        let half = CHUNK_FT / 2.0;
+        for (c, near) in self.runs.chunks.iter().zip(self.near.iter_mut()) {
+            for (k, copy) in f.copies.iter().enumerate() {
+                let dx = (c.x + copy[0] as f64 - f.eye_game[0]).abs();
+                let dz = (c.z - copy[1] as f64 - f.eye_game[2]).abs();
+                let edge = (dx - half).max(0.0).hypot((dz - half).max(0.0));
+                near[k] = edge < FINE_RANGE_FT + if near[k] { FINE_PLAY_FT } else { 0.0 };
+            }
+        }
+    }
+
+    /// This frame's shade patches (contact-shade.js `update`), each as dark as `contact_shade` says for how far its
+    /// truck is off the ground and how dark the sun's own shadows are (`sun_shadow`).
+    pub fn contact(&mut self, q: &wgpu::Queue, patches: &[ContactPatch], sun_shadow: f32) {
+        let Some(buf) = &self.shade_buf else { return };
+        let mut verts: Vec<ShadeVertex> = Vec::with_capacity(patches.len() * 6);
+        for p in patches.iter().take(SHADE_TRUCKS) {
+            let opacity = omc_rules::lighting::contact_shade(p.clear_ft as f64, sun_shadow as f64) as f32;
+            if opacity <= 0.0 {
+                continue;
+            }
+            let uv = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+            for k in [0usize, 2, 1, 1, 2, 3] {
+                verts.push(ShadeVertex { pos: p.corners[k], uv: uv[k], opacity });
+            }
+        }
+        if !verts.is_empty() {
+            q.write_buffer(buf, 0, bytemuck::cast_slice(&verts));
+        }
+        self.shade_count = verts.len() as u32;
+    }
+
+    /// The trucks' shade, after what is seen through (`renderOrder` 1).
+    pub fn draw_contact(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup) -> (u32, u64) {
+        match (&self.pipelines.contact, &self.shade_buf) {
+            (Some(p), Some(buf)) if self.shade_count > 0 => {
+                pass.set_pipeline(p);
+                pass.set_bind_group(0, group0, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..self.shade_count, 0..1);
+                (1, (self.shade_count / 3) as u64)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// The ground boxes, then the ground, in each copy of the world drawn (`group0` the world's view group, the copy
+    /// being the instance).
+    /// `bed` the water's bed group (water.rs `Bed`) where the key dresses the ground as the water's bed. `fade`: with the
+    /// volume and a drawn backdrop, where the far fade starts (feet from the eye) and which copies reach it: a chunk (or
+    /// a copy's boxes and plain ground) reaching it is drawn blended, dissolving into the backdrop (atmosphere.js
+    /// `solidWhenNear`, by mesh).
+    #[allow(clippy::too_many_arguments)]
+    /// Each chunk's box (track-scene.js `geometry.userData.box`): its middle and half its size, scene feet.
+    pub fn chunk_boxes(&self) -> Vec<crate::occlusion::Bounds> {
+        let half = (CHUNK_FT / 2.0) as f32;
+        self.runs.chunks.iter().map(|c| ([c.x as f32, (c.low + c.high) / 2.0, -c.z as f32], [half, (c.high - c.low) / 2.0, half])).collect()
+    }
+
+    /// Whether chunk `c` is drawn in copy `k` this frame: within the view's range (`seen`).
+    pub fn chunk_drawn(&self, c: usize, k: usize, copies: &[[f32; 4]; 9]) -> bool {
+        let (Some(ch), Some(copy)) = (self.runs.chunks.get(c), copies.get(k)) else { return false };
+        let (dx, dz) = (ch.x + copy[0] as f64 - self.eye_game[0], ch.z - copy[1] as f64 - self.eye_game[2]);
+        dx.hypot(dz) < self.draw_distance_ft + ch.radius
+    }
+
+    /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>) -> (u32, u64) {
+        let (eye_game, draw_distance_ft) = (self.eye_game, self.draw_distance_ft);
+        let (mut calls, mut tris) = (0u32, 0u64);
+        let shown: Vec<u32> = (0..if self.single_copy { 1 } else { 9 }).filter(|&k| k == 0 || copies[k as usize][3] != 0.0).collect();
+        pass.set_bind_group(0, group0, &[]);
+        pass.set_bind_group(1, &self.group, &[]);
+        if let (Some(b), true) = (bed, self.pipelines.key.water_bed || self.pipelines.key.ripples) {
+            pass.set_bind_group(2, b, &[]);
+        }
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut run = |pass: &mut wgpu::RenderPass, r: &IndexRun, k: u32| {
+            pass.draw_indexed(r.first_index..r.first_index + r.index_count, r.base_vertex, k..k + 1);
+            calls += 1;
+            tris += (r.index_count / 3) as u64;
+        };
+        let fading = self.pipelines.fading.as_ref().zip(fade);
+        let pl = &self.pipelines;
+        // Which pipeline a run takes (0 the ground, 1 the boxes, 2 and 3 the same faded), set only where it changes.
+        let pipe = |which: u8| match (which, fading) {
+            (2, Some((f, _))) => &f.0,
+            (3, Some((f, _))) => &f.1,
+            (1, _) | (3, None) => &pl.boxes,
+            _ => &pl.ground,
+        };
+        let mut set = u8::MAX;
+        let mut use_pipe = |pass: &mut wgpu::RenderPass, which: u8| {
+            if set != which {
+                pass.set_pipeline(pipe(which));
+                set = which;
+            }
+        };
+        let reaches = |k: u32| fading.is_some_and(|(_, (_, reach))| reach[k as usize]);
+        if let Some(b) = &self.runs.boxes {
+            for &k in &shown {
+                use_pipe(pass, if reaches(k) { 3 } else { 1 });
+                run(pass, b, k);
+            }
+        }
+        if let Some(p) = &self.runs.plain {
+            for &k in &shown {
+                use_pipe(pass, if reaches(k) { 2 } else { 0 });
+                run(pass, p, k);
+            }
+        }
+        for (i, (c, near)) in self.runs.chunks.iter().zip(&self.near).enumerate() {
+            for &k in &shown {
+                if hidden.is_some_and(|h| h(i, k as usize)) {
+                    continue;
+                }
+                let copy = copies[k as usize];
+                // Out of the view's range: not seen (`seen`).
+                let (dx, dz) = (c.x + copy[0] as f64 - eye_game[0], c.z - copy[1] as f64 - eye_game[2]);
+                let away = dx.hypot(dz);
+                if away >= draw_distance_ft + c.radius {
+                    continue;
+                }
+                // A chunk any of which lies where the far fade is: blended (`reachesFade`).
+                use_pipe(pass, if fading.is_some_and(|(_, (start, _))| away + c.radius >= start) { 2 } else { 0 });
+                run(pass, if near[k as usize] { &c.fine } else { &c.coarse }, k);
+            }
+        }
+        (calls, tris)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_race_begun_in_rain_is_wet_and_full_and_dries_over_45_s() {
+        let mut c = GroundClock::new(true, true);
+        c.set(RAIN, true);
+        assert_eq!((c.wet, c.filled), (1.0, 1.0));
+        c.update(0.1);
+        assert_eq!(c.uniform()[0], 1.0);
+        c.set(0, false);
+        c.update(22.5);
+        assert!((c.wet - 0.5).abs() < 1e-9 && (c.filled - 0.5).abs() < 1e-9);
+        c.update(30.0);
+        assert_eq!(c.uniform()[..2], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn rain_that_comes_on_wets_the_ground_from_dry() {
+        let mut c = GroundClock::new(true, false);
+        c.set(0, true);
+        c.set(RAIN, false);
+        c.update(4.0);
+        assert!((c.wet - ground_wetness(4.0)).abs() < 1e-12);
+        assert!((c.filled - puddles_filled(4.0)).abs() < 1e-12);
+        // Without Rain puddles the ground stays dry.
+        let mut off = GroundClock::new(false, false);
+        off.set(RAIN, true);
+        off.update(5.0);
+        assert_eq!(off.wet, 0.0);
+    }
+
+    #[test]
+    fn snow_begins_three_tenths_down_and_goes_in_12_s() {
+        let mut c = GroundClock::new(false, true);
+        c.set(SNOW, true);
+        assert_eq!(c.down, SNOW_START);
+        c.update(10.0);
+        assert!((c.down - snow_down(10.0, SNOW_START)).abs() < 1e-12);
+        let before = c.down;
+        c.set(0, false);
+        c.update(3.0);
+        assert!((c.down - (before - 0.25).max(0.0)).abs() < 1e-9, "{before} {}", c.down);
+        c.update(12.0);
+        assert_eq!(c.down, 0.0);
+        // Snow that GOLD mode brings on starts from what is down.
+        let mut g = GroundClock::new(false, true);
+        g.set(0, true);
+        g.set(SNOW, false);
+        c.update(0.0);
+        g.update(1.0);
+        assert!((g.down - snow_down(1.0, 0.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_stack_is_the_atlas_tiles_without_their_padding() {
+        // Two slots of 2 px with 1 px of padding, side by side: the atlas 8 x 4.
+        let mut px = vec![0u8; 8 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..8 {
+                px[(y * 8 + x) * 4] = (y * 8 + x) as u8;
+            }
+        }
+        let atlas = TextureArray { width: 8, height: 4, layers: vec![px] };
+        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], stacks: None };
+        let s = stack_layers(&atlas, &tiles).unwrap();
+        assert_eq!((s.stacks.len(), s.stacks[0].side, s.stacks[0].slots), (1, 2, 2));
+        assert_eq!(s.stacks[0].data.iter().step_by(4).copied().collect::<Vec<_>>(), [9, 10, 17, 18, 13, 14, 21, 22]);
+        assert_eq!(s.place, [0, 0, 0, 0, 0, 1, 0, 0]);
+        let (a, t) = atlas_uniforms(&tiles);
+        assert_eq!((a, t), ([8.0, 4.0, 4.0, 1.0], [2.0, 2.0]));
+    }
+
+    #[test]
+    fn the_switches_compile_in_their_parts() {
+        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false };
+        assert_eq!(key.shader_defines(false), ["NATURAL_LIGHT"]);
+        let all = GroundKey { detail: true, puddles: true, snow: true, ..key };
+        assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
+        let all = GroundKey { box_grain: true, ..all };
+        assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
+    }
+}

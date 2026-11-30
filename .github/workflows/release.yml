@@ -1,0 +1,101 @@
+name: Release
+
+# A version tag (v0.7.5) builds the macOS arm64 app and the Windows x64 zip with tools/release/package-*.sh and keeps
+# them as the run's artifacts. Nothing is published.
+#
+# Signing and notarisation run only when their secrets are set:
+#   MACOS_CERT_P12        the Developer ID Application certificate and key, base64 of a .p12
+#   MACOS_CERT_PASSWORD   that .p12's password
+#   MACOS_SIGN_ID         the identity's name, "Developer ID Application: <name> (<team id>)"
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarytool's credentials (an app-specific password)
+# Without them the app is ad-hoc signed and not notarised.
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  macos:
+    runs-on: macos-14
+    env:
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_SIGN_ID: ${{ secrets.MACOS_SIGN_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenMetalCrush
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenPhotex
+          path: OpenPhotex
+      # The app icon's art, read from OpenMTM2.
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenMTM2
+          path: OpenMTM2
+          sparse-checkout: icons
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: The signing keychain
+        if: env.MACOS_CERT_P12 != ''
+        run: |
+          KC="$RUNNER_TEMP/omc.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$KC"
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "OMC_SIGN_ID=$MACOS_SIGN_ID" >> "$GITHUB_ENV"
+      - name: The notary profile
+        if: env.MACOS_CERT_P12 != '' && env.APPLE_ID != ''
+        run: |
+          xcrun notarytool store-credentials omc-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          echo "OMC_NOTARY_PROFILE=omc-notary" >> "$GITHUB_ENV"
+      - name: Package
+        working-directory: OpenMetalCrush
+        run: tools/release/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-macos-arm64
+          path: OpenMetalCrush/dist/*.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenMetalCrush
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenPhotex
+          path: OpenPhotex
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenMTM2
+          path: OpenMTM2
+          sparse-checkout: icons
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Package
+        working-directory: OpenMetalCrush
+        run: tools/release/package-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-windows-x64
+          path: OpenMetalCrush/dist/*.zip
+          if-no-files-found: error

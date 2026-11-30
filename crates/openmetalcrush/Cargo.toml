@@ -1,0 +1,37 @@
+[package]
+name = "openmetalcrush"
+description = "OpenMetalCrush, the desktop port of OpenMTM2."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+omc-rules = { path = "../omc-rules" }
+omc-render = { path = "../omc-render" }
+omc-assets = { path = "../omc-assets" }
+omc-audio = { path = "../omc-audio" }
+# The race session; `fixtures` reads the recorded sessions' init payloads (the `--fixture` dev path).
+omc-sim = { path = "../omc-sim", features = ["fixtures"] }
+openphotex.workspace = true
+openphotex-sim.workspace = true
+winit.workspace = true
+gilrs.workspace = true
+crossbeam-channel.workspace = true
+serde_json = "1"
+libc.workspace = true
+# The egui panels (Options, POD manager, Setup, console, error dialog): their input from the window, native file and
+# message dialogs.
+omc-ui = { path = "../omc-ui" }
+# Multiplayer (Phase 6): the transports and sessions, the protocol.
+omc-net = { path = "../omc-net" }
+mtmnet = { path = "../mtmnet" }
+url.workspace = true
+egui = { workspace = true }
+egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard"] }
+rfd = "0.18.0"
+
+[build-dependencies]
+# The Windows exe's version information and icon (build.rs, Windows targets only; llvm-rc in the cross build).
+embed-resource = "=3.0.12"

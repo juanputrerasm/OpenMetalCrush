@@ -1,0 +1,4 @@
+# Windows x64: the C runtime linked in, so the exe needs no VC++ redistributable (plan, "Binary"). The static runtime's
+# libraries name PDBs that are not shipped; the linker's warning about them (LNK4099) is silenced.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4099"]

@@ -1,0 +1,28 @@
+[package]
+name = "omc-sim"
+description = "OpenMetalCrush race session: OpenMTM2's src/worker/sim-worker.js and the game rules it steps, over openphotex-sim."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Reads the recorded fixtures' typed arrays ({ $typed, base64 }) in the init payload.
+fixtures = ["dep:base64"]
+
+[dependencies]
+openphotex.workspace = true
+openphotex-sim.workspace = true
+serde = { version = "1", features = ["derive"] }
+# The extension modes' states are JSON, as OpenMTM2's plain objects and the room's wire (game/extensions).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# The extension modes' pure rules (game/extensions/*.js).
+omc-rules = { path = "../omc-rules" }
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+base64 = "0.22"
+# The tests read the fixtures.
+omc-sim = { path = ".", features = ["fixtures"] }
