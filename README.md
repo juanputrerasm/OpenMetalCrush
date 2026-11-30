@@ -38,17 +38,34 @@ tools/release/package-windows.sh   # openmetalcrush.exe for Windows x64, cross b
   and `lld`). The C runtime is linked in, and the script fails if the exe imports a C runtime DLL.
 - **CI:** `.github/workflows/release.yml` builds both on a `v*` tag and keeps the zips as the run's artifacts.
 
+Tags name the OpenMTM2 version and the build: `v0.7.5_b1` is the first build of OpenMetalCrush 0.7.5. The version
+in `Cargo.toml` stays the OpenMTM2 one; the build number counts test builds of it.
+
 The release notes are in `docs/RELEASE_NOTES.md`.
 
 ## Running
 
 Copy `openmetalcrush.exe` on Windows, or `OpenMetalCrush.app` (or the bare `openmetalcrush`) on the Mac, into the
-Monster Truck Madness 2 folder, the one holding `POD.INI`, and start it there: that folder is mounted with no setup. Elsewhere, Options picks the folder, or
-`--install <folder>` names it for a test run.
+Monster Truck Madness 2 folder, the one holding `POD.INI`, and start it there: that folder is mounted with no setup.
+Elsewhere, Options picks the folder, or `--install <folder>` names it for a test run.
+
+- **macOS:** until the app is signed with a Developer ID, macOS refuses to open it the first time. Control-click it
+  and choose Open, or allow it in System Settings, Privacy & Security. Move the app out of the Downloads folder
+  before the first start, or macOS runs it from a temporary copy that cannot see `POD.INI` beside it.
+- **Windows:** the exe is not signed. SmartScreen asks once: More info, Run anyway.
+- **Graphics API (Windows):** Options, Advanced, OMTM2, Graphics API picks Direct3D 12 (Auto) or Vulkan from the
+  next start; `--graphics-api vulkan` does it for one run.
+
+Some development switches: `--track <SIT> [--pod <file or folder>]` starts a race at once, `--bench <seconds>` measures
+it, `--shot <file.bmp>` saves a picture without showing a window, `--menu <screen>` opens the menus on a screen.
 
 ## Status
 
-Scaffold. See `docs/PARITY.md`.
+Every phase of the port is coded and being play tested: the game file formats and physics, the race, the game shell
+and menus in both skins, the enhanced graphics, multiplayer (online rooms, classic DirectPlay, Community Patch 3's UDP
+games), the extension modes and other games' content, and the release packaging. `docs/PHASES.md` describes each
+phase and `docs/PARITY.md` tracks each part against OpenMTM2. Bugs found in OpenMTM2 while porting are copied, to keep
+the two builds the same, and listed in `docs/OPENMTM2_BUGS.md`.
 
 ## License
 
