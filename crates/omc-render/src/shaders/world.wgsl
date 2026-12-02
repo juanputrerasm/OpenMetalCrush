@@ -357,7 +357,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #ifdef GLOSS
         if in.gloss > 0.0 {
-            rgb += shine(albedo, n, in.round, front, in.world, shadow, in.gloss);
+            // Community Patch 3's shine mask, where a normal map carries one (gloss.js `glossMask`: `specularStrength`).
+            var gloss_mask = 1.0;
+#ifdef CP3
+            gloss_mask = cp3_strength;
+#endif
+            rgb += gloss_mask * shine(albedo, n, in.round, front, in.world, shadow, in.gloss);
         }
 #endif
         // MRGL_MATERIAL's EMISSIVE (track-scene.js `modelMaterial`: white at `emissiveIntensity`), in fifteenths in bits

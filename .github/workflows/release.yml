@@ -28,10 +28,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: OpenMetalCrush
-      - uses: actions/checkout@v4
-        with:
-          repository: juanputrerasm/OpenPhotex
-          path: OpenPhotex
       # The app icon's art, read from OpenMTM2.
       - uses: actions/checkout@v4
         with:
@@ -79,10 +75,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: OpenMetalCrush
-      - uses: actions/checkout@v4
-        with:
-          repository: juanputrerasm/OpenPhotex
-          path: OpenPhotex
       - uses: actions/checkout@v4
         with:
           repository: juanputrerasm/OpenMTM2

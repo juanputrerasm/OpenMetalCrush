@@ -11,6 +11,9 @@ members = [
   "crates/mtmnet",
   "crates/openmetalcrush",
 ]
+# The vendored OpenPhotex crates build as outside packages, as they did from ../OpenPhotex: optimised in dev and test
+# builds (`profile.dev.package."*"`), which the traces were recorded with.
+exclude = ["vendor"]
 
 [workspace.package]
 # Always the version of the OpenMTM2 release this matches (docs/PARITY.md). Never picked on its own.
@@ -21,9 +24,9 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
-# OpenPhotex's Rust port, from the OpenPhotex repository checked out next to this one.
-openphotex = { path = "../OpenPhotex/rust/crates/openphotex" }
-openphotex-sim = { path = "../OpenPhotex/rust/crates/openphotex-sim" }
+# OpenPhotex's Rust port, vendored (vendor/openphotex, tools/vendor-openphotex.sh).
+openphotex = { path = "vendor/openphotex/openphotex" }
+openphotex-sim = { path = "vendor/openphotex/openphotex-sim" }
 # Pinned for the whole workspace; upgraded on purpose only.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 winit = "0.30.13"

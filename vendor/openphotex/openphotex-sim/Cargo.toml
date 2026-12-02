@@ -1,0 +1,13 @@
+[package]
+name = "openphotex-sim"
+description = "Rust port of OpenPhotex's simulations (src/sim). Behaviour matches OpenMTM2 within tolerances."
+version = "1.7.6"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/juanputrerasm/OpenPhotex"
+rust-version = "1.80"
+publish = false
+
+[dependencies]
+openphotex = { path = "../openphotex" }
+serde = { version = "1", features = ["derive"] }

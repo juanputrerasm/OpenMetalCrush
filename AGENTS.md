@@ -22,7 +22,8 @@ game does; this repository only ports it.
 ## Code
 
 - File formats and the simulation belong in OpenPhotex's Rust port (`../OpenPhotex/rust`), never here. The
-  TypeScript OpenPhotex is canonical; change it first, regenerate the fixtures, then port.
+  TypeScript OpenPhotex is canonical; change it first, regenerate the fixtures, then port. OMC builds from the copy
+  in `vendor/openphotex`: never edit it there, run `tools/vendor-openphotex.sh` after changing OpenPhotex.
 - `omc-rules`, `mtmnet` and OpenPhotex's crates do no IO and start no threads, so they build for wasm32.
 - Only `omc-render` uses wgpu.
 - Units are the game's: feet, seconds, radians. Only the renderer converts to scene units.
