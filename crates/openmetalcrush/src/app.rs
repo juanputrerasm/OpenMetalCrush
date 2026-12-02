@@ -137,6 +137,8 @@ pub struct App {
     last_frame_end: Option<Instant>,
     last_frame_began: Option<Instant>,
     last_cursor: Option<(f64, f64)>,
+    /// The mouse buttons held on the picture, a bit each (race.js `e.buttons`): "Click to look" looks only while one is.
+    mouse_held: u8,
     fps: (f64, u32, Instant),
     fps_shown: Option<f64>,
     // The bench.
@@ -303,6 +305,7 @@ impl App {
             last_frame_end: None,
             last_frame_began: None,
             last_cursor: None,
+            mouse_held: 0,
             fps: (0.0, 0, Instant::now()),
             fps_shown: None,
             first_frame: None,
@@ -2193,6 +2196,10 @@ impl ApplicationHandler for App {
         let taken = self.run.as_ref().is_some_and(|r| self.shell.on_window_event(&r.window, &event, self.modifiers));
         if taken && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. }) {
             self.keyboard.blur();
+            // A button let go over a panel is no longer held on the picture.
+            if let WindowEvent::MouseInput { state: ElementState::Released, .. } = event {
+                self.mouse_held = 0;
+            }
             return;
         }
         match event {
@@ -2208,7 +2215,10 @@ impl ApplicationHandler for App {
                     r.renderer.resize(s.width, s.height, scale_factor);
                 }
             }
-            WindowEvent::Focused(false) => self.keyboard.blur(),
+            WindowEvent::Focused(false) => {
+                self.keyboard.blur();
+                self.mouse_held = 0;
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -2221,21 +2231,26 @@ impl ApplicationHandler for App {
                     None => {
                         // Not while paused nor under a panel (race.js `lookFree`): the mouse is the menu's then.
                         if let (Some((x, y)), true) = (self.last_cursor, self.look_free()) {
-                            self.rig.mouse_move(position.x - x, position.y - y, false);
+                            self.rig.mouse_move(position.x - x, position.y - y, self.mouse_held != 0);
                         }
                     }
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    winit::event::MouseButton::Left => 0,
+                    winit::event::MouseButton::Middle => 1,
+                    winit::event::MouseButton::Right => 2,
+                    _ => 3,
+                };
+                if state == ElementState::Pressed {
+                    self.mouse_held |= 1 << b;
+                } else {
+                    self.mouse_held &= !(1 << b);
+                }
                 if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
                     let (x, y) = self.last_cursor.unwrap_or_default();
-                    let b = match button {
-                        winit::event::MouseButton::Left => 0,
-                        winit::event::MouseButton::Middle => 1,
-                        winit::event::MouseButton::Right => 2,
-                        _ => 3,
-                    };
                     if state == ElementState::Pressed {
                         f.mouse_down(b, x, y);
                     } else {
