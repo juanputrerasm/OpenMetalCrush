@@ -7,7 +7,7 @@
 //! the axle and the drive shaft. The wheel anchors are the TRK's `static_bpos` values in body feet (FR, FL, RR, RL).
 //!
 //! Departures: OpenMTM2 keeps built trucks between builds (`cachedTruckRender`); nothing is kept here, each build
-//! reads its trucks. Normal maps are not loaded yet: a Phase 5 hook.
+//! reads its trucks.
 
 use crate::art::{load_art_texture, ArtOptions};
 use crate::model::decode_model;
@@ -98,6 +98,28 @@ pub fn truck_key(id: &str) -> String {
     pod_path_title(id)
 }
 
+/// The line that tells the player and the modder a truck was built without some of its files (OMC only:
+/// `TruckRender::missing`), `None` when it has them all: "<name> (<id>) is missing MODELS\X.SMF, ART\Y.TIF".
+pub fn missing_notice(truck: &TruckRender) -> Option<String> {
+    if truck.missing.is_empty() {
+        return None;
+    }
+    const SHOWN: usize = 4;
+    let mut files = truck.missing.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if truck.missing.len() > SHOWN {
+        files.push_str(&format!(" and {} more", truck.missing.len() - SHOWN));
+    }
+    let name = if truck.name.is_empty() || truck.name == truck.file { truck.file.clone() } else { format!("{} ({})", truck.name, truck.file) };
+    Some(format!("{name} is missing {files}"))
+}
+
+/// Whether `key` (a truck's id) is told of for the first time in this run: the warning comes once per truck, however
+/// many races and previews build it.
+pub fn first_notice(key: &str) -> bool {
+    static TOLD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    TOLD.get_or_init(Default::default).lock().map(|mut t| t.insert(key.to_uppercase())).unwrap_or(false)
+}
+
 /// `buildTruckRender`: an MTM truck, an MTM1 one kept apart, or another game's vehicle.
 pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolver) -> Option<BuiltTruck> {
     if crate::foreign_truck::parse_foreign_truck_id(trk_name).is_some() {
@@ -146,6 +168,9 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         .collect();
     // Each texture the parts name, the first mesh to name it saying whether it is a cutout.
     let mut wanted: Vec<(String, bool)> = Vec::new();
+    // The names first seen as a mesh's own texture (not an animation's later frame), which bring their normal map and
+    // occlusion along (truck-build.js `maps: true`).
+    let mut with_maps: Vec<String> = Vec::new();
     for (_, part) in &parts {
         for mesh in part.iter().flat_map(|m| &m.meshes) {
             for frame in mesh.texture_frames.iter().skip(1) {
@@ -155,6 +180,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             }
             if !mesh.texture_name.is_empty() && !wanted.iter().any(|(n, _)| n == &mesh.texture_name) {
                 wanted.push((mesh.texture_name.clone(), mesh.cutout));
+                with_maps.push(mesh.texture_name.clone());
             }
         }
     }
@@ -170,7 +196,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         _ => None,
     };
     let suspension_art: Vec<(String, bool)> = suspension.iter().flat_map(|s| [(s.shock_texture_name.clone(), false), (s.bar_texture_name.clone(), false)]).collect();
-    let textures: Vec<Texture> = wanted
+    let mut textures: Vec<Texture> = wanted
         .iter()
         .chain(suspension_art.iter().filter(|(n, _)| !wanted.iter().any(|(w, _)| w == n)))
         .collect::<Vec<_>>()
@@ -182,6 +208,23 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             })
         })
         .collect();
+    // Each texture's Community Patch 3 normal map and occlusion (truck-build.js `loadNormalMap`, `loadAoMap`, as
+    // `<stem>_N` and `<stem>_AO`, HD art only), which `link_model_textures` finds by name: the normal map's alpha is the
+    // shine mask (track-scene.js `shineMask`), so a record's reflection is masked as OpenMTM2 masks it.
+    let maps: Vec<Texture> = with_maps
+        .par_iter()
+        .flat_map_iter(|name| {
+            let stem = crate::art::art_stem(name);
+            ["_N", "_AO"].into_iter().filter_map(move |suffix| {
+                if stem.is_empty() {
+                    return None;
+                }
+                let key = format!("{stem}{suffix}");
+                crate::art::hd_image(vfs, &key, crate::art::HD_TEXTURE_LIMIT).map(|(image, source)| Texture { name: key, width: image.width as u32, height: image.height as u32, rgba: image.rgba, source, has_alpha: true })
+            })
+        })
+        .collect();
+    textures.extend(maps);
     // The lamps (game/truck-lights.js): each with its lens bitmap and, when it throws a beam, the cone's texture.
     let lights: Vec<TruckLight> = manifest
         .lights
@@ -214,7 +257,28 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             }
         }
     }
-    let mut textures = textures;
+    // What the truck names and no archive has (`TruckRender::missing`): its body, its tires (none of the forms
+    // looked for), the art its models name.
+    let mut missing: Vec<String> = Vec::new();
+    let model_file = |name: &str| {
+        let title = pod_path_title(name);
+        format!("MODELS\\{}", if title.ends_with(".BIN") { title } else { format!("{title}.BIN") })
+    };
+    if let Some(body) = manifest.truck_model_base_name.as_deref().filter(|n| !n.is_empty()) {
+        if !has(&parts, "body") {
+            missing.push(model_file(body));
+        }
+    }
+    if !tire_base.is_empty() && !parts.iter().any(|(r, m)| r.starts_with("tire") && m.is_some()) {
+        missing.push(model_file(&format!("{tire_base}16L")));
+    }
+    for (name, _) in &wanted {
+        if !textures.iter().any(|t| &t.name == name) {
+            missing.push(format!("ART\\{name}"));
+        }
+    }
+    missing.sort();
+    missing.dedup();
     textures.extend(light_names.par_iter().filter_map(|name| {
         load_art_texture(vfs, name, Some(palettes), ArtOptions::default()).map(|mut t| {
             t.name = lamp_texture_key(name);
@@ -238,7 +302,25 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             suspension,
             lights,
             cockpit: None,
+            missing,
         },
         textures,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_missing_files_are_worded_once_per_truck() {
+        let mut t = TruckRender { file: "EVO2:HUMEVRE.TRK".into(), name: "GMC Hummer EV Rally Edition".into(), ..Default::default() };
+        assert_eq!(missing_notice(&t), None);
+        t.missing = vec!["MODELS\\CLASS3TIRE16L.SMF".into()];
+        assert_eq!(missing_notice(&t).unwrap(), "GMC Hummer EV Rally Edition (EVO2:HUMEVRE.TRK) is missing MODELS\\CLASS3TIRE16L.SMF");
+        t.missing = (0..6).map(|i| format!("ART\\T{i}.RAW")).collect();
+        assert!(missing_notice(&t).unwrap().ends_with("ART\\T3.RAW and 2 more"));
+        assert!(first_notice("test:once.trk"));
+        assert!(!first_notice("TEST:ONCE.TRK"), "once per truck, whatever the case");
+    }
 }

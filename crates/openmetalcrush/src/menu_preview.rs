@@ -93,6 +93,13 @@ impl MenuPreview {
         if self.loaded.as_ref().is_none_or(|l| l.key != key) {
             let files: Vec<&str> = key.0.iter().map(String::as_str).collect();
             let (data, layout) = truck_previews(vfs, &files, key.1);
+            // OMC only: a truck drawn without some of its files says so in the log, once (a race tells the player too,
+            // `load::truck_notices`).
+            for t in &data.trucks {
+                if let Some(n) = omc_assets::truck::missing_notice(t).filter(|_| omc_assets::truck::first_notice(&format!("preview:{}", t.file))) {
+                    eprintln!("truck: {n}");
+                }
+            }
             let a = adapt(&data, look, false);
             let mut stands = HashMap::new();
             for (file, i) in &layout.trucks {

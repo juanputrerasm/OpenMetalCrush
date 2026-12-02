@@ -95,7 +95,7 @@ pub fn board_models(d: &Dressing) -> Vec<crate::scene::PlacedModel> {
     for (colour, rgb) in [(srgb(BOARD, 1.0), BOARD), (srgb(RAIL, 1.0), RAIL)] {
         let placements: Vec<Placement> = d.lit.iter().filter(|(_, i)| i.colour == colour).map(|(_, i)| Placement { matrix: i.model, sit_index: None, local_scale: [1.0; 3] }).collect();
         if !placements.is_empty() {
-            out.push(PlacedModel { mesh: mesh([rgb[0], rgb[1], rgb[2], 255]), placements, facing: false });
+            out.push(PlacedModel { mesh: mesh([rgb[0], rgb[1], rgb[2], 255]), placements, facing: false, keyframes: None });
         }
     }
     out
@@ -158,7 +158,7 @@ pub fn tint_objects(scene: &mut crate::scene::TrackScene, tints: &[(i64, [u8; 3]
                 let c = part.material.color;
                 part.material.color = [(c[0] as u32 * colour[0] as u32 / 255) as u8, (c[1] as u32 * colour[1] as u32 / 255) as u8, (c[2] as u32 * colour[2] as u32 / 255) as u8, c[3]];
             }
-            added.push(PlacedModel { mesh, placements: vec![placement], facing: scene.objects[k].facing });
+            added.push(PlacedModel { mesh, placements: vec![placement], facing: scene.objects[k].facing, keyframes: scene.objects[k].keyframes.clone() });
         }
     }
     scene.objects.extend(added);
@@ -197,7 +197,7 @@ mod tests {
         scene.textures.arrays.push(TextureArray { width: 1, height: 1, layers: vec![vec![255, 0, 0, 255]] });
         let part = MeshPart { first_index: 0, index_count: 3, material: Material { texture: Some(TextureRef { array: 0, layer: 0 }), color: [255; 4], ..Default::default() } };
         let place = |i: i64| Placement { matrix: Mat4::IDENTITY.to_cols_array(), sit_index: Some(i), local_scale: [1.0; 3] };
-        scene.objects.push(PlacedModel { mesh: SceneMesh { parts: vec![part], ..Default::default() }, placements: vec![place(1), place(2), place(3)], facing: false });
+        scene.objects.push(PlacedModel { mesh: SceneMesh { parts: vec![part], ..Default::default() }, placements: vec![place(1), place(2), place(3)], facing: false, keyframes: None });
         tint_objects(&mut scene, &[(1, [255, 68, 54]), (3, [63, 140, 255])]);
         assert_eq!(scene.objects.len(), 3);
         assert_eq!(scene.objects[0].placements.len(), 1);

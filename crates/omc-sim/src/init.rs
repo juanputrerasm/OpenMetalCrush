@@ -333,6 +333,29 @@ pub struct SoupInit {
     pub surface_types: Option<Vec<i16>>,
 }
 
+/// An animated model's key frames as collision soups and the time one frame lasts, 16.16 s (Community Patch 4 beta
+/// 0.54 hotfix 2's keyframed shapes, `keyframedSoups`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyframedSoupInit {
+    /// Each frame's triangles, nine numbers each (typed arrays).
+    #[serde(default, deserialize_with = "typed_frames")]
+    pub frames: Vec<Vec<f32>>,
+    #[serde(default)]
+    pub frame_ticks: f64,
+}
+
+/// A list of typed arrays (`keyframedSoups[name].frames`).
+fn typed_frames<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Vec<f32>>, D::Error> {
+    struct Frame(Vec<f32>);
+    impl<'de> Deserialize<'de> for Frame {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            typed::vec(d).map(Frame)
+        }
+    }
+    Ok(Vec::<Frame>::deserialize(d)?.into_iter().map(|f| f.0).collect())
+}
+
 /// A truck's figures: MTM2's, and whether it is another game's vehicle.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -536,6 +559,13 @@ pub struct SessionInit {
     pub cp4_substeps_offline: bool,
     #[serde(default)]
     pub collision_soups: Option<BTreeMap<String, SoupInit>>,
+    /// CP4 beta 0.54 hotfix 2's keyframed shapes (docs/CP4_EXE_ANALYSIS.md 20): the CommPatch4 physics with CP4
+    /// collisions only.
+    #[serde(default)]
+    pub keyframed_soups: Option<BTreeMap<String, KeyframedSoupInit>>,
+    /// A track format version 6 (.SI3) world: Community Patch 4's computer drag trucks keep its classic drag AI there.
+    #[serde(default)]
+    pub v6_world: bool,
     #[serde(default)]
     pub cp4_track_triangles: bool,
     #[serde(default)]

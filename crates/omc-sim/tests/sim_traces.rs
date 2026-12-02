@@ -12,7 +12,7 @@ mod common;
 
 use common::{cases, fixtures, Case};
 use omc_sim::session::Session;
-use omc_sim::trace::{agreement_seconds, first_divergence, race_differences, RaceResult, Sample, Tolerance, Trace, TruckSample};
+use omc_sim::trace::{agreement_seconds, first_divergence, race_differences, race_differences_enveloped, RaceResult, Sample, Tolerance, Trace, TruckSample};
 use omc_sim::{SessionInit, StepInput};
 use std::time::Instant;
 
@@ -100,7 +100,12 @@ fn sessions_agree_with_openmtm2() {
         let js = &case.trace;
         let agree = agreement_seconds(js, &actual, &tol);
         let first = first_divergence(js, &actual, &tol);
-        let race = race_differences(js, &actual, &tol);
+        let envelope: Option<Trace> = std::fs::read_to_string(common::fixtures().join(name).join("envelope.json")).ok().map(|text| {
+            let mut p: Trace = serde_json::from_str(&text).unwrap();
+            p.step = actual.step;
+            p
+        });
+        let race = race_differences_enveloped(js, envelope.as_ref(), &actual, &tol);
         let totals = |t: &Trace| {
             let r = t.race.as_deref().unwrap_or(&[]);
             let passed: i64 = r.iter().map(|x| x.passed).sum();
@@ -125,11 +130,9 @@ fn sessions_agree_with_openmtm2() {
             failures.push(format!("{name}: {r}"));
         }
         {
-            if let Ok(text) = std::fs::read_to_string(common::fixtures().join(name).join("envelope.json")) {
-                let mut p: Trace = serde_json::from_str(&text).unwrap();
-                p.step = actual.step;
-                let pr = race_differences(&case.trace, &p, &tol);
-                eprintln!("{:<16} {:>8.1}  (OpenMTM2 perturbed by 1e-9 ft) {} | {}", "", agreement_seconds(&case.trace, &p, &tol), pr.join("; "), totals(&p));
+            if let Some(p) = &envelope {
+                let pr = race_differences(&case.trace, p, &tol);
+                eprintln!("{:<16} {:>8.1}  (OpenMTM2 perturbed by 1e-9 ft) {} | {}", "", agreement_seconds(&case.trace, p, &tol), pr.join("; "), totals(p));
             }
         }
     }

@@ -30,7 +30,9 @@ const YELLOW: [u8; 4] = [255, 220, 60, 255];
 /// The rpm at which the cockpit's shift light comes on (game/vr/cab.js `SHIFT_LIGHT_RPM`).
 const SHIFT_LIGHT_RPM: f64 = 7500.0;
 /// Feet above a truck's origin where its name hangs (name-tags.js `ABOVE_FT`).
-const TAG_ABOVE_FT: f64 = 9.0;
+pub(crate) const TAG_ABOVE_FT: f64 = 9.0;
+/// Over a truck's place, ft: its body, which hides the tag only when it is out of sight too (`name_sight`).
+pub(crate) const BODY_UP_FT: f64 = 3.0;
 
 /// m:ss.cc, the results list's time (the app's own results panel).
 pub fn format_race_time(s: f64) -> String {
@@ -85,6 +87,8 @@ pub struct HudTruck {
     pub heading: f64,
     pub truck_name: String,
     pub driver: String,
+    /// The ground or a fixed object stands between the camera and the truck: no name tag (`name_sight`).
+    pub hidden: bool,
 }
 
 pub struct HudState<'a> {
@@ -103,6 +107,11 @@ pub struct HudState<'a> {
     pub speed_ft: f64,
     pub rpm: f64,
     pub gear: i32,
+    /// The watched truck's forward gears (`gears`: an Evo vehicle's own), for the gear strip.
+    pub gears: i32,
+    /// The player's transfer case for the indicator over the gear strip (race.js `driveHud`): Some only for a 4x4
+    /// Evolution vehicle under Evo physics, out of the free camera.
+    pub drive: Option<i32>,
     pub steer: f64,
     /// The view: 0 is the cockpit.
     pub view: u32,
@@ -204,6 +213,7 @@ impl RaceHud {
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
             }
+            drive_hud(&mut c, &art, s, scale);
             // The finder in every view while the cockpit art is loaded (race.js `cockpit.setFinder`, the `.race-finder`
             // canvas over the race view whatever the camera), hidden by Options, a Summit Rumble, free roam or the mode.
             if let Some(cp) = art.cockpit.as_deref() {
@@ -721,6 +731,25 @@ fn timing_board(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     panel.draw(c, font, &rows, x, y);
 }
 
+/// 4x4 Evolution's transfer case, as race.js names it (`DRIVE_MODES`): 0 2WD, 1 4WD High, 2 4WD Low.
+pub(crate) const DRIVE_MODES: [&str; 3] = ["2WD", "4WD High", "4WD Low"];
+
+/// The transfer case's name (race.js `DRIVE_MODES[transfer] ?? ""`).
+pub(crate) fn drive_mode_name(transfer: i32) -> &'static str {
+    usize::try_from(transfer).ok().and_then(|i| DRIVE_MODES.get(i)).copied().unwrap_or("")
+}
+
+/// An Evo vehicle's transfer case over the gear strip (race.js `driveHud`): the HUD font fitted to the text, its top at
+/// 436/480 of the height, centred on a whole device pixel.
+fn drive_hud(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
+    let (Some(transfer), Some(font)) = (s.drive, art.hud.as_deref()) else { return };
+    let rows = [Row { label: drive_mode_name(transfer).to_string(), value: None, middle: None, label_color: None, value_pieces: None }];
+    let panel = Panel { width: 0.0, scale, row_height: None, fit: true, color: HUD_GREY };
+    let (w, h) = c_size(c);
+    let [pw, _] = panel.size(font, &rows);
+    panel.draw(c, font, &rows, ((w - pw) / 2.0).round(), (436.0 * h / 480.0).round());
+}
+
 /// The chase view's gauges (race-gauges.js `set`).
 fn gauges_draw(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let (w, h) = c_size(c);
@@ -748,7 +777,7 @@ fn gauges_draw(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let reading = if kph { gauges::kph_from_feet_per_second(s.speed_ft) } else { gauges::mph_from_feet_per_second(s.speed_ft) };
     c.needle(art.needle.as_deref(), l.speedo[0], l.speedo[1], gauges::speed_angle(reading, kph), l.needle_r);
     c.needle(art.needle.as_deref(), l.tacho[0], l.tacho[1], gauges::rpm_angle((s.rpm / 1000.0).max(0.0)), l.needle_r);
-    let items = gauges::gear_strip(s.gear, 3);
+    let items = gauges::gear_strip(s.gear, s.gears);
     let lit = gauges::gear_label(s.gear);
     let [gx, gy, pitch] = l.gear;
     for (i, item) in items.iter().enumerate() {
@@ -889,6 +918,9 @@ fn name_tags(c: &mut Canvas, art: &HudArt, s: &HudState) {
     for (i, truck) in s.trucks.iter().enumerate() {
         // The truck the cockpit sits in has no label.
         if i == s.watched && s.view == 0 && !s.flying {
+            continue;
+        }
+        if truck.hidden {
             continue;
         }
         let base = |t: &HudTruck| match omc_rules::names::name_label(mode, Some((&t.truck_name, &t.driver)), &|_| t.truck_name.clone()) {
@@ -1103,5 +1135,12 @@ mod tests {
     fn race_time() {
         assert_eq!(super::format_race_time(83.456), "1:23.45");
         assert_eq!(super::format_race_time(5.0), "0:05.00");
+    }
+
+    #[test]
+    fn transfer_case_names() {
+        let names: Vec<&str> = (0..4).map(super::drive_mode_name).collect();
+        assert_eq!(names, ["2WD", "4WD High", "4WD Low", ""]);
+        assert_eq!(super::drive_mode_name(-1), "");
     }
 }

@@ -17,7 +17,7 @@
 use crate::art::{load_art_texture, load_texture_source, ArtOptions};
 use crate::ground_box_mesh::{build_ground_box_mesh, GroundBoxOptions};
 use crate::level::{load_level, Level, LoadError};
-use crate::model::{collision_soup_of_model, decode_model, js_round, resolve_keyframe_model};
+use crate::model::{collision_soup_of_model, decode_model, js_round, keyframed_collision_soup, resolve_keyframe_model};
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
 use crate::render_data::*;
@@ -115,7 +115,7 @@ pub struct TrackBuild {
     /// Files the track names that no mounted archive has.
     pub problems: Vec<String>,
     /// Messages to show as the race begins.
-    pub notices: Vec<String>,
+    pub notices: Vec<omc_rules::strings::Notice>,
     /// How long each stage took, for the load-time report.
     pub timings: Vec<(&'static str, f64)>,
     /// The objects that sound by themselves and the ambient sound number (`crate::sounds`).
@@ -945,6 +945,21 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             Some((name.clone(), Soup { positions: soup.positions, surface_types }))
         })
         .collect();
+    // Community Patch 4 beta 0.54 hotfix 2 (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 20): an animated collision model collides
+    // by its triangles where its frames put them, unless it is also a top-crush car's body or cab. Its key frames'
+    // soups; the session poses them on the race clock.
+    let crush_models: HashSet<String> = sit
+        .top_crush
+        .iter()
+        .flat_map(|c| [&c.model_name, &c.cab_model_name])
+        .filter(|n| !n.is_empty())
+        .map(|n| pod_path_title(n))
+        .collect();
+    let keyframed_soups: BTreeMap<String, crate::model::KeyframedSoup> = soup_names
+        .iter()
+        .filter(|name| !crush_models.contains(*name))
+        .filter_map(|name| Some((name.clone(), keyframed_collision_soup(models.get(name))?)))
+        .collect();
 
     // An MTM1 checkpoint's banner stands on solid poles.
     if mtm1_track {
@@ -1013,8 +1028,8 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     let ramps: Vec<Ramp> = sit
         .boxes
         .iter()
+        // Every ramp of the SIT's ramp section (more than CP4 holds only warns: level.rs `cp4_limit_warnings`).
         .filter(|b| b.box_type == RAMP_TYPE)
-        .take(omc_sim::cp4_limits::RAMPS)
         .filter_map(|b| {
             let name = if b.model_name.is_empty() { String::new() } else { pod_path_title(&b.model_name) };
             Some(Ramp {
@@ -1396,7 +1411,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     }
     // Beta 0.53's waterfalls on the terrain and the lakes the WTR loader kept (cp4-falls.js `buildTrackFalls`), and the
     // messages the engine shows as the race begins.
-    let mut fall_notices: Vec<String> = Vec::new();
+    let mut fall_notices: Vec<omc_rules::strings::Notice> = Vec::new();
     // Community Patch 4's fog volumes (game/fog-volumes.js `fogVolumesOf`): the SIT's type 14 boxes, then the falls' mist.
     let mut fog_volumes = if cpr { Vec::new() } else { omc_rules::fog_volumes::fog_volumes_of(&sit.boxes) };
     if let Some((size, file)) = level.falls.as_ref().filter(|_| opts.waterfalls) {
@@ -1411,7 +1426,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             let player = grid_slots.first().and_then(|t| t.position_ft);
             let (objects, silent) = crate::falls::fall_sound_objects(&m, opts.weather, sounds.objects.len(), player);
             for stem in silent {
-                fall_notices.push(format!("Too many looping sounds on this track; '{stem}' is silent."));
+                fall_notices.push(omc_rules::strings::Notice::with("Too many looping sounds on this track; '<<1>>' is silent.", std::slice::from_ref(&stem)));
             }
             sounds.objects.extend(objects);
             if render.water_art.is_none() {
@@ -1505,6 +1520,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         ground_box_v6: v6.then_some((level.ground_boxes.depth, level.ground_boxes.step_ft, level.ground_boxes.base_ft)),
         boxes: collision_boxes,
         collision_soups,
+        keyframed_soups,
         cp4_track: level.txv.is_some(),
         top_crush,
         ramps,
@@ -1528,7 +1544,13 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         render.road = Some(crate::cpr_road::add_road_render(&mut render, r.render));
     }
     clock.lap("assemble");
-    Ok(TrackBuild { sim, render, problems, notices: level.notices.iter().cloned().chain(fall_notices).collect(), timings: clock.stages, sounds, replay })
+    Ok(TrackBuild { sim, render, problems, notices: level
+            .v6
+            .iter()
+            .flat_map(|v| v.warnings.iter().map(|w| omc_rules::strings::Notice::with("Track format: <<1>>", std::slice::from_ref(w))))
+            .chain(level.notices.iter().cloned())
+            .chain(fall_notices)
+            .collect(), timings: clock.stages, sounds, replay })
 }
 
 fn drop_props(_: Vec<crate::twin_props::Prop>) {}

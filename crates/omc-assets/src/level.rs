@@ -22,6 +22,7 @@ use openphotex::pod::pod_path_title;
 use openphotex::terrain::ground_boxes::{check_mtm2_grid_size, decode_clr_grid, mtm2_ground_box_depth};
 use openphotex::texture::act::decode_act_palette;
 use openphotex_sim::mtm2::world::surface::{texture_type_values, TtyValue};
+use omc_rules::strings::{Notice, NoticeArg};
 use std::collections::HashSet;
 
 const GRID: usize = 256;
@@ -80,7 +81,7 @@ pub struct Level {
     pub terrain_mode: String,
     pub terrain_warning: Option<String>,
     pub txv: Option<TxvInfo>,
-    pub notices: Vec<String>,
+    pub notices: Vec<Notice>,
     /// Cells a side and the world's size.
     pub cells: usize,
     pub world_ft: f64,
@@ -230,17 +231,14 @@ pub fn load_level(vfs: &PodSet, sit_path: &str, sit_bytes: Option<Vec<u8>>) -> R
     if v6.is_some() && world_ft != GRID as f64 * 32.0 {
         sit = parse_mtm_sit(&sit_bytes, &title, world_ft);
     }
-    let mut notices = Vec::new();
+    // Lists longer than Community Patch 4's executable holds are all kept; the race screen warns (`cp4LimitWarnings`).
+    let mut notices: Vec<Notice> = if cpr { Vec::new() } else { cp4_limit_warnings(&sit, v6_track) };
     if !cpr {
-        sit = with_cp4_limits(sit, v6_track);
-        // Race rules (`.CPX`) are not read yet (see the module's doc); the old rules' checkpoint cap applies.
+        // Race rules (`.CPX`) are not read yet (see the module's doc).
         let level_name = lvl_stem.split('.').next().unwrap_or("").to_uppercase();
         let classic_sit = title.ends_with(".SIT");
         if !classic_sit && read_sidecar(vfs, &[format!("WORLD\\{level_name}.CPX")], lvl_mount.as_deref()).is_some() {
-            notices.push(format!("{level_name}.CPX: race rules are not read by this build; the track races by the old rules."));
-        }
-        if let Some(note) = checkpoint_refusal(&sit) {
-            return Err(LoadError::Refused(format!("{title}: {note}")));
+            notices.push(Notice::plain(format!("{level_name}.CPX: race rules are not read by this build; the track races by the old rules.")));
         }
     }
 
@@ -258,11 +256,11 @@ pub fn load_level(vfs: &PodSet, sit_path: &str, sit_bytes: Option<Vec<u8>>) -> R
             };
             if let Some(bad) = bad {
                 let bad = if bad.ends_with('.') { bad } else { format!("{bad}.") };
-                notices.push(format!("{bad} The ground boxes take their default faces."));
+                notices.push(Notice::with("<<1>> The ground boxes take their default faces.", &[bad]));
                 cl0 = None;
             }
         } else if ra0.is_some() {
-            notices.push(format!("{cl0_name} is missing: the ground boxes take their default faces."));
+            notices.push(Notice::with("<<1>> is missing: the ground boxes take their default faces.", std::slice::from_ref(&cl0_name)));
         }
     }
     let grid_check = |name: &str, bytes: &Option<Vec<u8>>| -> Result<(), LoadError> {
@@ -398,7 +396,8 @@ pub fn load_level(vfs: &PodSet, sit_path: &str, sit_bytes: Option<Vec<u8>>) -> R
         .as_deref()
         .filter(|b| is_mtm2_veg(b))
         .and_then(|b| parse_mtm2_veg(b).ok())
-        .filter(|veg| v6.is_none() || openphotex::mtm::veg::check_mtm2_veg_bounds(&veg.trees, &veg.clumps, cells as u32).is_ok());
+        .filter(|veg| v6.is_none() || openphotex::mtm::veg::check_mtm2_veg_bounds(&veg.trees, &veg.clumps, cells as u32).is_ok())
+        .map(|veg| with_veg_checks(veg, &mut notices));
     let water_level_ft = lvl_water_level_ft(lvl.water_height);
     // Beta 0.53's waterfalls, beside the lakes (CP4_EXE_ANALYSIS.md 12.1; level-load.js `readLevelFalls`).
     let falls = if cpr {
@@ -453,46 +452,224 @@ fn classic_levels(vfs: &PodSet) -> HashSet<String> {
         .collect()
 }
 
-/// Community Patch 4's limits on a SIT's lists (`withCp4Limits`): the first N of each in the file's order.
-pub fn with_cp4_limits(mut sit: MtmSit, si3: bool) -> MtmSit {
-    use omc_sim::cp4_limits as L;
-    let objects = if si3 { L::OBJECTS_SI3 } else { L::OBJECTS };
-    sit.boxes.truncate(objects);
-    sit.top_crush.truncate(L::TOP_CRUSH);
-    let mut movers = 0;
-    for b in sit.boxes.iter_mut() {
-        if (b.box_type == 10.0 || b.box_type == 13.0) && b.bvel.is_some() {
-            movers += 1;
-            if movers > L::MOVERS {
-                b.bvel = None;
-            }
-        }
+/// One warning (`overLimit`): the track has `count` of `what`, CP4 holds `limit`.
+pub fn over_limit(count: usize, what: &str, limit: usize) -> Notice {
+    Notice {
+        text: "This track has <<1>> <<2>>, more than Community Patch 4 holds (<<3>>). It plays here as made.".into(),
+        args: vec![NoticeArg::Text(count.to_string()), NoticeArg::Tag(what.into()), NoticeArg::Text(limit.to_string())],
     }
-    let placed: Vec<usize> = (0..sit.trucks.len()).filter(|&i| sit.trucks[i].player_slot != Some(true)).collect();
-    if placed.len() > L::TRUCKS {
-        let keep: HashSet<usize> = placed[..L::TRUCKS].iter().copied().collect();
-        let mut i = 0;
-        sit.trucks.retain(|t| {
-            let k = t.player_slot == Some(true) || keep.contains(&i);
-            i += 1;
-            k
-        });
-    }
-    if let Some(b) = sit.backdrop_model_names.as_mut() {
-        b.truncate(L::BACKDROPS);
-    }
-    let trim = |c: &mut openphotex::mtm::sit::SitCourse| c.segments.truncate(L::SEGMENTS);
-    if let Some(c) = sit.primary_course.as_mut() {
-        trim(c);
-    }
-    sit.extended_courses.truncate(L::COURSES - 1);
-    sit.extended_courses.iter_mut().for_each(trim);
-    sit
 }
 
-/// A track's checkpoint slots against 2.0.52.4's 100 (`checkpointRefusal`).
-pub fn checkpoint_refusal(sit: &MtmSit) -> Option<String> {
-    let n = sit.boxes.iter().filter(|b| b.box_type == 6.0).count();
-    (n > omc_sim::cp4_limits::CHECKPOINTS)
-        .then(|| format!("this track has {n} checkpoints; the most a track may have is {}", omc_sim::cp4_limits::CHECKPOINTS))
+/// The warnings for a SIT whose lists pass what Community Patch 4's executable holds (`cp4LimitWarnings`; `si3`: a
+/// version 6 track's larger object count). These are limits of that program, not rules of the game: nothing is dropped.
+pub fn cp4_limit_warnings(sit: &MtmSit, si3: bool) -> Vec<Notice> {
+    use omc_sim::cp4_limits as L;
+    let mut out = Vec::new();
+    let boxes = &sit.boxes;
+    let objects = if si3 { L::OBJECTS_SI3 } else { L::OBJECTS };
+    if boxes.len() > objects {
+        out.push(over_limit(boxes.len(), "objects", objects));
+    }
+    let checkpoints = boxes.iter().filter(|b| b.box_type == 6.0).count();
+    if checkpoints > L::CHECKPOINTS {
+        out.push(over_limit(checkpoints, "checkpoints", L::CHECKPOINTS));
+    }
+    if sit.top_crush.len() > L::TOP_CRUSH {
+        out.push(over_limit(sit.top_crush.len(), "top-crush cars", L::TOP_CRUSH));
+    }
+    let movers = boxes.iter().filter(|b| (b.box_type == 10.0 || b.box_type == 13.0) && b.bvel.is_some()).count();
+    if movers > L::MOVERS {
+        out.push(over_limit(movers, "moving objects", L::MOVERS));
+    }
+    let ramps = boxes.iter().filter(|b| b.box_type == 99.0).count();
+    if ramps > L::RAMPS {
+        out.push(over_limit(ramps, "ramps", L::RAMPS));
+    }
+    let placed = sit.trucks.iter().filter(|t| t.player_slot != Some(true)).count();
+    if placed > L::TRUCKS {
+        out.push(over_limit(placed, "placed trucks", L::TRUCKS));
+    }
+    let backdrops = sit.backdrop_model_names.as_ref().map_or(0, Vec::len);
+    if backdrops > L::BACKDROPS {
+        out.push(over_limit(backdrops, "backdrop models", L::BACKDROPS));
+    }
+    let courses: Vec<&openphotex::mtm::sit::SitCourse> = sit.primary_course.iter().chain(sit.extended_courses.iter()).collect();
+    if courses.len() > L::COURSES {
+        out.push(over_limit(courses.len(), "AI courses", L::COURSES));
+    }
+    let longest = courses.iter().map(|c| c.segments.len()).max().unwrap_or(0);
+    if longest > L::SEGMENTS {
+        out.push(over_limit(longest, "segments on an AI course", L::SEGMENTS));
+    }
+    out
+}
+
+/// A `.VEG` checked against what Community Patch 4 holds (`withVegChecks`): every species, tree and clump is kept and
+/// a warning made for each count past CP4's. A ground-cover tile entry out of (tz, tx) order, repeated, overlapping the
+/// one before or past the file's clumps is broken data and is still dropped.
+pub fn with_veg_checks(mut veg: Veg, warn: &mut Vec<Notice>) -> Veg {
+    use omc_sim::cp4_limits as L;
+    if veg.species.len() > L::VEG_SPECIES {
+        warn.push(over_limit(veg.species.len(), "vegetation species", L::VEG_SPECIES));
+    }
+    if veg.trees.count as usize > L::VEG_TREES {
+        warn.push(over_limit(veg.trees.count as usize, "trees", L::VEG_TREES));
+    }
+    let c = &veg.clumps;
+    if c.count as usize > L::VEG_CLUMPS {
+        warn.push(over_limit(c.count as usize, "ground-cover clumps", L::VEG_CLUMPS));
+    }
+    if !c.tiles.is_empty() {
+        let (mut last, mut end, mut dropped, mut crowded) = (-1i64, 0u64, 0usize, 0u32);
+        let mut tiles = Vec::with_capacity(c.tiles.len());
+        for tile in &c.tiles {
+            let key = tile.tz as i64 * 65536 + tile.tx as i64;
+            let ok = key > last && tile.first as u64 >= end && tile.first as u64 + tile.count as u64 <= c.count as u64;
+            if !ok {
+                dropped += 1;
+                continue;
+            }
+            if tile.count as usize > L::VEG_CLUMPS_PER_TILE {
+                crowded = crowded.max(tile.count);
+            }
+            tiles.push(*tile);
+            last = key;
+            end = tile.first as u64 + tile.count as u64;
+        }
+        if crowded > 0 {
+            warn.push(over_limit(crowded as usize, "ground-cover clumps on one tile", L::VEG_CLUMPS_PER_TILE));
+        }
+        if dropped > 0 {
+            eprintln!("{dropped} ground-cover tiles were dropped (out of order, overlapping, or past the file's clumps).");
+            veg.clumps.tiles = tiles;
+        }
+    }
+    veg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openphotex::mtm::sit::{parse_mtm_sit_text, SitBox, SitCourse, SitCourseSegment};
+    use openphotex::mtm::veg::{VegClumps, VegGrassTile, VegSpecies, VegTrees};
+
+    fn sit_box(box_type: f64, moving: bool) -> SitBox {
+        SitBox {
+            position: [0.0; 3],
+            theta: 0.0,
+            phi: 0.0,
+            psi: 0.0,
+            length: 1.0,
+            width: 1.0,
+            height: 1.0,
+            model_name: String::new(),
+            mass: 0.0,
+            box_type,
+            flags: 0.0,
+            checkpoint_sequence: -1.0,
+            bvel: moving.then_some([1.0, 0.0, 0.0]),
+            rates: None,
+            position_ft: None,
+            size_ft: None,
+            priority: None,
+            hit_sound: None,
+            loop_sound: None,
+            light: None,
+            light_fields: None,
+            fog: None,
+            fog_fields: None,
+            crush_group: None,
+            crush_role: None,
+        }
+    }
+
+    fn course(n: usize) -> SitCourse {
+        let seg = SitCourseSegment {
+            start: [0.0; 3],
+            end: [0.0; 3],
+            speed_limit: 0.0,
+            track_width: 64.0,
+            start_ft: [0.0; 3],
+            end_ft: [0.0; 3],
+            ctype: 1.0,
+            cspeed_type: 0.0,
+            cdec_point: 0.0,
+            cspeed: 0.0,
+            last_entry: 0.0,
+            track_width_ft: 32.0,
+        };
+        SitCourse { segments: vec![seg; n], direction: 0.0, slot: None }
+    }
+
+    fn told(notices: &[Notice]) -> Vec<(String, String, String)> {
+        notices
+            .iter()
+            .map(|n| {
+                let a: Vec<String> = n.args.iter().map(|a| match a {
+                    NoticeArg::Text(t) | NoticeArg::Tag(t) => t.clone(),
+                }).collect();
+                (a[0].clone(), a[1].clone(), a[2].clone())
+            })
+            .collect()
+    }
+
+    fn row(count: usize, what: &str, limit: usize) -> (String, String, String) {
+        (count.to_string(), what.to_string(), limit.to_string())
+    }
+
+    #[test]
+    fn cp4_limits_only_warn_and_nothing_is_dropped() {
+        let mut sit = parse_mtm_sit_text("", "T.SI2", 8192.0);
+        sit.boxes = (0..120).map(|_| sit_box(10.0, true)).chain((0..101).map(|_| sit_box(6.0, false))).chain((0..4800).map(|_| sit_box(0.0, false))).collect();
+        assert_eq!(told(&cp4_limit_warnings(&sit, false)), vec![row(5021, "objects", 4608), row(101, "checkpoints", 100), row(120, "moving objects", 100)]);
+        assert_eq!(sit.boxes.len(), 5021, "nothing dropped");
+        assert_eq!(told(&cp4_limit_warnings(&sit, true)), vec![row(101, "checkpoints", 100), row(120, "moving objects", 100)], "a .SI3 holds 16,384 objects");
+        sit.boxes = vec![sit_box(6.0, false)];
+        assert!(cp4_limit_warnings(&sit, false).is_empty());
+
+        let mut sit = parse_mtm_sit_text("", "T.SIT", 8192.0);
+        sit.backdrop_model_names = Some(["A", "B", "C", "D", "E", "F", "G"].map(String::from).to_vec());
+        sit.primary_course = Some(course(300));
+        sit.extended_courses = (1..=6).map(|k| course(10 * k)).collect();
+        assert_eq!(told(&cp4_limit_warnings(&sit, false)), vec![row(7, "backdrop models", 5), row(7, "AI courses", 5), row(300, "segments on an AI course", 249)]);
+        assert_eq!(sit.primary_course.as_ref().unwrap().segments.len(), 300);
+        assert_eq!(sit.extended_courses.len(), 6);
+    }
+
+    #[test]
+    fn vegetation_is_kept_whole_with_warnings_and_broken_tiles_dropped() {
+        let n = 40000usize;
+        let veg = Veg {
+            major: 1,
+            minor: 0,
+            species: vec![VegSpecies::default(); 70],
+            trees: VegTrees { count: n as u32, position: vec![0; 3 * n], species: vec![0; n], heading: vec![0; n], scale: vec![0; n], tint: vec![0; n], tier: vec![0; n] },
+            clumps: VegClumps {
+                count: 3000,
+                tiles: vec![
+                    VegGrassTile { tx: 1, tz: 0, first: 0, count: 10 },
+                    VegGrassTile { tx: 0, tz: 0, first: 10, count: 10 },
+                    VegGrassTile { tx: 2, tz: 0, first: 20, count: 1100 },
+                    VegGrassTile { tx: 3, tz: 0, first: 1120, count: 5 },
+                ],
+                ..Default::default()
+            },
+            rule: None,
+            info: Default::default(),
+        };
+        let mut warned = Vec::new();
+        let out = with_veg_checks(veg, &mut warned);
+        assert_eq!(out.species.len(), 70);
+        assert_eq!(out.trees.count as usize, n);
+        assert_eq!(out.clumps.tiles.iter().map(|t| t.tx).collect::<Vec<_>>(), vec![1, 2, 3], "only the out-of-order entry is dropped");
+        assert_eq!(told(&warned).into_iter().map(|r| r.1).collect::<Vec<_>>(), vec!["vegetation species", "trees", "ground-cover clumps on one tile"]);
+    }
+
+    #[test]
+    fn a_limit_notice_reads_in_spanish() {
+        let strings = omc_rules::strings::load_strings("es", Vec::new());
+        let n = over_limit(120, "ramps", 100);
+        assert_eq!(n.english(), "This track has 120 ramps, more than Community Patch 4 holds (100). It plays here as made.");
+        assert_eq!(n.say(&strings), "Esta pista tiene 120 rampas, más de lo que admite Community Patch 4 (100). Aquí se juega tal como está.");
+    }
 }

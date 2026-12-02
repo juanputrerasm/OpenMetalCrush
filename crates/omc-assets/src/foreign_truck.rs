@@ -267,6 +267,13 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         t.name = k;
         t
     }).collect();
+    // What it names and no archive has (`TruckRender::missing`): an add-on that uses the stock tires of a game whose
+    // archives are not mounted has none, and rolls on MTM2's tires (sim-worker.js `S.TRUCK.tireRadiusFt`).
+    let mut missing: Vec<String> = missing.into_iter().collect();
+    if !tire_base.is_empty() && !parts.iter().any(|p| p.role.starts_with("tire")) {
+        missing.push(format!("MODELS\\{tire_base}16L.SMF"));
+    }
+    missing.sort();
     Some(BuiltTruck {
         sim: TruckSim {
             anchors: anchors.clone(),
@@ -276,7 +283,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             rest_hubs: None,
             game: Some(game.into()),
         },
-        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, ..Default::default() },
+        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, missing, ..Default::default() },
         textures,
     })
 }
@@ -373,6 +380,13 @@ fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
         if title.ends_with(".CMD") { decode_cmd_model(&data, &title) } else { decode_model(&data, &title, 1.0) }
     };
     let wheel = |key: &str| model(manifest.wheel_model_names.get(key).map(String::as_str));
+    // What it names and no archive has (`TruckRender::missing`).
+    let mut missing: Vec<String> = MTM_WHEEL_KEYS
+        .iter()
+        .filter_map(|k| manifest.wheel_model_names.get(k).map(|n| pod_path_title(n)))
+        .filter(|t| !t.is_empty() && view.find(&format!("MODELS\\{t}")).is_none())
+        .map(|t| format!("MODELS\\{t}"))
+        .collect();
     let body = model(manifest.truck_model_name.as_deref()).filter(|b| !b.meshes.is_empty())?;
     let (fr, fl, rr, rl) = (
         wheel("faxle.rtire.static_bpos"),
@@ -402,6 +416,9 @@ fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
             }
         }
     }
+    missing.extend(order.iter().filter(|n| textures.get(*n).is_some_and(Option::is_none)).map(|n| format!("ART\\{n}")));
+    missing.sort();
+    missing.dedup();
     let textures = order
         .into_iter()
         .filter_map(|n| {
@@ -420,7 +437,7 @@ fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
             rest_hubs,
             game: Some("CPR".into()),
         },
-        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some("CPR".into()), parts, anchors, tire_lift, ..Default::default() },
+        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some("CPR".into()), parts, anchors, tire_lift, missing, ..Default::default() },
         textures,
     })
 }

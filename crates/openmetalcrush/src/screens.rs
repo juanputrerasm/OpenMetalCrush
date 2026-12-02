@@ -368,7 +368,17 @@ impl Game {
             self.menu_sound = Some(sound);
         }
         let first = self.first.clone();
-        self.run_menus(|menus, _ui, ctx| *menus = Some(Menus::new(first, ctx)));
+        // No graphics card to draw with (Windows's WARP, a software Vulkan): said once at the start, so a player knows
+        // why the game crawls before reporting it (OMC only, user 2026-12-01).
+        let software = self.renderer.as_ref().filter(|r| r.software()).map(|r| crate::app::software_warning(r.adapter_name()));
+        let quiet = self.args.hidden() || self.args.bench.is_some();
+        self.run_menus(|menus, _ui, ctx| {
+            let mut m = Menus::new(first, ctx);
+            if let (Some(text), false) = (software, quiet) {
+                m.alert(text);
+            }
+            *menus = Some(m);
+        });
         Ok(())
     }
 

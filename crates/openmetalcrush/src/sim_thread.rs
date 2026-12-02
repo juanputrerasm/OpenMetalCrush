@@ -47,6 +47,11 @@ pub struct TruckFrame {
     pub speed: f64,
     pub course: usize,
     pub gear: i32,
+    /// The gearbox's forward gears (`snapshot` `gears`: an Evo vehicle's own, a CPR car's, MTM2's three), for the
+    /// gear strip.
+    pub gears: i32,
+    /// Evo physics: the transfer case, 0 2WD, 1 4WD High, 2 4WD Low (`snapshot` `transfer`; None under the others).
+    pub transfer: Option<i32>,
     pub rpm: f64,
     /// Rear brake pressure (a brake lamp lights above `truck_lights::BRAKE_ON`).
     pub brake_rear: f64,
@@ -72,6 +77,11 @@ pub struct SimFrame {
     pub trucks: Vec<TruckFrame>,
     /// Every object moved so far, at its latest pose (a tick's moves are not lost when a frame skips it).
     pub moved: Vec<MovedObject>,
+    /// The session's race clock for the keyframed models, under the CommPatch4 physics with keyframed collision
+    /// (`keyframeClock`, seconds); `None` without it.
+    pub keyframe_clock: Option<f64>,
+    /// Each top-crush car's share of the most it can be crushed (`crush`), empty on a track without one.
+    pub crush: Vec<f64>,
     pub race: Option<RaceView>,
     /// Wheels damage's view (`latest.wheels`: loose-wheels-session.js `view`), with the mutator on.
     pub wheels: Option<serde_json::Value>,
@@ -278,12 +288,16 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 speed: p.current.speed,
                 course: p.current.course,
                 gear: p.current.gear,
+                gears: p.current.gears,
+                transfer: p.current.transfer,
                 rpm: p.current.rpm,
                 brake_rear: p.current.brake_rear,
                 heli: p.current.heli,
             }));
             f.moved.clear();
             f.moved.extend(moved.values().copied());
+            f.keyframe_clock = adv.keyframe_clock;
+            f.crush.clone_from(&adv.crush);
             f.race = adv.race;
             f.wheels = adv.wheels;
             crate::race_audio::mark_knocks(&mut knocks, seq, adv.poses.iter().map(|p| &p.sound));

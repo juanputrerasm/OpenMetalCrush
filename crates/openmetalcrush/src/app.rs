@@ -69,9 +69,16 @@ pub struct Race {
     pub evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes and ramps (`track_scene::collision_boxes`), drawn once Ctrl+B asks.
     pub collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    /// The fixed objects that hide a truck's name tag (`name_sight`).
+    pub sight_boxes: crate::name_sight::SightBoxes,
     /// What the extension mode draws (`extensionDress`) in a `--game-mode` race; the menus' races keep theirs in
     /// `menu_race::Built::mode`.
     pub mode_dress: Option<serde_json::Value>,
+    /// OMC only: the race's trucks built without some of their files (`load::truck_notices`), told as it starts.
+    pub notices: Vec<String>,
+    /// The track build's messages (`build.notices`: a missing `.CL0`, the waterfalls, a track past CP4's counts), said
+    /// as the race begins (race.js, not in the demo).
+    pub track_notices: Vec<omc_rules::strings::Notice>,
 }
 
 /// How a race the menus started is left besides its end (race.js `leave`, `restart`, `router.go`).
@@ -155,6 +162,8 @@ pub struct App {
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
     collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    /// The fixed objects that hide a truck's name tag (`name_sight`), this race's.
+    sight_boxes: crate::name_sight::SightBoxes,
     /// The ground's weather (render/ground-surface.js `set`, `update`): how much of the snow is down, which lifts what
     /// follows the ground (`race_ground` `surface_at`).
     ground_clock: omc_render::ground::GroundClock,
@@ -209,6 +218,13 @@ pub struct App {
     flyer: Option<omc_rules::fly_controller::FlyController>,
     /// Spectator mode, or the player out of the race (Leave and watch): the race is watched (`watching`).
     watching: bool,
+    /// The player drives a 4x4 Evolution vehicle on its own figures (race.js `playerEvo`): the 4WD indicator.
+    player_evo: bool,
+    /// The cockpit view shows MTM2's dashboard (race.js `fullCockpit`): not for a CPR car or a 4x4 Evolution truck, whose
+    /// gears MTM2's three-gear shifter cannot show; they get the chase view's gauges and gear strip in its place.
+    full_cockpit: bool,
+    /// The transfer case last shown (race.js `shownTransfer`), so that a Drive Mode press is answered in the caption.
+    shown_transfer: Option<i32>,
     left_race: bool,
     leave_used: bool,
     /// A watched race that is over waits for the pause menu's Results (`watchedOver`).
@@ -302,6 +318,7 @@ impl App {
             terrain: race.terrain.clone(),
             evo: None,
             collision_boxes: Vec::new(),
+            sight_boxes: Default::default(),
             ground: race.ground.clone(),
             seats: race.seats.clone(),
             ground_clock: omc_render::ground::GroundClock::default(),
@@ -347,6 +364,9 @@ impl App {
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
             flyer: None,
             watching: false,
+            player_evo: false,
+            full_cockpit: true,
+            shown_transfer: None,
             left_race: false,
             leave_used: false,
             watched_over: false,
@@ -719,7 +739,8 @@ impl App {
         // other views; no cockpit and no gauges (race.js; the 2D cockpit stands for MTM2's dashboard).
         if b.is("dashboard", &name) {
             if self.rig.view == 0 {
-                let next = (cockpit_mode(&self.shell.settings) + 1) % 3;
+                // Without MTM2's dashboard it goes between the gauges and nothing (race.js `fullCockpit`).
+                let next = if self.full_cockpit { (cockpit_mode(&self.shell.settings) + 1) % 3 } else if self.dash_mode() == 1 { 2 } else { 1 };
                 self.shell.settings.extra.insert("cockpitMode".into(), next.into());
             } else {
                 self.shell.settings.dashboard = !self.shell.settings.dashboard;
@@ -825,7 +846,7 @@ impl App {
         // races as CP4 keeps it (monster.ini mirrorOn).
         if b.is("cameraUp", &name) && !repeat {
             let turn = self.rig.cockpit_turn(self.view_keys()) as u32;
-            if omc_rules::hud::cockpit::view_forward_switches_mirror(self.rig.view, cockpit_mode(&self.shell.settings), turn, self.gold.claims(&name, chord)) {
+            if omc_rules::hud::cockpit::view_forward_switches_mirror(self.rig.view, self.dash_mode(), turn, self.gold.claims(&name, chord)) {
                 self.shell.settings.mirror_on = !self.shell.settings.mirror_on;
                 self.save_settings();
             }
@@ -952,12 +973,39 @@ impl App {
             fx
         });
         self.hits_seen = 0;
+        // A spectator has no truck of their own (race.js `entrants.find((e) => e.player)`).
+        self.player_evo = !self.watching && race.session.evo_vehicle(0);
+        self.full_cockpit = !(race.session.evo_vehicle(0) || race.session.cpr_vehicle(0));
+        self.shown_transfer = None;
         self.evo = race.evo.take();
         self.collision_boxes = std::mem::take(&mut race.collision_boxes);
+        self.sight_boxes = std::mem::take(&mut race.sight_boxes);
         renderer.wait_idle();
         self.load_times.stages.push(("GPU upload", clock.elapsed().as_secs_f64() * 1e3));
         drop(race.scene);
         eprintln!("{}: {} on {}, {} present, {}x{} px", crate::product::NAME, self.name, renderer.adapter(), renderer.present_mode(), inner.width, inner.height);
+        // The hitch log (`hitch_log`), not for the test runs and the benchmarks.
+        if !self.args.hidden() && self.args.bench.is_none() {
+            let s = &self.shell.settings;
+            let header = || {
+                format!(
+                    "{} hitch log. {} {}, graphics {}, {} present, {}x{} px, V-sync {}, frame rate limit {}, graphics {:?}, look {:?}, anti-aliasing {:?}",
+                    crate::product::watermark(),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    renderer.adapter(),
+                    renderer.present_mode(),
+                    inner.width,
+                    inner.height,
+                    if s.vsync { "on" } else { "off" },
+                    if s.fps_limit { format!("{} FPS", s.fps_limit_value) } else { "off".into() },
+                    s.graphics,
+                    s.look,
+                    s.aa
+                )
+            };
+            crate::hitch_log::race_started(header, &format!("{} ({} trucks)", self.name, self.truck_count));
+        }
         // Crash damage (game/crash-damage.js): Options' switch, never under the 1996 game's physics.
         self.crash_physics = race.session.world.rules.crash_damage;
         self.truck_models = race.trucks;
@@ -1001,10 +1049,10 @@ impl App {
             crate::fly_by::register(&mut self.shell.console, &self.desk);
             self.update_desk_static();
             let scheme = self.shell.settings.fly_controls;
-            let d = self.desk.borrow();
-            let banner = format!("{}\nFly-by: {} ({}), {} controls\nType help for commands", crate::product::watermark(), d.track_name, d.track_file, scheme.label());
-            drop(d);
-            self.shell.console.set_banner(Some(banner));
+            self.desk.borrow_mut().fly_scheme = Some(scheme);
+            // Live, as a race's: the camera's position the moment the console opens (`update_desk`).
+            let desk = self.desk.clone();
+            self.shell.console.set_live_banner(move || crate::fly_by::banner(&desk.borrow()));
             let help = omc_rules::input::fly_controls::fly_help(scheme);
             self.caption_show(format!("{}: {}. {}. {}", self.t("Fly-by"), scheme.label(), self.t(help), self.t("O: keys")), 6.0);
         } else if !self.menu_flow.as_ref().is_some_and(|f| f.demo || f.replay_only) {
@@ -1025,6 +1073,16 @@ impl App {
             .then(|| crate::race_chat::RaceChat::local(self.names.first().filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| self.t("You"))));
         if self.watching {
             self.flash_for(self.t("Spectator mode. Left, Right: another truck. V: view. B: free camera"), 8.0);
+        }
+        let track_notices = std::mem::take(&mut race.track_notices);
+        if !track_notices.is_empty() && !demo {
+            let strings = self.shell.strings();
+            let line = track_notices.iter().map(|n| n.say(&strings)).collect::<Vec<_>>().join(" ");
+            self.flash_for(line, 8.0);
+        }
+        // OMC only: a truck drawn without some of its files says so (`load::truck_notices`).
+        for n in std::mem::take(&mut race.notices) {
+            self.flash_for(n, 8.0);
         }
         self.run = Some(Running { window, renderer, sim, frame: SimFrame::default() });
         self.open_replay_file();
@@ -1084,6 +1142,7 @@ impl App {
     /// One frame (race.js `loop`).
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let began = Instant::now();
+        let gap_ms = self.last_frame_began.map_or(0.0, |t| (began - t).as_secs_f64() * 1e3);
         let dt = self.last_frame_began.map(|t| (began - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
         // The snow settles on the race's clock (ground-surface.js `update`), not while paused.
         self.ground_clock.update(if self.paused || self.frozen { 0.0 } else { dt });
@@ -1175,6 +1234,8 @@ impl App {
         let k = drive.keys;
         let slew = self.gold.slew_input(self.rig.target);
         let mode_action = self.mode_action.take();
+        // The cockpit view's state this frame (race.js `dashMode`).
+        let dash_mode = self.dash_mode();
         let run = self.run.as_mut().expect("running");
         // Whether this frame's controls went to the session's thread, which wakes it to step.
         let woke = !self.frozen && !self.menu_flow.as_ref().is_some_and(|f| f.fly_by);
@@ -1206,6 +1267,7 @@ impl App {
 
         // The newest tick.
         let mut fresh = false;
+        let mut sim_wait_ms = 0.0;
         if !self.frozen {
             let (f, new) = run.sim.frames.read();
             if new {
@@ -1218,7 +1280,8 @@ impl App {
             // its tick is waited for, briefly, unless the thread has stopped publishing (paused, the finish's run).
             if woke && !self.paused {
                 let late = |f: &SimFrame| f.at.is_some_and(|at| began > at && (began - at).as_secs_f64() < 2.0 * STEP && f.alpha + (began - at).as_secs_f64() / STEP > 1.0);
-                let deadline = Instant::now() + std::time::Duration::from_millis(SIM_WAIT_MS);
+                let wait_began = Instant::now();
+                let deadline = wait_began + std::time::Duration::from_millis(SIM_WAIT_MS);
                 while late(&run.frame) && Instant::now() < deadline {
                     std::thread::yield_now();
                     let (f, new) = run.sim.frames.read();
@@ -1227,6 +1290,7 @@ impl App {
                         fresh = true;
                     }
                 }
+                sim_wait_ms = wait_began.elapsed().as_secs_f64() * 1e3;
             }
         }
         let frame = &run.frame;
@@ -1419,7 +1483,7 @@ impl App {
             // `placeCameraNow`, render/cockpit3d.js `placeCamera`): its own eye and lens, the head turned by the View
             // keys and the smooth look ([Control] cockpitLook: the right stick, in the 3D cockpit only).
             let flying = self.flyer.as_ref().is_some_and(|f| f.enabled());
-            let cockpit = (self.rig.view == 0 && cockpit_mode(&self.shell.settings) == 0 && !flying && self.shell.settings.cockpit3d)
+            let cockpit = (self.rig.view == 0 && dash_mode == 0 && !flying && self.shell.settings.cockpit3d)
                 .then(|| self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()))
                 .flatten()
                 .filter(|k| *k < self.looks.cockpit_layouts.len());
@@ -1442,8 +1506,7 @@ impl App {
             if (zoom - 1.0).abs() > 1e-9 {
                 view.fov_deg = 2.0 * ((view.fov_deg.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
             }
-            camera = CameraInput { position: view.position, forward: view.forward, up: view.up, fov_deg: view.fov_deg };
-            // The harness's own eye for a picture of the scenery (`OMC_SHOT_EYE=x,y,z,yaw,pitch`: game feet, degrees),
+            camera = CameraInput { position: view.position, forward: view.forward, up: view.up, fov_deg: view.fov_deg };            // The harness's own eye for a picture of the scenery (`OMC_SHOT_EYE=x,y,z,yaw,pitch`: game feet, degrees),
             // with --bench only.
             if let Some(e) = self.bench.as_ref().and(std::env::var("OMC_SHOT_EYE").ok()) {
                 let v: Vec<f64> = e.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -1545,7 +1608,7 @@ impl App {
                 seated,
                 cockpit_look: self.cockpit_look,
                 view: self.rig.view,
-                dash_mode: cockpit_mode(&self.shell.settings),
+                dash_mode,
                 turn: self.rig.cockpit_turn(ViewKeys {
                     view_left: self.keyboard.held("viewLeft"),
                     view_right: self.keyboard.held("viewRight"),
@@ -1574,7 +1637,7 @@ impl App {
         let difficulty = self.menu_flow.as_ref().and_then(|f| f.request.as_ref()).map(|r| r.difficulty as i32).or(self.args.difficulty).unwrap_or(2);
         let board_strings = self.shell.strings();
         let race_skill = omc_rules::loading_bar::race_and_skill(&self.name, difficulty, &|tag, args| board_strings.t(tag, args));
-        let cockpit_mode = cockpit_mode(&self.shell.settings);
+        let cockpit_mode = dash_mode;
         let view_keys = ViewKeys {
             view_left: self.keyboard.held("viewLeft"),
             view_right: self.keyboard.held("viewRight"),
@@ -1583,16 +1646,28 @@ impl App {
             shift: false,
             look_back: self.keyboard.is_down("Backspace"),
         };
+        // A name tag behind a hill or a building is not drawn (`name_sight`).
+        let terrain = self.terrain.as_ref();
+        let sight_height = |x: f64, z: f64| terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(f64::NEG_INFINITY);
         let hud_trucks: Vec<race_hud::HudTruck> = shown
             .iter()
             .enumerate()
             .map(|(i, p)| race_hud::HudTruck {
+                hidden: crate::name_sight::truck_hidden(camera.position, p.pos, race_hud::BODY_UP_FT, race_hud::TAG_ABOVE_FT, &sight_height, self.world_ft, &self.sight_boxes),
                 pos: p.pos,
                 heading: frame.trucks.get(i).map(|t| t.yaw).unwrap_or(0.0),
                 truck_name: self.race_hud.race.truck_names.get(i).cloned().unwrap_or_default(),
                 driver: self.names.get(i).cloned().unwrap_or_default(),
             })
             .collect();
+        // The Drive Mode key's answer (race.js): the player's transfer case as it now is, in the caption for 2 s when it
+        // changes (`flash`, not in a demo).
+        if let Some(transfer) = frame.trucks.first().and_then(|t| t.transfer).filter(|&t| Some(t) != self.shown_transfer) {
+            if self.shown_transfer.is_some() && !self.menu_flow.as_ref().is_some_and(|f| f.demo) {
+                race_message(&mut self.chat, &mut self.caption, &self.shell.settings, race_hud::drive_mode_name(transfer).to_string(), 2.0);
+            }
+            self.shown_transfer = Some(transfer);
+        }
         if let Some((text, at, seconds)) = self.caption.as_ref() {
             self.race_hud.say(text, *seconds, *at);
         }
@@ -1614,6 +1689,9 @@ impl App {
             speed_ft: watched.map(|t| t.speed).unwrap_or(0.0),
             rpm: watched.map(|t| t.rpm).unwrap_or(0.0),
             gear: watched.map(|t| t.gear).unwrap_or(3),
+            gears: watched.map(|t| t.gears).unwrap_or(3),
+            // The indicator: the player's Evo vehicle's transfer case, shown all along (not with the camera flown free).
+            drive: self.shown_transfer.filter(|_| self.player_evo && !(self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by)),
             steer: shown.get(target).map(|p| p.steer).unwrap_or(0.0),
             view: self.rig.view,
             cockpit_mode,
@@ -1849,6 +1927,12 @@ impl App {
             .map(|t| t.heli.map(|h| omc_render::heli::HeliDraw { pos: watched.map_or(h.pos, |at| nearest_copy(h.pos, at, w)), heading: h.heading, teryl: h.teryl }))
             .collect();
         run.renderer.update_helis(&flights, if self.paused { 0.0 } else { dt });
+        // The keyframed placed models (track-scene.js `updateTrackWorld`): the world's clock runs on in a race, paused
+        // or not (race.js passes the frame's step), and stops with a paused fly-by (fly-by.js). In a race they stand on
+        // the session's race clock when it has one (race.js `keyframeClock`) and the top-crush cabs at their crush.
+        let world_dt = if fly_by && self.paused { 0.0 } else { dt };
+        let crush = (!frame.crush.is_empty()).then_some(frame.crush.as_slice());
+        run.renderer.advance_keyframes(world_dt, if fly_by { None } else { frame.keyframe_clock }, crush);
         // A replay is drawn whole (OpenMTM2's replay screen culls nothing).
         run.renderer.set_occlusion_active(self.replay.is_none());
         // The harness's collision boxes (`OMC_SHOT_BOXES=1` wireframe, `2` solid, with --bench only): GOLD's Ctrl+B.
@@ -1858,7 +1942,9 @@ impl App {
                 run.renderer.cycle_collision_overlay(&self.collision_boxes);
             }
         }
+        let render_began = Instant::now();
         let stats = run.renderer.render(&input);
+        let render_ms = render_began.elapsed().as_secs_f64() * 1e3;
         if let Some(file) = self.shot.take() {
             run.renderer.wait_idle();
             let said = match run.renderer.read_hidden_frame() {
@@ -1876,6 +1962,21 @@ impl App {
         }
         self.after_panels(actions, picked, load_sit);
         let end = Instant::now();
+        if let Some(r) = self.run.as_ref() {
+            crate::hitch_log::frame(&crate::hitch_log::FrameTimes {
+                at_s: since_first,
+                gap_ms,
+                work_ms: (end - began).as_secs_f64() * 1e3,
+                sim_wait_ms,
+                render_ms,
+                record_ms: stats.cpu_ms,
+                gpu_ms: stats.gpu.as_ref().map(|g| g.span),
+                steps: r.frame.steps,
+                tick_ms: r.frame.tick_ms,
+                draw_calls: stats.draw_calls,
+                idle: self.paused || self.frozen || stats.skipped || stats.offscreen,
+            });
+        }
         if !stats.skipped {
             if stats.offscreen && since_first >= settle {
                 self.offscreen_frames += 1;
@@ -2004,13 +2105,29 @@ pub(crate) struct MenuFlow {
 /// The switches the first race is drawn with, from its window and the graphics chip's name (`RenderOptions::first`).
 pub(crate) type FirstVisuals<'a> = &'a dyn Fn(&Window, &str) -> omc_render::RenderVisuals;
 
+/// The window's first size in points (`open_window` without `--size`): 16:9, three quarters of the screen (`screen`,
+/// points) at most, never under 960 x 540 unless the screen is smaller; 1280 x 720 with no screen known.
+fn start_size(screen: Option<(f64, f64)>) -> (f64, f64) {
+    let Some((sw, sh)) = screen.filter(|(w, h)| *w > 0.0 && *h > 0.0) else { return (1280.0, 720.0) };
+    let w = (sw * 0.75).min(sh * 0.75 * 16.0 / 9.0).max(960.0).min(sw).min(sh * 16.0 / 9.0);
+    (w.round(), (w * 9.0 / 16.0).round())
+}
+
 /// `shader_cache`: Options' Saved shader cache (`RenderOptions::pipeline_cache`).
 pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: bool, shader_cache: bool, first: Option<FirstVisuals>) -> Result<(Arc<Window>, Renderer), String> {
     let mut attrs = Window::default_attributes().with_title(crate::product::watermark());
-    let size = args.size.unwrap_or((1280, 720));
-    attrs = attrs.with_inner_size(PhysicalSize::new(size.0, size.1));
-    if args.size.is_some() {
-        attrs = attrs.with_resizable(false);
+    match args.size {
+        // `--size`: exactly that many pixels, fixed (the test runs and the benchmarks).
+        Some(size) => attrs = attrs.with_inner_size(PhysicalSize::new(size.0, size.1)).with_resizable(false),
+        // Otherwise sized to the screen in points, so a Retina or high-DPI screen gets the same share of itself.
+        None => {
+            let screen = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next()).map(|m| {
+                let s = m.size().to_logical::<f64>(m.scale_factor());
+                (s.width, s.height)
+            });
+            let (w, h) = start_size(screen);
+            attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
+        }
     }
     // Hidden (`--hidden`, the test runs): never shown nor activated, every frame drawn offscreen.
     let hidden = args.hidden();
@@ -2027,7 +2144,19 @@ pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: b
     let vsync = args.vsync.unwrap_or(args.bench.is_none());
     let renderer = Renderer::new(window.clone(), (inner.width, inner.height), window.scale_factor(), RenderOptions { vsync, filtered, draw_when_hidden: args.bench.is_some() || hidden, first: first.map(|f| f(&window, &omc_render::gpu_name().unwrap_or_default())), pipeline_cache: shader_cache.then_some(crate::storage::load_pipeline_cache as omc_render::pipeline_cache::CacheLoad) })
         .map_err(|e| e.to_string())?;
+    eprintln!("{}: graphics {}", crate::product::NAME, renderer.adapter());
+    if renderer.software() {
+        eprintln!("{}: {}", crate::product::NAME, software_warning(renderer.adapter_name()).replace("\n\n", " "));
+    }
     Ok((window, renderer))
+}
+
+/// The start's message when the renderer draws on the processor (`Renderer::software`), also written to the log.
+pub(crate) fn software_warning(adapter: &str) -> String {
+    format!(
+        "No Direct3D 12 or Vulkan graphics driver was found, so {} is drawing on the processor ({adapter}). Expect a low frame rate, a hot computer and choppy sound.\n\nInstall the latest driver for your graphics card. In a virtual machine, its virtual graphics card may not offer Direct3D 12 or Vulkan.",
+        crate::product::NAME
+    )
 }
 
 /// A small xorshift for the rumble's shake sizes (the JS's Math.random).
@@ -2090,7 +2219,8 @@ impl ApplicationHandler for App {
                 match self.flyer.as_mut().filter(|f| f.enabled()) {
                     Some(f) => f.mouse_move(position.x, position.y),
                     None => {
-                        if let Some((x, y)) = self.last_cursor {
+                        // Not while paused nor under a panel (race.js `lookFree`): the mouse is the menu's then.
+                        if let (Some((x, y)), true) = (self.last_cursor, self.look_free()) {
                             self.rig.mouse_move(position.x - x, position.y - y, false);
                         }
                     }
@@ -2119,7 +2249,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
                 };
-                if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
+                if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) && self.look_free() {
                     self.rig.wheel(dy);
                 }
             }
@@ -2387,6 +2517,19 @@ impl App {
 /// The game shell's side of the race: the pause menu, the console's desk, GOLD, a watched race's free camera, Save
 /// race (race.js `setPaused`, `pauseMenu`, `commands`, `createGoldMode`, `flyer`, `saveRace`).
 impl App {
+    /// The cockpit view's state as drawn (race.js `dashMode`): the stored G state, or with no MTM2 dashboard for the
+    /// player's vehicle at least 1 (the gauges).
+    fn dash_mode(&self) -> u32 {
+        let m = cockpit_mode(&self.shell.settings);
+        if self.full_cockpit { m } else { m.max(1) }
+    }
+
+    /// Whether the mouse turns and zooms the race camera (race.js `lookFree`): not in a pause, nor while a panel
+    /// (Options, the console) holds the game's input.
+    fn look_free(&self) -> bool {
+        !self.paused && !self.shell.blocks_game_input()
+    }
+
     fn fly_by(&self) -> bool {
         self.menu_flow.as_ref().is_some_and(|f| f.fly_by)
     }
@@ -2710,6 +2853,14 @@ impl App {
         d.watched = self.rig.target;
         d.finishing = self.finish_sent;
         d.weather = self.weather;
+        // A fly-by has no truck: the position is the camera's, and the controls may have changed (C).
+        if self.menu_flow.as_ref().is_some_and(|f| f.fly_by) {
+            if let Some(f) = self.flyer.as_ref() {
+                d.pos = f.camera().pos;
+                d.fly_scheme = Some(f.scheme());
+            }
+            return;
+        }
         let Some(r) = self.run.as_ref() else { return };
         let f = &r.frame;
         if let Some(t) = f.trucks.first() {
@@ -2926,6 +3077,18 @@ pub(crate) fn key_code_name(code: KeyCode) -> String {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn the_first_window_is_a_share_of_the_screen_in_points() {
+        // A 14" MacBook Pro's 1512 x 982 points: 1134 x 638, not 1280 x 720 pixels (640 x 360 points).
+        assert_eq!(start_size(Some((1512.0, 982.0))), (1134.0, 638.0));
+        // A 1920 x 1080 screen at 100%: 1440 x 810.
+        assert_eq!(start_size(Some((1920.0, 1080.0))), (1440.0, 810.0));
+        // A small screen: the floor, inside the screen.
+        assert_eq!(start_size(Some((1024.0, 600.0))), (960.0, 540.0));
+        assert_eq!(start_size(Some((800.0, 480.0))), (800.0, 450.0));
+        assert_eq!(start_size(None), (1280.0, 720.0));
+    }
 
     #[test]
     fn the_menus_run_at_75_at_most_or_the_lower_limit() {

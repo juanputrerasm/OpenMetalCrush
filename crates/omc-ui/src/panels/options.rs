@@ -366,6 +366,10 @@ impl OptionsPanel {
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
         let s = &mut self.draft;
+        // First on Display, where players look for it (a Windows player's report, 2026-12-01); it was under Advanced.
+        if cfg!(windows) {
+            choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut s.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start")));
+        }
         let mut smooth = s.look == Look::Enhanced;
         if toggle(ui, &t.s("Smooth textures"), &mut smooth, Some(&t.s("Textures filtered smooth and the world lit by the sun (the enhanced look). Off: the game's own sharp texels and baked light"))) {
             s.look = if smooth { Look::Enhanced } else { Look::Classic };
@@ -726,9 +730,6 @@ impl OptionsPanel {
                     s.name_transparency = (names * 10.0).round() / 10.0;
                 }
                 toggle(ui, &t.s("Skip hidden scenery"), &mut s.occlusion_culling, h("Do not draw buildings, objects and ground that are wholly behind something else. Faster on city tracks; turn it off if scenery appears late as you come round a corner. From the next race").as_deref());
-                if cfg!(windows) {
-                    choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut s.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], h("Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start").as_deref());
-                }
                 toggle(ui, &t.s("Saved shader cache"), &mut s.pipeline_cache, h("Vulkan only: the graphics driver's compiled shaders are kept in a file in the settings folder, so the next start builds them faster. Direct3D 12 and Metal drivers keep their own, and the file is not made there. Not in OpenMTM2. From the next start").as_deref());
                 toggle(ui, &t.s("Ground box grain"), &mut s.ground_box_grain, h("With Ground detail on: its grain on the ground boxes too, the walls, buildings and signs built of them. Off, they keep their textures plain. From the next race").as_deref());
             }

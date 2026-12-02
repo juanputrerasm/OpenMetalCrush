@@ -319,9 +319,107 @@ pub fn collision_soup_of_model(model: Option<&Model>) -> Option<CollisionSoup> {
     Some(CollisionSoup { positions, texture_index, textures })
 }
 
+/// The frames Community Patch 4 takes from an ANIMATED_BIN record (type 0x20): the first 16 (OpenMTM2
+/// CP4_EXE_ANALYSIS.md 20.2; `KEYFRAMED_COLLISION_FRAMES`).
+pub const KEYFRAMED_COLLISION_FRAMES: usize = 16;
+
+/// An animated model's key frames as collision soups (`keyframedCollisionSoup`): each frame's triangles in the order
+/// and frame of `collision_soup_of_model`, and the time one frame lasts as CP4's 16.16 clock counts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyframedSoup {
+    pub frames: Vec<Vec<f32>>,
+    pub frame_ticks: f64,
+}
+
+/// Community Patch 4 beta 0.54 hotfix 2's keyframed shapes (OpenMTM2 `src/worker/models.js`
+/// `keyframedCollisionSoup`, CP4_EXE_ANALYSIS.md 20): the first 16 frames. None for a model that is not animated, has a
+/// frame missing or unlike the first (`resolve_keyframe_model` drops those), or no frame time; CP4 then keeps its
+/// static shape.
+pub fn keyframed_collision_soup(model: Option<&Model>) -> Option<KeyframedSoup> {
+    let model = model?;
+    let frames = &model.keyframes;
+    let seconds = model.frame_seconds.unwrap_or(f64::NAN);
+    if frames.is_empty() || !(seconds > 0.0) || frames.len() != model.frame_names.len() {
+        return None;
+    }
+    let frame_ticks = js_round(seconds * 65536.0);
+    let used = &frames[..frames.len().min(KEYFRAMED_COLLISION_FRAMES)];
+    if !(frame_ticks > 0.0) || used.len() as f64 * frame_ticks >= 2147483648.0 {
+        return None;
+    }
+    let mut soups: Vec<Vec<f32>> = Vec::with_capacity(used.len());
+    for frame in used {
+        let meshes = model
+            .meshes
+            .iter()
+            .zip(&frame.meshes)
+            .map(|(m, (positions, _))| ModelMesh { positions: positions.clone(), ..m.clone() })
+            .collect();
+        let posed = Model { meshes, ..Model::default() };
+        let soup = collision_soup_of_model(Some(&posed))?;
+        if soups.first().is_some_and(|first| soup.positions.len() != first.len()) {
+            return None;
+        }
+        soups.push(soup.positions);
+    }
+    Some(KeyframedSoup { frames: soups, frame_ticks })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A closed 40 x 4 x 40 ft slab's triangles, centred on `y` (scene frame: the soups mirror z back).
+    fn slab(y: f32) -> Vec<f32> {
+        let c = |x: f32, yy: f32, z: f32| [x * 20.0, yy * 2.0 + y, z * 20.0];
+        let quads = [
+            [c(-1.0, 1.0, -1.0), c(-1.0, 1.0, 1.0), c(1.0, 1.0, 1.0), c(1.0, 1.0, -1.0)],
+            [c(-1.0, -1.0, -1.0), c(1.0, -1.0, -1.0), c(1.0, -1.0, 1.0), c(-1.0, -1.0, 1.0)],
+            [c(-1.0, -1.0, -1.0), c(-1.0, 1.0, -1.0), c(1.0, 1.0, -1.0), c(1.0, -1.0, -1.0)],
+            [c(-1.0, -1.0, 1.0), c(1.0, -1.0, 1.0), c(1.0, 1.0, 1.0), c(-1.0, 1.0, 1.0)],
+            [c(-1.0, -1.0, -1.0), c(-1.0, -1.0, 1.0), c(-1.0, 1.0, 1.0), c(-1.0, 1.0, -1.0)],
+            [c(1.0, -1.0, -1.0), c(1.0, 1.0, -1.0), c(1.0, 1.0, 1.0), c(1.0, -1.0, 1.0)],
+        ];
+        quads.iter().flat_map(|[a, b, d, e]| [*a, *b, *d, *a, *d, *e]).flatten().collect()
+    }
+
+    /// A resolved animated model: frame 0's meshes, every frame's positions, the control file's frame time.
+    fn animated(frame_ys: &[f32], frame_seconds: Option<f64>) -> Model {
+        let keyframes: Vec<Keyframe> = frame_ys
+            .iter()
+            .map(|&y| Keyframe { meshes: vec![(slab(y), vec![0.0; slab(y).len()])] })
+            .collect();
+        Model {
+            name: "REX.BIN".into(),
+            meshes: vec![ModelMesh { texture_name: "REX.RAW".into(), positions: slab(frame_ys[0]), ..ModelMesh::default() }],
+            frame_names: (0..frame_ys.len()).map(|i| format!("REX{i}.BIN")).collect(),
+            frame_seconds,
+            keyframes,
+            ..Model::default()
+        }
+    }
+
+    // OpenMTM2 tests/cp4-keyframed.test.mjs, "an animated model's key frames as collision soups".
+    #[test]
+    fn an_animated_models_key_frames_as_collision_soups() {
+        let kf = keyframed_collision_soup(Some(&animated(&[0.0, 4.0], Some(0.5)))).expect("soups");
+        assert_eq!(kf.frame_ticks, 32768.0);
+        assert_eq!(kf.frames.len(), 2);
+        assert_eq!(kf.frames[0].len(), 12 * 9);
+        // The second frame 4 ft higher; z back in the game frame.
+        assert_eq!(kf.frames[1][1] - kf.frames[0][1], 4.0);
+        assert_eq!(kf.frames[0][2], -slab(0.0)[2]);
+        // CP4 takes the first 16 frames of a record.
+        let many: Vec<f32> = (0..20).map(|i| i as f32).collect();
+        let kf = keyframed_collision_soup(Some(&animated(&many, Some(0.5)))).expect("soups");
+        assert_eq!(kf.frames.len(), KEYFRAMED_COLLISION_FRAMES);
+        // No frame time, a frame missing, a still model: none.
+        assert!(keyframed_collision_soup(Some(&animated(&[0.0, 4.0], None))).is_none());
+        let missing = Model { frame_names: vec!["A".into(), "B".into(), "C".into()], ..animated(&[0.0, 4.0], Some(0.5)) };
+        assert!(keyframed_collision_soup(Some(&missing)).is_none());
+        let still = Model { name: "BOX".into(), meshes: vec![ModelMesh { positions: slab(0.0), ..ModelMesh::default() }], ..Model::default() };
+        assert!(keyframed_collision_soup(Some(&still)).is_none());
+    }
 
     #[test]
     fn scale_and_round_follow_the_js() {

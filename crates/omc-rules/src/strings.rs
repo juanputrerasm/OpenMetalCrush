@@ -51,6 +51,47 @@ fn strip_context(tag: &str) -> &str {
     tag
 }
 
+/// A message the race screen shows as it begins (the track build's `{ text, args }` notices, race.js `say`): its tag,
+/// and arguments that are plain text or tags of their own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub args: Vec<NoticeArg>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoticeArg {
+    Text(String),
+    Tag(String),
+}
+
+impl Notice {
+    /// A notice with no arguments.
+    pub fn plain(text: impl Into<String>) -> Notice {
+        Notice { text: text.into(), args: Vec::new() }
+    }
+
+    /// A notice whose arguments are plain text.
+    pub fn with(text: impl Into<String>, args: &[String]) -> Notice {
+        Notice { text: text.into(), args: args.iter().cloned().map(NoticeArg::Text).collect() }
+    }
+
+    /// The notice in `strings`' wording (an argument that is a tag is looked up too).
+    pub fn say(&self, strings: &Strings) -> String {
+        let args: Vec<String> = self.args.iter().map(|a| match a {
+            NoticeArg::Text(t) => t.clone(),
+            NoticeArg::Tag(t) => strings.tr(t),
+        }).collect();
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        strings.t(&self.text, &refs)
+    }
+
+    /// The notice in English (logs, tests).
+    pub fn english(&self) -> String {
+        self.say(&Strings::default())
+    }
+}
+
 /// `<<n>>` filled without a table.
 pub fn fill(tag: &str, args: &[&str]) -> String {
     Strings::default().t(tag, args)

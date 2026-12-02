@@ -19,6 +19,7 @@ mod glow;
 mod start_lamps;
 pub mod ground;
 pub mod heli;
+pub mod keyframed;
 pub mod lens;
 pub mod occlusion;
 pub mod light_rig;

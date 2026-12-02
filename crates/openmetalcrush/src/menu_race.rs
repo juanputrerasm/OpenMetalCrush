@@ -333,7 +333,10 @@ pub fn build_with(
         sky_source: build.render.sky_source.clone(),
         evo,
         collision_boxes: crate::track_scene::collision_boxes(&build.sim),
+        sight_boxes: crate::name_sight::sight_boxes(&build.sim),
         mode_dress: None,
+        notices: crate::load::truck_notices(&build.render.trucks),
+        track_notices: crate::load::track_notices(&build),
     };
     let sit_text = vfs.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;

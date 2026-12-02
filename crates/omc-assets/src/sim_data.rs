@@ -144,6 +144,9 @@ pub struct TrackSim {
     pub ground_box_step_ft: Option<f64>,
     pub boxes: Vec<CollisionBox>,
     pub collision_soups: BTreeMap<String, Soup>,
+    /// Each animated collision model's key frames as soups and its frame time (16.16 s), for the CommPatch4 physics'
+    /// keyframed shapes (Community Patch 4 beta 0.54 hotfix 2; track-build.js `keyframedSoups`).
+    pub keyframed_soups: BTreeMap<String, crate::model::KeyframedSoup>,
     pub cp4_track: bool,
     pub top_crush: Vec<TopCrush>,
     pub ramps: Vec<Ramp>,

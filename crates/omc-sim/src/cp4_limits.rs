@@ -1,6 +1,7 @@
-//! Port of OpenMTM2's `src/game/cp4-limits.js`, the limits the session applies (docs/CP4_EXE_ANALYSIS.md 17.1,
-//! CP4_ENGINE_UPDATES.md 6). Trimming a SIT to them (`withCp4Limits`, `withCp4VegLimits`, `checkpointRefusal`) is the
-//! track build's.
+//! Port of OpenMTM2's `src/game/cp4-limits.js`: what Community Patch 4's executable can hold on a track's lists
+//! (docs/CP4_EXE_ANALYSIS.md 17.1, CP4_ENGINE_UPDATES.md 6). These are limits of that program, not rules of the game:
+//! every object, checkpoint, tree and course a track has is kept, and the track build only warns past them
+//! (omc-assets `level::cp4_limit_warnings`, `with_veg_checks`).
 
 /// Trucks the SIT's vehicle list places (besides the player's slot).
 pub const TRUCKS: usize = 10;
@@ -15,7 +16,7 @@ pub const SEGMENTS: usize = 249;
 /// Placed objects of a `.SIT`/`.SI2`, and of a `.SI3`.
 pub const OBJECTS: usize = 4608;
 pub const OBJECTS_SI3: usize = 16384;
-/// Checkpoint slots on every track type; more refuses the track.
+/// Checkpoint slots on every track type.
 pub const CHECKPOINTS: usize = 100;
 /// Top-crush cars.
 pub const TOP_CRUSH: usize = 100;

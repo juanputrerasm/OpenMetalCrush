@@ -109,6 +109,11 @@ impl Menus {
         self.go(Route::Results, false, ctx);
     }
 
+    /// Show a message over the screen until OK (a screen's `showAlert`, or the app's own).
+    pub fn alert(&mut self, text: impl Into<String>) {
+        self.alert = Some(text.into());
+    }
+
     /// One frame of the menus.
     pub fn frame(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
         let modal = self.alert.is_some() || self.confirm.is_some() || self.quit_ask;
@@ -321,7 +326,11 @@ impl Menus {
 /// first button (Cancel or OK).
 pub fn modal_box(ui: &mut Ui, message: &str, buttons: &[&str]) -> Option<usize> {
     ui.fill([0.0, 0.0, 640.0, 480.0], [0, 0, 0, 140]);
-    let r = [120.0, 150.0, 400.0, 180.0];
+    // 400 x 180 as dialogs.js, taller for a longer message (centred, up to the screen's height less a margin).
+    let lh = ui.line_height(FontKind::Body) + 2.0;
+    let text_h: f32 = message.split('\n').map(|p| ui.wrap(FontKind::Body, p, 368.0).len().max(1) as f32 * lh + 4.0).sum();
+    let h = (text_h + 14.0 + 54.0).clamp(180.0, 440.0);
+    let r = [120.0, (480.0 - h) / 2.0, 400.0, h];
     ui.fill(r, [0x17, 0x1c, 0x21, 250]);
     ui.frame_rect(r, [0xf2, 0xa5, 0x16, 255]);
     let mut y = r[1] + 14.0;

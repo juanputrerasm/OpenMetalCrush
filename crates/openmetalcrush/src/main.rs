@@ -12,6 +12,7 @@ mod load;
 mod menu_preview;
 mod menu_race;
 mod menu_sound;
+mod name_sight;
 mod net;
 mod net_console;
 mod net_test;
@@ -19,6 +20,7 @@ mod pads;
 mod fly_by;
 mod game_folder;
 mod gold;
+mod hitch_log;
 mod hud_art;
 mod hud_draw;
 mod panels;
@@ -104,7 +106,10 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         sky_source: None,
         evo: None,
         collision_boxes: Vec::new(),
+        sight_boxes: Default::default(),
         mode_dress: None,
+        notices: Vec::new(),
+        track_notices: Vec::new(),
     };
     Ok((race, load::LoadTimes { stages: vec![("fixture", t.elapsed().as_secs_f64() * 1e3)] }))
 }

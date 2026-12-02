@@ -155,6 +155,7 @@ pub struct Heavy {
     pub mesh_ground: Option<SurfaceTriangles>,
     pub faces: Option<Vec<f32>>,
     pub soups: Vec<(String, Soup)>,
+    pub keyframed: Vec<(String, crate::model::KeyframedSoup)>,
 }
 
 /// The init as the JS object without its typed arrays (left as empty or null), and those arrays.
@@ -236,6 +237,13 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         "collisionSoups": if soups_on {
             Value::Object(sim.collision_soups.keys().map(|k| (k.clone(), json!({ "positions": [], "surfaceTypes": Value::Null }))).collect::<Map<_, _>>())
         } else { Value::Null },
+        // CP4 beta 0.54 hotfix 2's keyframed shapes: the CommPatch4 physics only (and CP4 collisions, which the session
+        // checks by its rules' collision mode).
+        "keyframedSoups": if rules == "cp4" {
+            Value::Object(sim.keyframed_soups.keys().map(|k| (k.clone(), json!({}))).collect::<Map<_, _>>())
+        } else { Value::Null },
+        // A track format version 6 (.SI3) world: Community Patch 4's computer drag trucks keep its classic drag AI there.
+        "v6World": sim.ground_box_v6.is_some(),
         "cp4TrackTriangles": cp4_track_triangles, "difficulty": difficulty, "autoShift": true, "shiftInAuto": true,
         "checkpointHeli": false, "aiBehaviour": resolve_ai_behaviour(&o.ai_behaviour, rules), "evoLine": sim.evo_line,
         "steeringResponse": 10, "steerCurveMode": 0, "steerRange": 90, "steerExpo": 100, "steerSpeedSens": 35,
@@ -258,6 +266,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         mesh_ground: sim.mesh_ground.clone(),
         faces: sim.faces.clone(),
         soups: if soups_on { sim.collision_soups.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() },
+        keyframed: if rules == "cp4" { sim.keyframed_soups.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() },
     };
     (init, heavy)
 }
@@ -307,6 +316,14 @@ pub fn session_init(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOp
             if let Some(slot) = soups.get_mut(&k) {
                 slot.positions = s.positions;
                 slot.surface_types = s.surface_types;
+            }
+        }
+    }
+    if let Some(soups) = init.keyframed_soups.as_mut() {
+        for (k, s) in heavy.keyframed {
+            if let Some(slot) = soups.get_mut(&k) {
+                slot.frames = s.frames;
+                slot.frame_ticks = s.frame_ticks;
             }
         }
     }

@@ -134,6 +134,58 @@ Each entry names the OpenMTM2 source, what goes wrong, and where OMC copies it.
 - **OMC:** already changed (the user's call, reported twice): `omc-rules` `lighting::LENS` is 1.2 to 2.0. OpenMTM2 is to
   follow, which brings the two back in step.
 
+### A fly-by's console does not say where the camera is
+
+- **OpenMTM2:** `src/ui/screens/fly-by.js` (`createConsole`'s `banner`: the watermark, the track and the controls).
+- **What happens:** a race's console opens with the truck's position (`Position X: Y: Z:`), but a fly-by's has no
+  position at all, so the place the camera has flown to cannot be read (to note a spot, or to report a bug there, as
+  with a race). Fix: a `Camera X: Y: Z:` line, read when the console opens.
+- **OMC:** already changed (the user's call, 2026-11-30): `fly_by::banner` adds the camera's position, kept up by
+  `update_desk` every frame. OpenMTM2 is to follow.
+
+### Name tags show through hills and buildings
+
+- **OpenMTM2:** `src/render/name-tags.js` `update` ("Shown at any distance ... only a truck behind the camera or off
+  the screen has no label").
+- **What happens:** a truck behind a hill, a building or a wall keeps its name over it, floating on the hill's or the
+  wall's face, so the names give away where every truck hidden from view is. Fix: no tag when the ground or a fixed
+  object stands between the camera and both the truck's body and its tag.
+- **OMC:** already changed (the user's call, 2026-11-30): `name_sight` marches the line over the terrain and tests it
+  against the track's boxes that never move (no mass, no path), filed in a 256 ft grid; `race_hud::name_tags` skips a
+  hidden truck. The boxes are the model's bounds, so an arch or an open shed hides what is under it from outside.
+  OpenMTM2 is to follow (the same test in `name-tags.js`, from `build.sim.boxes`).
+
+### A truck missing its models or textures says nothing
+
+- **OpenMTM2:** `src/worker/foreign-truck-build.js` `evoTruck` (and `cprCar`), `src/worker/truck-build.js`
+  `buildTruckRender`; `src/worker/evo-models.js` `loadEvoModelTextures` collects the art it could not find in
+  `missing`, which `evoTruck` never reads. The race's "Files this track names are missing" report
+  (`src/ui/screens/race.js`, `build.problems`) covers the track's files only.
+- **What happens:** a truck whose manifest or models name files no mounted archive has is built without them and
+  without a word. A 4x4 Evolution 2 add-on that uses the stock tires of Evo 2's `TRUCK.POD` (HumEVsRE.POD's Hummer
+  names `Class3Tire`, `MODELS\CLASS3TIRE16L.SMF`), raced without Evo 2's archives mounted, has no wheels and rolls on
+  MTM2's 3 by 4 ft tires (`sim-worker.js`: `tire?.radiusFt ?? S.TRUCK.tireRadiusFt`), so it stands high on invisible
+  wheels; a missing texture draws grey. Neither the player nor the modder is told which file failed to resolve. Fix:
+  the builders list what they could not find, and the race tells it once per truck (log and a notice).
+- **OMC:** already changed (the maintainer's request, 2026-12-01): `TruckRender::missing` (the body, the tires, the
+  art the models name, from `truck::build_truck_render` and `foreign_truck`), worded by `truck::missing_notice`; a
+  race logs it and shows it in the chat box or the caption as it starts (`load::truck_notices`), the Drivers preview
+  logs it, each once per truck in a run. OpenMTM2 is to follow.
+
+### Animated models are drawn at a frame time of their own
+
+- **OpenMTM2:** `src/render/track-scene.js` `placeAnimatedObjects` (sets `mesh.userData.frameSeconds` only from a 4x4
+  Evolution placement's `object.frameSeconds`), the `parts.morphing` loop of `updateTrackWorld`
+  (`mesh.userData.frameSeconds || 0.5`) and `keyframedOnClock` (`|| DEFAULT_FRAME_SECONDS`, 1 s).
+- **What happens:** the model's own frame time (its control file's `frameSeconds`, kept by `createModelLibrary` as
+  each part's `frameSeconds`) is never read for a placed model. Outback's PUMPJACK.BIN (0.5 s a frame) plays at 0.5 s
+  only by the loop's default; under the CommPatch4 physics with keyframed collision it is drawn at 1 s a frame while
+  `keyframedCollisionSoup` poses its collision at 0.5 s, so the model the trucks meet is not where it is drawn, which
+  `keyframedOnClock` means to give. The loop also runs straight between frames where the game, and the traverse path
+  for worlds without parts, use the spline. Fix: the part's `frameSeconds` as the fallback before the defaults.
+- **OMC:** omc-render `keyframed::pose` does the same (`LOOP_FRAME_SECONDS`, `DEFAULT_FRAME_SECONDS`, the
+  placement's own time only).
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

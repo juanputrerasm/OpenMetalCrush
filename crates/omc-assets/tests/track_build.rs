@@ -130,7 +130,7 @@ fn track_builds_match_openmtm2_inits() {
 mod traces {
     use super::*;
     use omc_sim::session::Session;
-    use omc_sim::trace::{first_divergence, race_differences, RaceResult, Sample, Tolerance, Trace, TruckSample};
+    use omc_sim::trace::{first_divergence, race_differences_enveloped, RaceResult, Sample, Tolerance, Trace, TruckSample};
     use omc_sim::StepInput;
 
     fn r6(x: f64) -> f64 {
@@ -204,7 +204,12 @@ mod traces {
             let actual = run(&js, init);
             js.step = actual.step;
             let first = first_divergence(&js, &actual, &tol);
-            let race = race_differences(&js, &actual, &tol);
+            let envelope: Option<Trace> = std::fs::read_to_string(dir.join("envelope.json")).ok().map(|text| {
+                let mut p: Trace = serde_json::from_str(&text).unwrap();
+                p.step = actual.step;
+                p
+            });
+            let race = race_differences_enveloped(&js, envelope.as_ref(), &actual, &tol);
             eprintln!("{name:<16} {} | {}", first.as_ref().map_or("none".into(), |d| d.to_string()), if race.is_empty() { "race ok".into() } else { race.join("; ") });
             if let Some(d) = first {
                 failures.push(format!("{name}: {d}"));

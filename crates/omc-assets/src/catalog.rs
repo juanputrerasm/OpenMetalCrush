@@ -11,7 +11,7 @@
 use crate::foreign_truck::foreign_truck_id;
 use crate::pod_set::PodSet;
 use crate::truck::mtm1_truck_id;
-use omc_rules::catalog::{variant_labels, Variant, bmp_stem, default_laps, race_type_of, Catalog, CatalogTrack, CatalogTruck, HIDDEN_TRACKS, HIDDEN_TRUCKS, MAX_MTM2_TRACKS};
+use omc_rules::catalog::{variant_labels, Variant, bmp_stem, default_laps, race_type_of, Catalog, CatalogTrack, CatalogTruck, HIDDEN_TRACKS, HIDDEN_TRUCKS};
 use openphotex::evo::sit::{is_evo_sit, parse_evo_sit};
 use openphotex::mtm::sit::{is_mtm2_v6_situation, parse_mtm_sit, SitOrigin};
 use openphotex::mtm::txv::{parse_txv_as_engine, read_txv_info};
@@ -101,10 +101,6 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             format_version: is_mtm2_v6_situation(&path).then_some(6),
             ..Default::default()
         });
-    }
-    if tracks.len() > MAX_MTM2_TRACKS {
-        problems.push(format!("{} tracks past the first {MAX_MTM2_TRACKS} are not listed", tracks.len() - MAX_MTM2_TRACKS));
-        tracks.truncate(MAX_MTM2_TRACKS);
     }
     tracks.extend(cpr_tracks(vfs, &mut problems));
     tracks.extend(evo_tracks(vfs, &mut problems));

@@ -308,6 +308,10 @@ pub struct TruckRender {
     pub lights: Vec<TruckLight>,
     /// Its 3D cockpit in `RenderData::cockpits`, where it has one (Community Patch 4's; `crate::cockpit3d`).
     pub cockpit: Option<usize>,
+    /// The files its manifest and models name that no mounted archive has (`MODELS\..`, `ART\..`), sorted: a body,
+    /// tires or textures drawn without them. OMC only: OpenMTM2 builds such a truck without a word
+    /// (docs/OPENMTM2_BUGS.md); `crate::truck::missing_notice` words it.
+    pub missing: Vec<String>,
 }
 
 /// A lamp of a truck's TRK (truck-build.js `lights`, game/truck-lights.js): its type, where it sits (body feet, game

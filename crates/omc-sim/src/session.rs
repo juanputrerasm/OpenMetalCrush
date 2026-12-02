@@ -18,7 +18,6 @@
 //! heights are given here.
 
 use crate::box_pairs::{for_each_box_pair, BoxPairScratch, PairBox};
-use crate::cp4_limits;
 use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
 use crate::course_repair::repair_course;
@@ -59,6 +58,7 @@ use crate::{ai_speed, cpr_anchors, loading_bar};
 use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, CollShape};
+use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{with_surface_meshes, SurfaceMeshGround};
 use openphotex_sim::mtm2::truck::dynamics::probe_contacts;
@@ -68,9 +68,6 @@ use std::sync::Arc;
 
 /// The fixed step of the MTM physics, seconds (`STEP`).
 pub const STEP: f64 = 1.0 / 60.0;
-/// CP4 2.0.52.4's tree collision: the nearest 24 trunks a truck, 128 at once (CP4_ENGINE_UPDATES.md 7.1).
-pub const CP4_TREES_PER_TRUCK: usize = 24;
-pub const CP4_TREES_AT_ONCE: usize = 128;
 /// The most simulated time one tick catches up, seconds (`MAX_CATCH_UP`).
 pub const MAX_CATCH_UP: f64 = 0.25;
 /// Race time the fast simulation gives the trucks still racing (MONSTER_EXE_ANALYSIS.md 5).
@@ -646,6 +643,9 @@ pub struct Advance {
     pub wheels_own: Option<serde_json::Value>,
     /// Wheels damage's view (`wheels`): each truck's wheels, the loose ones, the stubs, the log and the dents.
     pub wheels: Option<serde_json::Value>,
+    /// CP4's keyframed models are drawn on the clock they collide on, between its last two ticks as the trucks are
+    /// (CP4_EXE_ANALYSIS.md 20.3): seconds; None without any (`keyframeClock`).
+    pub keyframe_clock: Option<f64>,
 }
 
 /// One truck's row of the race view.
@@ -1144,6 +1144,8 @@ pub struct World {
     list_cells: ListCells,
     chain_fast: bool,
     online: bool,
+    /// A track format version 6 (.SI3) world (`init.v6World`): CP4's classic drag AI, and its drag grip, runs there.
+    v6_world: bool,
     init_shift_in_auto: bool,
     steering_response: f64,
     steer_curve_mode: i32,
@@ -1270,6 +1272,15 @@ pub struct Session {
     tide: Option<Tide>,
     tide_substeps: u32,
     tide_calls: u32,
+    /// CP4 beta 0.54 hotfix 2's keyframed shapes (CP4_EXE_ANALYSIS.md 20.3): whether any model asked for one (the JS's
+    /// `kfShapes.size`), the shapes built, the 16.16 clock they are posed at (0 at the start and a saved race's load, one
+    /// tick more before each physics tick while the race runs), the steps of the tick so far, and the simulated time
+    /// the last whole tick ended (for the drawn pose, `Advance::keyframe_clock`).
+    kf_any: bool,
+    kf_shapes: Vec<Arc<CollShape>>,
+    kf_clock: f64,
+    kf_calls: u32,
+    kf_tick_end: f64,
     crossings: CrossingLog,
     laps_led: Vec<u32>,
     // The frame's box list.
@@ -1554,6 +1565,39 @@ impl Session {
                 })
                 .clone()
         };
+        // CP4 beta 0.54 hotfix 2's keyframed shapes (OpenPhotex sim/cp4/kf-shape; docs/CP4_EXE_ANALYSIS.md 20): under
+        // the CommPatch4 physics with CP4 collisions an animated model collides by its triangles where its frames put
+        // them, one shape a model, posed once a tick on the race clock (`pose_keyframed`). It is no .SRF surface, and
+        // needs no solid hull. A model whose shape fails keeps its key here too (the JS map's entry is null).
+        let kf_triangles = cp4_model && cp4_triangles && init.keyframed_soups.is_some();
+        let mut kf_shapes: HashMap<(String, u64), Option<Arc<CollShape>>> = HashMap::new();
+        let mut kf_shape_of = |name: &str, shift_y: f64| -> Option<Arc<CollShape>> {
+            let soup = if kf_triangles { init.keyframed_soups.as_ref()?.get(name)? } else { return None };
+            kf_shapes
+                .entry((name.to_string(), shift_y.to_bits()))
+                .or_insert_with(|| {
+                    let shift = shift_y != 0.0 && !shift_y.is_nan();
+                    let frames: Vec<Vec<f32>> = soup
+                        .frames
+                        .iter()
+                        .map(|f| {
+                            let mut pos = f.clone();
+                            if shift {
+                                let mut k = 1;
+                                while k < pos.len() {
+                                    pos[k] = (pos[k] as f64 - shift_y) as f32;
+                                    k += 3;
+                                }
+                            }
+                            pos
+                        })
+                        .collect();
+                    let shape = build_keyframed_shape(&frames, soup.frame_ticks)?;
+                    pose_keyframed_shape(&shape, 0.0);
+                    Some(Arc::new(shape))
+                })
+                .clone()
+        };
         // MTM2's and CP4's checkpoint footprints: a type 0 box inside a checkpoint gate's footprint becomes type 11.
         let mtm2_listing = matches!(rules.id, RulesId::Mtm2 | RulesId::Cp4);
         let race_mode = init.race.as_ref().and_then(|r| r.mode.clone());
@@ -1599,9 +1643,11 @@ impl Session {
                 }
             }
             if let (true, Some(name)) = (cp4_triangles, &b0.model_name) {
-                b.shape = shape_of(name, shift_y);
-                // Surfaces: static props only, not fog, moving or pushable boxes, nor types 6 to 14.
-                if b.shape.as_ref().is_some_and(|s| s.surface_types.is_some()) && !(b0.src.mass > 0.0) && !(b0.src.box_type >= 6 && b0.src.box_type <= 14) {
+                let kf = kf_shape_of(name, shift_y);
+                let keyframed = kf.is_some();
+                b.shape = kf.or_else(|| shape_of(name, shift_y));
+                // Surfaces: static props only, not fog, moving or pushable boxes, nor types 6 to 14, nor keyframed (20.2).
+                if !keyframed && b.shape.as_ref().is_some_and(|s| s.surface_types.is_some()) && !(b0.src.mass > 0.0) && !(b0.src.box_type >= 6 && b0.src.box_type <= 14) {
                     surface_boxes.push(b.clone());
                 }
             }
@@ -1619,11 +1665,14 @@ impl Session {
             level_boxes.push(b);
             box_meta.push(meta);
         }
+        let kf_any = !kf_shapes.is_empty();
+        let kf_list: Vec<Arc<CollShape>> = kf_shapes.into_values().flatten().collect();
         for (b, m) in level_boxes.iter().zip(box_meta.iter_mut()) {
             m.inert = b.mass == 0.0 && !b.dynamic && !m.moving && m.path_root.is_none();
         }
-        // Under CP4's physics only the first 64 surface boxes count; under OpenMTM2's own physics every one does.
-        let surface_limit = if cp4_model { cp4_limits::SURFACE_BOXES } else { usize::MAX };
+        // Every surface box counts (CP4's executable takes the first 64, CP4_ENGINE_UPDATES.md 5: a limit of that program,
+        // not kept here; converted cities carry hundreds).
+        let surface_limit = usize::MAX;
         // CPR's road layer lies over the terrain and is the ground where it does (OpenPhotex world/road.ts). 4x4
         // Evolution's rocks and decks count only when they are under a truck: each truck asks with its own height.
         let layer = |base: TerrainGround, r: &crate::init::RoadInit| {
@@ -1708,6 +1757,7 @@ impl Session {
             list_cells: ListCells { n: max(1.0, js_round(world_ft / LIST_CELL_FT)) as i64 },
             chain_fast: false,
             online: init.net.is_some(),
+            v6_world: init.v6_world,
             init_shift_in_auto: init.shift_in_auto,
             steering_response,
             steer_curve_mode: if init.steer_curve_mode == Some(1) { 1 } else { 0 },
@@ -2090,6 +2140,11 @@ impl Session {
             tide,
             tide_substeps,
             tide_calls: 0,
+            kf_any,
+            kf_shapes: kf_list,
+            kf_clock: 0.0,
+            kf_calls: 0,
+            kf_tick_end: 0.0,
             crossings,
             laps_led,
             listed: Vec::new(),
@@ -2274,6 +2329,17 @@ impl Session {
     /// The boxes the runtimes threw (the JS's `movableBoxes`, every truck meets them), the mode's first.
     pub fn loose_boxes(&self) -> impl Iterator<Item = &SimBox> {
         self.loose.iter().map(|b| &b.sim)
+    }
+
+    /// Whether truck `i` is a 4x4 Evolution vehicle on its own figures (`t.evoVehicle`, `!!spec.truck.evo`): race.js
+    /// `playerEvo`, which shows the transfer case's indicator.
+    pub fn evo_vehicle(&self, i: usize) -> bool {
+        self.trucks.get(i).is_some_and(|t| t.evo_vehicle)
+    }
+
+    /// Whether truck `i` is a CART Precision Racing car (`t.cprCar`).
+    pub fn cpr_vehicle(&self, i: usize) -> bool {
+        self.trucks.get(i).is_some_and(|t| t.cpr_car)
     }
 
     /// Whether truck `i` is carried by the player's helicopter (`t.flight`).
@@ -3065,6 +3131,10 @@ impl Session {
             self.race_step();
         }
         let go = self.race.as_ref().map_or(true, race_started);
+        // CP4's keyframed models move one tick on before the tick's physics, while the race runs (20.3).
+        if self.kf_any && self.kf_calls == 0 && go {
+            self.pose_keyframed(self.kf_clock + KF_TICK);
+        }
         if let (Some(tide), true) = (self.tide.as_mut(), go) {
             self.tide_calls += 1;
             if self.tide_calls >= self.tide_substeps {
@@ -3295,6 +3365,13 @@ impl Session {
         }
         self.update_heli_visuals();
         self.time += dt;
+        if self.kf_any {
+            self.kf_calls += 1;
+            if self.kf_calls >= self.tide_substeps {
+                self.kf_calls = 0;
+                self.kf_tick_end = self.time;
+            }
+        }
         if self.race.is_some() {
             self.hand_over_finished();
         }
@@ -3984,6 +4061,14 @@ impl Session {
     }
 
     /// Finished trucks go on autopilot (MTM2_PHYSICS.md 14.24); the player's too.
+    /// Pose every keyframed shape at `clock` (16.16 s; `poseKeyframed`).
+    fn pose_keyframed(&mut self, clock: f64) {
+        self.kf_clock = clock;
+        for shape in &self.kf_shapes {
+            pose_keyframed_shape(shape, clock);
+        }
+    }
+
     fn hand_over_finished(&mut self) {
         let race = self.race.as_ref().expect("a race");
         let has_course = !self.world.course.is_empty();
@@ -4084,6 +4169,9 @@ impl Session {
             ai_speed: t.ai_speed,
             recovery: Some(t.recovery),
             online: w.online,
+            // In a drag only CP4's classic drag AI grips harder, and since beta 0.54 it drives only online and on a
+            // version 6 (.SI3) world.
+            v6_world: w.v6_world,
             dry_on_objects: true,
         };
         match &mut t.model {
@@ -4654,30 +4742,6 @@ fn two_mut<T>(v: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
 }
 
 impl Session {
-    /// CP4 2.0.52.4 collides only the nearest trees: 24 a truck and 128 at once. Keeps at most those of truck `i`'s
-    /// near walls that are trunks, nearest first, given `taken` already used this tick; returns how many it kept.
-    fn nearest_trees(&mut self, i: usize, taken: usize) -> usize {
-        let w = &self.world;
-        let t = &mut self.trucks[i];
-        let is_tree = |n: &Near| matches!(n, Near::Wall(k) if w.wall_cp4_tree[*k]);
-        if !t.near.iter().any(is_tree) {
-            return 0;
-        }
-        let (x, z) = (t.state.pos[0], t.state.pos[2]);
-        let d = |n: &Near| match n {
-            Near::Wall(k) => w.wrap_delta(w.walls[*k].pos[0] - x).powi(2) + w.wrap_delta(w.walls[*k].pos[2] - z).powi(2),
-            Near::Ground(_) => 0.0,
-        };
-        let mut trees: Vec<Near> = t.near.iter().copied().filter(is_tree).collect();
-        let rest: Vec<Near> = t.near.iter().copied().filter(|n| !is_tree(n)).collect();
-        trees.sort_by(|a, b| (d(a) - d(b)).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal));
-        let keep = CP4_TREES_PER_TRUCK.min(CP4_TREES_AT_ONCE.saturating_sub(taken)).min(trees.len());
-        t.near.clear();
-        t.near.extend(rest);
-        t.near.extend_from_slice(&trees[..keep]);
-        keep
-    }
-
     fn pair_tests(&mut self) {
         let dt = self.world.step;
         let world_ft = self.world.world_ft;
@@ -4772,7 +4836,6 @@ impl Session {
         let rules_owned = self.world.rules.clone();
         let mut grounds = std::mem::take(&mut self.scratch_grounds);
         grounds.clear();
-        let mut trees_taken = 0;
         let mut listed = Vec::new();
         for ti in 0..n {
             self.trucks[ti].near.clear();
@@ -4794,9 +4857,6 @@ impl Session {
                 self.scratch_walls.clear();
                 w.walls_around(x, z, t.radius, &mut self.scratch_walls);
                 t.near.extend(self.scratch_walls.iter().map(|&k| Near::Wall(k)));
-            }
-            if self.world.cp4_model {
-                trees_taken += self.nearest_trees(ti, trees_taken);
             }
             // Each test is made with the truck as the copy nearest the thing it is tested against.
             let rules = Some(&rules_owned);
@@ -5674,6 +5734,11 @@ impl Session {
             self.tide_calls = 0;
             self.world.ground.terrain_ground_mut().water_level_ft = tide_level_ft(tide);
         }
+        // And CP4's keyframed models' clock (20.3).
+        if self.kf_any {
+            self.kf_calls = 0;
+            self.pose_keyframed(0.0);
+        }
         let Some(race) = self.race.as_mut() else { return false };
         if self.drag.is_some() {
             return false;
@@ -6163,6 +6228,7 @@ impl Session {
             wheels_own: if self.world.online { self.mutator.as_ref().and_then(|m| m.net_own(self)) } else { None },
             // Loose Wheels: each truck's wheels, the loose ones, the stubs and what came off (free roam too).
             wheels: self.mutator.as_ref().map(|m| m.view(self, 0.0)),
+            keyframe_clock: self.kf_any.then(|| max(0.0, (self.kf_clock - KF_TICK) / 65536.0 + (target - self.kf_tick_end))),
         }
     }
 }

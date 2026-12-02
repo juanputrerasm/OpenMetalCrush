@@ -198,6 +198,17 @@ pub fn agreement_seconds(expected: &Trace, actual: &Trace, tol: &Tolerance) -> f
     }
 }
 
+/// `race_differences` that OpenMTM2 itself also shows: a race quantity counts as out of bounds only when the Rust run
+/// is outside them against both OpenMTM2's run and its run with every start moved 1e-9 ft (`envelope`). Where the two
+/// OpenMTM2 runs are further apart than a bound (a chaotic fastest lap), either is a fair reference.
+pub fn race_differences_enveloped(expected: &Trace, envelope: Option<&Trace>, actual: &Trace, tol: &Tolerance) -> Vec<String> {
+    let out = race_differences(expected, actual, tol);
+    let Some(env) = envelope else { return out };
+    let also = race_differences(env, actual, tol);
+    let what = |line: &str| line.split(':').next().unwrap_or(line).to_string();
+    out.into_iter().filter(|line| also.iter().any(|a| what(a) == what(line))).collect()
+}
+
 /// The race over the whole run: what differs beyond the bounds, as readable lines (empty when within them).
 pub fn race_differences(expected: &Trace, actual: &Trace, tol: &Tolerance) -> Vec<String> {
     let mut out = Vec::new();

@@ -189,7 +189,8 @@ impl Id {
 #[derive(Debug, Clone, PartialEq)]
 enum Edit {
     Text { id: Id, buffer: String },
-    Select { id: Id, highlight: usize, count: usize },
+    /// An open drop-down list: the highlighted row, the rows, the first row shown, and the scroll bar's thumb held.
+    Select { id: Id, highlight: usize, count: usize, top: usize, dragging: bool },
     Slider { id: Id, value: f64 },
 }
 
@@ -968,33 +969,56 @@ impl<'a> Ui<'a> {
         let open = matches!(self.state.edit, Some(Edit::Select { id: e, .. }) if e == id);
         let n = options.len();
         let row_h = self.line_height(FontKind::Body) + 4.0;
-        // The list opens below, or above when there is no room.
-        let shown = n.min(10);
+        // The list opens below, or above when there is no room. A long one scrolls: the wheel, the bar on its right
+        // (dragged or clicked), the keys (an HTML <select>'s list, as OpenMTM2's screens have it).
+        let shown = n.min(14);
         let list_h = shown as f32 * row_h + 2.0;
         let below = r[1] + r[3] + list_h <= 478.0;
         let list = [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h];
         let mut changed = false;
         if open && !self.blocked {
-            let Some(Edit::Select { highlight, .. }) = self.state.edit.clone() else { unreachable!() };
+            let Some(Edit::Select { highlight, top: kept, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
             let mut h = highlight;
+            let max_top = n.saturating_sub(shown);
+            let mut top = kept.min(max_top);
+            let mut dragging = held && self.input.down;
             if let Some(d) = self.moved {
                 h = match d {
                     Dir::Up | Dir::Left => h.saturating_sub(1),
                     _ => (h + 1).min(n.saturating_sub(1)),
                 };
+                // The keys keep the highlighted row in view.
+                if h < top {
+                    top = h;
+                } else if h >= top + shown {
+                    top = h + 1 - shown;
+                }
             }
-            let top = h.saturating_sub(shown - 1).min(n.saturating_sub(shown));
+            // The scroll bar, with more rows than are shown.
+            let bar = (n > shown).then(|| [list[0] + list[2] - 9.0, list[1] + 1.0, 8.0, list[3] - 2.0]);
+            let thumb_h = bar.map_or(0.0, |b| (b[3] * shown as f32 / n as f32).max(12.0));
+            let rows_w = if bar.is_some() { list[2] - 9.0 } else { list[2] };
+            if self.pointer.is_some_and(|p| inside(list, p)) && self.input.wheel != 0.0 {
+                top = (top as f32 + self.input.wheel * 3.0).round().clamp(0.0, max_top as f32) as usize;
+            }
+            let row_at = |p: [f32; 2], top: usize| top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize;
             let mut pick = None;
             if self.input.pressed {
                 self.consumed_click = true;
-                match self.pointer {
-                    Some(p) if inside(list, p) => pick = Some(top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize),
+                match (self.pointer, bar) {
+                    (Some(p), Some(b)) if inside(b, p) => dragging = true,
+                    (Some(p), _) if inside(list, p) => pick = Some(row_at(p, top)),
                     _ => self.state.edit = None,
                 }
-            } else if let Some(p) = self.pointer.filter(|p| inside(list, *p)) {
+            } else if let Some(p) = self.pointer.filter(|p| !dragging && inside([list[0], list[1], rows_w, list[3]], *p)) {
                 if !self.state.keyboard {
-                    h = (top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize).min(n.saturating_sub(1));
+                    h = row_at(p, top).min(n.saturating_sub(1));
                 }
+            }
+            // The thumb follows the pointer while held (a click on the bar jumps it there).
+            if let (true, Some(b), Some(p)) = (dragging, bar, self.pointer) {
+                let share = ((p[1] - b[1] - thumb_h / 2.0) / (b[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
+                top = (share * max_top as f32).round() as usize;
             }
             if self.accept && self.state.focus == Some(id) {
                 self.accept = false;
@@ -1004,8 +1028,10 @@ impl<'a> Ui<'a> {
                 changed = i != *index;
                 *index = i;
                 self.state.edit = None;
-            } else if let Some(Edit::Select { highlight, .. }) = &mut self.state.edit {
+            } else if let Some(Edit::Select { highlight, top: t, dragging: d, .. }) = &mut self.state.edit {
                 *highlight = h;
+                *t = top;
+                *d = dragging;
             }
             if matches!(self.state.edit, Some(Edit::Select { id: e, .. }) if e == id) {
                 let was_under = std::mem::replace(&mut self.under, false);
@@ -1018,8 +1044,13 @@ impl<'a> Ui<'a> {
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1], 1.0, list[3]], GOLD);
                 fill(&mut q, [list[0] + list[2] - 1.0, list[1], 1.0, list[3]], GOLD);
+                if let Some(b) = bar {
+                    fill(&mut q, b, [0x22, 0x28, 0x30, 255]);
+                    let y = b[1] + (b[3] - thumb_h) * top as f32 / max_top.max(1) as f32;
+                    fill(&mut q, [b[0] + 1.0, y, b[2] - 2.0, thumb_h], if dragging { GOLD } else { MUTED });
+                }
                 for (k, opt) in options.iter().enumerate().skip(top).take(shown) {
-                    let rr = [list[0] + 1.0, list[1] + 1.0 + (k - top) as f32 * row_h, list[2] - 2.0, row_h];
+                    let rr = [list[0] + 1.0, list[1] + 1.0 + (k - top) as f32 * row_h, rows_w - 2.0, row_h];
                     if k == h {
                         fill(&mut q, rr, [0xf2, 0xa5, 0x16, 255]);
                     }
@@ -1032,7 +1063,10 @@ impl<'a> Ui<'a> {
             }
         } else if enabled && (self.click_in(r) || self.accepted(id)) && n > 0 {
             self.state.focus = Some(id);
-            self.state.edit = Some(Edit::Select { id, highlight: (*index).min(n - 1), count: n });
+            let h = (*index).min(n - 1);
+            // Opened with the chosen row in view, near the middle.
+            let top = h.saturating_sub(n.min(14) / 2).min(n.saturating_sub(n.min(14)));
+            self.state.edit = Some(Edit::Select { id, highlight: h, count: n, top, dragging: false });
         }
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], c[3] / 2] };
         self.fill(r, dim([0x0d, 0x10, 0x13, 230]));
@@ -1144,7 +1178,9 @@ impl<'a> Ui<'a> {
         let max_top = n.saturating_sub(visible) as f32;
         // A list keeps a scroll entry: `Ui::new` reads it to let the D-pad move the selection.
         let mut top = *self.state.scroll.entry(id).or_insert(0.0);
-        if enabled && !self.blocked && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
+        // Not while a drop-down's list is open: the wheel is its own then.
+        let select_open = matches!(self.state.edit, Some(Edit::Select { .. }));
+        if enabled && !self.blocked && !select_open && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
             top += self.input.wheel * 3.0;
         }
         if focused && !self.blocked {
@@ -1305,6 +1341,47 @@ mod tests {
             ui.finish();
         }
         assert_eq!(i, 2);
+    }
+
+    #[test]
+    fn a_long_select_scrolls_by_the_wheel_and_its_bar() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let opts: Vec<String> = (0..60).map(|k| format!("truck {k}")).collect();
+        let mut i = 0;
+        let top = |state: &UiState| match state.edit {
+            Some(Edit::Select { top, .. }) => top,
+            _ => usize::MAX,
+        };
+        let frame = |state: &mut UiState, out: &mut DrawList, input: Input, i: &mut usize| {
+            let mut ui = Ui::new(&input, state, out, &fonts, map, Skin::Modern);
+            ui.select("s", [10.0, 10.0, 200.0, 20.0], &opts, i, true);
+            ui.finish();
+        };
+        frame(&mut state, &mut out, Input { pointer: Some([20.0, 20.0]), pressed: true, down: true, ..Default::default() }, &mut i);
+        assert_eq!(top(&state), 0);
+        // The wheel over the open list: three rows a line.
+        frame(&mut state, &mut out, Input { pointer: Some([50.0, 60.0]), wheel: 2.0, ..Default::default() }, &mut i);
+        assert_eq!(top(&state), 6);
+        // The bar's foot, held: the last rows.
+        let foot = [10.0 + 200.0 - 5.0, 30.0 + 14.0 * (fonts_row(&fonts)) - 2.0];
+        frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut i);
+        assert_eq!(top(&state), 60 - 14);
+        // Let go, then a click on a row picks it.
+        frame(&mut state, &mut out, Input { pointer: Some(foot), ..Default::default() }, &mut i);
+        frame(&mut state, &mut out, Input { pointer: Some([50.0, 32.0]), pressed: true, down: true, ..Default::default() }, &mut i);
+        assert_eq!(i, 46);
+        assert!(state.edit.is_none());
+    }
+
+    fn fonts_row(fonts: &Fonts) -> f32 {
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let input = Input::default();
+        let ui = Ui::new(&input, &mut state, &mut out, fonts, StageMap::fit(640.0, 480.0), Skin::Modern);
+        ui.line_height(FontKind::Body) + 4.0
     }
 
     #[test]

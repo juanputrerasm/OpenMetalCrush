@@ -551,6 +551,9 @@ impl ReplayView {
             }
         }
         let moved: Vec<MovedObject> = state.objects.iter().map(|o| MovedObject { sit_index: o.sit_index, pos: o.pos, matrix: o.matrix }).collect();
+        // The keyframed placed models on the world's clock, the top-crush cabs at the film's crush (replay.js
+        // `updateTrackWorld`, `world.userData.crush`): no race clock in a replay.
+        s.renderer.advance_keyframes(dt, None, state.crush.as_deref());
         let hud = self.hud(dt);
         // Lightning, as in the race (weather-scene.js `update`, `applyLight`); the thunder only while the film plays forward.
         let rng = &mut self.rng;

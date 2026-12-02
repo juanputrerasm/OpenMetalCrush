@@ -84,6 +84,8 @@ pub struct Desk {
     pub free_roam_only: bool,
     pub spectator: bool,
     pub flying: bool,
+    /// A fly-by's controls (None in a race), for its banner (`fly_by::banner`).
+    pub fly_scheme: Option<omc_rules::settings::FlyControls>,
     pub watched: usize,
     pub physics_setting: String,
     pub physics: String,

@@ -159,6 +159,9 @@ function sessionInit(build, rules, difficulty, vehicles = null) {
     weather: 0, rules,
     cp4Collision: "triangles", cp4SubstepsOffline: false,
     collisionSoups: rules === "cp4" || cp4TrackTriangles ? build.sim.collisionSoups ?? null : null,
+    // CP4 beta 0.54 hotfix 2's keyframed shapes, and a version 6 world for its classic drag AI (OpenMTM2 0a7455a).
+    keyframedSoups: rules === "cp4" ? build.sim.keyframedSoups ?? null : null,
+    v6World: !!build.formatV6,
     cp4TrackTriangles, difficulty, autoShift: true, shiftInAuto: true, checkpointHeli: false,
     aiBehaviour: resolveAiBehaviour("physics", rules), evoLine: build.sim.evoLine ?? null,
     steeringResponse: 10, steerCurveMode: 0, steerRange: 90, steerExpo: 100, steerSpeedSens: 35,

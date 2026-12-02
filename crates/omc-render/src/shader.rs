@@ -60,6 +60,8 @@ pub const CLASSIC_EFFECTS: (&str, &str) = ("classic_effects.wgsl", include_str!(
 /// 4x4 Evolution's grass (evo_grass.rs) and AI life's birds (evo_life.rs).
 pub const EVO_GRASS: (&str, &str) = ("evo_grass.wgsl", include_str!("shaders/evo_grass.wgsl"));
 pub const EVO_LIFE: (&str, &str) = ("evo_life.wgsl", include_str!("shaders/evo_life.wgsl"));
+/// The keyframed placed models' poses (keyframed.rs).
+pub const KEYFRAMED: (&str, &str) = ("keyframed.wgsl", include_str!("shaders/keyframed.wgsl"));
 /// Skip hidden scenery's boxes (occlusion.rs).
 pub const OCCLUSION: (&str, &str) = ("occlusion.wgsl", include_str!("shaders/occlusion.wgsl"));
 /// What the extension modes draw (extensions/gpu.rs).
@@ -223,6 +225,7 @@ mod tests {
             (EVO_GRASS, &["GRASS_LIT", "NATURAL_LIGHT", "VOLUMETRIC"]),
             (EVO_LIFE, &[]),
             (EVO_LIFE, &["NATURAL_LIGHT", "VOLUMETRIC"]),
+            (KEYFRAMED, &[]),
             (OCCLUSION, &[]),
             (TIRE_DEBRIS, &[]),
             (TIRE_DEBRIS, &["NATURAL_LIGHT", "VOLUMETRIC"]),

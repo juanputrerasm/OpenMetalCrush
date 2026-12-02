@@ -377,6 +377,25 @@ fn texsolid_glass(p: &Packer, m: &ModelMesh, look: Look) -> Option<Material> {
     })
 }
 
+/// A texel at least this opaque is solid in a blended part's solid pass (track-scene.js `SOLID_TEXEL`, 0.98), in the
+/// alpha test's sixteenths: 15, a test at 0.9375. Departure: the alpha test has four bits (renderer.rs
+/// `material_vertex`), so texels from 240 to 249 of 255 are solid here where OpenMTM2 blends them.
+const SOLID_TEXEL_SIXTEENTHS: u8 = 15;
+
+/// The solid pass of a blended part without a Community Patch 3 record, a 4x4 Evolution truck's glass and lenses
+/// (track-scene.js `createModelLibrary`, EVO2_EXE_ANALYSIS.md 6.6): its GLASSE may hold the roof and pillars too, in
+/// opaque art, so its opaque texels are drawn again as a solid that writes depth, and water and dust stay behind the
+/// roof; only the see-through texels, which leave depth alone, let them show. The part as `modelMaterial` makes it
+/// unblended and not cut out, then alpha tested at `SOLID_TEXEL` (no alpha to coverage in OpenMTM2, which this
+/// pipeline key cannot leave out with Natural light's clean edges on).
+fn blended_solid(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> Option<Material> {
+    if !m.blended || m.material.is_some() {
+        return None;
+    }
+    let base = model_material(p, r, m, look);
+    Some(Material { blended: false, cutout: true, alpha_ref: SOLID_TEXEL_SIXTEENTHS, depth_write: None, ..base })
+}
+
 /// A model's meshes as one scene mesh, a part each (unindexed triangles, indexed in order). The parts are ordered by
 /// how they are drawn, so the renderer joins neighbours that share a texture array and a pipeline into one draw
 /// (render/part-merge.js joins a model's parts by texture stack the same way).
@@ -391,6 +410,9 @@ fn model_mesh_ordered(p: &mut Packer, r: &RenderData, model: &Model, look: Look)
     let mut meshes: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().map(|(i, m)| (model_material(p, r, m, look), m, i)).collect();
     // Each TEXSOLID part's glass, a part of its own over the same triangles (`createModelLibrary`).
     meshes.extend(model.meshes.iter().enumerate().filter_map(|(i, m)| texsolid_glass(p, m, look).map(|g| (g, m, i))));
+    // Each blended part's solid texels again, a solid part of its own (`createModelLibrary`, `blended_solid`).
+    let solids: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().filter_map(|(i, m)| blended_solid(p, r, m, look).map(|s| (s, m, i))).collect();
+    meshes.extend(solids);
     meshes.sort_by_key(|(mat, _, _)| (mat.blended, mat.double_sided, mat.depth_bias, mat.texture.map(|t| t.array as i64).unwrap_or(-1)));
     for (material, m, i) in meshes {
         let n = m.positions.len() / 3;
@@ -763,8 +785,8 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
     let mut forest_models: HashMap<usize, usize> = HashMap::new();
     let mut forest_model = |p: &mut Packer, forest: &mut omc_render::forest::ForestScene, id: usize, card: bool| -> Option<usize> {
         let model = r.models.get(id)?;
-        // An animated model is not drawn in the forest (`frameCount > 1`).
-        if !model.keyframes.is_empty() {
+        // An animated model is not drawn in the forest (`frameCount > 1`): it is placed with the rest (below).
+        if model.keyframes.len() > 1 {
             return None;
         }
         Some(*forest_models.entry(id).or_insert_with(|| {
@@ -792,12 +814,28 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
         let (teryl, teryl_frame_seconds) = teryl.map_or((None, 0.0), |(t, s)| (Some(t), s));
         scene.heli = Some(omc_render::heli::HeliScene { airframe, teryl, teryl_frame_seconds });
     }
-    for o in r.objects.iter().filter(|o| !o.forest) {
+    // An animated model (`frameCount > 1`) is placed whether in the forest or not (`placeAnimatedObjects` walks every
+    // object): its placements that share a pose (the same frame time and crush car) share one copy of its vertices,
+    // posed each frame (omc-render `keyframed`).
+    let animated = |m: &Model| m.keyframes.len() > 1;
+    let mut posed: HashMap<(usize, bool, u64, Option<i64>), usize> = HashMap::new();
+    for o in r.objects.iter().filter(|o| !o.forest || r.models.get(o.model).is_some_and(animated)) {
         let Some(model) = r.models.get(o.model) else { continue };
-        let k = *placed.entry((o.model, o.billboard)).or_insert_with(|| {
-            scene.objects.push(PlacedModel { mesh: model_mesh(&mut p, r, model, look), placements: Vec::new(), facing: o.billboard });
-            scene.objects.len() - 1
-        });
+        let k = if animated(model) {
+            let key = (o.model, o.billboard, o.frame_seconds.map_or(0, f64::to_bits), o.crush_car);
+            *posed.entry(key).or_insert_with(|| {
+                let m = morph_scene(&mut p, r, model, look, 0);
+                let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush_car: o.crush_car.and_then(|c| usize::try_from(c).ok()) };
+                scene.objects.push(PlacedModel { mesh: m.mesh, placements: Vec::new(), facing: o.billboard, keyframes: Some(keyframes) });
+                placed.entry((o.model, o.billboard)).or_insert(scene.objects.len() - 1);
+                scene.objects.len() - 1
+            })
+        } else {
+            *placed.entry((o.model, o.billboard)).or_insert_with(|| {
+                scene.objects.push(PlacedModel { mesh: model_mesh(&mut p, r, model, look), placements: Vec::new(), facing: o.billboard, keyframes: None });
+                scene.objects.len() - 1
+            })
+        };
         let obj = &mut scene.objects[k];
         triangles += obj.mesh.triangle_count() as u64;
         obj.placements.push(Placement { matrix: o.matrix, sit_index: o.sit_index.map(|s| s as i64), local_scale: [1.0; 3] });
@@ -1096,5 +1134,28 @@ mod tests {
         assert!(material_of(0).cp3.is_none());
         let plain = ModelMesh { color: Some(0x00ff00), ..Default::default() };
         assert!(model_material(&mut Packer::default(), &RenderData::default(), &plain, Look::Enhanced).cp3.is_none());
+    }
+
+    /// track-scene.js `createModelLibrary`: a blended part with no record (a 4x4 Evolution truck's GLASSE) is drawn
+    /// blended, and its opaque texels again as a solid that writes depth; a record's blend has no such pass.
+    #[test]
+    fn an_evolution_trucks_glass_has_a_solid_pass() {
+        let tri = |x: f32| vec![x, 0.0, 0.0, x, 1.0, 0.0, x, 1.0, 1.0];
+        let glass = ModelMesh { group_name: "GLASSE".into(), blended: true, positions: tri(3.0), ..Default::default() };
+        let body = ModelMesh { group_name: "BODY".into(), positions: tri(4.0), ..Default::default() };
+        let (p, r) = (&mut Packer::default(), &RenderData::default());
+        let solid = blended_solid(p, r, &glass, Look::Enhanced).expect("a solid pass");
+        assert!(!solid.blended && solid.cutout && solid.writes_depth());
+        assert_eq!(solid.alpha_ref, SOLID_TEXEL_SIXTEENTHS);
+        assert!(blended_solid(p, r, &body, Look::Enhanced).is_none(), "an opaque part has none");
+        let record = ModelMesh { blended: true, material: Some(record(mrglmat::LIT | mrglmat::BLEND)), ..Default::default() };
+        assert!(blended_solid(p, r, &record, Look::Enhanced).is_none(), "a Community Patch 3 blend has none");
+        // The model's mesh: the body, the glass blended and its solid pass, over the glass's own triangles.
+        let model = Model { meshes: vec![body, glass], ..Default::default() };
+        let (mesh, order) = model_mesh_ordered(p, r, &model, Look::Enhanced);
+        assert_eq!(order.iter().filter(|&&i| i == 1).count(), 2);
+        let parts: Vec<(bool, bool)> = mesh.parts.iter().map(|x| (x.material.blended, x.material.writes_depth())).collect();
+        assert_eq!(parts.iter().filter(|&&(b, w)| b && !w).count(), 1, "the see-through texels leave depth alone");
+        assert_eq!(parts.iter().filter(|&&(b, w)| !b && w).count(), 2, "the body and the glass's solid texels write it");
     }
 }

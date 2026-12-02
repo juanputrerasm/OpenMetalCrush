@@ -130,7 +130,8 @@ pub fn default_laps(race_type: &str, track_length: Option<f64>) -> u32 {
 
 pub const HIDDEN_TRACKS: [&str; 2] = ["WAR.SIT", "GRAVEY.SIT"];
 pub const HIDDEN_TRUCKS: [&str; 1] = ["CHUCK.TRK"];
-/// The most MTM2 tracks Community Patch 4 2.0.52.4 lists (CP4_ENGINE_UPDATES.md 6).
+/// The most MTM2 tracks Community Patch 4 2.0.52.4 lists (CP4_ENGINE_UPDATES.md 6): a limit of that program, not kept
+/// (every track is listed).
 pub const MAX_MTM2_TRACKS: usize = 2048;
 
 /// `bmpStem`: a header's bitmap name as the UI archive is asked for it (no folder, no extension, upper case), or

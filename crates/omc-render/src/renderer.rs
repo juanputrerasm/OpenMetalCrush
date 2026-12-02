@@ -554,6 +554,8 @@ struct Track {
     evo_life: Option<crate::evo_life::EvoLife>,
     /// The recovery helicopters (heli.rs).
     heli: Option<LoadedHeli>,
+    /// The keyframed placed models' poses (keyframed.rs).
+    keyframed: Option<crate::keyframed::Keyframed>,
     /// GOLD's collision boxes (collision_overlay.rs), made when first asked for.
     collision: Option<crate::collision_overlay::CollisionOverlay>,
     /// The box round each placed model's placements, by its first instance (Skip hidden scenery, occlusion.rs).
@@ -897,19 +899,49 @@ pub fn gpu_name() -> Option<String> {
 }
 
 fn ask_gpu_name() -> Option<String> {
-    backends().into_iter().filter(|b| !b.is_empty()).find_map(|b| {
+    let mut software = None;
+    for b in backends().into_iter().filter(|b| !b.is_empty()) {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = b;
         let instance = wgpu::Instance::new(desc);
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .ok()
-        .map(|a| a.get_info().name)
-    })
+        match pick_adapter(&instance, b, None) {
+            Some(a) if is_software(&a.get_info()) => software = software.or(Some(a.get_info().name)),
+            Some(a) => return Some(a.get_info().name),
+            None => {}
+        }
+    }
+    software
+}
+
+/// Whether an adapter draws on the processor: Windows's WARP ("Microsoft Basic Render Driver"), which Direct3D 12
+/// offers where the graphics card has no Direct3D 12 driver (a virtual machine, an old or missing driver), or a
+/// software Vulkan (llvmpipe, SwiftShader).
+pub fn is_software(info: &wgpu::AdapterInfo) -> bool {
+    info.device_type == wgpu::DeviceType::Cpu || info.name.contains("Basic Render Driver") || info.name.contains("llvmpipe") || info.name.contains("SwiftShader")
+}
+
+/// The backend's adapter for `surface` (any with None): wgpu's high performance pick, but a graphics card before a
+/// software one when the backend has both.
+fn pick_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, surface: Option<&wgpu::Surface<'_>>) -> Option<wgpu::Adapter> {
+    let first = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: surface,
+        apply_limit_buckets: false,
+    }))
+    .ok();
+    if first.as_ref().is_some_and(|a| !is_software(&a.get_info())) {
+        return first;
+    }
+    let hardware = pollster::block_on(instance.enumerate_adapters(backends))
+        .into_iter()
+        .filter(|a| !is_software(&a.get_info()) && surface.is_none_or(|s| a.is_surface_supported(s)))
+        .max_by_key(|a| match a.get_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => 3,
+            wgpu::DeviceType::IntegratedGpu => 2,
+            _ => 1,
+        });
+    hardware.or(first)
 }
 
 impl Renderer {
@@ -919,6 +951,8 @@ impl Renderer {
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
         let mut found = None;
+        // A software adapter is taken only when no backend has a graphics card (`pick_adapter`).
+        let mut software = None;
         let mut why = String::new();
         for b in backends().into_iter().filter(|b| !b.is_empty()) {
             let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
@@ -931,21 +965,20 @@ impl Renderer {
                     continue;
                 }
             };
-            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-                apply_limit_buckets: false,
-            }));
-            match adapter {
-                Ok(a) => {
+            match pick_adapter(&instance, b, Some(&surface)) {
+                Some(a) if is_software(&a.get_info()) => {
+                    if software.is_none() {
+                        software = Some((surface, a));
+                    }
+                }
+                Some(a) => {
                     found = Some((surface, a));
                     break;
                 }
-                Err(e) => why = e.to_string(),
+                None => why = format!("no {b:?} adapter for the window"),
             }
         }
-        let (surface, adapter) = found.ok_or(RenderError::NoAdapter(why))?;
+        let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
         // The pass times, and the indirect draws' first instance that Skip hidden scenery's bundles take (occlusion.rs).
         let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
         // The saved shader cache, where the backend has one (pipeline_cache.rs).
@@ -1217,6 +1250,11 @@ impl Renderer {
         format!("{} ({:?}, {})", i.name, i.backend, i.driver_info)
     }
 
+    /// Drawing on the processor (`is_software`): no graphics card with a Direct3D 12 or Vulkan driver.
+    pub fn software(&self) -> bool {
+        is_software(&self.adapter_info)
+    }
+
     pub fn backend(&self) -> String {
         format!("{:?}", self.adapter_info.backend)
     }
@@ -1407,6 +1445,15 @@ impl Renderer {
                 })
                 .collect();
             l.frame(&self.queue, &birds);
+        }
+    }
+
+    /// The keyframed placed models' clock (track-scene.js `updateTrackWorld`): the world's time moves on by `dt`;
+    /// `clock` the session's race clock under the CommPatch4 physics with keyframed collision (race.js
+    /// `keyframeClock`), `None` without it; `crush` each top-crush car's share when the frame has them.
+    pub fn advance_keyframes(&mut self, dt: f64, clock: Option<f64>, crush: Option<&[f64]>) {
+        if let Some(k) = self.track.as_mut().and_then(|t| t.keyframed.as_mut()) {
+            k.advance(dt, clock, crush);
         }
     }
 
@@ -1757,6 +1804,10 @@ impl Renderer {
         // Each scene object's first instance, for the shadow shells (shells.rs).
         let mut object_bases: Vec<u32> = Vec::with_capacity(scene.objects.len());
         let mut object_boxes: HashMap<u32, crate::occlusion::Bounds> = HashMap::new();
+        // The keyframed placed models (keyframed.rs): each one's frames and run of vertices, and its placements'
+        // instances, which cast with what moves (sun-shadows.js: a mesh with `frameCount` is a dynamic caster).
+        let mut keyframed_meshes: Vec<crate::keyframed::KeyframedMesh> = Vec::new();
+        let mut keyframed_loose: Vec<(u32, Mat4, usize, f32)> = Vec::new();
         for obj in &scene.objects {
             object_bases.push(instances.len() as u32);
             if obj.placements.is_empty() {
@@ -1764,6 +1815,7 @@ impl Renderer {
             }
             let base = instances.len() as u32;
             let reach = mesh_reach(&obj.mesh);
+            let animated = obj.keyframes.as_ref().filter(|k| k.frames.len() > 1);
             for p in &obj.placements {
                 let placed = Mat4::from_cols_array(&p.matrix);
                 let m = instance_matrix(placed, p.local_scale, obj.facing);
@@ -1771,17 +1823,25 @@ impl Renderer {
                     let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m };
                     moving.slots.entry(s).or_default().push(ms);
                 }
-                instances.push(Instance { model: m.to_cols_array(), info: [obj.facing as u32, 0, 0, 0] });
+                if animated.is_some() {
+                    keyframed_loose.push((instances.len() as u32, m, object_draws.len(), reach * p.local_scale.iter().fold(1f32, |a, b| a.max(b.abs()))));
+                }
+                instances.push(Instance { model: m.to_cols_array(), info: [obj.facing as u32, animated.is_some() as u32, 0, 0] });
             }
-            // The box round its placements, for Skip hidden scenery (track-scene.js `boundInstances`).
+            // The box round its placements, for Skip hidden scenery (track-scene.js `boundInstances`). Not a keyframed
+            // model's: OpenMTM2 places those apart (`placeAnimatedObjects`), where occlusion.js never leaves them out.
             let placed: Vec<Mat4> = instances[base as usize..].iter().map(|i| Mat4::from_cols_array(&i.model)).collect();
-            if let Some(b) = crate::occlusion::instances_box(&obj.mesh.positions, &placed, obj.facing) {
+            if let Some(b) = crate::occlusion::instances_box(&obj.mesh.positions, &placed, obj.facing).filter(|_| animated.is_none()) {
                 object_boxes.insert(base, b);
             }
             // A placed model's cut-outs with Natural light: alpha to coverage (`cleanEdges`).
             geo.coverage = clean_edges;
+            let first_vertex = geo.vertices.len() as u32;
             let draws = geo.add(&obj.mesh);
             geo.coverage = false;
+            if let Some(k) = animated {
+                keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
+            }
             for &dr in &draws {
                 statics.push((dr, base, obj.placements.len() as u32));
                 casters.push((dr, base, obj.placements.len() as u32));
@@ -1889,7 +1949,14 @@ impl Renderer {
             Vec::new()
         };
         let drag_beams: Vec<Draw> = scene.drag_beams.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-        let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), wgpu::BufferUsages::VERTEX, &mut bytes);
+        // The keyframed models' poses are written into the vertices (keyframed.rs).
+        let vertex_usage = if keyframed_meshes.is_empty() { wgpu::BufferUsages::VERTEX } else { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE };
+        let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage, &mut bytes);
+        let keyframed = crate::keyframed::Keyframed::new(d, &mut self.shaders, &vertices, &keyframed_meshes).unwrap_or_else(|e| {
+            eprintln!("keyframed models: {e}");
+            None
+        });
+        bytes += keyframed.as_ref().map(|k| k.bytes).unwrap_or(0);
         let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX, &mut bytes);
         let instance_buf = buffer(d, "instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, &mut bytes);
         let truck_capacity = trucks.len().max(8) * TRUCK_SLOTS * 2;
@@ -2198,6 +2265,7 @@ impl Renderer {
             evo_grass,
             evo_life,
             heli,
+            keyframed,
             collision: None,
             object_boxes,
             occlusion: None,
@@ -2210,6 +2278,10 @@ impl Renderer {
         });
         let cascades = if self.visuals.light { Cascades::new(scene.world_ft).natural() } else { Cascades::new(scene.world_ft) };
         self.shadow_frames = ShadowFrames { cascades, ..Default::default() };
+        // The keyframed placements cast with what moves from the start (their instances' `info.y` 1).
+        for (slot, m, object, reach) in keyframed_loose {
+            self.shadow_frames.loose.insert(slot, (m, object, reach));
+        }
     }
 
     /// Whether the window gave no picture at the last frame (hidden, minimised). The loop then asks again a little
@@ -2610,6 +2682,12 @@ impl Renderer {
             }
             _ => None,
         };
+        // The keyframed placed models' poses this frame (track-scene.js `updateTrackWorld`); a pose that changed casts
+        // anew (sun-shadows.js `invalidateIfMoved`).
+        let keyframes_moved = match self.track.as_mut().and_then(|t| t.keyframed.as_mut()) {
+            Some(k) => k.frame(&self.queue),
+            None => false,
+        };
         // Moved objects and the trucks' instances.
         let mut truck_draws: Vec<(&Draw, u32)> = Vec::new();
         // Time Attack's ghost's draws (extensions/gpu.rs), with the trucks' instances.
@@ -2623,7 +2701,7 @@ impl Renderer {
         let mut movers: Vec<Caster> = Vec::new();
         let mut truck_slots: Vec<u32> = Vec::new();
         let mut loose_now: Vec<(u32, usize)> = Vec::new();
-        let mut cast_moved = false;
+        let mut cast_moved = keyframes_moved;
         // Each truck's body matrix, drawn or not (the 3D cockpit hangs from the one the view sits in), and the 3D
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
@@ -2923,6 +3001,10 @@ impl Renderer {
         let mirror_glow: Vec<crate::glow::GlowRun> = beam_runs.iter().chain(&mirror_lens_runs).copied().collect();
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        // The keyframed models' poses into the track's vertices, before the shadows and the picture draw them.
+        if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
+            k.dispatch(&mut encoder);
+        }
         let timer = self.timer.as_ref();
         // The sun's shadows (`SunShadows.update` and the shadow pass), before the picture that reads them.
         // A sun under the horizon casts nothing, nor a shadow of no strength (Pitch Black with Natural light).

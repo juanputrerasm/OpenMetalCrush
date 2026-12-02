@@ -5,6 +5,7 @@
 //! the track's terrain as the engine holds it and its water. Falls never touch the simulation.
 
 use crate::level::Level;
+use omc_rules::strings::{Notice, NoticeArg};
 use crate::pod_set::PodSet;
 use openphotex::mtm::heights::Mtm2TerrainMode;
 use openphotex_sim::cp4::falls::{build_fall_meshes, fall_ground, fall_height_range, fall_water, read_fall_file, FallBuildOptions, FallFile, FallHeights, FallLake, FallLakes, FallMeshes, FallSamples};
@@ -36,13 +37,13 @@ pub fn read_level_falls(vfs: &PodSet, stems: &[String], level_mount: Option<&str
 }
 
 /// The messages the loader shows when the file itself fails (`fallReadNotices`).
-pub fn fall_read_notices(size: usize, file: &FallFile) -> Vec<String> {
+pub fn fall_read_notices(size: usize, file: &FallFile) -> Vec<Notice> {
     if size == 0 {
-        return vec!["This track's waterfalls file could not be read.".into()];
+        return vec![Notice::plain("This track's waterfalls file could not be read.")];
     }
     match file.status {
         0 => Vec::new(),
-        4 => vec!["This track's waterfalls need a newer build.".into()],
+        4 => vec![Notice::plain("This track's waterfalls need a newer build.")],
         s => {
             let why = match s {
                 1 => "empty file",
@@ -52,19 +53,19 @@ pub fn fall_read_notices(size: usize, file: &FallFile) -> Vec<String> {
                 6 => "authored for a different terrain size",
                 _ => "no usable waterfall list",
             };
-            vec![format!("This track's waterfalls file is damaged ({why}) and was not loaded.")]
+            vec![Notice { text: "This track's waterfalls file is damaged (<<1>>) and was not loaded.".into(), args: vec![NoticeArg::Tag(why.into())] }]
         }
     }
 }
 
 /// The messages after the build (`fallBuildNotices`).
-pub fn fall_build_notices(m: &FallMeshes) -> Vec<String> {
+pub fn fall_build_notices(m: &FallMeshes) -> Vec<Notice> {
     let mut out = Vec::new();
     if m.skipped {
-        out.push("Some of this track's waterfalls were skipped.".into());
+        out.push(Notice::plain("Some of this track's waterfalls were skipped."));
     }
     if m.too_big {
-        out.push("Some of this track's waterfalls were too big and were left out.".into());
+        out.push(Notice::plain("Some of this track's waterfalls were too big and were left out."));
     }
     out
 }

@@ -371,10 +371,31 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
             sky_source: build.render.sky_source.clone(),
             evo,
             collision_boxes: crate::track_scene::collision_boxes(&build.sim),
+            sight_boxes: crate::name_sight::sight_boxes(&build.sim),
             mode_dress: dress,
+            notices: truck_notices(&build.render.trucks),
+            track_notices: track_notices(&build),
         },
         times,
     ))
+}
+
+/// OMC only (OpenMTM2 says nothing: docs/OPENMTM2_BUGS.md): the race's trucks built without some of the files they
+/// name (`TruckRender::missing`), each logged and returned for the race's notice the first time in a run.
+pub fn truck_notices(trucks: &[omc_assets::render_data::TruckRender]) -> Vec<String> {
+    let notices: Vec<String> = trucks.iter().filter_map(|t| omc_assets::truck::missing_notice(t).filter(|_| omc_assets::truck::first_notice(&t.file))).collect();
+    for n in &notices {
+        eprintln!("truck: {n}");
+    }
+    notices
+}
+
+/// The track build's messages for the race screen, each logged.
+pub fn track_notices(build: &omc_assets::track::TrackBuild) -> Vec<omc_rules::strings::Notice> {
+    for n in &build.notices {
+        eprintln!("track: {}", n.english());
+    }
+    build.notices.clone()
 }
 
 /// The race type a dev run's mode stands for (`raceType`): a drag strip's, else a circuit's.

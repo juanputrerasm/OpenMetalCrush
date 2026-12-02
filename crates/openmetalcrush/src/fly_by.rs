@@ -70,6 +70,22 @@ pub fn start_pose(straights: &[omc_rules::cameras::Straight], world_ft: f64, gro
     ([x, ground(x, z) + START_UP_FT, z], yaw)
 }
 
+/// The console's banner in a fly-by (`banner`), with the camera's position. OpenMTM2's has no position
+/// (docs/OPENMTM2_BUGS.md).
+pub fn banner(d: &Desk) -> String {
+    let scheme = d.fly_scheme.unwrap_or_default();
+    format!(
+        "{}\nFly-by: {} ({}), {} controls\nCamera X:{} Y:{} Z:{}\nType help for commands",
+        crate::product::watermark(),
+        d.track_name,
+        d.track_file,
+        scheme.label(),
+        d.pos[0].round(),
+        d.pos[1].round(),
+        d.pos[2].round()
+    )
+}
+
 /// The fly-by's console commands over the desk (`commands`). The scheme and following are answered by the race from
 /// the desk's requests.
 pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk) {

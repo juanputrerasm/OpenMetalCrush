@@ -210,6 +210,9 @@ pub struct PlacedModel {
     pub placements: Vec<Placement>,
     /// Camera-facing scenery (SIT types 8 and 9): turned about its vertical toward the camera.
     pub facing: bool,
+    /// An animated model's frames (track-scene.js `placeAnimatedObjects`): its placements share one pose, blended into
+    /// its vertices each frame (keyframed.rs). `None` for a still model.
+    pub keyframes: Option<crate::keyframed::Keyframes>,
 }
 
 /// A polyline (the course in the debug view).

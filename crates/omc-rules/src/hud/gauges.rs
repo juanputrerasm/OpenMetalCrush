@@ -143,6 +143,16 @@ mod tests {
     }
 
     #[test]
+    fn an_evo_gearbox_shows_all_its_forward_gears() {
+        // A 4x4 Evolution vehicle's own gearbox (sim-worker.js `forwardGears = maxGear - 3`): five forward gears.
+        assert_eq!(gear_label(8), "5");
+        assert_eq!(gear_strip(4, 5), ["P", "R", "N", "1", "2", "3", "4", "5"]);
+        // A gear past the strip's count still has its letter (race-gauges.js `Math.max(gears, gear - 3)`).
+        assert_eq!(gear_strip(10, 5).last().map(String::as_str), Some("7"));
+        assert_eq!(gear_label(0), "");
+    }
+
+    #[test]
     fn the_exes_sweeps() {
         let inf = f64::INFINITY;
         assert!((gauge_angle(0.0, 214.5, 2.65, inf).to_degrees() - 214.5).abs() < 1e-9);
