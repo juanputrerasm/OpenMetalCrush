@@ -423,7 +423,7 @@ fn results_are_exchanged_by_the_rslt_barrier() {
     l.flush();
     let ann = l.s[1].self_id();
     let ann_vehicle = l.s[0].race_link().unwrap().entrants().iter().find(|e| e.dpid == ann).unwrap().vehicle;
-    let res: Vec<Vec<(u32, RaceResult)>> = l.ev[0].iter().filter_map(|e| if let LegacyEvent::Results(r) = e { Some(r.clone()) } else { None }).collect();
+    let res: Vec<Vec<(u32, RaceResult)>> = l.ev[0].iter().filter_map(|e| if let LegacyEvent::Results { by_vehicle, .. } = e { Some(by_vehicle.clone()) } else { None }).collect();
     assert_eq!(res.len(), 1);
     let at_host = res[0].iter().find(|(v, _)| *v == ann_vehicle).unwrap().1;
     assert_eq!(at_host.total, 190.0);
@@ -989,4 +989,28 @@ fn as_a_cp4_host_our_0x17_by_vehicle_number_goes_out_by_truck_index() {
     assert_eq!([sent[0], sent[1], sent[2]], [[10.0, 1.0, 20.0], [30.0, 1.0, 40.0], [0.0, 0.0, 0.0]]);
     host.leave();
     ann.leave();
+}
+
+#[test]
+fn a_cp4_room_the_hosts_cancel_ends_the_results_barrier_without_results() {
+    // JS tests/cp4-054-hotfix4.test.mjs: "a CP4 room: the host's cancel (0x0e 9) ends the results barrier without
+    // results (21.6)".
+    let mut l = Lobby::new(&["Host", "Ann", "Ben"], false, |_, o| o.profile = Some(Profile::Cp4));
+    l.s[0].set_track("TPARK.SIT", "Farm Road 29").unwrap();
+    l.flush();
+    l.s[1].set_ready(true);
+    l.s[2].set_ready(true);
+    l.flush();
+    l.s[0].start(None, || 0).unwrap();
+    l.flush();
+    l.take(1);
+    // Ann waits on Ben's results; the host cancels the game meanwhile.
+    l.s[1].race_link().unwrap().exchange_results(MyResult { laps: 3, total: 190.0, best: 61.0, laps_led: 0 });
+    l.flush();
+    l.s[0].race_link().unwrap().finish(EXIT_CANCELLED);
+    l.flush();
+    l.clock.add(1000.0);
+    l.flush();
+    let got: Vec<bool> = l.take(1).iter().filter_map(|e| if let LegacyEvent::Results { cancelled, .. } = e { Some(*cancelled) } else { None }).collect();
+    assert_eq!(got, [true]);
 }

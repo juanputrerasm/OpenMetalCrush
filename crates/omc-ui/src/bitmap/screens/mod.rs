@@ -50,3 +50,55 @@ pub fn make(route: &Route, ctx: &mut MenuContext) -> Box<dyn Screen> {
         Route::Multiplayer => Box::new(multiplayer::Multiplayer::new(ctx)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::net_kit::test_support::Harness;
+    use super::*;
+    use crate::bitmap::net::NetView;
+
+    /// The words a screen writes in a frame, under the table in force.
+    fn words(h: &mut Harness, route: &Route) -> Vec<String> {
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(route, ctx));
+        h.frame(screen.as_mut(), &net, None, "", Vec::new());
+        std::mem::take(&mut h.texts)
+    }
+
+    #[test]
+    fn the_menu_screens_write_spanish_under_es() {
+        let mut h = Harness::new();
+        h.strings = omc_rules::strings::load_strings("es", Vec::new());
+        // A sample of screens and what each must say: the frame's bar and corner, and the screen's own words.
+        let cases: [(Route, &[&str]); 5] = [
+            (Route::Start, &["Registro de conductor", "Manual Monster", "Opciones"]),
+            (Route::Races, &["Carreras", "Garaje", "Multijugador"]),
+            (Route::Hall, &["SALÓN DE LA FAMA", "Continuar"]),
+            (Route::About, &["Continuar"]),
+            (Route::Manual { topic: None }, &["Volver"]),
+        ];
+        for (route, want) in cases {
+            let said = words(&mut h, &route);
+            for w in want {
+                assert!(said.iter().any(|t| t.contains(w)), "{route:?}: {w} not in {said:?}");
+            }
+            for english in ["Driver Check-in", "Options", "Continue", "Monster Manual"] {
+                assert!(!said.iter().any(|t| t == english), "{route:?} still says {english}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_language_change_shows_on_the_next_frame() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Start, ctx));
+        h.frame(screen.as_mut(), &net, None, "", Vec::new());
+        assert!(h.texts.iter().any(|t| t == "Driver Check-in"));
+        // The same screen, the table changed between frames (Options' Language put to use): no restart, no new screen.
+        h.strings = omc_rules::strings::load_strings("es", Vec::new());
+        h.frame(screen.as_mut(), &net, None, "", Vec::new());
+        assert!(h.texts.iter().any(|t| t == "Registro de conductor"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Driver Check-in"));
+    }
+}

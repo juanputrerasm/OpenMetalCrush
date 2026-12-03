@@ -36,7 +36,9 @@ pub struct Garage {
 
 impl Garage {
     pub fn new(ctx: &mut MenuContext) -> Garage {
-        Garage { game: vehicle_game(ctx.data.profiles.current_driver().last_truck.as_deref()) }
+        // The truck the race would take (`player_truck`: the driver's, or the first shown when its archive is gone),
+        // not the stored `last_truck`, which still names a removed truck (OpenMTM2 reads `lastTruck`: OPENMTM2_BUGS.md).
+        Garage { game: vehicle_game(ctx.player_truck().as_deref()) }
     }
 }
 
@@ -148,13 +150,13 @@ fn evo_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     let r = EXTRA_RECT;
     ui.panel(r);
     let (x0, mut y) = (r[0] + 10.0, r[1] + 6.0);
-    ui.text(FontKind::Bold, x0, y, "4x4 Evolution settings", colors::GOLD);
+    ui.text(FontKind::Bold, x0, y, &ctx.tr("4x4 Evolution settings"), colors::GOLD);
     y += 18.0;
-    ui.text(FontKind::Body, x0, y + 3.0, "Tire Type", colors::WHITE);
+    ui.text(FontKind::Body, x0, y + 3.0, &ctx.tr("Tire Type"), colors::WHITE);
     for (i, t) in EVO_TREADS.iter().enumerate() {
         let b = [r[0] + 120.0 + i as f32 * 62.0, y, 58.0, 18.0];
         let style = if setup.evo.tread as usize == i { ButtonStyle::Primary } else { ButtonStyle::Normal };
-        if ui.button(&format!("garage.tread.{i}"), b, t, style, true) {
+        if ui.button(&format!("garage.tread.{i}"), b, &ctx.tr(t), style, true) {
             setup.evo.tread = i as u8;
             if i <= 2 {
                 setup.tire_cut = i as u8;
@@ -164,14 +166,14 @@ fn evo_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     y += 24.0;
     for s in &EVO_GARAGE_SLIDERS {
         let v = evo_value(setup, s.key);
-        ui.text(FontKind::Body, x0, y, s.label, colors::WHITE);
-        ui.text(FontKind::Body, x0 + 120.0, y, &evo_slider_reading(s.key, v), colors::GOLD);
-        if s.stock && ui.button(&format!("garage.stock.{}", s.key), [r[0] + r[2] - 60.0, y - 2.0, 50.0, 16.0], "Stock", ButtonStyle::Normal, true) {
+        ui.text(FontKind::Body, x0, y, &ctx.tr(s.label), colors::WHITE);
+        ui.text(FontKind::Body, x0 + 120.0, y, &ctx.tr(&evo_slider_reading(s.key, v)), colors::GOLD);
+        if s.stock && ui.button(&format!("garage.stock.{}", s.key), [r[0] + r[2] - 60.0, y - 2.0, 50.0, 16.0], &ctx.tr("Stock"), ButtonStyle::Normal, true) {
             set_evo(setup, s.key, None);
         }
         y += 16.0;
-        ui.text_in(FontKind::Small, [x0, y, 70.0, 16.0], s.ends[0], colors::MUTED, Align::Centre);
-        ui.text_in(FontKind::Small, [r[0] + r[2] - 80.0, y, 70.0, 16.0], s.ends[1], colors::MUTED, Align::Centre);
+        ui.text_in(FontKind::Small, [x0, y, 70.0, 16.0], &ctx.tr(s.ends[0]), colors::MUTED, Align::Centre);
+        ui.text_in(FontKind::Small, [r[0] + r[2] - 80.0, y, 70.0, 16.0], &ctx.tr(s.ends[1]), colors::MUTED, Align::Centre);
         let mut pct = (v.unwrap_or(0.5) * 100.0).round();
         if ui.slider(&format!("garage.evo.{}", s.key), [x0 + 74.0, y, r[2] - 168.0, 16.0], 0.0, 100.0, 5.0, &mut pct, true) {
             let before = v.unwrap_or(0.5);
@@ -181,13 +183,13 @@ fn evo_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
         }
         y += 20.0;
     }
-    if ui.button("garage.evo.default", [x0, r[1] + r[3] - 26.0, 120.0, 20.0], "Default Settings", ButtonStyle::Normal, true) {
+    if ui.button("garage.evo.default", [x0, r[1] + r[3] - 26.0, 120.0, 20.0], &ctx.tr("Default Settings"), ButtonStyle::Normal, true) {
         setup.evo = DEFAULT_EVO_GARAGE;
         setup.tire_cut = setup.evo.tread.min(2);
     }
     let physics = serde_json::to_value(ctx.data.settings.physics).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
     if !matches!(physics.as_str(), "auto" | "evo1" | "evo2") {
-        ui.paragraph(FontKind::Small, [x0 + 128.0, r[1] + r[3] - 28.0, r[2] - 148.0, 28.0], "Used when the race runs on a 4x4 Evolution physics model (Options, Physics).", colors::MUTED);
+        ui.paragraph(FontKind::Small, [x0 + 128.0, r[1] + r[3] - 28.0, r[2] - 148.0, 28.0], &ctx.tr("Used when the race runs on a 4x4 Evolution physics model (Options, Physics)."), colors::MUTED);
     }
 }
 
@@ -204,7 +206,7 @@ fn cpr_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     }
     let r = EXTRA_RECT;
     ui.panel(r);
-    ui.text(FontKind::Bold, r[0] + 8.0, r[1] + 4.0, "CART Precision Racing setup", colors::GOLD);
+    ui.text(FontKind::Bold, r[0] + 8.0, r[1] + 4.0, &ctx.tr("CART Precision Racing setup"), colors::GOLD);
     let mut current = clean_cpr_setup(setup.cpr.as_ref()).unwrap_or_else(stock_cpr_setup);
     let before = current.clone();
     let lh = 14.0;
@@ -216,11 +218,11 @@ fn cpr_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
         let x = r[0] + 8.0 + c as f32 * (col_w + 8.0);
         if s.group != group {
             group = s.group;
-            ui.text(FontKind::Small, x, y[c], &group.to_uppercase(), colors::MUTED);
+            ui.text(FontKind::Small, x, y[c], &ctx.tr(group).to_uppercase(), colors::MUTED);
             y[c] += lh - 2.0;
         }
         let v = (s.get)(&current);
-        ui.text_in(FontKind::Small, [x, y[c], 74.0, lh], s.label, colors::WHITE, Align::Left);
+        ui.text_in(FontKind::Small, [x, y[c], 74.0, lh], &ctx.tr(s.label), colors::WHITE, Align::Left);
         let mut val = v;
         if ui.slider(&format!("garage.cpr.{}", s.id), [x + 76.0, y[c] + 1.0, col_w - 76.0 - 50.0, lh - 2.0], s.min, s.max, s.step, &mut val, true) {
             (s.set)(&mut current, val);
@@ -231,9 +233,10 @@ fn cpr_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     // The differential and the tires, under the car's sliders.
     let x = r[0] + 16.0 + col_w;
     let mut yy = y[1] + 4.0;
+    let strings = ctx.strings;
     let choice = |ui: &mut Ui, key: &str, label: &str, options: &[(f64, &str)], value: f64, yy: f32| -> Option<f64> {
-        ui.text_in(FontKind::Small, [x, yy, 74.0, 20.0], label, colors::WHITE, Align::Left);
-        let labels: Vec<String> = options.iter().map(|o| o.1.to_string()).collect();
+        ui.text_in(FontKind::Small, [x, yy, 74.0, 20.0], &strings.tr(label), colors::WHITE, Align::Left);
+        let labels: Vec<String> = options.iter().map(|o| strings.tr(o.1)).collect();
         let mut i = options.iter().position(|o| o.0 == value).unwrap_or(0);
         ui.select(key, [x + 76.0, yy, col_w - 76.0, 20.0], &labels, &mut i, true).then(|| options[i].0)
     };
@@ -250,9 +253,10 @@ fn cpr_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     // The game's setups: a `.gar` in, or the car's setup out as one; Default Settings is the stock setup again.
     let by = r[1] + r[3] - 24.0;
     let mut bx = r[0] + 8.0;
-    for (key, label) in [("load", "Load Settings"), ("save", "Save Settings"), ("default", "Default Settings")] {
-        let w = ui.text_width(FontKind::Small, label) + 16.0;
-        if ui.button(&format!("garage.cpr.{key}"), [bx, by, w, 20.0], label, ButtonStyle::Normal, true) {
+    for (key, tag) in [("load", "Load Settings"), ("save", "Save Settings"), ("default", "Default Settings")] {
+        let label = ctx.tr(tag);
+        let w = ui.text_width(FontKind::Small, &label) + 16.0;
+        if ui.button(&format!("garage.cpr.{key}"), [bx, by, w, 20.0], &label, ButtonStyle::Normal, true) {
             match key {
                 "load" => ctx.actions.push(crate::bitmap::context::MenuAction::OpenFile { purpose: "cpr-gar", title: "Load Settings", extensions: &["gar", "GAR", "txt"] }),
                 "save" => ctx.actions.push(crate::bitmap::context::MenuAction::SaveFile { title: "Save Settings", name: "openmtm2.gar".into(), bytes: cpr_setup_to_gar(Some(&current)).into_bytes(), extensions: &["gar"] }),
@@ -263,6 +267,32 @@ fn cpr_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     }
     let physics = serde_json::to_value(ctx.data.settings.physics).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
     if !matches!(physics.as_str(), "auto" | "track" | "cpr") {
-        ui.paragraph(FontKind::Small, [bx + 4.0, by - 4.0, r[0] + r[2] - bx - 10.0, 28.0], "Used when the race runs on the CART Precision Racing physics model (Options, Physics).", colors::MUTED);
+        ui.paragraph(FontKind::Small, [bx + 4.0, by - 4.0, r[0] + r[2] - bx - 10.0, 28.0], &ctx.tr("Used when the race runs on the CART Precision Racing physics model (Options, Physics)."), colors::MUTED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::net_kit::test_support::Harness;
+    use super::*;
+    use crate::bitmap::net::NetView;
+    use omc_rules::catalog::CatalogTruck;
+
+    fn truck(file: &str, game: Option<&str>) -> CatalogTruck {
+        CatalogTruck { file: file.into(), name: file.into(), game: game.map(String::from), ..Default::default() }
+    }
+
+    #[test]
+    fn a_removed_trucks_garage_follows_the_truck_the_race_takes() {
+        let mut h = Harness::new();
+        h.catalog.trucks = vec![truck("BIGFOOT.TRK", None), truck("EVO2:HUMMER.TRK", Some("EVO2"))];
+        h.data.profiles.current_driver_mut().last_truck = Some("EVO2:HUMMER.TRK".into());
+        let net = NetView::default();
+        let (game, _) = h.with(&net, |ctx| Garage::new(ctx).game);
+        assert_eq!(game.as_deref(), Some("EVO2"));
+        // The Evo 2 archive is gone: the race falls back to the first truck shown, and so does the Garage.
+        h.catalog.trucks.truncate(1);
+        let (game, _) = h.with(&net, |ctx| Garage::new(ctx).game);
+        assert_eq!(game, None);
     }
 }

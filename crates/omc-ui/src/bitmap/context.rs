@@ -9,6 +9,7 @@ use omc_rules::catalog::Catalog;
 use omc_rules::hall_of_fame::Hall;
 use omc_rules::profile::{Garage, Profiles};
 use omc_rules::settings::Settings;
+use omc_rules::strings::Strings;
 use omc_rules::drag_weekend::{DragPass, DragWeekend};
 use omc_rules::tournament::{Run, Tournament};
 use omc_rules::winners::ResultRow;
@@ -186,7 +187,7 @@ pub enum MenuAction {
     OpenOptions,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).
     OpenExtensionOptions(String),
-    /// The Web Page button: mtm2.com in the browser.
+    /// The Web Page button: openmtm2.github.io in the system's browser.
     OpenUrl(String),
     /// The results' Instant Replay.
     InstantReplay,
@@ -211,6 +212,20 @@ pub struct PreviewRequest {
     pub rect: [f32; 4],
     /// "turn" (Driver Check-in), "crown" (the winner) or "still".
     pub mode: &'static str,
+    /// The player's hand on a "turn" preview's camera this frame (OMC only).
+    pub control: PreviewControl,
+}
+
+/// The player's hand on the Driver Check-in preview's camera (OMC only, user 2026-12-03): a drag across it turns the
+/// camera round the truck, the wheel over it zooms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PreviewControl {
+    /// The pointer's drag across the preview this frame, stage pixels, right positive.
+    pub drag: f32,
+    /// The press is held on the preview (a drag, moving or not).
+    pub held: bool,
+    /// Wheel lines over the preview, down (zoom out) positive.
+    pub zoom: f32,
 }
 
 /// A file the player picked after `MenuAction::OpenFile`.
@@ -253,9 +268,22 @@ pub struct MenuContext<'a> {
     pub random: &'a mut dyn FnMut() -> f64,
     /// The network game and the multiplayer screens' state (`context.net`; `bitmap::net`).
     pub net: &'a super::net::NetView,
+    /// The message table in force (`context.t`): the language's, the install's `.LOC` first. Every player-visible text
+    /// of the screens goes through it by its English tag, as OpenMTM2's screens call `t(...)`.
+    pub strings: &'a Strings,
 }
 
 impl MenuContext<'_> {
+    /// `t(tag, ...args)`: the tag's text in the table in force, `<<n>>` filled.
+    pub fn t(&self, tag: &str, args: &[&str]) -> String {
+        self.strings.t(tag, args)
+    }
+
+    /// `t(tag)`.
+    pub fn tr(&self, tag: &str) -> String {
+        self.strings.tr(tag)
+    }
+
     /// The picked file for `purpose`, taken.
     pub fn take_file(&mut self, purpose: &str) -> Option<PickedFile> {
         if self.file.as_ref().is_some_and(|f| f.purpose == purpose) {

@@ -114,7 +114,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     omc_rules::graphics::apply_graphics(&mut settings, &hardware);
     settings.rain_puddles |= args.puddles;
     let visuals = omc_rules::visuals::track_visuals(&settings, weather, None);
-    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font };
+    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None };
     track_race(&vfs, o, times)
 }
 
@@ -124,6 +124,8 @@ pub struct TrackRace<'a> {
     pub weather: i32,
     pub truck: Option<&'a str>,
     pub replay: Option<openphotex::mtm::replay::MtmReplay>,
+    /// The replay's surface models (a race's own film, replay.js `replay.surfaceBoxes`; a .rpl file carries none).
+    pub surface_boxes: Option<Vec<usize>>,
     pub rules: String,
     pub difficulty: i32,
     pub look: Look,
@@ -171,6 +173,7 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     let sit = t.sit.to_string();
     let weather = t.weather;
     let replay_file = t.replay;
+    let replay_surfaces = t.surface_boxes.clone();
     let fallback = "BIGFOOT.TRK".to_string();
     let mut truck_files = vec![fallback.clone()];
     if let Some(tr) = t.truck {
@@ -259,12 +262,18 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     // back once the session runs, as GOLD's autopilot does.
     init.trucks[0].autopilot = false;
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
+    let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
     let terrain = crate::debug_scene::terrain_of(&init);
     times.lap("session init", &mut clock);
     let hud_course = init.course.clone().unwrap_or_default();
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
     let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
+    // `surfaceModelsFromBuild`; CP4 beta 0.54 hotfix 4); a replay's are its own (replay.js `replay.surfaceBoxes`).
+    let surface_boxes = if replay_file.is_some() { replay_surfaces.clone().unwrap_or_default() } else { session.surface_box_sources().to_vec() };
+    let surface_models = omc_assets::surface_models::surface_models_from_build(&build.sim.boxes, &build.sim.collision_soups, &surface_boxes, session.world.world_ft)
+        .map(std::sync::Arc::new);
     times.lap("session", &mut clock);
 
     let look = t.look;
@@ -304,8 +313,11 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
         Some(g) => g.ground_at(x, z),
         None => terrain.as_ref().map(|t| openphotex_sim::mtm2::terrain_height_at(t, x, z)).unwrap_or(0.0),
     };
-    // Community Patch 3's racing line on the drawn ground (race.js `createRaceLine(straights, ground)`).
-    adapted.scene.lines.extend(crate::track_scene::race_line(t.race_line, &race_line_mode, &straights, &ground_at));
+    // Community Patch 3's racing line (race.js `createRaceLine`), on the surface models as CP4 beta 0.54 hotfix 4 lays
+    // it, else on the drawn ground (`createLineHeights(ground, surfaceSight)`).
+    let sight = surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn));
+    adapted.scene.lines.extend(crate::track_scene::race_line(t.race_line, &race_line_mode, &line_straights, &mut |x, z, c| heights.height(x, z, c)));
     if t.mode.as_deref() == Some("drag") {
         // On the drawn ground (race.js `createDragBeams(..., ground)`).
         adapted.scene.drag_beams = crate::track_scene::drag_beams_mesh(&build.sim.checkpoints, &ground_at);
@@ -335,6 +347,7 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
         names: r.vehicles.iter().map(|v| v.driver.clone()).collect(),
         replay: r,
         extension: None,
+        surface_boxes: replay_surfaces,
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
@@ -375,6 +388,8 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
             mode_dress: dress,
             notices: truck_notices(&build.render.trucks),
             track_notices: track_notices(&build),
+            surface_boxes,
+            surface_models,
         },
         times,
     ))

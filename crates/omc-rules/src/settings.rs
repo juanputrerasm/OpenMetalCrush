@@ -460,6 +460,9 @@ pub struct Settings {
     pub names: u32,
     pub name_transparency: f64,
     pub system_font: bool,
+    /// OMC only (user, 2026-12-03; not in OpenMTM2): the race HUD's text size, percent (`options_lists::hud_text_scale`):
+    /// the timing board, the gauges' figures, the drive mode and the loading board. The version mark keeps its size.
+    pub hud_text_size: u32,
     pub solo_chat: bool,
     pub caption_bar: bool,
     pub shift_in_auto: bool,
@@ -642,6 +645,7 @@ impl Default for Settings {
             names: 0,
             name_transparency: 0.5,
             system_font: false,
+            hud_text_size: 100,
             solo_chat: true,
             caption_bar: false,
             shift_in_auto: true,

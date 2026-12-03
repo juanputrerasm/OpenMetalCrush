@@ -12,6 +12,7 @@ use crate::bitmap::context::MenuContext;
 use crate::bitmap::ui::{colors, ButtonStyle, FontKind, Ui};
 use omc_rules::extensions::{TeamPicker, PLAYER_PICK};
 use omc_rules::race_setup::{ordinal, START_PLACES};
+use omc_rules::strings::Strings;
 use serde_json::{Map, Value};
 
 pub struct Opponents {
@@ -65,7 +66,7 @@ impl Opponents {
     }
 
     /// The team modes' panel (`drawTeams`): each row the truck's name, its team colour and its role, "Auto" first.
-    fn teams(&mut self, ui: &mut Ui, r: [f32; 4], name_of: &dyn Fn(&str) -> String) {
+    fn teams(&mut self, ui: &mut Ui, strings: &Strings, r: [f32; 4], name_of: &dyn Fn(&str) -> String) {
         let Some((_, picker, picks)) = self.team.as_mut() else { return };
         let picker = *picker;
         let title = match (picker.roles.is_some(), picker.teams > 0) {
@@ -73,10 +74,10 @@ impl Opponents {
             (true, false) => "Sides",
             _ => "Teams",
         };
-        ui.text(FontKind::Bold, r[0], r[1], title, colors::WHITE);
+        ui.text(FontKind::Bold, r[0], r[1], &strings.tr(title), colors::WHITE);
         let mut rows: Vec<(String, String)> = Vec::new();
         if !self.spectator {
-            rows.push((PLAYER_PICK.to_string(), "You".to_string()));
+            rows.push((PLAYER_PICK.to_string(), strings.tr("You")));
         }
         rows.extend(self.selected.iter().map(|f| (f.clone(), name_of(f))));
         let (row_h, top) = (19.0, r[1] + 18.0);
@@ -99,7 +100,7 @@ impl Opponents {
                     ui.fill([x, y + 5.0, 9.0, 9.0], [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
                 }
                 ui.frame_rect([x, y + 5.0, 9.0, 9.0], [255, 255, 255, 102]);
-                let options: Vec<String> = std::iter::once("Auto".to_string()).chain(names.iter().map(|n| n.to_string())).collect();
+                let options: Vec<String> = std::iter::once(strings.tr("Auto")).chain(names.iter().map(|n| strings.tr(n))).collect();
                 let mut index = now.map_or(0, |v| v + 1);
                 if ui.select(&format!("opp.{field}.{key}"), [x + 14.0, y, 64.0, 18.0], &options, &mut index, true) {
                     Self::set_pick(picks, key, field, index.checked_sub(1));
@@ -112,7 +113,7 @@ impl Opponents {
                 choose(ui, if picker.teams > 0 { cols[2] } else { cols[1] }, "role", roles, picker.role_colours);
             }
         }
-        ui.paragraph(FontKind::Small, [r[0], top + shown.min(rows.len()) as f32 * row_h + 2.0, r[2], 28.0], "Auto leaves the choice to the mode, which evens the teams out.", colors::MUTED);
+        ui.paragraph(FontKind::Small, [r[0], top + shown.min(rows.len()) as f32 * row_h + 2.0, r[2], 28.0], &strings.tr("Auto leaves the choice to the mode, which evens the teams out."), colors::MUTED);
     }
 
     fn limit(&self) -> usize {
@@ -146,7 +147,7 @@ impl Opponents {
         let r = [30.0, 30.0, 580.0, 420.0];
         ui.fill(r, [0x17, 0x1c, 0x21, 250]);
         ui.frame_rect(r, [0x2a, 0x32, 0x3a, 255]);
-        ui.text(FontKind::DialogTitle, r[0] + 14.0, r[1] + 8.0, "Computer Opponents", colors::WHITE);
+        ui.text(FontKind::DialogTitle, r[0] + 14.0, r[1] + 8.0, &ctx.tr("Computer Opponents"), colors::WHITE);
         let shown: Vec<(String, String)> = ctx.trucks_shown().iter().map(|t| (t.file.clone(), t.name.clone())).collect();
         let name_of = |f: &str| shown.iter().find(|t| t.0 == f).map(|t| t.1.clone()).unwrap_or_else(|| f.to_string());
         let words = self.filter.trim().to_lowercase();
@@ -156,11 +157,11 @@ impl Opponents {
             .cloned()
             .collect();
         let (lx, rx, top, w, h) = (r[0] + 14.0, r[0] + 346.0, r[1] + 52.0, 220.0, 200.0);
-        ui.text(FontKind::Body, lx, top - 16.0, &format!("Available trucks: {}", available.len()), colors::GOLD);
-        ui.text(FontKind::Body, rx, top - 16.0, &format!("Selected opponents: {}/{}", self.selected.len(), self.full), colors::GOLD);
+        ui.text(FontKind::Body, lx, top - 16.0, &ctx.t("Available trucks: <<1>>", &[&available.len().to_string()]), colors::GOLD);
+        ui.text(FontKind::Body, rx, top - 16.0, &ctx.t("Selected opponents: <<1>>/<<2>>", &[&self.selected.len().to_string(), &self.full.to_string()]), colors::GOLD);
         ui.text_field("opp.filter", [lx, top, w, 20.0], &mut self.filter, 40);
         if self.filter.is_empty() && ui.editing_text("opp.filter").is_none_or(str::is_empty) {
-            ui.text(FontKind::Small, lx + 5.0, top + 4.0, "Filter", colors::MUTED);
+            ui.text(FontKind::Small, lx + 5.0, top + 4.0, &ctx.tr("Filter"), colors::MUTED);
         }
         ui.panel([lx, top + 24.0, w, h - 24.0]);
         let rows: Vec<Vec<String>> = available.iter().map(|t| vec![t.1.clone()]).collect();
@@ -180,13 +181,13 @@ impl Opponents {
         let mut remove = sev.activated;
         let mx = lx + w + 10.0;
         let bw = rx - mx - 10.0;
-        if ui.button("opp.add", [mx, top + 20.0, bw, 22.0], "Add >", ButtonStyle::Normal, true) {
+        if ui.button("opp.add", [mx, top + 20.0, bw, 22.0], &ctx.tr("Add >"), ButtonStyle::Normal, true) {
             add = self.avail_at.and_then(|i| available.get(i)).map(|t| t.0.clone());
         }
-        if ui.button("opp.remove", [mx, top + 48.0, bw, 22.0], "< Remove", ButtonStyle::Normal, true) {
+        if ui.button("opp.remove", [mx, top + 48.0, bw, 22.0], &ctx.tr("< Remove"), ButtonStyle::Normal, true) {
             remove = self.sel_at;
         }
-        if ui.button("opp.clear", [mx, top + 76.0, bw, 22.0], "Remove all", ButtonStyle::Normal, true) {
+        if ui.button("opp.clear", [mx, top + 76.0, bw, 22.0], &ctx.tr("Remove all"), ButtonStyle::Normal, true) {
             let was_full = self.selected.len() == self.full;
             self.selected.clear();
             self.after_remove(was_full);
@@ -200,7 +201,7 @@ impl Opponents {
             self.after_remove(was_full);
         }
         // Fill: random trucks added until the list holds the default number.
-        if ui.button("opp.fill", [mx, top + 120.0, bw, 22.0], "Fill", ButtonStyle::Normal, true) {
+        if ui.button("opp.fill", [mx, top + 120.0, bw, 22.0], &ctx.tr("Fill"), ButtonStyle::Normal, true) {
             let want = self.limit().min(ctx.data.settings.default_opponents as usize);
             let mut pool: Vec<String> = shown.iter().filter(|t| (self.spectator || t.0 != self.player) && !self.selected.contains(&t.0)).map(|t| t.0.clone()).collect();
             while self.selected.len() < want && !pool.is_empty() {
@@ -209,7 +210,7 @@ impl Opponents {
             }
         }
         let mut y = top + h + 12.0;
-        ui.text(FontKind::Body, lx, y + 4.0, "Default computer opponents", colors::TEXT);
+        ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("Default computer opponents"), colors::TEXT);
         let counts: Vec<String> = (0..=7).map(|n: u32| n.to_string()).collect();
         let mut c = (ctx.data.settings.default_opponents as usize).min(7);
         if ui.select("opp.default", [lx + 200.0, y, 60.0, 22.0], &counts, &mut c, true) {
@@ -217,8 +218,8 @@ impl Opponents {
             ctx.data.dirty.settings = true;
         }
         y += 28.0;
-        ui.text(FontKind::Body, lx, y + 4.0, "Start position", colors::TEXT);
-        let places: Vec<String> = START_PLACES.iter().map(|&n| if n == 0 { "Random".into() } else { ordinal(n) }).collect();
+        ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("Start position"), colors::TEXT);
+        let places: Vec<String> = START_PLACES.iter().map(|&n| if n == 0 { ctx.tr("Random") } else { ctx.tr(&ordinal(n)) }).collect();
         let mut p = (ctx.data.settings.start_place as usize).min(8);
         if ui.select("opp.start", [lx + 200.0, y, 90.0, 22.0], &places, &mut p, !self.spectator) {
             ctx.data.settings.start_place = p as u32;
@@ -226,7 +227,7 @@ impl Opponents {
         }
         y += 28.0;
         let mut sp = self.spectator;
-        if ui.checkbox("opp.spectator", [lx, y, 200.0, 22.0], "Spectator mode", &mut sp, true) {
+        if ui.checkbox("opp.spectator", [lx, y, 200.0, 22.0], &ctx.tr("Spectator mode"), &mut sp, true) {
             self.spectator = sp;
             // Driving again: the player's own truck and the grid's last place are the player's.
             if !sp {
@@ -238,26 +239,26 @@ impl Opponents {
         y += 24.0;
         let note = if self.spectator {
             if self.selected.len() == 1 {
-                format!("Spectator mode: this truck races and you watch. Up to {}.", self.full)
+                ctx.t("Spectator mode: this truck races and you watch. Up to <<1>>.", &[&self.full.to_string()])
             } else {
-                format!("Spectator mode: these trucks race and you watch. Up to {}.", self.full)
+                ctx.t("Spectator mode: these trucks race and you watch. Up to <<1>>.", &[&self.full.to_string()])
             }
         } else {
-            format!("You race against up to {}. Pick {} to watch them race instead.", self.full - 1, self.full)
+            ctx.t("You race against up to <<1>>. Pick <<2>> to watch them race instead.", &[&(self.full - 1).to_string(), &self.full.to_string()])
         };
         // With a team mode's panel beside them, the notes keep to the left column.
         let left_w = if self.team.is_some() { 290.0 } else { r[2] - 28.0 };
         ui.paragraph(FontKind::Small, [lx, y, left_w, 30.0], &note, colors::MUTED);
         let teams_at = [lx + 300.0, top + h + 12.0, r[0] + r[2] - 14.0 - (lx + 300.0), r[1] + r[3] - 40.0 - (top + h + 12.0)];
-        self.teams(ui, teams_at, &name_of);
+        self.teams(ui, ctx.strings, teams_at, &name_of);
         let by = r[1] + r[3] - 34.0;
-        if ui.button("opp.cancel", [r[0] + r[2] - 214.0, by, 96.0, 24.0], "Cancel", ButtonStyle::Normal, true) || ui.back {
+        if ui.button("opp.cancel", [r[0] + r[2] - 214.0, by, 96.0, 24.0], &ctx.tr("Cancel"), ButtonStyle::Normal, true) || ui.back {
             ui.back = false;
             self.selected = self.before.0.clone();
             self.spectator = self.before.1;
             return Some(Closed::Cancelled);
         }
-        if ui.button("opp.done", [r[0] + r[2] - 110.0, by, 96.0, 24.0], "Done", ButtonStyle::Primary, true) {
+        if ui.button("opp.done", [r[0] + r[2] - 110.0, by, 96.0, 24.0], &ctx.tr("Done"), ButtonStyle::Primary, true) {
             // The team picks are kept when the dialog closes (`settings.teamPicks`).
             if let Some((id, _, picks)) = self.team.as_ref() {
                 ctx.data.settings.team_picks.insert(id.clone(), Value::Object(picks.clone()));

@@ -142,6 +142,8 @@ function decode(text) {
 function sessionInit(build, rules, difficulty, vehicles = null) {
   const raceCourse = (difficulty === 2 && build.sim.proRaceCourse) || build.sim.raceCourse || build.sim.course;
   const cp4TrackTriangles = !!build.sim.cp4Track && rules === "omtm2";
+  // Any other track under the OpenMTM2 physics: its surface models collide by their triangles (OpenMTM2 7b6a923).
+  const surfaceTriangles = !build.sim.cp4Track && rules === "omtm2";
   const fallback = build.truckModels[FALLBACK_TRUCK] ?? Object.values(build.truckModels).find(Boolean);
   return {
     ...simGroundOfBuild(build),
@@ -158,11 +160,11 @@ function sessionInit(build, rules, difficulty, vehicles = null) {
     waterLevelFt: build.sim.waterLevelFt !== undefined ? build.sim.waterLevelFt : build.waterLevelFt,
     weather: 0, rules,
     cp4Collision: "triangles", cp4SubstepsOffline: false,
-    collisionSoups: rules === "cp4" || cp4TrackTriangles ? build.sim.collisionSoups ?? null : null,
+    collisionSoups: rules === "cp4" || cp4TrackTriangles || surfaceTriangles ? build.sim.collisionSoups ?? null : null,
     // CP4 beta 0.54 hotfix 2's keyframed shapes, and a version 6 world for its classic drag AI (OpenMTM2 0a7455a).
     keyframedSoups: rules === "cp4" ? build.sim.keyframedSoups ?? null : null,
     v6World: !!build.formatV6,
-    cp4TrackTriangles, difficulty, autoShift: true, shiftInAuto: true, checkpointHeli: false,
+    cp4TrackTriangles, surfaceTriangles, difficulty, autoShift: true, shiftInAuto: true, checkpointHeli: false,
     aiBehaviour: resolveAiBehaviour("physics", rules), evoLine: build.sim.evoLine ?? null,
     steeringResponse: 10, steerCurveMode: 0, steerRange: 90, steerExpo: 100, steerSpeedSens: 35,
     trucks: build.sim.grid.map((g, slot) => {

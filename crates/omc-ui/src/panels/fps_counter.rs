@@ -16,10 +16,14 @@ const GRAPH_H: f32 = 48.0;
 /// The text is written again this often, milliseconds (`TEXT_MS`).
 const TEXT_MS: f64 = 250.0;
 
+/// A frame within this of a threshold reads as under it, ms (`FPS_BAR_SLACK_MS`): a 60 Hz display's frames come 16.67
+/// ms apart give or take a fraction, and were half of them yellow.
+pub const FPS_BAR_SLACK_MS: f64 = 1.0;
+
 fn bar_color(ms: f64) -> Color32 {
-    if ms <= FPS_GOOD_MS {
+    if ms <= FPS_GOOD_MS + FPS_BAR_SLACK_MS {
         Color32::from_rgb(0x7f, 0xd6, 0x7f)
-    } else if ms <= FPS_OKAY_MS {
+    } else if ms <= FPS_OKAY_MS + FPS_BAR_SLACK_MS {
         Color32::from_rgb(0xf2, 0xc1, 0x4e)
     } else {
         Color32::from_rgb(0xe0, 0x55, 0x55)
@@ -259,5 +263,18 @@ mod tests {
             c.update(1.0 / 30.0, i as f64 * 33.3);
         }
         assert!(c.main.starts_with("3"), "{}", c.main);
+    }
+
+    // OpenMTM2 tests/fps.test.mjs: "the FPS graph shows a 60 Hz display's frames as good".
+    #[test]
+    fn a_60_hz_displays_frames_read_as_good() {
+        let (good, okay, bad) = (bar_color(16.0), bar_color(25.0), bar_color(40.0));
+        assert_eq!(bar_color(16.8), good);
+        assert_eq!(bar_color(17.5), good);
+        assert_eq!(bar_color(19.0), okay);
+        assert_eq!(bar_color(34.0), okay);
+        assert_eq!(bar_color(35.0), bad);
+        assert_ne!(good, okay);
+        assert_ne!(okay, bad);
     }
 }

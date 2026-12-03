@@ -6,8 +6,8 @@
     "id": "overview",
     "title": "Racing overview",
     "body": [
-     "OpenMTM2 plays Monster Truck Madness 2 from your own copy of the game, in the browser. Pick the game's folder once; its archives are copied into the browser's storage and every race is read from there.",
-     "You can race the computer's trucks on any installed track, play with friends online, or try the modes OpenMTM2 adds to the game."
+     "{product} plays Monster Truck Madness 2 from your own copy of the game, on Windows and macOS. Start it from the game's folder, the one holding POD.INI, or pick that folder once in Options; every race is read from the game's own archives.",
+     "You can race the computer's trucks on any installed track, play with friends online, or try the modes {product} adds to the game."
     ]
    },
    {
@@ -262,7 +262,22 @@
     "id": "damage",
     "title": "Crash damage",
     "body": [
-     "With crash damage on, trucks dent where they hit things, and a knock can turn a headlight askew. The Crash Damage key switches it off again, and that repairs every truck."
+     "With crash damage on (Options, Game), trucks dent where they hit things, and a knock can turn a headlight askew. The Crash Damage key switches it off again, and that repairs every truck.",
+     "Wheels damage (Options, Game, off at first; it needs Crash damage) lets the trucks lose wheels in any race. Hard hits, bad landings and rolls wear the wheels; a worn wheel hit again, or a violent crash, knocks one off, and a huge one tears off a whole axle. The truck limps on the bare axle end, which has no grip and drags with sparks, and the lost wheel lies on the track for every truck to hit.",
+     "The wheels go back on by themselves after the time set in Wheels back on after: 5, 8 or 12 seconds, or never. With Wheels damage on, the Crash Damage key calls the pit crew instead: the truck stands still for 2 seconds and comes back whole, dents out. The timing display's Wheels line shows what is left of the weakest wheel before it comes off; the names over the trucks show every truck's.",
+     "Wheels damage works in circuits, rallies, Summit Rumbles, drag races, free roam, tournaments and Race & Rumble, and in online rooms by the room owner's setting. It stays out of the other extra modes, classic and Community Patch 4 network games, and the Monster Truck Madness or other games' physics.",
+     "Combat and Deathmatch have damage of their own, always on. Every truck has hit points for the whole truck, the engine, the gearbox and each wheel, more or fewer with the Truck toughness setting.",
+     {
+      "list": [
+       "Fights between trucks count most, by how fast the two closed on each other. Trucks leaning on each other cost nothing, and a fight pushed on fades out: back off and come again.",
+       "Walls, objects and ordinary jumps cost little or nothing; a big drop or a wall at speed costs more, a roll a little.",
+       "Where a hit lands matters: a head-on hurts the engine and the front wheels, a hit from behind the rear wheels, a side hit the wheels on that side. The gearbox takes little until a wheel is gone.",
+       "In a ram the faster truck takes a quarter of the damage and is credited with the other's.",
+       "A hurt engine loses power and smokes, and a hurt gearbox can miss a shift. With either dead the truck crawls, slowly enough to reach a checkpoint and repair.",
+       "A wheel comes off only when it is worn out, the truck is down to half its hit points and that corner is hit again. A wreck loses a whole axle.",
+       "The Crash Damage key buys repairs with the mode's credits instead of switching damage off."
+      ]
+     }
     ]
    }
   ]
@@ -299,31 +314,185 @@
     "title": "Points and the Hall of Fame",
     "body": [
      "A race pays 900, 700, 500, 400, 300, 200, 150 and 100 points for the places. In a race of more than one lap the fastest lap earns 100 more, and the winner 100 divided by the number of laps.",
-     "The Hall of Fame keeps the best results of every track. Options, Data imports the game's own drivers and Hall of Fame (player.pro and MTM2 High Scores from its folder) and saves OpenMTM2's in the same files."
+     "The Hall of Fame keeps the best results of every track. Options, Data imports the game's own drivers and Hall of Fame (player.pro and MTM2 High Scores from its folder) and saves {product}'s in the same files."
     ]
    }
   ]
  },
  {
-  "title": "OpenMTM2's own modes",
+  "title": "Extra game modes",
   "topics": [
    {
     "id": "modes",
-    "title": "Extension modes",
+    "title": "About the extra modes",
     "body": [
-     "Besides Circuit, Rally and Summit Rumble, OpenMTM2 has modes of its own, which the original game never had. Pick one in the Mode list on the Races screen; the tracks it can be played on are listed for it, and the number beside the track becomes its own length: minutes, laps or goals.",
-     "Options, Extensions holds each mode's settings, such as its teams, time limits and rules. The modes for several trucks play in online rooms too, judged on the room owner's machine; Freestyle is driven alone.",
-     {
-      "extensions": true
-     }
+     "Besides Circuit, Rally and Summit Rumble, {product} has modes of its own, which the original game never had. Pick one in the Mode list on the Races screen; the tracks it can be played on are listed for it, and the number beside the track becomes its own length: minutes, laps or goals.",
+     "Options, Extensions holds each mode's settings. The modes for several trucks need at least two, a computer opponent or another player, and play in online rooms too, by the room owner's settings. Freestyle and Time attack are driven alone.",
+     "The extra modes' results do not go to the Hall of Fame, except a Time attack's best lap. Each mode has its own page in this chapter."
     ]
    },
    {
     "id": "teams",
     "title": "Teams and roles",
     "body": [
-     "In Hockey, Soccer, Combat and Race & Rumble the Computer Opponents dialog puts each truck, yours included, on a team or in a role, such as a racer or a blocker in Race & Rumble. A truck left unpicked is placed by the mode.",
+     "In Hockey, Soccer and Race & Rumble the Computer Opponents dialog puts each truck, yours included, on a team, and in Race & Rumble in a role: Racer or Blocker, or Suspect or Cop in a chase. A truck left on Auto joins the smallest team. An online room keeps its own teams.",
      "The names over the trucks show their team or role, and the mode's own score and calls are on the screen during the game and in the Winner's Circle after it."
+    ]
+   },
+   {
+    "id": "hockey",
+    "extension": "hockey",
+    "title": "Hockey",
+    "body": [
+     "Two teams play for goals on Breakneck Ridge's frozen lake, in the snow; the mode picks the track and the weather for you. Boards close the rink, and the puck is the level's own.",
+     "Push the whole puck over the other team's goal line, between the posts. After each goal both teams line up on their own halves for a face-off. The first team to the goals to win takes the game.",
+     "A truck that stays outside the boards for 2 seconds is put back on its face-off spot.",
+     {
+      "keys": [
+       [
+        "helicopter",
+        "Back to the middle of the rink, facing the other goal"
+       ]
+      ]
+     },
+     "Options, Extensions, Hockey: the goals to win (1 to 99, 3 at first), a time limit (0 to 99 minutes, 10 at first, 0 for none) and sudden death. When the time runs out the side ahead wins; with the score level the next goal wins, or with sudden death off the game ends a draw."
+    ]
+   },
+   {
+    "id": "soccer",
+    "extension": "soccer",
+    "title": "Soccer",
+    "body": [
+     "Two teams play for goals with the ball on Highlands Rally, from Monster Truck Madness; the mode is listed only when that track is installed. Any weather.",
+     "Hockey's rules: goals, face-offs and teams. The trucks may leave the pitch, the ball may not: a ball over a touchline, or over the goal line outside the goal, is out, and play faces off again. Every truck's checkpoint finder points at the ball, a white dot on the map.",
+     {
+      "keys": [
+       [
+        "helicopter",
+        "To the centre spot, facing the other goal"
+       ]
+      ]
+     },
+     "Options, Extensions, Soccer: the goals to win, a time limit and sudden death, as in Hockey."
+    ]
+   },
+   {
+    "id": "tag",
+    "extension": "tag",
+    "title": "Tag",
+    "body": [
+     "Any track, at least two trucks. One truck is It, with an orange arrow over it and a mark on the map. It waits 5 seconds after the countdown while the others get away, then passes It on by touching another truck. The new It cannot tag the old one back for 10 seconds.",
+     "Every truck starts with 100 points. Each second a truck that is not It earns points inside the zone round It, more the farther out it keeps: 1 beside It to 5 at the zone's edge, nothing beyond. It loses 1 a second, and a tag takes 8 to 28 points from the truck tagged to the tagger. The most points when the time runs out wins.",
+     "Your finder points at It or, when you are It, at the nearest truck you may tag.",
+     "Options, Extensions, Tag: the round length (1 to 99 minutes, 5 at first), the proximity points on or off, the zone's size (400 ft at first), and the points beside It, at the zone's edge and lost by It.",
+     "The Rules list also has Monster Truck Madness 64's rules: a 5 minute round, every truck from 0, and more points the closer to It (10 a second beside it, 1 from 100 ft). Touching tags no one: the nearest truck within 25 ft of It becomes It, and the old It earns 50 points. A truck that strays to the level's edge becomes It."
+    ]
+   },
+   {
+    "id": "cops-robbers",
+    "extension": "cops-robbers",
+    "title": "Cops & Robbers",
+    "body": [
+     "Any track, at least two trucks. One truck, picked at random, is the robber, with a red arrow over it; the others are cops, held for 5 seconds after the countdown.",
+     "A cop captures the robber by touching it while it cannot drive: on its side or its roof, or stuck for 3 seconds. A capture is 60 points to the cop, and the robber earns 1 point for each second free. After a capture the robber is set down at least 400 ft from every cop and cannot be caught for 5 seconds. The most points when the time runs out wins.",
+     "The robber may call the helicopter only from deep water. The cops' finder points at the robber, the robber's at the nearest cop.",
+     "Options, Extensions, Cops & Robbers: the round length (1 to 99 minutes, 20 at first)."
+    ]
+   },
+   {
+    "id": "race-rumble",
+    "extension": "race-rumble",
+    "title": "Race & Rumble",
+    "body": [
+     "A race on a circuit or a rally where some trucks race and the others block. Blockers take no checkpoints and have no place in the race: they are there to stop the racers. The laps are the race's length. Options, Extensions, Race & Rumble picks one of three modes:",
+     {
+      "list": [
+       "Classic: teams of a Racer and a Blocker. The first racer home wins it for its team.",
+       "Timed block: two sides, the Racers and the Blockers. The Racers win as soon as one of them finishes inside the time limit; when it runs out first, the Blockers win.",
+       "Chase, from Monster Truck Madness 64: one Suspect races the laps against the time limit and every other truck is a Cop. A cop within 30 ft of the suspect scores a bust. The suspect home in time wins; if not, the cops win, the most busts first."
+      ]
+     },
+     "Roles come from the Computer Opponents dialog. You race unless Play as blocker or cop is on. A blocker's finder points at the nearest racer it plays against, and a block that rolls a racer over or stops it dead is cheered.",
+     "Options also sets the laps, and the time limit of the timed block and the chase (1 to 99 minutes, 5 at first). Wheels damage, when it is on, plays here too."
+    ]
+   },
+   {
+    "id": "combat",
+    "extension": "combat",
+    "title": "Combat",
+    "body": [
+     "Race and wreck the others, after Carmageddon's combat racing, with no power-ups. Any circuit or rally, at least two trucks. Crash damage is always on; the Crash damage page tells how hits count.",
+     "A truck is wrecked when its hit points run out, or when its last wheel comes off and it cannot pay to put one back. A wreck is out of the race, and a player who is out watches it on. The first truck home, or the last one running, wins.",
+     "Credits: 50 a checkpoint, 200 a lap, 1 for each hit point of damage dealt and 1000 for a wreck. Repairs go as far as the credits do: a lost wheel first (200 each), then 2 credits a hit point, every part mended alike, at most once every 3 seconds.",
+     {
+      "keys": [
+       [
+        "crashDamage",
+        "Repair, with the credits"
+       ],
+       [
+        "names",
+        "Names over the trucks, with their hit points"
+       ]
+      ]
+     },
+     "The timing display shows the truck's hit points, engine, gearbox and wheels in percent, from green to red, then the credits and what a full repair costs.",
+     "Options, Extensions, Combat: the laps, the trucks' toughness (Soft, Normal or Tough), credits on or off and the credits at the start (500), whether the computer trucks repair themselves, the names over the trucks, and the computer trucks' aggression (Low: they mostly race; High: they hunt)."
+    ]
+   },
+   {
+    "id": "deathmatch",
+    "extension": "deathmatch",
+    "title": "Deathmatch",
+    "body": [
+     "Combat's damage with no race: on any track, wreck as many trucks as you can before the time runs out. There are no checkpoints and no laps.",
+     "A truck credited with the hit that wrecks another scores a wreck. A truck that wrecks itself, on a landing, a wall or a roll, loses one, so a score can go below 0. The most wrecks wins; a tie goes to the damage dealt.",
+     "With Wrecked trucks come back on, a wreck lies for 5 seconds, then comes back whole away from the others, protected for 3 seconds: it neither takes nor deals damage. Off, a wreck is out for good, and the round also ends when one truck is left.",
+     "Credits come only from attacking: 1 a hit point dealt, 250 a wreck. They buy repairs, as in Combat, only when repairs are on. The helicopter, when Options allows it, comes only for a truck that is stuck and that no one is attacking. Your finder points at the nearest truck still in the fight.",
+     {
+      "keys": [
+       [
+        "crashDamage",
+        "Repair, when repairs are on"
+       ],
+       [
+        "helicopter",
+        "Helicopter, when it is allowed"
+       ]
+      ]
+     },
+     "Options, Extensions, Deathmatch: the minutes (1 to 99, 5 at first), the trucks' toughness, Wrecked trucks come back (on), repairs (off), whether the computer trucks repair themselves, the helicopter (off), the names over the trucks and the computer trucks' aggression."
+    ]
+   },
+   {
+    "id": "freestyle",
+    "extension": "freestyle",
+    "title": "Freestyle",
+    "body": [
+     "One truck alone on any track, against the clock, after the freestyle runs of monster truck shows. When the time runs out, or you end the run from the pause menu, the judges score it out of 10.",
+     "Seven categories share the 10 points: the time used, speed and momentum, aggression (hitting objects), air, tricks, saves and spectacular moments. Reversing without a reason, landing on the roof and calling the helicopter cost points.",
+     {
+      "list": [
+       "Big air: long, high jumps.",
+       "Wheelies and nose wheelies, slap and sky wheelies, and the moonwalk, a wheelie backwards.",
+       "Donuts: whole turns on the spot.",
+       "Back flips, front flips and barrel rolls, landed upright.",
+       "Saves: back on four wheels from two or fewer."
+      ]
+     },
+     "Holding the brake after landing nose up stretches a wheelie; holding the throttle and a turn spins a donut harder. With Trick physics on, the throttle tilts the nose up in the air and the brake tilts it down.",
+     "Options, Extensions, Freestyle: the run length (1 to 10 minutes, 2 at first), Trick physics and its three strengths, and a weight from 0 to 2 for each judged category."
+    ]
+   },
+   {
+    "id": "time-attack",
+    "extension": "time-attack",
+    "title": "Time attack",
+    "body": [
+     "Hot laps alone on a circuit or a rally, against the ghost of your best lap: a see-through copy of your truck that meets nothing. The length box is greyed out, as the session goes on until you end it.",
+     "At each checkpoint the timing display shows the gap to the ghost. A faster lap becomes the new ghost, kept for your next session on that track.",
+     "End the race from the pause menu: your best lap goes to the Hall of Fame.",
+     "Time attack has no settings of its own."
     ]
    }
   ]
@@ -336,7 +505,7 @@
     "title": "Watching and saving replays",
     "body": [
      "Every race is recorded. Pause and choose Instant Replay, or click Instant Replay in the Winner's Circle, to play it with the VCR buttons from any truck and any view.",
-     "Save keeps the whole replay as a .rpl file with OpenMTM2's extra detail, which Community Patch 3 plays as well. Save to classic MTM2 keeps only the last 2240 records, as much as Monster Truck Madness 2 itself plays back. Options, Instant Replay opens a saved one, the game's included.",
+     "Save keeps the whole replay as a .rpl file with {product}'s extra detail, which Community Patch 3 plays as well. Save to classic MTM2 keeps only the last 2240 records, as much as Monster Truck Madness 2 itself plays back. Options, Instant Replay opens a saved one, the game's included.",
      "Free mouse look, off at first, lets the mouse turn the outside cameras; the wheel zooms either way."
     ]
    }
@@ -364,10 +533,10 @@
     "body": [
      {
       "list": [
-       "No sound: browsers start sound only after a click or a key. Check the volumes in Options, Sound.",
+       "No sound: check the volumes in Options, Sound, and the computer's own sound output.",
        "The race is slow: lower the draw distance in Options, or choose a lighter Scenery preset.",
-       "A gamepad does nothing: press one of its buttons once the page is open, so the browser lets the game see it.",
-       "A track will not load: OpenMTM2 lists what it could not find. Options, Data, Reload POD.INI copies the game's archives again."
+       "A gamepad does nothing: plug it in and press one of its buttons, so the game picks it up.",
+       "A track will not load: {product} lists what it could not find. Options, Data, Reload POD.INI reads the game's archives again."
       ]
      }
     ]

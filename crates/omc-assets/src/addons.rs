@@ -258,7 +258,7 @@ pub fn inspect_install(folder: &Path) -> InstallFound {
     let mut files = Vec::new();
     let mut missing = Vec::new();
     for (path, key) in ini.paths.iter().zip(&ini.keys) {
-        match find_case_insensitive(folder, key) {
+        match crate::install::find_listed(folder, path) {
             Some(p) => files.push((key.clone(), p)),
             None => missing.push(path.clone()),
         }

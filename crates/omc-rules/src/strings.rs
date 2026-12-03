@@ -7,6 +7,7 @@
 //! `assets/lang/<id>.json` tables, `[{ tag, text }]`, are built into the binary; English needs none.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A message table (`createStrings`).
 #[derive(Debug, Clone, Default)]
@@ -34,6 +35,11 @@ impl Strings {
             text = text.replace(&format!("<<{}>>", i + 1), a);
         }
         text
+    }
+
+    /// The table's text for the tag, if it has one.
+    pub fn get(&self, tag: &str) -> Option<&str> {
+        self.table.get(tag).map(String::as_str)
     }
 
     /// The tag alone.
@@ -117,6 +123,52 @@ pub fn load_strings(language: &str, wording: Vec<(String, String)>) -> Strings {
     Strings::new(wording.into_iter().chain(language_table(language)))
 }
 
+/// The table in force and what it was made from (`strings-store.js`, `context.t`): made again as soon as the
+/// language or the `.LOC` wording changes (options-panel.js `use`: `loadStrings` then the screen redrawn), so every
+/// screen, panel and HUD reads the new one from its next frame, no restart. `generation` counts the tables made, for
+/// what keeps a copy (a screen made with the old one) to know it is stale.
+#[derive(Debug, Clone, Default)]
+pub struct StringsStore {
+    table: Arc<Strings>,
+    made_for: Option<(String, String)>,
+    generation: u64,
+}
+
+impl StringsStore {
+    pub fn new() -> StringsStore {
+        StringsStore::default()
+    }
+
+    /// The table in use.
+    pub fn current(&self) -> Arc<Strings> {
+        Arc::clone(&self.table)
+    }
+
+    /// How many times the table was made (0: never).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The table for `language` and the `.LOC` at `wording` (empty: none): made again when either differs from what the
+    /// one in force was made for. `read` gives a `.LOC`'s messages. True when a new table was made.
+    pub fn sync(&mut self, language: &str, wording: &str, read: impl FnOnce(&str) -> Vec<(String, String)>) -> bool {
+        let key = (language.to_string(), wording.to_string());
+        if self.made_for.as_ref() == Some(&key) {
+            return false;
+        }
+        let messages = if wording.is_empty() { Vec::new() } else { read(wording) };
+        self.table = Arc::new(load_strings(language, messages));
+        self.made_for = Some(key);
+        self.generation += 1;
+        true
+    }
+
+    /// The archives changed (pod-refresh.js `loadStrings`): the `.LOC` is read again on the next `sync`.
+    pub fn invalidate(&mut self) {
+        self.made_for = None;
+    }
+}
+
 /// `locName`: a readable name for a `.LOC` file in the install.
 pub fn loc_name(path: &str) -> String {
     let file = path.rsplit(['\\', '/']).next().unwrap_or("");
@@ -152,6 +204,32 @@ mod tests {
         assert!(language_table("en").is_empty());
         let worded = load_strings("es", vec![("Language".into(), "Lingo".into())]);
         assert_eq!(worded.tr("Language"), "Lingo");
+    }
+
+    #[test]
+    fn a_language_change_takes_effect_at_once() {
+        let mut store = StringsStore::new();
+        assert!(store.sync("en", "", |_| Vec::new()));
+        let before = store.current();
+        assert_eq!(before.tr("Language"), "Language");
+        // The same language and wording: nothing is made again.
+        assert!(!store.sync("en", "", |_| panic!("not read")));
+        assert_eq!(store.generation(), 1);
+        // Spanish chosen: the next lookup is Spanish, with no restart.
+        assert!(store.sync("es", "", |_| Vec::new()));
+        assert_eq!(store.current().tr("Language"), "Idioma");
+        assert_eq!(store.current().tr("Driver Check-in"), "Registro de conductor");
+        assert_eq!(store.generation(), 2);
+        // The copy taken before stays English: holders compare the generation.
+        assert_eq!(before.tr("Language"), "Language");
+        // A .LOC picked: read, and its wording first.
+        assert!(store.sync("es", "UI\\MTM2-PIG.LOC", |p| vec![(p.to_string(), "x".into()), ("Language".into(), "Anguagelay".into())]));
+        assert_eq!(store.current().tr("Language"), "Anguagelay");
+        // Back to English, and the archives changed: made again.
+        assert!(store.sync("en", "", |_| Vec::new()));
+        assert_eq!(store.current().tr("Language"), "Language");
+        store.invalidate();
+        assert!(store.sync("en", "", |_| Vec::new()));
     }
 
     #[test]

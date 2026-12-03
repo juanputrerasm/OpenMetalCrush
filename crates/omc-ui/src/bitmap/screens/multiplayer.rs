@@ -118,7 +118,7 @@ impl Multiplayer {
         if !art {
             let mut x = r[0];
             for (i, h) in ["Player", "Level", "Truck", "Latency", "Status"].iter().enumerate() {
-                ui.text_in(FontKind::PxBold(11), [x + 4.0, y, widths[i] - 8.0, row_h + 2.0], h, colors::TEXT, Align::Left);
+                ui.text_in(FontKind::PxBold(11), [x + 4.0, y, widths[i] - 8.0, row_h + 2.0], &ctx.tr(h), colors::TEXT, Align::Left);
                 x += widths[i];
             }
             y += row_h + 2.0;
@@ -179,6 +179,8 @@ impl Multiplayer {
         let clip = Some(inner);
         let text_y = |y: f32, ui: &Ui| (y + (lh - ui.line_height(ROW_FONT)) / 2.0).round();
         // One line: bold label, then the value.
+        let strings = ctx.strings;
+        let tr = |tag: &str| strings.tr(tag);
         let line = |ui: &mut Ui, y: f32, parts: &[(&str, bool)]| -> f32 {
             let mut x = inner[0];
             let ty = text_y(y, ui);
@@ -189,34 +191,36 @@ impl Multiplayer {
             x
         };
         if let Some(room) = &g.room {
-            let mut x = line(ui, y, &[("Room ", true), (&room.code, false)]);
+            let mut x = line(ui, y, &[(&format!("{} ", tr("Room")), true), (&room.code, false)]);
             if room.locked && fits(y) {
                 padlock(ui, x + 3.0, y + 3.0, colors::WHITE);
                 x += 13.0;
             }
             if room.classic {
-                x += ui.text_clipped(ROW_FONT, x, text_y(y, ui), " (Classic)", colors::WHITE, clip);
+                x += ui.text_clipped(ROW_FONT, x, text_y(y, ui), &format!(" ({})", tr("Classic")), colors::WHITE, clip);
             }
-            let b = [x + 6.0, y + 1.0, ui.text_width(FontKind::Px(10), "Copy invite") + 10.0, lh - 2.0];
-            if fits(y) && ui.button("mp.invite", b, "Copy invite", ButtonStyle::Normal, true) {
+            let copy = tr("Copy invite");
+            let b = [x + 6.0, y + 1.0, ui.text_width(FontKind::Px(10), &copy) + 10.0, lh - 2.0];
+            if fits(y) && ui.button("mp.invite", b, &copy, ButtonStyle::Normal, true) {
                 Self::net(ctx, NetRequest::CopyInvite);
             }
             y += lh;
         }
-        let track = g.track.clone().unwrap_or_else(|| if g.is_host { "choose one on the Races screen".into() } else { "not chosen yet".into() });
-        line(ui, y, &[("Track: ", true), (&track, false)]);
+        let track = g.track.clone().unwrap_or_else(|| tr(if g.is_host { "choose one on the Races screen" } else { "not chosen yet" }));
+        line(ui, y, &[(&format!("{}: ", tr("Track")), true), (&track, false)]);
         y += lh;
-        let weather = if g.weather < 0 { "Random".to_string() } else { WEATHER_NAMES.get(g.weather as usize).copied().unwrap_or("").to_string() };
-        let length = if g.length_label.is_empty() { "Laps".to_string() } else { g.length_label.clone() };
-        line(ui, y, &[(&format!("{length}: "), true), (&format!("{}  ", g.laps), false), ("Weather: ", true), (&weather, false)]);
+        let weather = if g.weather < 0 { tr("Random") } else { WEATHER_NAMES.get(g.weather as usize).map(|w| tr(w)).unwrap_or_default() };
+        // The app words the length label already (`t(... "Laps")`).
+        let length = if g.length_label.is_empty() { tr("Laps") } else { g.length_label.clone() };
+        line(ui, y, &[(&format!("{length}: "), true), (&format!("{}  ", g.laps), false), (&format!("{}: ", tr("Weather")), true), (&weather, false)]);
         y += lh;
         if !g.mode.is_empty() {
-            line(ui, y, &[("Mode: ", true), (&g.mode, false)]);
+            line(ui, y, &[(&format!("{}: ", tr("Mode")), true), (&tr(&g.mode), false)]);
             y += lh;
         }
         if computers {
             if g.is_host {
-                let x = line(ui, y, &[("Computers: ", true)]);
+                let x = line(ui, y, &[(&format!("{}: ", tr("Computers")), true)]);
                 if fits(y) {
                     let options: Vec<String> = (0..8).map(|n: i32| n.to_string()).collect();
                     let mut at = g.computers.clamp(0, 7) as usize;
@@ -225,19 +229,19 @@ impl Multiplayer {
                     }
                 }
             } else {
-                line(ui, y, &[("Computers: ", true), (&g.computers.to_string(), false)]);
+                line(ui, y, &[(&format!("{}: ", tr("Computers")), true), (&g.computers.to_string(), false)]);
             }
         }
     }
 
     /// `addLine`'s table: who sent each line and the line, the newest at the bottom.
-    fn messages(&mut self, ui: &mut Ui, g: &LobbyView, r: Rect, art: bool) {
+    fn messages(&mut self, ui: &mut Ui, ctx: &MenuContext, g: &LobbyView, r: Rect, art: bool) {
         let lh = ui.line_height(ROW_FONT);
         let name_w = (r[2] * 0.27).floor();
         let mut top = r[1];
         if !art {
-            ui.text_in(FontKind::PxBold(11), [r[0] + 4.0, top, name_w - 8.0, lh + 4.0], "Received From", colors::TEXT, Align::Left);
-            ui.text_in(FontKind::PxBold(11), [r[0] + name_w + 4.0, top, r[2] - name_w - 8.0, lh + 4.0], "Messages", colors::TEXT, Align::Left);
+            ui.text_in(FontKind::PxBold(11), [r[0] + 4.0, top, name_w - 8.0, lh + 4.0], &ctx.tr("Received From"), colors::TEXT, Align::Left);
+            ui.text_in(FontKind::PxBold(11), [r[0] + name_w + 4.0, top, r[2] - name_w - 8.0, lh + 4.0], &ctx.tr("Messages"), colors::TEXT, Align::Left);
             top += lh + 4.0;
             ui.fill([r[0], top - 1.0, r[2], 1.0], [0x2a, 0x32, 0x3a, 255]);
         }
@@ -250,9 +254,9 @@ impl Multiplayer {
                 let who = if l.notice {
                     String::new()
                 } else if l.private && !l.own {
-                    format!("{} (private)", l.name)
+                    format!("{} ({})", l.name, ctx.tr("private"))
                 } else if l.team {
-                    format!("{} (team)", l.name)
+                    format!("{} ({})", l.name, ctx.tr("team"))
                 } else {
                     l.name.clone()
                 };
@@ -322,20 +326,20 @@ impl Screen for Multiplayer {
         // On the art its own Connect, Disconnect and Send buttons (transparent over them); Connect is never on.
         let plain = if art { ButtonStyle::Hotspot } else { ButtonStyle::Normal };
         if !art {
-            ui.button("mp.connect", rg.connect, "Connect", ButtonStyle::Normal, false);
+            ui.button("mp.connect", rg.connect, &ctx.tr("Connect"), ButtonStyle::Normal, false);
         }
-        if ui.button_sound("mp.disconnect", rg.disconnect, if art { "" } else { "Disconnect" }, plain, true, "STARTOFF") {
+        if ui.button_sound("mp.disconnect", rg.disconnect, &if art { String::new() } else { ctx.tr("Disconnect") }, plain, true, "STARTOFF") {
             ui.blocked = outer;
             Self::net(ctx, NetRequest::Disconnect);
             return Nav::Stay;
         }
-        self.messages(ui, &g, rg.messages, art);
+        self.messages(ui, ctx, &g, rg.messages, art);
         // Send to: everyone, or another human.
         let others: Vec<(u32, String)> = g.players.iter().filter(|p| p.other_human()).map(|p| (p.dpid, p.name.clone())).collect();
         if self.send_to.is_some_and(|d| !others.iter().any(|o| o.0 == d)) {
             self.send_to = None;
         }
-        let mut names = vec!["Everyone".to_string()];
+        let mut names = vec![ctx.tr("Everyone")];
         names.extend(others.iter().map(|o| o.1.clone()));
         let mut at = self.send_to.and_then(|d| others.iter().position(|o| o.0 == d)).map_or(0, |i| i + 1);
         if ui.select("mp.sendto", rg.send_to, &names, &mut at, true) {
@@ -352,11 +356,11 @@ impl Screen for Multiplayer {
             ui.checkbox("mp.private", [pr[0] + (pr[2] - 12.0) / 2.0, pr[1], 12.0, pr[3]], "", &mut self.private, true);
         }
         let entered = field_entered(ui, "mp.entry", rg.entry, &mut self.entry, CHAT_MAX_CLASSIC);
-        if ui.button("mp.send", rg.send, if art { "" } else { "Send" }, plain, true) || entered {
+        if ui.button("mp.send", rg.send, &if art { String::new() } else { ctx.tr("Send") }, plain, true) || entered {
             self.send(ctx);
         }
         // GO: the host starts (what stops it said on the button), a guest is Ready or not.
-        let go_label = if g.is_host { "GO" } else if g.ready { "Not Ready" } else { "Ready" };
+        let go_label = ctx.tr(if g.is_host { "GO" } else if g.ready { "Not Ready" } else { "Ready" });
         let go_r = rg.go;
         if art && !g.is_host {
             if let Some(img) = ctx.art.ui_image(if g.ready { "NREDYBTN" } else { "READYBTN" }) {
@@ -364,7 +368,7 @@ impl Screen for Multiplayer {
                 ui.picture(&img, [go_r[0] + 2.0, go_r[1] + 2.0, 115.0, h]);
             }
         }
-        if ui.button_sound("mp.go", go_r, if art { "" } else { go_label }, plain, true, "GOOFF") {
+        if ui.button_sound("mp.go", go_r, if art { "" } else { &go_label }, plain, true, "GOOFF") {
             Self::net(ctx, NetRequest::Go);
         }
         if g.is_host && g.go_problem.is_some() {
@@ -373,7 +377,7 @@ impl Screen for Multiplayer {
         }
         ui.blocked = outer;
         if let Some((dpid, name)) = self.kick.clone() {
-            match modal_box(ui, &format!("Remove {name} from the game?"), &["Cancel", "OK"]) {
+            match modal_box(ui, ctx.strings, &ctx.t("Remove <<1>> from the game?", &[&name]), &["Cancel", "OK"]) {
                 Some(1) => {
                     self.kick = None;
                     Self::net(ctx, NetRequest::Kick { dpid });

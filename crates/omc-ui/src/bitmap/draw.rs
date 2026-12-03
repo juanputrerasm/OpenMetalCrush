@@ -43,6 +43,9 @@ pub struct DrawList {
     /// Where the world (a truck preview) shows, window pixels.
     pub world_viewport: Option<[f32; 4]>,
     pub clear: [u8; 3],
+    /// Every text written this frame, for the tests to read.
+    #[cfg(test)]
+    pub texts: Vec<String>,
 }
 
 impl DrawList {

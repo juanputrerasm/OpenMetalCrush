@@ -14,10 +14,7 @@ pub struct Start;
 impl Screen for Start {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
         let title = ctx.product.0.to_string();
-        let out = frame(ui, ctx, &FrameSpec { title: &title, plain_title: true, backdrop: Some("START"), bar: Bar::Start, quit: true, ..Default::default() });
-        if out.quit {
-            return Nav::AskQuit;
-        }
+        let out = frame(ui, ctx, &FrameSpec { title: &title, plain_title: true, backdrop: Some("START"), bar: Bar::Start, ..Default::default() });
         if let Some(a) = out.action {
             return Nav::Bar(a);
         }

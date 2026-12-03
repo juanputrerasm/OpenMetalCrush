@@ -19,7 +19,7 @@ pub fn button_rect(name: &str) -> [f32; 4] {
         "races" => [136.0, 410.0, 116.0, 40.0],
         "garage" => [256.0, 410.0, 114.0, 40.0],
         "multi" => [374.0, 410.0, 116.0, 40.0],
-        "go" | "continue" => [508.0, 408.0, 118.0, 44.0],
+        "go" | "continue" | "back" => [508.0, 408.0, 118.0, 44.0],
         "hall" => [16.0, 408.0, 116.0, 44.0],
         "replay" => [136.0, 408.0, 116.0, 44.0],
         "again" => [256.0, 408.0, 116.0, 44.0],
@@ -42,6 +42,8 @@ pub enum Bar {
     Tournament,
     Results,
     Start,
+    /// A lone Back at the bottom right, where Continue is (the Monster Manual; OMC only, user 2026-12-03).
+    Back,
     None,
 }
 
@@ -74,6 +76,7 @@ pub fn bar_buttons(bar: Bar) -> &'static [(&'static str, &'static str, BarAction
         Bar::Tournament => &[("hall", "Hall of Fame", Hall, false), ("replay", "Instant Replay", Replay, false), ("continue", "Continue", Tournament, false)],
         Bar::Results => &[("hall", "Hall of Fame", Hall, false), ("replay", "Instant Replay", Replay, false), ("again", "Race Again", Again, true), ("continue", "Continue", Continue, false)],
         Bar::Start => &[("startWeb", "Web Page", Web, false), ("startDemo", "Monster Demo", Demo, false), ("startManual", "Monster Manual", Manual, false), ("startDriver", "Driver Check-in", Drivers, false)],
+        Bar::Back => &[("back", "Back", Back, false)],
         Bar::None => &[],
     }
 }
@@ -93,13 +96,11 @@ pub struct FrameSpec<'a> {
     pub options: bool,
     /// The bar's GO looks and is disabled (a mode the track cannot take).
     pub go_enabled: bool,
-    /// An X in the top corner that quits the game (the Start screen; OMC only, user 2026-11-30).
-    pub quit: bool,
 }
 
 impl Default for FrameSpec<'_> {
     fn default() -> Self {
-        FrameSpec { title: "", backdrop: None, bar: Bar::Main, labels: &[], current: None, plain_title: false, options: true, go_enabled: true, quit: false }
+        FrameSpec { title: "", backdrop: None, bar: Bar::Main, labels: &[], current: None, plain_title: false, options: true, go_enabled: true }
     }
 }
 
@@ -108,8 +109,6 @@ pub struct FrameOut {
     pub art: bool,
     pub action: Option<BarAction>,
     pub back: bool,
-    /// The X was pressed (`FrameSpec::quit`).
-    pub quit: bool,
 }
 
 /// The skin in force: the player's choice, or the build's default (`resolveSkin`).
@@ -167,16 +166,28 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     ui.under = was_under;
     if !art {
         // `.stage-title` at (22, 14), `line-height: 1`, with its two shadows: 2 px of #3a5bbf and 4 px of black at 0.6.
-        let (font, title) = if spec.plain_title { (FontKind::TitlePlain, spec.title.to_string()) } else { (FontKind::Title, spec.title.to_uppercase()) };
+        let title = ctx.tr(spec.title);
+        let (mut font, title) = if spec.plain_title { (FontKind::TitlePlain, title) } else { (FontKind::Title, title.to_uppercase()) };
+        // A title too long for the room left of the corner buttons (a translation) is drawn smaller to fit.
+        let corner = if spec.options { ui.utility_rect(10.0, &ctx.tr("Options"))[0] } else { ui.quit_rect()[0] };
+        let corner = if spec.bar == Bar::None { corner - 120.0 } else { corner };
+        let room = corner - 22.0 - 12.0;
+        let wide = ui.text_width(font, &title);
+        if wide > room && room > 0.0 {
+            font = FontKind::TitleAt(((40.0 * room / wide).floor() as u8).clamp(16, 40), !spec.plain_title);
+        }
         let y = 14.0 + (40.0 - ui.line_height(font)) / 2.0;
         ui.text_clipped(font, 26.0, y + 4.0, &title, [0, 0, 0, 153], None);
         ui.text_clipped(font, 24.0, y + 2.0, &title, [0x3a, 0x5b, 0xbf, 255], None);
         ui.text_clipped(font, 22.0, y, &title, [0xe9, 0xee, 0xfc, 255], None);
         // `.stage-label`: 700 12 px Arial, upper case, centred in its box (a longer one overflows it, uncut).
         for (text, r) in spec.labels {
-            let text = text.to_uppercase();
+            let text = ctx.tr(text).to_uppercase();
             let (w, h) = (ui.text_width(FontKind::Label, &text), ui.line_height(FontKind::Label));
-            ui.text_clipped(FontKind::Label, (r[0] + (r[2] - w) / 2.0).round(), (r[1] + (r[3] - h) / 2.0).round(), &text, colors::GOLD, None);
+            // A label wider than its box (a translation) keeps the box's left edge and runs on to the right, so it never
+            // spreads back over the box or tick to its left.
+            let x = (r[0] + (r[2] - w) / 2.0).max(r[0]);
+            ui.text_clipped(FontKind::Label, x.round(), (r[1] + (r[3] - h) / 2.0).round(), &text, colors::GOLD, None);
         }
     }
     let mut action = None;
@@ -197,28 +208,29 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             BarAction::Web => super::ui::PRESS_SOUND,
             _ => "STARTOFF",
         };
-        if ui.button_sound(&format!("bar.{button}"), button_rect(button), label, style, enabled, sound) {
+        if ui.button_sound(&format!("bar.{button}"), button_rect(button), &ctx.tr(label), style, enabled, sound) {
             action = Some(*act);
         }
     }
     // `.stage-utilities` 10 px from the top right; `.stage-back` 96 px from the right.
-    // The X at the corner, Options left of it (OMC only).
-    let mut quit = false;
-    let mut options_right = 10.0;
-    if spec.quit {
-        let x = ui.utility_rect(10.0, "X");
-        options_right = 10.0 + x[2] + 6.0;
-        quit = ui.button("frame.quit", x, "X", ButtonStyle::Utility, true);
+    // The X that quits the game at the corner of every screen, Options left of it (OMC only, user 2026-11-30 and
+    // 2026-12-03): `ui.quit` makes the menus ask whether to quit.
+    if ui.button("frame.quit", ui.quit_rect(), "X", ButtonStyle::Close, true) {
+        ui.quit = true;
     }
-    if spec.options && ui.button("frame.options", ui.utility_rect(options_right, "Options"), "Options", ButtonStyle::Utility, true) {
+    let options = ctx.tr("Options");
+    if spec.options && ui.button("frame.options", ui.utility_rect(10.0, &options), &options, ButtonStyle::Utility, true) {
         ctx.actions.push(MenuAction::OpenOptions);
     }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(96.0, "Back"), "Back", ButtonStyle::Utility, true, "STARTOFF") {
+    // Left of Options, however long a language words it.
+    let back_label = ctx.tr("Back");
+    let back_right = 96f32.max(10.0 + ui.utility_rect(10.0, &options)[2] + 8.0);
+    if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {
         back = true;
     }
-    FrameOut { art, action, back, quit }
+    FrameOut { art, action, back }
 }
 
 #[cfg(test)]

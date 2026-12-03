@@ -5,6 +5,12 @@
 //! - "crown" (first place and the Hall of Fame): the truck on top of the globe with the crown over it
 //!   (`MODELS\WINNER.BIN`), the whole stage turning slowly.
 //!
+//! OMC's own (user 2026-12-03, listed in docs/OPENMTM2_BUGS.md for OpenMTM2 to follow): the "turn" camera circles
+//! higher than OpenMTM2's (`TURN_EYE_FT`, 14 ft against 11.5), looking a little more down on the truck. A drag across the preview turns the camera round the truck by
+//! hand, and the circling picks up again `RESUME_S` after the player lets go; the wheel zooms in and out, the circle
+//! kept inside the garage's walls, and past them zooming out widens the field of view up to the widest the game's Field
+//! of view option allows (omc-rules `cameras::FOV_ACROSS_MAX`).
+//!
 //! The browser gives each preview a canvas; here the one renderer draws one world view a frame, in the screen's
 //! rectangle. A still, drawn once in the JS too, is drawn once into the hidden picture, read back and then shown as an
 //! image, so a screen can have a still beside a live preview (the Winner's Circle's two places).
@@ -26,6 +32,23 @@ const TURN_RATE: f64 = 0.5;
 const STAND: [f64; 3] = [2.0, 0.0, 3.0];
 const ORBIT_RADIUS_FT: f64 = 20.0;
 const CAMERA_HEIGHT_FT: f64 = 11.5;
+/// The "turn" camera's eye over the floor, feet (OMC only: OpenMTM2's is `CAMERA_HEIGHT_FT`).
+const TURN_EYE_FT: f64 = 14.0;
+/// The height on the truck the turn camera looks at, feet (OpenMTM2's).
+const TURN_AIM_FT: f64 = 2.5;
+/// The turn preview's field of view as it opens (vertical degrees, as OpenMTM2's).
+const TURN_FOV: f64 = 60.0;
+/// The closest the turn camera comes to the truck, feet; and how far from the garage's walls it keeps.
+const ZOOM_NEAREST_FT: f64 = 8.0;
+const WALL_CLEAR_FT: f64 = 1.5;
+/// A wheel line's zoom: the circle's radius by this factor, or past the walls the field of view by these degrees.
+const ZOOM_STEP: f64 = 1.12;
+const FOV_STEP: f64 = 4.0;
+/// Radians the camera turns for a stage pixel dragged across the preview.
+const DRAG_RATE: f64 = 0.012;
+/// Seconds after the player lets go before the circling starts again, and the seconds it takes to come up to speed.
+const RESUME_S: f64 = 3.0;
+const RESUME_EASE_S: f64 = 1.5;
 /// The still shot looks at the truck's side, a little from the front (`STILL_ANGLE`).
 const STILL_ANGLE: f64 = std::f64::consts::FRAC_PI_2 + 0.4;
 /// The ids of the stills' images, apart from the art's.
@@ -61,6 +84,63 @@ pub struct PreviewFrame {
 pub struct MenuPreview {
     loaded: Option<Loaded>,
     next_id: u64,
+    /// The turn camera's zoom, kept while the previews stay up (a new truck keeps it).
+    zoom: Option<Zoom>,
+    /// Seconds since the player last held the turn camera (`None`: not since the preview opened).
+    since_held: Option<f64>,
+}
+
+/// The turn camera's circle and lens (OMC only).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Zoom {
+    radius: f64,
+    fov: f64,
+}
+
+impl Default for Zoom {
+    fn default() -> Zoom {
+        Zoom { radius: ORBIT_RADIUS_FT, fov: TURN_FOV }
+    }
+}
+
+/// The widest vertical field of view the game's Field of view option gives (120 degrees across a 4:3 screen).
+fn widest_fov() -> f64 {
+    omc_rules::cameras::fov_base(Some(omc_rules::cameras::FOV_ACROSS_MAX))
+}
+
+/// The widest circle round the stand that keeps the camera `WALL_CLEAR_FT` inside the garage's walls; without the
+/// garage, the default circle's double.
+fn farthest(room: Option<[[f64; 3]; 2]>) -> f64 {
+    let far = match room {
+        Some([lo, hi]) => (STAND[0] - lo[0]).min(hi[0] - STAND[0]).min(STAND[2] - lo[2]).min(hi[2] - STAND[2]) - WALL_CLEAR_FT,
+        None => ORBIT_RADIUS_FT * 2.0,
+    };
+    far.max(ZOOM_NEAREST_FT)
+}
+
+/// `lines` of the wheel (out positive): the circle widens up to `far`, then the lens up to `widest`; zooming in
+/// narrows the lens back to `TURN_FOV` first, then the circle down to `ZOOM_NEAREST_FT`.
+fn zoomed(z: Zoom, lines: f64, far: f64, widest: f64) -> Zoom {
+    let Zoom { mut radius, mut fov } = z;
+    if lines > 0.0 {
+        let wanted = radius * ZOOM_STEP.powf(lines);
+        if wanted <= far {
+            radius = wanted;
+        } else {
+            let used = if radius < far { (far / radius).ln() / ZOOM_STEP.ln() } else { 0.0 };
+            radius = radius.max(far);
+            fov = (fov + (lines - used) * FOV_STEP).min(widest.max(fov));
+        }
+    } else if lines < 0.0 {
+        let mut left = -lines;
+        if fov > TURN_FOV {
+            let narrow = left.min((fov - TURN_FOV) / FOV_STEP);
+            fov -= narrow * FOV_STEP;
+            left -= narrow;
+        }
+        radius = (radius / ZOOM_STEP.powf(left)).max(ZOOM_NEAREST_FT.min(radius));
+    }
+    Zoom { radius, fov }
 }
 
 fn turned(a: f64) -> [f64; 9] {
@@ -83,6 +163,10 @@ impl MenuPreview {
     pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList) -> PreviewFrame {
         let (dt, map) = at;
         let mut f = PreviewFrame { trucks: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None };
+        if !reqs.iter().any(|r| r.mode == "turn") {
+            self.zoom = None;
+            self.since_held = None;
+        }
         if reqs.is_empty() {
             if self.loaded.take().is_some() {
                 renderer.unload_track();
@@ -124,7 +208,24 @@ impl MenuPreview {
             self.loaded = Some(Loaded { key, layout, stands, orbit: 0.8, turn: 0.6, stills: HashMap::new() });
         }
         let l = self.loaded.as_mut().expect("loaded");
-        l.orbit += dt * ORBIT_RATE;
+        // The player's hand on the turn camera: a drag turns it and holds the circling, which comes back `RESUME_S`
+        // after the press is let go, easing up to speed; the wheel zooms.
+        let mut rate = ORBIT_RATE;
+        if let Some(c) = reqs.iter().find(|r| r.mode == "turn").map(|r| r.control) {
+            if c.held {
+                self.since_held = Some(0.0);
+                l.orbit -= c.drag as f64 * DRAG_RATE;
+            } else if let Some(s) = self.since_held.as_mut() {
+                *s += dt;
+            }
+            if let Some(s) = self.since_held {
+                rate *= ((s - RESUME_S) / RESUME_EASE_S).clamp(0.0, 1.0);
+            }
+            if c.zoom != 0.0 {
+                self.zoom = Some(zoomed(self.zoom.unwrap_or_default(), c.zoom as f64, farthest(l.layout.room), widest_fov()));
+            }
+        }
+        l.orbit += dt * rate;
         l.turn += dt * TURN_RATE;
         // The stills already drawn, as pictures.
         for r in reqs.iter().filter(|r| r.mode == "still") {
@@ -159,9 +260,13 @@ impl MenuPreview {
         } else if req.mode == "crown" {
             // No globe in the archives: the crowned truck alone, as the browser would show it.
             camera([STAND[0], 12.0, STAND[2] - 40.0], [STAND[0], 7.5, STAND[2]], 38.0)
-        } else {
-            let a = if req.mode == "still" { STILL_ANGLE } else { l.orbit };
+        } else if req.mode == "still" {
+            let a = STILL_ANGLE;
             camera([STAND[0] + a.sin() * ORBIT_RADIUS_FT, CAMERA_HEIGHT_FT, STAND[2] - a.cos() * ORBIT_RADIUS_FT], [STAND[0], 2.5, STAND[2]], 60.0)
+        } else {
+            // The low circle (OMC only), at the player's zoom.
+            let (a, z) = (l.orbit, self.zoom.unwrap_or_default());
+            camera([STAND[0] + a.sin() * z.radius, TURN_EYE_FT, STAND[2] - a.cos() * z.radius], [STAND[0], TURN_AIM_FT, STAND[2]], z.fov)
         };
         f
     }
@@ -183,5 +288,33 @@ impl MenuPreview {
         }
         self.next_id += 1;
         l.stills.insert(truck.to_string(), Image::new(STILL_IDS + self.next_id, x1 - x0, y1 - y0, rgba));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zooming_out_widens_the_circle_to_the_walls_then_the_lens() {
+        let widest = widest_fov();
+        assert!((widest - 104.82).abs() < 0.01, "{widest}");
+        let room = Some([[-22.2, 0.0, -21.2], [25.8, 24.0, 26.8]]);
+        let far = farthest(room);
+        assert!((far - (23.8 - WALL_CLEAR_FT)).abs() < 1e-9, "{far}");
+        let mut z = Zoom::default();
+        z = zoomed(z, 0.5, far, widest);
+        assert!(z.radius > ORBIT_RADIUS_FT && z.fov == TURN_FOV);
+        z = zoomed(z, 3.0, far, widest);
+        assert_eq!(z.radius, far);
+        assert!(z.fov > TURN_FOV);
+        z = zoomed(z, 100.0, far, widest);
+        assert_eq!((z.radius, z.fov), (far, widest));
+        // Back in: the lens narrows first, then the circle, down to the nearest.
+        z = zoomed(z, -1.0, far, widest);
+        assert_eq!(z.radius, far);
+        assert!(z.fov < widest);
+        z = zoomed(z, -100.0, far, widest);
+        assert_eq!((z.radius, z.fov), (ZOOM_NEAREST_FT, TURN_FOV));
     }
 }

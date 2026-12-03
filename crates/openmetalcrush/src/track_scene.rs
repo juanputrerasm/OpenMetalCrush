@@ -955,12 +955,25 @@ pub fn collision_boxes(sim: &omc_assets::sim_data::TrackSim) -> Vec<omc_render::
     boxes.chain(sim.ramps.iter().filter_map(|r| place(r.position_ft, (r.theta, r.phi, r.psi), r.bounds, r.size_ft, true))).collect()
 }
 
-/// Community Patch 3's racing line (render/race-line.js `createRaceLine`, Options' "Racing line"): the course's straights
-/// in 24 ft pieces 0.35 ft over the drawn ground (`height` at game x, z), yellow (`0xffd400`), drawn with the debug view's
-/// lines, in a Circuit or a Rally only. As the port, every straight is drawn, the fog and the draw distance taking the
-/// far ones.
-pub fn race_line(on: bool, mode: &str, straights: &[omc_rules::cameras::Straight], height: &dyn Fn(f64, f64) -> f64) -> Vec<omc_render::SceneLine> {
-    if !on || !(mode == "circuit" || mode == "rally") {
+/// The race's course as the racing line takes it (race.js `straights = raceCourse`): each entry's ends and type.
+pub fn line_straights(course: Option<&[openphotex_sim::mtm2::SitStraightInput]>) -> Vec<omc_rules::race_line::LineStraight> {
+    course
+        .unwrap_or_default()
+        .iter()
+        .map(|s| omc_rules::race_line::LineStraight { start_ft: s.start_ft, end_ft: s.end_ft, ctype: Some(s.ctype) })
+        .collect()
+}
+
+/// Community Patch 3's racing line (render/race-line.js `createRaceLine`, Options' "Racing line") as Community Patch 4
+/// beta 0.54 hotfix 4 draws it (CP4_EXE_ANALYSIS.md 21.5 in OpenMTM2): a line through the course's straights' ends,
+/// each piece of it at most 24 ft (128 to a line), 0.35 ft over the height found under each piece's ends (the surface
+/// models, else the drawn ground: `height(x, z, c)`, omc-rules `surface_models::LineHeights`), yellow (`0xffd400`),
+/// drawn with the debug view's lines, in a Circuit or a Rally only. As the port, every line is drawn, the fog and the
+/// draw distance taking the far ones.
+pub fn race_line(
+    on: bool, mode: &str, straights: &[omc_rules::race_line::LineStraight], height: &mut dyn FnMut(f64, f64, f64) -> f64,
+) -> Vec<omc_render::SceneLine> {
+    if !on || !(mode == "circuit" || mode == "rally") || straights.is_empty() {
         return Vec::new();
     }
     let points = omc_rules::race_line::race_line_points(straights, height);

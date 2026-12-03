@@ -63,6 +63,15 @@ pub fn map_line_scale(v: f64) -> f64 {
     }
 }
 
+/// The race HUD's text size, percent (OMC only, not in OpenMTM2): Options' slider's range and step, 100 the game's.
+pub const HUD_TEXT_SIZE_MIN: u32 = 50;
+pub const HUD_TEXT_SIZE_MAX: u32 = 150;
+pub const HUD_TEXT_SIZE_STEP: u32 = 10;
+/// The race HUD's text scale from the setting: 0.5 to 1.5, 1 the game's.
+pub fn hud_text_scale(percent: u32) -> f64 {
+    f64::from(percent.clamp(HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX)) / 100.0
+}
+
 /// The map's see-through share (`render/minimap.js` `MAP_TRANSPARENCY_MAX`, `mapTransparency`).
 pub const MAP_TRANSPARENCY_MAX: f64 = 0.9;
 pub fn map_transparency(v: f64) -> f64 {
@@ -156,6 +165,21 @@ pub fn solo_chat_on(s: &Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hud_text_size_is_the_games_by_default_and_kept_in_its_range() {
+        let s = Settings::default();
+        assert_eq!(s.hud_text_size, 100);
+        assert_eq!(hud_text_scale(s.hud_text_size), 1.0);
+        assert_eq!(hud_text_scale(50), 0.5);
+        assert_eq!(hud_text_scale(150), 1.5);
+        assert_eq!(hud_text_scale(10), 0.5);
+        assert_eq!(hud_text_scale(400), 1.5);
+        // Saved with the other settings, under its camelCase key.
+        let back = Settings::from_json(&Settings { hud_text_size: 70, ..Settings::default() }.to_json());
+        assert_eq!(back.hud_text_size, 70);
+        assert_eq!(Settings::default().to_value()["hudTextSize"], 100);
+    }
 
     #[test]
     fn the_sliders_read_their_switches() {

@@ -58,8 +58,9 @@ fn modes(ctx: &MenuContext) -> Vec<(String, String)> {
     out
 }
 
-fn type_label(t: &CatalogTrack) -> String {
-    t.type_label.clone().unwrap_or_else(|| format!("{}{}", race_type_name(&t.race_type), if t.game == "MTM1" { " (MTM1)" } else { "" }))
+/// `typeLabel`: the SIT's own label, or the race type's name in the table in force.
+fn type_label(ctx: &MenuContext, t: &CatalogTrack) -> String {
+    t.type_label.clone().unwrap_or_else(|| format!("{}{}", ctx.tr(race_type_name(&t.race_type)), if t.game == "MTM1" { " (MTM1)" } else { "" }))
 }
 
 impl Races {
@@ -269,7 +270,7 @@ impl Screen for Races {
                 return Nav::Bar(a);
             }
             ui.panel([120.0, 180.0, 400.0, 60.0]);
-            ui.text_in(FontKind::Body, [120.0, 180.0, 400.0, 60.0], "The install has no tracks.", colors::ERROR, Align::Centre);
+            ui.text_in(FontKind::Body, [120.0, 180.0, 400.0, 60.0], &ctx.tr("The install has no tracks."), colors::ERROR, Align::Centre);
             return Nav::Stay;
         };
         let modal = self.dialog.is_some() || self.field.is_some() || self.zoom.is_some();
@@ -292,7 +293,7 @@ impl Screen for Races {
         let weather_label = [427.0, 349.0, 58.0, 24.0];
         let weather_r = [489.0, 349.0, 109.0, 24.0];
         // Above the list: the track picked, which the filter or the scrolling may have taken out of sight.
-        let selected_text = format!("Selected: {} - {}", track.name, type_label(&track));
+        let selected_text = format!("{}: {} - {}", ctx.tr("Selected"), track.name, type_label(ctx, &track));
         // `.race-length-label.race-track-selected` in the `selected` region on both stages.
         ui.text_in_shadowed(FontKind::Bold, [42.0, 88.0, 296.0, 24.0], &selected_text, colors::WHITE, Align::Left, SOFT_SHADOW);
         // The filter and the list.
@@ -302,7 +303,7 @@ impl Screen for Races {
         let typed = ui.editing_text("races.filter").map(String::from).unwrap_or_else(|| self.filter.clone());
         if typed.is_empty() {
             let lh = ui.line_height(FontKind::Filter);
-            ui.text(FontKind::Filter, filter_r[0] + 7.0, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), "Filter tracks", [0xb8, 0xc0, 0xd8, 255]);
+            ui.text(FontKind::Filter, filter_r[0] + 7.0, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), &ctx.tr("Filter tracks"), [0xb8, 0xc0, 0xd8, 255]);
         }
         let words: Vec<String> = typed.to_lowercase().split_whitespace().map(String::from).collect();
         // A party mode is a filter too: only the tracks it can be played on are listed; a locked one alone.
@@ -313,7 +314,7 @@ impl Screen for Races {
             .into_iter()
             .filter(|t| if locked { t.file == track.file } else { extension.is_none_or(|e| (e.accepts_track)(t)) })
             .filter(|t| {
-                let text = format!("{} {} {}", t.name, type_label(t), t.file).to_lowercase();
+                let text = format!("{} {} {}", t.name, type_label(ctx, t), t.file).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             })
             .cloned()
@@ -325,10 +326,10 @@ impl Screen for Races {
             ui.panel([list_r[0], list_r[1] + 22.0, list_r[2], list_r[3] - 22.0]);
             // The `<thead>` the modern stage adds: `.race-track-table th`, centred over the 56% and 44% columns.
             let name_w = (list_r[2] * 0.56).round();
-            ui.text_in(FontKind::TableHead, [list_r[0], list_r[1] + 22.0, name_w, 14.0], "TRACK NAME", colors::GOLD, Align::Centre);
-            ui.text_in(FontKind::TableHead, [list_r[0] + name_w, list_r[1] + 22.0, list_r[2] - name_w, 14.0], "TRACK TYPE", colors::GOLD, Align::Centre);
+            ui.text_in(FontKind::TableHead, [list_r[0], list_r[1] + 22.0, name_w, 14.0], &ctx.tr("Track Name").to_uppercase(), colors::GOLD, Align::Centre);
+            ui.text_in(FontKind::TableHead, [list_r[0] + name_w, list_r[1] + 22.0, list_r[2] - name_w, 14.0], &ctx.tr("Track Type").to_uppercase(), colors::GOLD, Align::Centre);
         }
-        let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(t)]).collect();
+        let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t)]).collect();
         let at = tracks.iter().position(|t| t.file == self.track);
         // `.stage-panel-list .race-track-table`: 10 px, the name's column 56% of the width.
         let ev = ui.list_in(FontKind::Px(10), "races.tracks", rows_r, &rows, &[(list_r[2] * 0.56).round() - 3.0], at, true);
@@ -358,7 +359,7 @@ impl Screen for Races {
         // laps until End Race) greys the box too.
         let no_length = self.extension().is_some_and(|e| e.length.is_none());
         let off = self.is_free_roam(&track) || self.game_mode == "flyby" || no_length || (self.game_mode == "default" && Self::on_drag_strip(&track));
-        ui.text_in_shadowed(FontKind::Bold, length_label, ext::length_label(&track.race_type, &self.game_mode), if off { colors::MUTED } else { colors::WHITE }, Align::Right, SOFT_SHADOW);
+        ui.text_in_shadowed(FontKind::Bold, length_label, &ctx.tr(ext::length_label(&track.race_type, &self.game_mode)), if off { colors::MUTED } else { colors::WHITE }, Align::Right, SOFT_SHADOW);
         if off {
             ui.fill(length_r, [0x0d, 0x10, 0x13, 160]);
             ui.text_in(FontKind::Body, length_r, &self.laps, colors::MUTED, Align::Centre);
@@ -366,9 +367,9 @@ impl Screen for Races {
             self.laps.retain(|c| c.is_ascii_digit());
             self.remember(ctx);
         }
-        ui.text_in_shadowed(FontKind::Bold, mode_label, "Mode", colors::WHITE, Align::Right, SOFT_SHADOW);
+        ui.text_in_shadowed(FontKind::Bold, mode_label, &ctx.tr("Mode"), colors::WHITE, Align::Right, SOFT_SHADOW);
         let list = modes(ctx);
-        let names: Vec<String> = list.iter().map(|m| m.1.clone()).collect();
+        let names: Vec<String> = list.iter().map(|m| ctx.tr(&m.1)).collect();
         let mut mi = list.iter().position(|m| m.0 == self.game_mode).unwrap_or(0);
         if ui.select("races.mode", mode_r, &names, &mut mi, true) {
             let next = list[mi].0.clone();
@@ -377,23 +378,24 @@ impl Screen for Races {
         // Beside Mode while an extension with settings is chosen: its settings (Options, Extensions, that one alone).
         // `.race-mode-options`: 22 px high, 3 px right of the list, centred on it.
         if let Some(e) = self.extension().filter(|e| !e.settings().settings.is_empty()) {
-            let w = ui.text_width(FontKind::Body, "Settings") + 16.0;
+            let label = ctx.tr("Settings");
+            let w = ui.text_width(FontKind::Body, &label) + 16.0;
             let br = [mode_r[0] + mode_r[2] + 3.0, mode_r[1] + (mode_r[3] - 22.0) / 2.0, w, 22.0];
-            if ui.button("races.modeOptions", br, "Settings", ButtonStyle::Normal, true) {
+            if ui.button("races.modeOptions", br, &label, ButtonStyle::Normal, true) {
                 ctx.actions.push(crate::bitmap::context::MenuAction::OpenExtensionOptions(e.id.to_string()));
             }
         }
         // RACES.BMP paints "Weather" beside its box (the retail art's own label): only the modern stage writes it.
         if !art {
-            ui.text_in_shadowed(FontKind::Bold, weather_label, "Weather", colors::WHITE, Align::Right, SOFT_SHADOW);
+            ui.text_in_shadowed(FontKind::Bold, weather_label, &ctx.tr("Weather"), colors::WHITE, Align::Right, SOFT_SHADOW);
         }
         let mask = track.weather_mask;
         // An extension that plays in one weather locks the box on it (Hockey's Snow).
         let fixed = self.extension().and_then(|e| e.weather);
         let allowed = fixed.map_or_else(|| allowed_weathers(mask), |w| vec![w as _]);
-        let mut labels: Vec<String> = allowed.iter().map(|&w| WEATHER_NAMES[w as usize].to_string()).collect();
+        let mut labels: Vec<String> = allowed.iter().map(|&w| ctx.tr(WEATHER_NAMES[w as usize])).collect();
         if allowed.len() > 1 {
-            labels.push("Random".into());
+            labels.push(ctx.tr("Random"));
         }
         let mut wi = match ctx.data.settings.weather {
             WeatherChoice::Random if allowed.len() > 1 => allowed.len(),
@@ -420,8 +422,9 @@ impl Screen for Races {
         // black at 0.55, 3 px corners, the soft shadow.
         let lh = ui.line_height(FontKind::Bold);
         let foot_bottom = preview_r[1] + preview_r[3] - 4.0;
+        let zoom_label = ctx.tr("Zoom");
         let zoom_r = zoom_map.as_ref().map(|_| {
-            let w = ui.text_width(FontKind::Bold, "Zoom") + 16.0 + 2.0;
+            let w = ui.text_width(FontKind::Bold, &zoom_label) + 16.0 + 2.0;
             [preview_r[0] + preview_r[2] - 4.0 - w, foot_bottom - (lh + 4.0), w, lh + 4.0]
         });
         match &picture {
@@ -447,7 +450,7 @@ impl Screen for Races {
                 let name_h = ui.line_height(FontKind::PxBold(14));
                 ui.text_in_shadowed(FontKind::PxBold(14), [preview_r[0] + 6.0, preview_r[1] + 6.0, preview_r[2] - 12.0, name_h], &track.name, [0xff, 0xd8, 0x4a, 255], Align::Left, INFO_SHADOW);
                 let units = serde_json::to_value(ctx.data.settings.units).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "mph".into());
-                let rows = track_info_rows(&track, &type_label(&track), &units, &|s| s.to_string());
+                let rows: Vec<(String, String)> = track_info_rows(&track, &type_label(ctx, &track), &units, &|s| ctx.tr(s)).into_iter().map(|(l, v)| (ctx.tr(l), v)).collect();
                 let row_h = 11.0 * 1.25 + 1.0;
                 let label_w = rows.iter().map(|(l, _)| ui.text_width(FontKind::Small, l)).fold(0.0f32, f32::max);
                 let small_h = ui.line_height(FontKind::Small);
@@ -471,12 +474,13 @@ impl Screen for Races {
                 self.zoom = Some((map.clone(), text));
             }
             ui.round_box(zr, 3.0, 1.0, [0, 0, 0, 179], [0, 0, 0, 179], [255, 255, 255, 153], None);
-            ui.text_in_shadowed(FontKind::Bold, zr, "Zoom", colors::WHITE, Align::Centre, SOFT_SHADOW);
+            ui.text_in_shadowed(FontKind::Bold, zr, &zoom_label, colors::WHITE, Align::Centre, SOFT_SHADOW);
         }
         // Computer Opponents: on the art its own painted button.
         let solo = self.is_free_roam(&track) || self.game_mode == "flyby" || ext::solo_extension(self.extension());
         let style = if art { ButtonStyle::Hotspot } else { ButtonStyle::Opponents };
-        if ui.button("races.opponents", opp_r, if art { "" } else { "Computer Opponents" }, style, !solo) {
+        let opponents_label = if art { String::new() } else { ctx.tr("Computer Opponents") };
+        if ui.button("races.opponents", opp_r, &opponents_label, style, !solo) {
             let full = if Self::on_drag_strip(&track) { 2 } else { 8 };
             let initial = self.opponents_now(ctx, &track);
             // A team mode (Hockey, Soccer, Race & Rumble) also picks each truck's team, and its role where the mode has
@@ -487,16 +491,18 @@ impl Screen for Races {
         }
         // The drag weekend on a drag strip (a new one or the one in progress, `showWeekend`), and the tournaments, in
         // the top corner.
-        let weekend = if ctx.data.drag_weekend.is_some() { "Resume drag weekend" } else { "Drag weekend" };
-        if (Self::on_drag_strip(&track) || ctx.data.drag_weekend.is_some()) && ui.button_sound("races.weekend", ui.utility_rect(236.0, weekend), weekend, ButtonStyle::Utility, true, "STARTOFF") {
+        let weekend = ctx.tr(if ctx.data.drag_weekend.is_some() { "Resume drag weekend" } else { "Drag weekend" });
+        let tourney = ctx.tr(if ctx.data.tournament.is_some() { "Resume tournament" } else { "Tournament" });
+        // Left of Tournament, however long a language words both.
+        let weekend_right = 236f32.max(96.0 + ui.utility_rect(96.0, &tourney)[2] + 8.0);
+        if (Self::on_drag_strip(&track) || ctx.data.drag_weekend.is_some()) && ui.button_sound("races.weekend", ui.utility_rect(weekend_right, &weekend), &weekend, ButtonStyle::Utility, true, "STARTOFF") {
             if ctx.data.drag_weekend.is_some() {
                 nav = Nav::Go(Route::DragEvent);
             } else {
                 self.field = Some(DragField::new(ctx));
             }
         }
-        let tourney = if ctx.data.tournament.is_some() { "Resume tournament" } else { "Tournament" };
-        if ui.button_sound("races.tourney", ui.utility_rect(96.0, tourney), tourney, ButtonStyle::Utility, true, "STARTOFF") {
+        if ui.button_sound("races.tourney", ui.utility_rect(96.0, &tourney), &tourney, ButtonStyle::Utility, true, "STARTOFF") {
             self.remember(ctx);
             nav = Nav::Go(Route::Tournament);
         }
@@ -570,7 +576,7 @@ fn zoom_dialog(ui: &mut Ui, ctx: &mut MenuContext, map: &str, text: Option<&str>
             y += h + ui.line_height(FontKind::Body) * 0.3;
         }
     }
-    let ok = ui.button("races.zoom.ok", [640.0 * 0.98 - 77.0, 480.0 * 0.975 - 24.0, 77.0, 24.0], "OK", ButtonStyle::Primary, true);
+    let ok = ui.button("races.zoom.ok", [640.0 * 0.98 - 77.0, 480.0 * 0.975 - 24.0, 77.0, 24.0], &ctx.tr("OK"), ButtonStyle::Primary, true);
     if !ui.has_focus() {
         ui.request_focus("races.zoom.ok");
     }

@@ -22,8 +22,8 @@ pub const CHECKPOINTS: usize = 100;
 pub const TOP_CRUSH: usize = 100;
 /// Movers: trains (type 10) and moving boxes (type 13).
 pub const MOVERS: usize = 100;
-/// Surface (.SRF) boxes a track.
-pub const SURFACE_BOXES: usize = 64;
+/// Surface (.SRF) boxes a track: 64 until beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.1).
+pub const SURFACE_BOXES: usize = 8192;
 /// Vegetation: species, trees, ground-cover clumps, clumps a tile.
 pub const VEG_SPECIES: usize = 64;
 pub const VEG_TREES: usize = 32768;

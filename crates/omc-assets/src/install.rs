@@ -29,8 +29,8 @@ pub fn mount_install(folder: &Path) -> io::Result<Install> {
     };
     let mut warnings = ini.warnings.clone();
     let mut mounts = Vec::new();
-    for key in &ini.keys {
-        let Some(path) = find_case_insensitive(folder, key) else {
+    for (listed, key) in ini.paths.iter().zip(&ini.keys) {
+        let Some(path) = find_listed(folder, listed) else {
             warnings.push(format!("{key} is listed in POD.INI but is not in the folder"));
             continue;
         };
@@ -141,6 +141,18 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result
         }
     }
     Ok(())
+}
+
+/// An archive `POD.INI` lists: an absolute path (Kpodman lite's extra POD folders) where it is when it is there,
+/// else the path under `folder` (`find_case_insensitive`).
+pub fn find_listed(folder: &Path, listed: &str) -> Option<PathBuf> {
+    if omc_rules::kpodman_lite::is_absolute_entry(listed) {
+        let own = if cfg!(windows) { PathBuf::from(listed) } else { PathBuf::from(listed.replace('\\', "/")) };
+        if own.is_file() {
+            return Some(own);
+        }
+    }
+    find_case_insensitive(folder, listed)
 }
 
 /// `relative` (any case, `/` or `\`) under `folder`, matched component by component without case, as the

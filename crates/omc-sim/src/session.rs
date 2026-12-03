@@ -60,7 +60,7 @@ use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckStat
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
-use openphotex_sim::cp4::surface_mesh::{with_surface_meshes, SurfaceMeshGround};
+use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
 use openphotex_sim::mtm2::truck::dynamics::probe_contacts;
 use openphotex_sim::mtm2::*;
 use std::collections::HashMap;
@@ -1278,6 +1278,9 @@ pub struct Session {
     /// the last whole tick ended (for the drawn pose, `Advance::keyframe_clock`).
     kf_any: bool,
     kf_shapes: Vec<Arc<CollShape>>,
+    /// The indices in `init.boxes` of the boxes registered as CP4 surface boxes (.SRF models), in their order
+    /// (sim-worker.js `surfaceBoxSources`).
+    surface_box_sources: Vec<usize>,
     kf_clock: f64,
     kf_calls: u32,
     kf_tick_end: f64,
@@ -1468,7 +1471,14 @@ impl Session {
         // A track made for CP4 under the OpenMTM2 physics: MTM2's step with CP4's triangle collision for its placed
         // models and its reading of a tire's surface where the tire touches, and none of CP4's other rules.
         let track_triangles = init.rules.as_deref() == Some("omtm2") && init.cp4_track_triangles && init.collision_soups.is_some();
-        let rules = if track_triangles {
+        // Any other track under the OpenMTM2 physics (race.js `surfaceTriangles`, OpenMTM2's rule): its surface models
+        // (static props with a .SRF) collide by their triangles as on a CP4 track, so a loop built of them is driven round
+        // (CP4 beta 0.54 hotfix 4, docs/CP4_EXE_ANALYSIS.md 21.2); every other prop keeps the game's box.
+        let surface_triangles = init.rules.as_deref() == Some("omtm2")
+            && !track_triangles
+            && init.surface_triangles
+            && init.collision_soups.as_ref().is_some_and(|soups| soups.values().any(|s| s.surface_types.is_some()));
+        let rules = if track_triangles || surface_triangles {
             Mtm2Rules { collision_mode: Some(1), triangles: Some(CP4_TRIANGLES), surface_at_point: Some(true), ..base_rules }
         } else {
             base_rules
@@ -1542,7 +1552,7 @@ impl Session {
 
         // The level's boxes. CommPatch4's triangle collision: each model's shape, built once from the track build's
         // triangles, and the static props whose .SRF types the tires grip by.
-        let cp4_triangles = (cp4_model || track_triangles) && rules.collision_mode == Some(1) && init.collision_soups.is_some();
+        let cp4_triangles = (cp4_model || track_triangles || surface_triangles) && rules.collision_mode == Some(1) && init.collision_soups.is_some();
         let mut shapes: HashMap<(String, u64), Option<Arc<CollShape>>> = HashMap::new();
         let mut shape_of = |name: &str, shift_y: f64| -> Option<Arc<CollShape>> {
             let key = (name.to_string(), shift_y.to_bits());
@@ -1616,7 +1626,10 @@ impl Session {
         let mut box_meta: Vec<BoxMeta> = Vec::new();
         let mut moving_objects = Vec::new();
         let mut surface_boxes: Vec<SimBox> = Vec::new();
-        for b0 in &init.boxes {
+        // Where each surface box is in `init.boxes` and in `level_boxes`: the page's cameras and racing line meet the
+        // same models (CP4 beta 0.54 hotfix 4, docs/CP4_EXE_ANALYSIS.md 21; omc-rules `surface_models`).
+        let mut surface_box_at: Vec<(usize, usize)> = Vec::new();
+        for (box_source, b0) in init.boxes.iter().enumerate() {
             let box_type = if !footprint_gates.is_empty() && !b0.checkpoint_pole {
                 checkpoint_footprint_type(b0.src.box_type, b0.src.position_ft.as_ref(), footprint_gates)
             } else {
@@ -1645,10 +1658,16 @@ impl Session {
             if let (true, Some(name)) = (cp4_triangles, &b0.model_name) {
                 let kf = kf_shape_of(name, shift_y);
                 let keyframed = kf.is_some();
-                b.shape = kf.or_else(|| shape_of(name, shift_y));
+                let shape = kf.or_else(|| shape_of(name, shift_y));
                 // Surfaces: static props only, not fog, moving or pushable boxes, nor types 6 to 14, nor keyframed (20.2).
-                if !keyframed && b.shape.as_ref().is_some_and(|s| s.surface_types.is_some()) && !(b0.src.mass > 0.0) && !(b0.src.box_type >= 6 && b0.src.box_type <= 14) {
+                let surface = !keyframed && shape.as_ref().is_some_and(|s| s.surface_types.is_some()) && !(b0.src.mass > 0.0) && !(b0.src.box_type >= 6 && b0.src.box_type <= 14);
+                // `surface_triangles`: only the surface models take their triangles.
+                if !surface_triangles || surface {
+                    b.shape = shape;
+                }
+                if surface {
                     surface_boxes.push(b.clone());
+                    surface_box_at.push((box_source, level_boxes.len()));
                 }
             }
             // Moved by a 4x4 Evolution object path: the path's object, or what hangs from it; a `ghost` is moved but
@@ -1673,6 +1692,15 @@ impl Session {
         // Every surface box counts (CP4's executable takes the first 64, CP4_ENGINE_UPDATES.md 5: a limit of that program,
         // not kept here; converted cities carry hundreds).
         let surface_limit = usize::MAX;
+        // The surface boxes CP4 registers are marked (`SimBox::surface_box`): a tire on one gets beta 0.54 hotfix 4's full
+        // support (meshFullSupport, 21). The JS's `withSurfaceMeshes` marks the level's own boxes; here the ground keeps
+        // copies, so the marks are copied back.
+        register_surface_boxes(&mut surface_boxes, surface_limit);
+        for (b, &(_, level)) in surface_boxes.iter().zip(&surface_box_at) {
+            level_boxes[level].surface_box = b.surface_box;
+        }
+        // The indices in `init.boxes` of the registered ones, in their order (sim-worker.js `surfaceBoxSources`).
+        let surface_box_sources: Vec<usize> = surface_boxes.iter().zip(&surface_box_at).filter(|(b, _)| b.surface_box).map(|(_, &(src, _))| src).collect();
         // CPR's road layer lies over the terrain and is the ground where it does (OpenPhotex world/road.ts). 4x4
         // Evolution's rocks and decks count only when they are under a truck: each truck asks with its own height.
         let layer = |base: TerrainGround, r: &crate::init::RoadInit| {
@@ -2142,6 +2170,7 @@ impl Session {
             tide_calls: 0,
             kf_any,
             kf_shapes: kf_list,
+            surface_box_sources,
             kf_clock: 0.0,
             kf_calls: 0,
             kf_tick_end: 0.0,
@@ -2216,6 +2245,12 @@ impl Session {
     /// The simulated time, seconds (`now`).
     pub fn now(&self) -> f64 {
         self.time
+    }
+
+    /// The boxes the session registered as CP4 surface boxes (.SRF models), as indices in the init's `boxes`, in their
+    /// order (sim-worker.js `surfaceBoxSources` and the worker's `surfaceBoxes` call; omc-assets `surface_models`).
+    pub fn surface_box_sources(&self) -> &[usize] {
+        &self.surface_box_sources
     }
 
     /// An online room's extension race: "owner" decides the mode's state, "follower" takes it (`netRole.authority`).
@@ -2472,6 +2507,10 @@ fn create_truck(
         // A CPR car rests at its ride height on MTM2's softer springs too: its anchors for MTM2's sag.
         if let Some(rest) = &spec.truck.spec.rest_hubs {
             let g = Mtm2TruckGeometry { wheel_anchors: Some(cpr_anchors::cpr_anchors_for_sag(rest, params.sag_ft)), ..geometry };
+            params = create_truck_params(&g, &setup);
+        } else if let Some(rest) = spec.truck.evo.as_ref().and_then(|e| cpr_anchors::evo_rest_hubs(e, geometry.wheel_anchors.as_deref()?)) {
+            // So does a 4x4 Evolution vehicle at 4x42.exe's (OMC only: docs/OPENMTM2_BUGS.md).
+            let g = Mtm2TruckGeometry { wheel_anchors: Some(cpr_anchors::cpr_anchors_for_sag(&rest, params.sag_ft)), ..geometry };
             params = create_truck_params(&g, &setup);
         }
         let state = create_truck_state(&spec.start.pos, heading, gear::FIRST, Some(&params));

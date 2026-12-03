@@ -82,6 +82,9 @@ pub enum FontKind {
     DialogTitle,
     /// Arial at a size, bold or not (the About roll's canvas, about.js `fontOf`; the Winner's Circle's lines).
     ArialPx(u8, bool),
+    /// A title at a smaller size, slanted (`Title`) or upright (`TitlePlain`): a translated title too long for the
+    /// stage's top (OMC's own: the browser's page let it run under the corner buttons).
+    TitleAt(u8, bool),
 }
 
 impl FontKind {
@@ -92,6 +95,7 @@ impl FontKind {
             FontKind::Body | FontKind::Bold | FontKind::Label | FontKind::Button => 0.7,
             FontKind::Small | FontKind::TableHead => 0.6,
             FontKind::Title | FontKind::TitlePlain => 1.3,
+            FontKind::TitleAt(px, _) => px as f32 / 40.0 * 1.3,
             FontKind::Go => 0.85,
             FontKind::ButtonPrimary => 0.8,
             FontKind::Hud => 1.0,
@@ -108,6 +112,8 @@ impl FontKind {
             FontKind::Small => Style::new(Family::Body, 11.0, false, false),
             FontKind::Title => Style::new(Family::Heading, 40.0, true, true).weighted(800).spaced(1.0),
             FontKind::TitlePlain => Style::new(Family::Heading, 40.0, true, false).spaced(1.0),
+            FontKind::TitleAt(px, true) => Style::new(Family::Heading, px as f32, true, true).weighted(800).spaced(px as f32 / 40.0),
+            FontKind::TitleAt(px, false) => Style::new(Family::Heading, px as f32, true, false).spaced(px as f32 / 40.0),
             FontKind::Hud => return None,
             FontKind::Bold => Style::new(Family::Body, 13.0, true, false),
             FontKind::Label => Style::new(Family::Arial, 12.0, true, false).spaced(0.5),
@@ -129,7 +135,7 @@ impl Fonts {
         match k {
             FontKind::Body | FontKind::Hud | FontKind::Bold | FontKind::Label | FontKind::Button => self.body.as_ref(),
             FontKind::Small | FontKind::TableHead | FontKind::Px(_) | FontKind::PxBold(_) | FontKind::ArialPx(..) | FontKind::Filter => self.small.as_ref().or(self.body.as_ref()),
-            FontKind::Title | FontKind::TitlePlain | FontKind::DialogTitle | FontKind::Go | FontKind::ButtonPrimary => self.title.as_ref().or(self.body.as_ref()),
+            FontKind::Title | FontKind::TitlePlain | FontKind::TitleAt(..) | FontKind::DialogTitle | FontKind::Go | FontKind::ButtonPrimary => self.title.as_ref().or(self.body.as_ref()),
         }
     }
 
@@ -203,6 +209,8 @@ pub struct UiState {
     scroll: HashMap<Id, f32>,
     last_click: Option<(Id, f64, usize)>,
     drag: Option<Id>,
+    /// Where the pointer was on the last frame of a `drag_area` drag.
+    drag_at: Option<[f32; 2]>,
     /// The focus ring is drawn once the keyboard or a pad moves it (`pad-nav`).
     pub keyboard: bool,
     /// The focus to take on the next frame (a dialog's main button).
@@ -281,6 +289,9 @@ pub enum ButtonStyle {
     Link { current: bool },
     /// A button in the stage's top corner (`.stage-utility`, `.stage-back`, `.stage-event`); see `utility_rect`.
     Utility,
+    /// The X that quits the game, top right (OMC only): the X alone, with the `Utility` box round it only while the
+    /// pointer is over it (user 2026-12-03).
+    Close,
     /// The modern stage's Computer Opponents (`.stage-modern .stage-panel-opponents .opponents-button`).
     Opponents,
 }
@@ -329,6 +340,8 @@ pub struct Ui<'a> {
     pub back: bool,
     /// The way back came from the Escape key (not the pad's B): the menus go home rather than one screen back.
     pub escape: bool,
+    /// The stage's X was pressed (`stage::frame`): the menus ask whether to quit (OMC only).
+    pub quit: bool,
     tab_step: i32,
     page: i32,
     moved: Option<Dir>,
@@ -365,6 +378,7 @@ impl<'a> Ui<'a> {
             accept: false,
             back: false,
             escape: false,
+            quit: false,
             tab_step: 0,
             page: 0,
             moved: None,
@@ -601,10 +615,20 @@ impl<'a> Ui<'a> {
 
     /// Where a top-corner button goes (`.stage-utility`, `.stage-back`, `.stage-event`): its right edge `right`
     /// stage pixels from the stage's, 10 from the top, `padding: 5px 12px` and a 1 px border round its 13 px label.
+    /// The row starts left of the X that quits the game (`quit_rect`, OMC only), so each keeps OpenMTM2's place beside
+    /// its neighbours.
     pub fn utility_rect(&self, right: f32, label: &str) -> Rect {
         let w = self.text_width(FontKind::Body, label) + 24.0 + 2.0;
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
-        [640.0 - right - w, 10.0, w, h]
+        let q = self.quit_rect();
+        [640.0 - right - (q[2] + 6.0) - w, 10.0, w, h]
+    }
+
+    /// The X that quits the game, in the top corner 10 stage pixels from the right (OMC only).
+    pub fn quit_rect(&self) -> Rect {
+        let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
+        let w = (self.text_width(FontKind::Bold, "X") + 18.0).max(h);
+        [640.0 - 10.0 - w, 10.0, w, h]
     }
 
     pub fn line_height(&self, k: FontKind) -> f32 {
@@ -659,6 +683,8 @@ impl<'a> Ui<'a> {
 
     /// Text with its line's top left at `(x, y)` stage pixels, clipped to `clip` (stage) when given; its width.
     pub fn text_clipped(&mut self, k: FontKind, x: f32, y: f32, text: &str, color: [u8; 4], clip: Option<Rect>) -> f32 {
+        #[cfg(test)]
+        self.out.texts.push(text.to_string());
         let clip = clip.map(|c| self.map.to_window(c));
         if let Some((sf, st)) = self.sys(k) {
             let mut quads = Vec::new();
@@ -756,6 +782,8 @@ impl<'a> Ui<'a> {
     /// Lines wrapped to the box's width from its top; returns the height used.
     pub fn paragraph(&mut self, k: FontKind, r: Rect, text: &str, color: [u8; 4]) -> f32 {
         if self.sys(k).is_none() && self.fonts.get(k).is_none() {
+            #[cfg(test)]
+            self.out.texts.push(text.to_string());
             return 0.0;
         }
         let lines = self.wrap(k, text, r[2]);
@@ -787,6 +815,9 @@ impl<'a> Ui<'a> {
 
     /// A button with its own sound when pressed (`data-menu-sound`: STARTOFF, GOOFF, or "none" for silence).
     pub fn button_sound(&mut self, key: &str, r: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str) -> bool {
+        // The tests read a button by its label (a hotspot's is the art's, not drawn).
+        #[cfg(test)]
+        self.out.texts.push(label.to_string());
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
         let hover = enabled && self.hovered(r);
@@ -834,6 +865,16 @@ impl<'a> Ui<'a> {
                 self.round_box(r, radius, 1.0, dim(bg), dim(bg), dim(edge), None);
                 let font = if style == ButtonStyle::Primary { FontKind::Bold } else { FontKind::Body };
                 self.text_in(font, r, label, dim(fg), Align::Centre);
+            }
+            ButtonStyle::Close => {
+                // No box until the pointer is over it, then the top corner's (`.stage-utility` with the accent edge of
+                // `button:hover`); the X keeps a soft shadow to stand out on the classic art.
+                if hover {
+                    self.round_box(r, 8.0, 1.0, [0, 0, 0, 184], [0, 0, 0, 184], [0xf2, 0xa5, 0x16, 255], None);
+                }
+                let (w, h) = (self.text_width(FontKind::Bold, label), self.line_height(FontKind::Bold));
+                let (x, y) = ((r[0] + (r[2] - w) / 2.0).round(), (r[1] + (r[3] - h) / 2.0).round());
+                self.text_shadowed(FontKind::Bold, x, y, label, dim(if hover { WHITE } else { TEXT }), SOFT_SHADOW);
             }
             ButtonStyle::Opponents => {
                 // 12 px corners, the stage buttons' blue gradient and edge, white bold 13 px.
@@ -1159,6 +1200,11 @@ impl<'a> Ui<'a> {
         hit
     }
 
+    /// Scroll the list `key` so its row `row` is the top one (the list holds it to its range when drawn).
+    pub fn scroll_list_to(&mut self, key: &str, row: usize) {
+        self.state.scroll.insert(Id::of(key), row as f32);
+    }
+
     /// A scrolling list of rows (`<table role=listbox>`): columns at `cols` (their widths, the last takes the rest),
     /// the selected row lit. A click picks a row, a double click (or A on the focused list) activates it; the D-pad
     /// moves the selection while the list has the focus; the wheel scrolls it.
@@ -1268,6 +1314,29 @@ impl<'a> Ui<'a> {
             self.focus_ring(r);
         }
         ev
+    }
+
+    /// An area the pointer drags across (OMC only: the Driver Check-in preview's camera): while the press that began in
+    /// `r` is held, the pointer's move across since the last frame in stage pixels (right positive); `None` when not
+    /// dragged.
+    pub fn drag_area(&mut self, key: &str, r: Rect) -> Option<[f32; 2]> {
+        let id = Id::of(key);
+        if self.click_in(r) {
+            self.state.drag = Some(id);
+            self.state.drag_at = self.pointer;
+        }
+        if self.state.drag != Some(id) {
+            return None;
+        }
+        if !self.input.down || self.blocked {
+            self.state.drag = None;
+            self.state.drag_at = None;
+            return None;
+        }
+        let p = self.pointer?;
+        let from = self.state.drag_at.unwrap_or(p);
+        self.state.drag_at = Some(p);
+        Some([p[0] - from[0], p[1] - from[1]])
     }
 
     /// The pointer is pressed on an empty part of the stage (nothing took the click).

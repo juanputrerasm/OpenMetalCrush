@@ -58,7 +58,7 @@ Elsewhere, Options picks the folder, or `--install <folder>` names it for a test
   next start; `--graphics-api vulkan` does it for one run.
 
 Some development switches: `--track <SIT> [--pod <file or folder>]` starts a race at once, `--bench <seconds>` measures
-it, `--shot <file.bmp>` saves a picture without showing a window, `--menu <screen>` opens the menus on a screen.
+it, `--shot <file.bmp>` saves a picture without showing a window, `--menu <screen>` opens the menus on a screen (`--menu manual:<topic>`, the Monster Manual on a topic such as `damage` or `combat`), `--panel <name>` opens a panel over it (`pod-manager`, `kpodman-lite`, `kpodman-lite:lists`, `kpodman-lite:prefs`, `kpodman-lite:about`; with `--shot`, its hidden picture).
 
 ## Status
 

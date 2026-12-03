@@ -174,7 +174,10 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         .map(|(_, c)| course(c.as_ref().unwrap()))
         .collect();
     let cp4_track_triangles = sim.cp4_track && rules == "omtm2";
-    let soups_on = rules == "cp4" || cp4_track_triangles;
+    // Any other track under the OpenMTM2 physics: its surface models (props with a .SRF) collide by their triangles, so
+    // a loop built of them is driven (race.js `surfaceTriangles`, OpenMTM2's rule; CP4 beta 0.54 hotfix 4).
+    let surface_triangles = !sim.cp4_track && rules == "omtm2";
+    let soups_on = rules == "cp4" || cp4_track_triangles || surface_triangles;
     let fallback = sim.truck(&o.fallback_truck).or_else(|| sim.truck_models.iter().find_map(|(_, t)| t.as_ref()));
     let trucks: Vec<Value> = sim
         .grid
@@ -244,7 +247,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         } else { Value::Null },
         // A track format version 6 (.SI3) world: Community Patch 4's computer drag trucks keep its classic drag AI there.
         "v6World": sim.ground_box_v6.is_some(),
-        "cp4TrackTriangles": cp4_track_triangles, "difficulty": difficulty, "autoShift": true, "shiftInAuto": true,
+        "cp4TrackTriangles": cp4_track_triangles, "surfaceTriangles": surface_triangles, "difficulty": difficulty, "autoShift": true, "shiftInAuto": true,
         "checkpointHeli": false, "aiBehaviour": resolve_ai_behaviour(&o.ai_behaviour, rules), "evoLine": sim.evo_line,
         "steeringResponse": 10, "steerCurveMode": 0, "steerRange": 90, "steerExpo": 100, "steerSpeedSens": 35,
         "trucks": trucks,

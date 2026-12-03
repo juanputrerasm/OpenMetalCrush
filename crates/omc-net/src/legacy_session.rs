@@ -358,8 +358,10 @@ pub enum LegacyEvent {
     BecameHost,
     /// `sync()` resolved.
     Synced(BarrierOutcome),
-    /// `exchangeResults()` resolved: every result by vehicle number, in the order they came.
-    Results(Vec<(u32, RaceResult)>),
+    /// `exchangeResults()` resolved: every result by vehicle number, in the order they came. In a CP4 session
+    /// `cancelled` is true when the host cancelled the game (0x0e 9) while it ran, which CP4 beta 0.54 hotfix 4 takes as
+    /// no results (CP4_EXE_ANALYSIS.md 21.6 in OpenMTM2).
+    Results { by_vehicle: Vec<(u32, RaceResult)>, cancelled: bool },
 }
 
 /// One state the race link sent, for CP4's older poses.
@@ -391,6 +393,10 @@ struct RaceLink {
     released: Option<u32>,
     loaded_from: HashSet<u32>,
     barrier: Option<Barrier>,
+    /// CP4 beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.6): the host's 0x0e 9 while the results barrier runs ends it, and
+    /// the race is cancelled: no results. Set by the 0x0e, read by the results barrier.
+    results_waiting: bool,
+    results_cancelled: bool,
 }
 
 impl RaceLink {
@@ -879,6 +885,10 @@ impl LegacySession {
             }
             Packet::Exit { code } => {
                 if self.race.is_some() {
+                    let cp4 = self.cp4();
+                    if let Some(r) = self.race.as_mut().filter(|r| r.results_waiting && cp4 && code == EXIT_CANCELLED) {
+                        r.results_cancelled = true;
+                    }
                     self.emit(LegacyEvent::HostEnded { code });
                 } else {
                     // The host cancelled: everyone is not ready again.
@@ -1147,6 +1157,8 @@ impl LegacySession {
             released: None,
             loaded_from: HashSet::new(),
             barrier: None,
+            results_waiting: false,
+            results_cancelled: false,
         });
         let start = StartInfo { sit: sit.to_string(), track: self.game.track.clone(), laps, weather, entrants, host: self.is_host() };
         self.emit(LegacyEvent::Start(start));
@@ -1343,16 +1355,20 @@ impl LegacySession {
             }
             Some(Barrier::Results { result, deadline, .. }) => {
                 let have: HashSet<u32> = r.results.iter().map(|(d, _)| *d).collect();
+                let cancelled = r.results_cancelled;
                 let missing: Vec<String> = self.racing_humans().into_iter().filter(|(d, _)| !have.contains(d)).map(|(_, n)| n).collect();
-                let done = missing.is_empty() || now >= deadline || self.closed;
+                let done = missing.is_empty() || now >= deadline || self.closed || cancelled;
                 self.emit(LegacyEvent::Waiting { code: WaitCode::Barrier(BARRIER_RESULTS), left: missing });
                 if done {
                     self.set_barrier(None);
+                    if let Some(r) = self.race.as_mut() {
+                        r.results_waiting = false;
+                    }
                     let r = self.race.as_ref();
                     let by_vehicle: Vec<(u32, RaceResult)> = r
                         .map(|r| r.results.iter().filter_map(|(d, res)| r.vehicle_of(*d).map(|v| (v, *res))).collect())
                         .unwrap_or_default();
-                    self.emit(LegacyEvent::Results(by_vehicle));
+                    self.emit(LegacyEvent::Results { by_vehicle, cancelled });
                     return;
                 }
                 self.send(
@@ -1558,6 +1574,9 @@ impl RaceLinkMut<'_> {
         let result = RaceResult { code: BARRIER_RESULTS, laps_led: mine.laps_led, laps: mine.laps, total: mine.total, best: mine.best };
         s.local_mut().barrier = BARRIER_RESULTS;
         let now = s.now();
+        if let Some(r) = s.race.as_mut() {
+            r.results_waiting = true;
+        }
         s.set_barrier(Some(Barrier::Results { result, deadline: now + RESULTS_WAIT_S * 1000.0, next: now }));
         s.barrier_tick();
     }

@@ -16,12 +16,13 @@ use omc_render::{Hud, Renderer};
 use omc_rules::graphics::Hardware;
 use omc_rules::mounts::Mounts;
 use omc_rules::settings::Settings;
-use omc_rules::strings::Strings;
+use omc_rules::strings::{Strings, StringsStore};
 use omc_ui::panels::console::{register_settings_commands, Console, ConsoleSettings};
 use omc_ui::panels::error_dialog::{ErrorDialog, ErrorInput, ErrorKind};
 use omc_ui::panels::fps_counter::FpsCounter;
 use omc_ui::panels::install::InstallPanel;
 use omc_ui::panels::options::OptionsPanel;
+use omc_ui::panels::kpodman_lite::{KpodmanHost, KpodmanLite};
 use omc_ui::panels::pod_manager::PodManager;
 use omc_ui::panels::{FileFilter, GameFolder, InstallCheck, PanelAction, PanelHost, PodRow};
 use std::path::{Path, PathBuf};
@@ -57,8 +58,8 @@ impl InstallInfo {
     }
 }
 
-/// The machine side of the panels.
-struct DesktopHost<'a> {
+/// The machine side of the panels (Kpodman lite's disk too: `crate::kpodman_lite`).
+pub(crate) struct DesktopHost<'a> {
     window: &'a Window,
     pads: &'a mut Pads,
     storage: &'a Storage,
@@ -166,6 +167,9 @@ impl PanelHost for DesktopHost<'_> {
             })
             .collect()
     }
+    fn kpodman(&mut self) -> Option<&mut dyn KpodmanHost> {
+        Some(self)
+    }
 }
 
 /// The panels and their egui input.
@@ -177,6 +181,8 @@ pub struct UiPanels {
     pub info: InstallInfo,
     pub options: OptionsPanel,
     pub pods: PodManager,
+    /// Kpodman lite, opened from the POD manager (OMC's own).
+    pub kpodman: KpodmanLite,
     pub install: InstallPanel,
     pub errors: ErrorDialog,
     pub fps: FpsCounter,
@@ -189,16 +195,17 @@ pub struct UiPanels {
 
 impl UiPanels {
     /// Over the renderer's egui context (the HUD's), for this window.
-    pub fn new(window: &Window, renderer: &Renderer, storage: Storage, settings: &Settings) -> UiPanels {
+    pub fn new(window: &Window, renderer: &Renderer, storage: Storage, settings: &Settings, strings: Arc<Strings>) -> UiPanels {
         let ctx = renderer.egui_context().clone();
         let state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), window.theme(), None);
         UiPanels {
             state,
             storage,
-            strings: Arc::new(app_strings(settings, Vec::new())),
+            strings,
             info: InstallInfo::of(&crate::game_folder::effective_mounts(&settings.mounts)),
             options: OptionsPanel::new(),
             pods: PodManager::new(),
+            kpodman: KpodmanLite::new(),
             install: InstallPanel::new(),
             errors: ErrorDialog::new(),
             fps: FpsCounter::new(settings.fps_counter),
@@ -209,7 +216,7 @@ impl UiPanels {
 
     /// A panel that takes the whole of the input is up: the game leaves the keys and the mouse alone.
     pub fn blocks_game_input(&self) -> bool {
-        self.options.is_open() || self.pods.is_open() || self.install.is_open() || self.errors.is_open() || self.jukebox.is_open()
+        self.options.is_open() || self.pods.is_open() || self.kpodman.is_open() || self.install.is_open() || self.errors.is_open() || self.jukebox.is_open()
     }
 
     /// Whether the gamepad is Options' (a button being bound): the menus leave it alone.
@@ -232,7 +239,12 @@ impl UiPanels {
             }
         }
         let r = self.state.on_window_event(window, event);
-        r.consumed || (self.blocks_game_input() && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }))
+        // egui-winit reports Tab as consumed always (for its focus change), so the race never saw it: Tab is a Map key
+        // (bindings.js `map: ["Tab", "KeyM"]`). egui keeps it while a text field has the keys (the chat box's Tab to
+        // the team, ui/race-chat.js) or a panel blocks the game.
+        let tab = matches!(event, WindowEvent::KeyboardInput { event: key, .. } if key.physical_key == PhysicalKey::Code(winit::keyboard::KeyCode::Tab));
+        let consumed = egui_takes(r.consumed, tab, self.state.egui_ctx().egui_wants_keyboard_input());
+        consumed || (self.blocks_game_input() && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }))
     }
 
     /// Open Options (`openOptionsModal`).
@@ -240,6 +252,21 @@ impl UiPanels {
     pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>) {
         let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter };
         self.options.open(settings, &mut host, tab, extension);
+    }
+
+    /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
+    pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter };
+        let mounts = crate::game_folder::effective_mounts(&settings.mounts);
+        let (panel, view) = name.split_once(':').unwrap_or((name, ""));
+        match panel {
+            "pod-manager" => self.pods.open(&mounts, &mut host),
+            "kpodman-lite" => {
+                self.kpodman.open(&mounts, self.info.exe_version.clone(), &self.strings, &mut host);
+                self.kpodman.open_view(view, &mut host);
+            }
+            _ => eprintln!("--panel: no panel {name}"),
+        }
     }
 
     /// Open Setup (the install screen).
@@ -265,6 +292,8 @@ impl UiPanels {
         let live = settings.clone();
         let race_frame = std::mem::take(&mut self.race_frame);
         let platform = {
+            let exe = self.info.exe_version.clone();
+            let kpodman = &mut self.kpodman;
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
             let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter };
             renderer.run_ui(input, hud, |ctx| {
@@ -276,6 +305,17 @@ impl UiPanels {
                     pods.open(&crate::game_folder::effective_mounts(&live.mounts), &mut host);
                 }
                 actions.extend(pods.show(ctx, strings, &mut host));
+                // Kpodman lite, from the POD manager's button, on the folder it listed; when it closes the POD manager
+                // opens again, on the mounts as they then are.
+                if let Some(i) = actions.iter().position(|a| *a == PanelAction::KpodmanLite) {
+                    actions.remove(i);
+                    kpodman.open(&latest_mounts(&actions, &live), exe.clone(), strings, &mut host);
+                }
+                actions.extend(kpodman.show(ctx, strings, &mut host));
+                if let Some(i) = actions.iter().position(|a| *a == PanelAction::PodManager) {
+                    actions.remove(i);
+                    pods.open(&latest_mounts(&actions, &live), &mut host);
+                }
                 // Options' Jukebox button (ui/jukebox-dialog.js `openJukebox`), over Options.
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::Jukebox) {
                     actions.remove(i);
@@ -328,6 +368,15 @@ impl UiPanels {
     }
 }
 
+/// The mounts the panels work on: the last list a panel handed back this frame (not yet stored), else the live one.
+fn latest_mounts(actions: &[PanelAction], live: &Settings) -> Mounts {
+    actions
+        .iter()
+        .rev()
+        .find_map(|a| if let PanelAction::SetMounts(m) = a { Some(m.clone()) } else { None })
+        .unwrap_or_else(|| crate::game_folder::effective_mounts(&live.mounts))
+}
+
 /// What the console's settings commands act on: a copy of the live settings, taken back when a command stored them.
 #[derive(Default)]
 pub struct ConsoleCx {
@@ -360,6 +409,8 @@ pub struct Shell {
     console_cx: ConsoleCx,
     /// Text for the clipboard, put there on the next egui pass (the invite link, multiplayer.js `clipboard.writeText`).
     pub copy: Option<String>,
+    /// The message table in force (`context.t`), made again when the language or the wording changes.
+    strings: StringsStore,
 }
 
 impl Shell {
@@ -369,29 +420,41 @@ impl Shell {
         let settings = storage.load_settings();
         let mut console = Console::new(Vec::new(), Some(format!("{}\nType help for commands", product::watermark())));
         register_settings_commands(&mut console);
-        Shell { settings, storage, ui: None, console, console_cx: ConsoleCx::default(), copy: None }
+        let mut shell = Shell { settings, storage, ui: None, console, console_cx: ConsoleCx::default(), copy: None, strings: StringsStore::new() };
+        shell.sync_strings();
+        shell
     }
 
-    /// The panels for the window, once the renderer is up.
-    /// The message table again, after a language or wording change; `wording` the `.LOC`'s messages.
-    #[allow(dead_code)] // for the screens, which read the install's .LOC
-    pub fn reload_strings(&mut self, wording: Vec<(String, String)>) {
-        let strings = Arc::new(app_strings(&self.settings, wording));
+    /// The message table again when the settings' language or `.LOC` wording changed (options-panel.js `use`:
+    /// `loadStrings`), so every screen, panel and the HUD read it from the next frame. True when it changed.
+    pub fn sync_strings(&mut self) -> bool {
+        let preferred: Vec<String> = std::env::var("LANG").ok().into_iter().collect();
+        let language = omc_rules::settings::language_of(&self.settings, &preferred);
+        let settings = &self.settings;
+        let changed = self.strings.sync(language, &settings.wording, |path| wording_messages(settings, path));
         if let Some(ui) = self.ui.as_mut() {
-            ui.strings = strings;
+            ui.strings = self.strings.current();
         }
+        changed
     }
 
     /// The message table in use.
     pub fn strings(&self) -> Arc<Strings> {
-        self.ui.as_ref().map(|u| Arc::clone(&u.strings)).unwrap_or_else(|| Arc::new(app_strings(&self.settings, Vec::new())))
+        self.strings.current()
+    }
+
+    /// How many tables were made: a screen or view made with an older one is made again (the screen under Options
+    /// redrawn, options-panel.js `redraw`).
+    pub fn strings_generation(&self) -> u64 {
+        self.strings.generation()
     }
 
     /// The window and its GPU are up: the game has started, and Auto picks the graphics preset for this machine
     /// (OpenMTM2 src/app/main.js `applyGraphics` after `loadSettings`).
     pub fn attach(&mut self, window: &Window, renderer: &Renderer) {
         omc_rules::graphics::apply_graphics(&mut self.settings, &graphics_hardware(window, renderer.adapter_name()));
-        self.ui = Some(UiPanels::new(window, renderer, self.storage.clone(), &self.settings));
+        self.sync_strings();
+        self.ui = Some(UiPanels::new(window, renderer, self.storage.clone(), &self.settings, self.strings.current()));
     }
 
     /// A window event; true when the panels or the console took it and the game must not see it.
@@ -447,17 +510,31 @@ impl Shell {
                 eprintln!("{}: {e}", product::NAME);
             }
         }
+        // A language or wording put to use (Options, Setup, the console) is in force from the next frame; new
+        // archives may hold another `.LOC`.
+        if actions.contains(&PanelAction::Remount) {
+            self.strings.invalidate();
+        }
+        self.sync_strings();
         actions
     }
 }
 
-/// What the report says the game knew (`addDebugInfo("app", ...)`).
-/// The message table for the settings' language and an install's `.LOC` wording (`app/strings-store.js` `loadStrings`).
-pub fn app_strings(settings: &Settings, wording: Vec<(String, String)>) -> Strings {
-    let preferred: Vec<String> = std::env::var("LANG").ok().into_iter().collect();
-    omc_rules::strings::load_strings(omc_rules::settings::language_of(settings, &preferred), wording)
+/// Whether egui keeps a window event from the game: what it reported consumed, except Tab when no text field has the
+/// keys (egui-winit reports every Tab consumed, for its focus change).
+fn egui_takes(consumed: bool, tab: bool, wants_keyboard: bool) -> bool {
+    consumed && !(tab && !wants_keyboard)
 }
 
+/// The messages of the `.LOC` at `path` in the settings' archives (`context.assets.call("loc")`); none when it cannot
+/// be read, and the standard wording stays.
+fn wording_messages(settings: &Settings, path: &str) -> Vec<(String, String)> {
+    let mounted = mount_all(&crate::game_folder::effective_mounts(&settings.mounts));
+    let bytes = mounted.pods.read(path).ok().flatten().unwrap_or_default();
+    openphotex::mtm::loc::parse_loc(&bytes).unwrap_or_default().into_iter().map(|m| (m.tag, m.text)).collect()
+}
+
+/// What the report says the game knew (`addDebugInfo("app", ...)`).
 fn debug_rows(settings: &Settings, renderer: &Renderer, window: &Window, exe: Option<&str>) -> Vec<(String, String)> {
     let size = window.inner_size();
     vec![
@@ -568,6 +645,16 @@ mod tests {
     fn install_info_reads_nothing_without_a_folder() {
         let info = InstallInfo::of(&Mounts::default());
         assert!(info.exe_version.is_none() && info.loc_files.is_empty() && !info.has_videos);
+    }
+
+    #[test]
+    fn tab_reaches_the_race_unless_a_text_field_has_the_keys() {
+        // Tab is a Map key (bindings.js); in the chat box's field it turns the box to the team (ui/race-chat.js).
+        assert!(!egui_takes(true, true, false));
+        assert!(egui_takes(true, true, true));
+        // Other keys as egui said.
+        assert!(egui_takes(true, false, false));
+        assert!(!egui_takes(false, false, false));
     }
 
     #[test]

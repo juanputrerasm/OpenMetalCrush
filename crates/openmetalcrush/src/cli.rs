@@ -49,6 +49,8 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --menu <screen>        open the menus on a screen: start, drivers, races, garage, hall, about, manual,
                          tournament, drag-event, net-connect, rooms (with --shot: a hidden run that saves the screen's
                          picture)
+  --panel <name>         with --menu, a panel opened over the screen (a dev check; with --shot, its hidden picture):
+                         pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about
   --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once";
 
 #[derive(Debug, Clone, Default)]
@@ -86,6 +88,8 @@ pub struct Args {
     pub menu: Option<String>,
     /// An online room's invite link (`--invite`, OpenMTM2's `?room=CODE&server=address`).
     pub invite: Option<String>,
+    /// A panel opened over the menus (`--panel`, a dev check): pod-manager, kpodman-lite[:lists|:prefs|:about].
+    pub panel: Option<String>,
     /// This run's graphics preset, anti-aliasing and picture size over the stored settings (`--graphics`, `--aa`,
     /// `--scale`), for the harness.
     pub graphics: Option<omc_rules::graphics::GraphicsChoice>,
@@ -128,6 +132,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--settle" => a.settle = num(it.next(), "--settle")?,
             "--freeze" => a.freeze = true,
             "--shot" => a.shot = Some(it.next().ok_or("--shot needs a file")?),
+            "--panel" => a.panel = Some(it.next().ok_or("--panel needs a panel")?),
             "--hidden" => a.hidden = true,
             "--show" => a.show = true,
             "--out" => a.out = Some(it.next().ok_or("--out needs a file")?),

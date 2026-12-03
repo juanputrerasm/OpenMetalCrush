@@ -144,8 +144,9 @@ pub enum RaceNews {
     HostEnded,
     /// This machine became the host mid-race (the legacy link's `"becameHost"`).
     BecameHost,
-    /// `exchangeResults()` resolved: the results by vehicle number, empty when none came.
-    Results(BTreeMap<u32, GameResult>),
+    /// `exchangeResults()` resolved: the results by vehicle number, empty when none came, and in a CP4 session whether
+    /// the host cancelled the game while it ran (CP4 beta 0.54 hotfix 4: no results; the map's `cancelled`).
+    Results { by_vehicle: BTreeMap<u32, GameResult>, cancelled: bool },
 }
 
 /// What [`NetGame::update`] reports, oldest first.
@@ -519,7 +520,10 @@ fn room_event(e: SessionEvent) -> Option<GameEvent> {
             RaceLinkEvent::Waiting { left } => RaceNews::Waiting { left },
             RaceLinkEvent::Event(e) => RaceNews::Event(e),
             RaceLinkEvent::Synced { .. } => RaceNews::Synced,
-            RaceLinkEvent::Results(m) => RaceNews::Results(m.into_iter().map(|(v, r)| (v, GameResult { laps: r.laps, total: r.total, best: r.best, laps_led: r.laps_led })).collect()),
+            RaceLinkEvent::Results(m) => RaceNews::Results {
+                by_vehicle: m.into_iter().map(|(v, r)| (v, GameResult { laps: r.laps, total: r.total, best: r.best, laps_led: r.laps_led })).collect(),
+                cancelled: false,
+            },
         }),
     })
 }
@@ -547,11 +551,13 @@ fn classic_event(e: LegacyEvent) -> Option<GameEvent> {
         LegacyEvent::HostEnded { .. } => GameEvent::Race(RaceNews::HostEnded),
         LegacyEvent::BecameHost => GameEvent::Race(RaceNews::BecameHost),
         LegacyEvent::Synced(_) => GameEvent::Race(RaceNews::Synced),
-        LegacyEvent::Results(list) => GameEvent::Race(RaceNews::Results(
-            list.into_iter()
+        LegacyEvent::Results { by_vehicle, cancelled } => GameEvent::Race(RaceNews::Results {
+            by_vehicle: by_vehicle
+                .into_iter()
                 .map(|(v, r)| (v, GameResult { laps: f64::from(r.laps), total: f64::from(r.total), best: f64::from(r.best), laps_led: f64::from(r.laps_led) }))
                 .collect(),
-        )),
+            cancelled,
+        }),
     })
 }
 

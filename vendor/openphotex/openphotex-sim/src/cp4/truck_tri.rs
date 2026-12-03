@@ -429,6 +429,7 @@ pub fn tri_wheel_support(
         t.on_ground = true;
         t.prop_height = box_height(b);
         t.support_source = Some(3);
+        t.support_surface = b.surface_box;
         touched(touch, s, b, &best.normal_world);
     }
     s.tires[i].penetration = pen;

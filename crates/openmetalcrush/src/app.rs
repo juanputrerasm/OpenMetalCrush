@@ -79,6 +79,12 @@ pub struct Race {
     /// The track build's messages (`build.notices`: a missing `.CL0`, the waterfalls, a track past CP4's counts), said
     /// as the race begins (race.js, not in the demo).
     pub track_notices: Vec<omc_rules::strings::Notice>,
+    /// The models the session registered as Community Patch 4 surface boxes (.SRF), as indices in the build's boxes
+    /// (race.js `surfaceBoxes`; a replay's own, which a .rpl file does not carry), and their mesh (race.js and replay.js
+    /// `surfaceModelsFromBuild`): CP4 beta 0.54 hotfix 4's chase cameras keep out of them and follow a truck round a
+    /// loop of them, and the racing line lies on them.
+    pub surface_boxes: Vec<usize>,
+    pub surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
 }
 
 /// How a race the menus started is left besides its end (race.js `leave`, `restart`, `router.go`).
@@ -146,6 +152,12 @@ pub struct App {
     /// Frames whose trucks were held at the newest tick's pose because it did not reach the frame's time (a late sim
     /// tick, seen as a stutter), and the most time held, ms (the harness's `simHeld`).
     held: (u32, f64),
+    /// The last frame's time, ms since launch (`frameTime`: the refresh it was drawn for with V-sync on).
+    last_drawn_ms: Option<f64>,
+    /// The display's refresh interval, ms, and when it was last asked of the monitor.
+    refresh_ms: (Option<f64>, Option<Instant>),
+    /// The last frame's time since the one before as the FPS counter takes it, seconds (`counted_frame_ms`).
+    counted_dt: f64,
     /// The harness's weather change was made (`OMC_SHOT_WEATHER`).
     weather_shot: bool,
     /// The harness's rescues pressed so far (`OMC_SHOT_HELI`).
@@ -157,6 +169,9 @@ pub struct App {
     offscreen_frames: u64,
     pub exit_code: i32,
     straights: Vec<Straight>,
+    /// The race's surface models (`Race::surface_boxes`, `Race::surface_models`; CP4 beta 0.54 hotfix 4).
+    surface_boxes: Vec<usize>,
+    surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
     terrain: Option<Mtm2Terrain>,
     ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     seats: Vec<crate::race_ground::Seat>,
@@ -218,6 +233,8 @@ pub struct App {
     desk: crate::race_console::SharedDesk,
     gold: crate::gold::Gold,
     flyer: Option<omc_rules::fly_controller::FlyController>,
+    /// The message table the free camera and the replay were given (`Shell::strings_generation`).
+    strings_seen: u64,
     /// Spectator mode, or the player out of the race (Leave and watch): the race is watched (`watching`).
     watching: bool,
     /// The player drives a 4x4 Evolution vehicle on its own figures (race.js `playerEvo`): the 4WD indicator.
@@ -310,6 +327,9 @@ impl App {
             fps_shown: None,
             first_frame: None,
             held: (0, 0.0),
+            last_drawn_ms: None,
+            refresh_ms: (None, None),
+            counted_dt: 0.0,
             weather_shot: false,
             heli_shots: 0,
             boxes_shot: false,
@@ -318,6 +338,8 @@ impl App {
             offscreen_frames: 0,
             exit_code: 0,
             straights: race.straights.clone(),
+            surface_boxes: race.surface_boxes.clone(),
+            surface_models: race.surface_models.clone(),
             terrain: race.terrain.clone(),
             evo: None,
             collision_boxes: Vec::new(),
@@ -366,6 +388,7 @@ impl App {
             desk: Default::default(),
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
             flyer: None,
+            strings_seen: 0,
             watching: false,
             player_evo: false,
             full_cockpit: true,
@@ -453,12 +476,34 @@ impl App {
         }
         let r = self.run.as_ref()?;
         let replay = crate::replay::take_replay(&r.sim, None).filter(|r| !r.records.is_empty())?;
-        Some(crate::replay::ReplayFile { replay, slot_models: self.slot_models.clone(), names: self.names.clone(), extension: self.mode.as_ref().and_then(|m| m.dress.clone()) })
+        Some(crate::replay::ReplayFile {
+            replay,
+            slot_models: self.slot_models.clone(),
+            names: self.names.clone(),
+            extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
+            surface_boxes: Some(self.surface_boxes.clone()),
+        })
     }
 
     fn save_settings(&self) {
         if let Err(e) = self.shell.storage.save_settings(&self.shell.settings) {
             eprintln!("{}: {e}", crate::product::NAME);
+        }
+    }
+
+    /// A language or wording put to use during the race (Options from the pause menu): what keeps its own copy of the
+    /// table takes the new one. The HUD, the pause menu and the panels read the shell's every frame.
+    fn sync_strings(&mut self) {
+        let generation = self.shell.strings_generation();
+        if std::mem::replace(&mut self.strings_seen, generation) == generation {
+            return;
+        }
+        let strings = self.shell.strings();
+        if let Some(f) = self.flyer.as_mut() {
+            f.set_strings((*strings).clone());
+        }
+        if let Some(r) = self.replay.as_mut() {
+            r.set_strings(strings);
         }
     }
 
@@ -575,6 +620,9 @@ impl App {
             if let Some(f) = self.flyer.as_mut() {
                 f.key_up(&name);
             }
+            if let Some(v) = self.replay.as_mut() {
+                v.key_up(&name);
+            }
             return;
         }
         // The desktop's own: quit (Cmd+Q, Alt+F4), full screen (F11, Alt+Enter).
@@ -606,7 +654,8 @@ impl App {
         let shift = self.modifiers.shift_key();
         let b = self.keyboard.bindings().clone();
         // The instant replay takes the keys while it is up.
-        if self.replay_key(&name, shift, b.is("camera", &name), self.rig.shortcut(&name, combination), event_loop) {
+        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
+        if self.replay_key(key, event_loop) {
             return;
         }
         // Paused, the keys work the pause menu; the Pause key (Escape, P) resumes.
@@ -1142,11 +1191,37 @@ impl App {
     }
 
 
+    /// This frame's time and the last's, ms since launch (frame-limit.js `frameTime`). With V-sync on, the refresh the frame
+    /// is drawn for (`refresh_time`, the display's interval asked of the monitor once a second); else the moment it began.
+    fn frame_time(&mut self, began: Instant) -> (f64, Option<f64>) {
+        let now_ms = (began - self.launched).as_secs_f64() * 1e3;
+        let vsync = wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.shell.settings.vsync);
+        if vsync && self.refresh_ms.1.is_none_or(|t| began.duration_since(t).as_secs_f64() >= 1.0) {
+            self.refresh_ms = (self.run.as_ref().and_then(|r| refresh_hz(&r.window)).filter(|hz| *hz > 0.0).map(|hz| 1000.0 / hz), Some(began));
+        }
+        let last = self.last_drawn_ms;
+        let refresh = vsync.then_some(()).and(self.refresh_ms.0).zip(last).and_then(|(interval, last)| omc_rules::frame_limit::refresh_time(now_ms, last, interval));
+        let ms = omc_rules::frame_limit::frame_time(refresh, last.unwrap_or(f64::NEG_INFINITY), now_ms);
+        self.last_drawn_ms = Some(ms);
+        // The FPS counter's time: under the frame rate limit a frame on the refreshes either side of the interval reads
+        // as the interval (`counted_frame_ms`).
+        let since = last.map_or(0.0, |last| ms - last);
+        let counted = omc_rules::frame_limit::counted_frame_ms(since, limit_ms(&self.args, &self.shell.settings), refresh.and(self.refresh_ms.0));
+        self.counted_dt = (counted / 1e3).min(0.1);
+        (ms, last)
+    }
+
     /// One frame (race.js `loop`).
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let began = Instant::now();
+        self.sync_strings();
         let gap_ms = self.last_frame_began.map_or(0.0, |t| (began - t).as_secs_f64() * 1e3);
-        let dt = self.last_frame_began.map(|t| (began - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
+        // The frame's time (frame-limit.js `frameTime`): with V-sync on, the display's refresh the frame is drawn for, not
+        // the moment its code started, which moves a few ms with whatever ran before it while the pictures are still a
+        // whole refresh apart. The race is drawn at it, and moved by it.
+        let drawn = self.frame_time(began);
+        let dt = drawn.1.map_or(0.0, |last| (drawn.0 - last) / 1e3).min(0.1);
+        let drawn = self.launched + std::time::Duration::from_secs_f64(drawn.0.max(0.0) / 1e3);
         // The snow settles on the race's clock (ground-surface.js `update`), not while paused.
         self.ground_clock.update(if self.paused || self.frozen { 0.0 } else { dt });
         self.last_frame_began = Some(began);
@@ -1172,7 +1247,7 @@ impl App {
         // A network race goes on under everything (its link pumped, its trucks sent; race.js `netTick`).
         self.net_frame(event_loop);
         self.solo_chat_frame();
-        if self.replay_frame(dt, (began - first).as_secs_f64()) {
+        if self.replay_frame(dt, (began - first).as_secs_f64(), event_loop) {
             return;
         }
         // The bench's timeline: settle, (freeze,) measure, report.
@@ -1278,11 +1353,12 @@ impl App {
                 fresh = true;
             }
             // A step boundary passed since the newest tick (the thread's timed wake came late: up to the timer's
-            // resolution, 15.6 ms on Windows by default): the trucks would be held at that tick's pose and then jump,
-            // a stutter at any refresh rate. The controls just sent woke the thread, which is taking the step now;
-            // its tick is waited for, briefly, unless the thread has stopped publishing (paused, the finish's run).
+            // resolution, 15.6 ms on Windows by default). The controls just sent woke the thread, which is taking the
+            // step now; its tick is waited for, briefly, unless the thread has stopped publishing (paused, the finish's
+            // run). OMC's own: OpenMTM2's frame draws the answer to the frame before, OMC's the tick of this one, so a
+            // tick not waited for is a frame old. A tick still late is carried on (`draw_alpha` below).
             if woke && !self.paused {
-                let late = |f: &SimFrame| f.at.is_some_and(|at| began > at && (began - at).as_secs_f64() < 2.0 * STEP && f.alpha + (began - at).as_secs_f64() / STEP > 1.0);
+                let late = |f: &SimFrame| f.at.is_some_and(|at| drawn > at && (drawn - at).as_secs_f64() < 2.0 * STEP && f.alpha + (drawn - at).as_secs_f64() / STEP > 1.0);
                 let wait_began = Instant::now();
                 let deadline = wait_began + std::time::Duration::from_millis(SIM_WAIT_MS);
                 while late(&run.frame) && Instant::now() < deadline {
@@ -1418,17 +1494,25 @@ impl App {
         }
 
         // The trucks drawn between the last two steps.
+        // A tick that came late is carried on to the frame's time, one step at most (game/draw-time.js), so the trucks
+        // never stand still for a frame and then jump two. Not while the simulation is held (paused, frozen, the
+        // finish's run, a tick older than `DRAW_STALE_MS`): then the race stands at its newest tick.
         let alpha = match frame.at {
             Some(at) if !self.frozen => {
-                let raw = frame.alpha + (began - at).as_secs_f64() / STEP;
-                if raw > 1.0 && !self.paused && since_first >= settle {
+                let since_ms = if drawn >= at { (drawn - at).as_secs_f64() * 1e3 } else { -((at - drawn).as_secs_f64() * 1e3) };
+                let raw = frame.alpha + since_ms / 1e3 / STEP;
+                let held = self.paused || self.finish_sent || since_ms > omc_rules::draw_time::DRAW_STALE_MS;
+                let alpha = if held { raw.clamp(0.0, 1.0) } else { omc_rules::draw_time::draw_alpha(frame.alpha, Some(0.0), Some(STEP), since_ms, omc_rules::draw_time::DRAW_AHEAD_STEPS) };
+                if !held && raw > alpha + 1e-9 && raw > 1.0 && since_first >= settle {
                     self.held.0 += 1;
-                    self.held.1 = self.held.1.max((raw - 1.0) * STEP * 1e3);
+                    self.held.1 = self.held.1.max((raw - alpha) * STEP * 1e3);
                 }
-                raw.clamp(0.0, 1.0)
+                alpha
             }
             _ => frame.alpha.clamp(0.0, 1.0),
         };
+        // How far past its tick the frame drew the race (s): the keyframed models keep with it (race.js `drawAheadS`).
+        let draw_ahead_s = (alpha - frame.alpha).max(0.0) * STEP;
         let w = self.world_ft;
         let mut shown: Vec<omc_render::TruckPose> = frame.trucks.iter().map(|t: &TruckFrame| interpolate_pose(&t.previous, &t.current, alpha, w)).collect();
         // A drawn truck is seated on the drawn ground, wheel by wheel; the simulation's truck stays where it is (race.js
@@ -1474,7 +1558,9 @@ impl App {
             let down = self.ground_clock.down;
             let drawn_height = |x: f64, z: f64| ground.map_or_else(|| height(x, z), |g| g.surface_at(x, z, down));
             let centroid = course_centroid(&self.straights);
-            let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid };
+            // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
+            let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
             let mut view = self.rig.frame(&watched, keys, pad_tilt, if self.frozen { 0.0 } else { dt }, &world);
             // The free camera of a watched race flies instead (ui/fly-controller.js `step`, `apply`).
             if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
@@ -1799,7 +1885,7 @@ impl App {
                 ui.fps.set_visible(self.shell.settings.fps_counter);
             }
             // The process clock, as performance.now(): it never goes back between races.
-            ui.fps.update(dt, (began - self.launched).as_secs_f64() * 1000.0);
+            ui.fps.update(self.counted_dt, (began - self.launched).as_secs_f64() * 1000.0);
             ui.race_frame = true;
         }
         let (chat, net) = (&mut self.chat, self.net.as_ref().map(|n| n.net.clone()));
@@ -1935,7 +2021,7 @@ impl App {
         // the session's race clock when it has one (race.js `keyframeClock`) and the top-crush cabs at their crush.
         let world_dt = if fly_by && self.paused { 0.0 } else { dt };
         let crush = (!frame.crush.is_empty()).then_some(frame.crush.as_slice());
-        run.renderer.advance_keyframes(world_dt, if fly_by { None } else { frame.keyframe_clock }, crush);
+        run.renderer.advance_keyframes(world_dt, if fly_by { None } else { frame.keyframe_clock.map(|c| c + draw_ahead_s) }, crush);
         // A replay is drawn whole (OpenMTM2's replay screen culls nothing).
         run.renderer.set_occlusion_active(self.replay.is_none());
         // The harness's collision boxes (`OMC_SHOT_BOXES=1` wireframe, `2` solid, with --bench only): GOLD's Ctrl+B.
@@ -2200,6 +2286,10 @@ impl ApplicationHandler for App {
             if let WindowEvent::MouseInput { state: ElementState::Released, .. } = event {
                 self.mouse_held = 0;
             }
+            // Over the replay's bar the mouse is the bar's: its look starts afresh off it.
+            if let (Some(v), WindowEvent::CursorMoved { .. }) = (self.replay.as_mut(), &event) {
+                v.mouse_left();
+            }
             return;
         }
         match event {
@@ -2218,11 +2308,48 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.keyboard.blur();
                 self.mouse_held = 0;
+                if let Some(v) = self.replay.as_mut() {
+                    v.blur();
+                }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.on_key(code, event.state == ElementState::Pressed, event.repeat, event_loop);
+                }
+            }
+            // The instant replay's mouse (replay.js `onLookMove`, `onWheel`, and its free camera's).
+            WindowEvent::CursorMoved { position, .. } if self.replay.is_some() => {
+                let (held, free_look) = (self.mouse_held != 0, self.shell.settings.replay_free_look);
+                if let Some(v) = self.replay.as_mut() {
+                    v.mouse_move(position.x, position.y, held, free_look);
+                }
+                self.last_cursor = Some((position.x, position.y));
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.replay.is_some() => {
+                let b = match button {
+                    winit::event::MouseButton::Left => 0,
+                    winit::event::MouseButton::Middle => 1,
+                    winit::event::MouseButton::Right => 2,
+                    _ => 3,
+                };
+                let pressed = state == ElementState::Pressed;
+                if pressed {
+                    self.mouse_held |= 1 << b;
+                } else {
+                    self.mouse_held &= !(1 << b);
+                }
+                if let Some(v) = self.replay.as_mut() {
+                    v.mouse_button(b, pressed);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.replay.is_some() => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
+                    MouseScrollDelta::PixelDelta(p) => -p.y,
+                };
+                if let Some(v) = self.replay.as_mut() {
+                    v.wheel(dy);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2258,7 +2385,12 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::CursorLeft { .. } => self.last_cursor = None,
+            WindowEvent::CursorLeft { .. } => {
+                self.last_cursor = None;
+                if let Some(v) = self.replay.as_mut() {
+                    v.mouse_left();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
@@ -2405,7 +2537,14 @@ impl App {
                     rn.exchange_results(&view, summit);
                     self.caption = Some((format!("{}…", strings.tr("Synchronizing scores")), Instant::now(), 3.0));
                 }
-                if rn.reported.is_some() {
+                // CP4 beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.6 in OpenMTM2): the host cancelled the game while the
+                // scores synchronized: no results, back to the lobby (race.js `reported.cancelled`).
+                if rn.reported.is_some() && rn.results_cancelled {
+                    rn.finish();
+                    if let Some(f) = self.menu_flow.as_mut().filter(|f| f.exit.is_none()) {
+                        f.exit = Some(RaceExit::Leave);
+                    }
+                } else if rn.reported.is_some() {
                     let mut v = view;
                     rn.apply_results(&mut v, summit);
                     rn.finish();
@@ -2447,10 +2586,70 @@ impl App {
             fx
         });
         let classic = self.classic.as_ref().filter(|_| replay_fx).map(|race| crate::classic_effects::ClassicEffects::new(race.world.clone(), race.layers, slot_models.len(), replay.weather as i32, 0x3c6e_f372_fe94_f82b));
-        let mut view = crate::replay::ReplayView::new(replay, slot_models, names, &r.boxes, &r.gates, self.rig.clone(), self.world_ft, in_race);
+        let s = &self.shell.settings;
+        // The race's Names mode carries into its instant replay; a replay from the menus starts with none (replay.js
+        // `namesMode = 0`).
+        let names_mode = if in_race { self.names_mode.unwrap_or(s.names) } else { 0 };
+        let o = crate::replay::ReplayOptions {
+            stored_view: s.view,
+            names_mode,
+            truck_names: self.race_hud.race.truck_names.clone(),
+            course: self.straights.clone(),
+            course_open: self.race_hud.race.open,
+            fly_controls: s.fly_controls,
+            chase_fov: Some(s.chase_fov),
+            strings: self.shell.strings(),
+        };
+        let mut view = crate::replay::ReplayView::new(replay, slot_models, names, &r.boxes, &r.gates, self.rig.clone(), self.world_ft, in_race, o);
         view.effects = effects;
         view.classic = classic;
+        view.opened();
         self.replay = Some(view);
+    }
+
+    /// The replay closed (Escape, Close): back to the paused race, to the menus, or out.
+    fn close_replay(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(v) = self.replay.take() else { return };
+        let in_race = v.in_race;
+        self.audio.close_replay(in_race);
+        // The film's ruts and treads had rings of their own: they go, and the race's are drawn again as they were
+        // (replay.js draws the film in a scene of its own).
+        if let Some(run) = self.run.as_mut() {
+            run.renderer.hold_sun_shadows(false);
+            run.renderer.film_rings(false);
+        }
+        if !in_race {
+            // A replay from the menus goes back to them; one from the command line quits.
+            match self.menu_flow.as_mut() {
+                Some(f) => f.left = true,
+                None => event_loop.exit(),
+            }
+        }
+    }
+
+    /// What a key or a control of the replay leaves the app to do.
+    fn replay_result(&mut self, r: crate::replay::KeyResult, event_loop: &ActiveEventLoop) {
+        use crate::replay::KeyResult as K;
+        match r {
+            K::Handled => {}
+            K::Close => self.close_replay(event_loop),
+            K::Fps => {
+                self.shell.settings.fps_counter = !self.shell.settings.fps_counter;
+                let on = self.shell.settings.fps_counter;
+                if let Some(ui) = self.shell.ui.as_mut() {
+                    ui.fps.set_visible(on);
+                }
+                self.save_settings();
+            }
+            K::FreeLook(on) => {
+                self.shell.settings.replay_free_look = on;
+                self.save_settings();
+            }
+            K::FlyScheme(scheme) => {
+                self.shell.settings.fly_controls = scheme;
+                self.save_settings();
+            }
+        }
     }
 
     /// A replay file given on the command line plays at once over the paused session; its end quits.
@@ -2462,54 +2661,37 @@ impl App {
     }
 
     /// A key for the replay; true when it took it.
-    fn replay_key(&mut self, name: &str, shift: bool, camera_key: bool, shortcut: Option<u32>, event_loop: &ActiveEventLoop) -> bool {
-        if let Some(v) = self.replay.as_mut() {
-            if v.on_key(name, shift, camera_key, shortcut) == crate::replay::KeyResult::Close {
-                let in_race = v.in_race;
-                self.replay = None;
-                self.audio.close_replay(in_race);
-                // The film's ruts and treads had rings of their own: they go, and the race's are drawn again as they
-                // were (replay.js draws the film in a scene of its own).
-                if let Some(run) = self.run.as_mut() {
-                    run.renderer.hold_sun_shadows(false);
-                    run.renderer.film_rings(false);
-                }
-                if !in_race {
-                    // A replay from the menus goes back to them; one from the command line quits.
-                    match self.menu_flow.as_mut() {
-                        Some(f) => f.left = true,
-                        None => event_loop.exit(),
-                    }
-                }
-            }
-            return true;
-        }
-        false
+    fn replay_key(&mut self, key: crate::replay::ReplayKey, event_loop: &ActiveEventLoop) -> bool {
+        let Some(v) = self.replay.as_mut() else { return false };
+        let r = v.on_key(key);
+        self.replay_result(r, event_loop);
+        true
     }
 
-    /// The replay's frame in place of the race's; true when it drew one.
-    fn replay_frame(&mut self, dt: f64, time_s: f64) -> bool {
+    /// The replay's frame in place of the race's; true when it drew one. Its controls' bar is drawn in the panels' egui
+    /// pass, over the picture (replay.js `controls`).
+    fn replay_frame(&mut self, dt: f64, time_s: f64, event_loop: &ActiveEventLoop) -> bool {
         let (Some(v), Some(run)) = (self.replay.as_mut(), self.run.as_mut()) else { return false };
-        let keys = ViewKeys {
-            view_left: self.keyboard.held("viewLeft"),
-            view_right: self.keyboard.held("viewRight"),
-            camera_up: self.keyboard.held("cameraUp"),
-            camera_down: self.keyboard.held("cameraDown"),
-            shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
-            look_back: self.keyboard.is_down("Backspace"),
-        };
         run.renderer.draw_offscreen = self.args.hidden();
+        // The toggleable FPS counter, in the top right, as the race's (replay.js `fpsCounter`).
+        if let Some(ui) = self.shell.ui.as_mut() {
+            if ui.fps.visible() != self.shell.settings.fps_counter {
+                ui.fps.set_visible(self.shell.settings.fps_counter);
+            }
+            ui.fps.update(self.counted_dt, self.launched.elapsed().as_secs_f64() * 1000.0);
+            ui.race_frame = true;
+        }
         // A replay draws the mode's dressing and nothing that runs (replay.js: `createExtensionScene` without `update`).
         if let Some(rs) = self.race_scene.as_ref() {
             run.renderer.upload_extension_scene(&rs.still_frame());
         }
         let scene = crate::replay::ReplayScene {
             renderer: &mut run.renderer,
-            keys,
             terrain: self.terrain.as_ref(),
             ground: self.ground.as_deref(),
             seats: &self.seats,
             straights: &self.straights,
+            surfaces: self.surface_models.as_deref(),
             weather: self.weather,
             sky_average: self.sky_average,
             backdrops: self.args.backdrops,
@@ -2520,11 +2702,58 @@ impl App {
             rich_lamps: self.shell.settings.truck_lamps.then(|| crate::race_looks::RichLamps::in_weather(self.weather)),
             ground_down: self.ground_clock.down,
             fx_ground: crate::race_effects::GroundState { snow_down: self.ground_clock.down, wet: self.ground_clock.wet, filled: self.ground_clock.filled },
+            free_look: self.shell.settings.replay_free_look,
         };
         self.bodies_lent = true;
+        // Over the picture: the names, the caption and the version mark (`race_hud::replay_layer`), then the panels'
+        // egui pass with the controls' bar.
+        let (shell, pads, race_hud, window) = (&mut self.shell, &mut self.pads, &self.race_hud, &run.window);
+        let strings = shell.strings();
+        let ppp = window.scale_factor();
+        let mut bar = crate::replay_bar::BarOut::default();
+        let mut actions = Vec::new();
+        let film = v.frame(dt, scene, |renderer, hud, o| {
+            let size = renderer.size();
+            race_hud.replay_layer(
+                hud,
+                crate::race_hud::ReplayLayer {
+                    settings: &shell.settings,
+                    size: [size.0 as f64, size.1 as f64],
+                    ppp,
+                    dt,
+                    camera: o.camera,
+                    trucks: &o.trucks,
+                    watched: o.watched,
+                    view: o.view,
+                    flying: o.flying,
+                    names_mode: o.names_mode,
+                    caption: o.caption,
+                    said: o.said,
+                    keys: &o.keys,
+                    bar_height: o.bar_height,
+                },
+            );
+            actions = shell.frame_with(window, renderer, pads, hud, |ctx| bar = crate::replay_bar::show(ctx, &strings, &o.bar));
+        });
+        v.bar_height = bar.height as f64;
         // The film's sound (`crate::replay::ReplayAudio::hear`).
-        let film = v.frame(dt, scene);
         self.audio.hear_replay(&film);
+        // Driving the replay, no egui widget keeps the focus: its keys go to the window (replay.js blurs its box).
+        if !self.shell.blocks_game_input() {
+            if let Some(run) = self.run.as_ref() {
+                run.renderer.egui_context().memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+        }
+        self.after_panels(actions, None, None);
+        for a in bar.actions {
+            let Some(v) = self.replay.as_mut() else { break };
+            let r = v.act(a);
+            self.replay_result(r, event_loop);
+        }
         true
     }
 }
@@ -3032,7 +3261,8 @@ impl FramePacer {
         }
         self.retry = None;
         if interval_ms > 0.0 {
-            let delay = (self.limiter.wait(Self::now_ms(launched)).floor() - 1.0).max(0.0);
+            // Woken WAKE_EARLY_MS before the frame is due, not 1 ms: the run loop's timer wakes late by a few ms.
+            let delay = omc_rules::frame_limit::sleep_ms(self.limiter.wait(Self::now_ms(launched)));
             if delay > 0.0 {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + std::time::Duration::from_secs_f64(delay / 1e3)));
                 return;
@@ -3051,7 +3281,9 @@ impl FramePacer {
 /// The frame rate limit's interval in ms (0 none): Options' (`limitIntervalMs`), none for the perf harness (`--bench`).
 pub(crate) fn limit_ms(args: &Args, settings: &omc_rules::settings::Settings) -> f64 {
     if args.bench.is_some() {
-        return 0.0;
+        // A measured run is drawn as fast as it can be, or paced at `OMC_BENCH_FPS` frames a second (a dev switch: a
+        // display's pace without a window, for the frame pacing's measures).
+        return std::env::var("OMC_BENCH_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|f| *f > 0.0).map_or(0.0, |f| 1000.0 / f);
     }
     omc_rules::frame_limit::limit_interval_ms(settings)
 }

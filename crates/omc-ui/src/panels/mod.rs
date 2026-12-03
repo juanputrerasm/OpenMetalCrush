@@ -1,6 +1,7 @@
 //! The egui panels: Options (`options`), the POD manager (`pod_manager`), Setup's install folder (`install`), the
 //! console (`console`), the jukebox (`jukebox`), the error dialog (`error_dialog`) and the FPS counter (`fps_counter`). Ported from OpenMTM2
-//! `src/ui/` (each module names its file); the game menus are the bitmap UI's.
+//! `src/ui/` (each module names its file); the game menus are the bitmap UI's. Kpodman lite (`kpodman_lite`) is OMC's
+//! own, a port of KPodman 1.1.1.
 //!
 //! The panels are egui only: what needs the machine (file dialogs, the archives, the gamepad, the window) is asked of
 //! the app through `PanelHost`, and what changes the app (settings put to use, a new mount list, another screen) is
@@ -11,6 +12,7 @@ pub mod error_dialog;
 pub mod fps_counter;
 pub mod install;
 pub mod jukebox;
+pub mod kpodman_lite;
 pub mod options;
 pub mod pod_manager;
 pub mod widgets;
@@ -95,6 +97,10 @@ pub trait PanelHost {
     fn file_game(&mut self, path: &Path) -> Option<String>;
     /// The archives `mounts` mounts, in mount order.
     fn pod_rows(&mut self, mounts: &Mounts) -> Vec<PodRow>;
+    /// Kpodman lite's disk (`kpodman_lite::KpodmanHost`), where there is one.
+    fn kpodman(&mut self) -> Option<&mut dyn kpodman_lite::KpodmanHost> {
+        None
+    }
 }
 
 /// A screen the Options footer leaves for (after asking about unsaved changes).
@@ -126,6 +132,8 @@ pub enum PanelAction {
     JukeboxCommand(jukebox::JukeboxCommand),
     /// The POD manager, opened from Options.
     PodManager,
+    /// Kpodman lite, opened from the POD manager.
+    KpodmanLite,
     /// The game's `player.pro` and `MTM2 High Scores` to add to the drivers and the Hall of Fame.
     ImportGameSaves(Vec<PathBuf>),
     /// Write the drivers and the Hall of Fame as the game's two files into this folder.

@@ -200,11 +200,23 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         (r.spec, r.lift_ft, r.tire_model_base)
     };
     let tire_base = tire_model_base.unwrap_or_else(|| stem_upper(manifest.tire_model_base_name.as_deref().unwrap_or("")));
+    // 4x42.exe's tire names (`0x5ef9ac`, docs/OPENMTM2_BUGS.md): `<base>16l.smf` and its 12 and 08 levels; without
+    // it, one model per side for every level, `<base>l.smf` (an add-on's own tire: fordWRC.pod's XLS12L.SMF), and
+    // without that `<base>l.bin`.
     let tire = |side: &str| -> Option<Model> {
         if tire_base.is_empty() {
             return None;
         }
-        ["16", "12", "08"].iter().find_map(|d| smf(&format!("{tire_base}{d}{side}")).map(|(m, _)| m).filter(|m| !m.meshes.is_empty()))
+        let some = |m: Model| (!m.meshes.is_empty()).then_some(m);
+        ["16", "12", "08"]
+            .iter()
+            .find_map(|d| smf(&format!("{tire_base}{d}{side}")).and_then(|(m, _)| some(m)))
+            .or_else(|| smf(&format!("{tire_base}{side}")).and_then(|(m, _)| some(m)))
+            .or_else(|| {
+                let title = format!("{tire_base}{side}.BIN");
+                let data = view.read(&format!("MODELS\\{title}")).ok().flatten()?;
+                decode_model(&data, &title, 1.0).and_then(some)
+            })
     };
     let (mut body, mut body_info) = smf(&stem_upper(manifest.truck_model_base_name.as_deref().unwrap_or("")))?;
     if body.meshes.is_empty() {

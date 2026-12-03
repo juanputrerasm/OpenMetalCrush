@@ -54,6 +54,9 @@ pub struct TireState {
     /// What supports the wheel: 0 none, 1 terrain, 2 box or ramp, 3 triangle prop, 4 top-crush
     /// (CP4_EXE_ANALYSIS.md 11.5). None (the TS's undefined) until the first contact probe; read as the terrain.
     pub support_source: Option<i32>,
+    /// With `support_source` 3: whether that triangle prop is a surface box (`SimBox::surface_box`; CP4 beta 0.54
+    /// hotfix 4, 21).
+    pub support_surface: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -209,6 +212,7 @@ fn tire() -> TireState {
         water_point: [0.0; 3],
         prop_height: 0.0,
         support_source: None,
+        support_surface: false,
     }
 }
 

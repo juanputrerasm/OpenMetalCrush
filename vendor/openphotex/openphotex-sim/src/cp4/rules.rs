@@ -34,6 +34,7 @@ pub const CP4_TRIANGLES: TriangleCollisionRules = TriangleCollisionRules {
     small_prop_max_g: 1.0,         // smallPropMaxGPct 100
     kf_surface_vel: true,          // kfSurfaceVel 1 (beta 0.54 hotfix 2, section 20)
     kf_entry_side: true,           // kfEntrySide 1
+    mesh_full_support: true,       // meshFullSupport 1 (beta 0.54 hotfix 4, section 21)
 };
 
 /// CP4's rules with triangle collision (`collision_mode` 1, the default).

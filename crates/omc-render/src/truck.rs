@@ -23,7 +23,9 @@ pub struct TruckPose {
 /// Blends two snapshots for drawing: positions linearly (from the copy of the first beside the second), orientations by
 /// quaternion (`interpolatePose`).
 pub fn interpolate_pose(a: &TruckPose, b: &TruckPose, alpha: f64, world_ft: f64) -> TruckPose {
-    let t = alpha.clamp(0.0, 1.0);
+    // Past 1, `b` carried on along the way from `a` (a tick that came late, game/draw-time.js), to 2 at most
+    // (truck-object.js `interpolatePose`).
+    let t = alpha.clamp(0.0, 2.0);
     let qa = DQuat::from_mat3(&game_mat3(&a.matrix)).normalize();
     let qb = DQuat::from_mat3(&game_mat3(&b.matrix)).normalize();
     let m = glam::DMat3::from_quat(qa.slerp(qb, t));

@@ -365,11 +365,13 @@ impl OptionsPanel {
     }
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
-        let s = &mut self.draft;
         // First on Display, where players look for it (a Windows player's report, 2026-12-01); it was under Advanced.
-        if cfg!(windows) {
-            choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut s.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start")));
+        if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
+            // OMC's own (user 2026-12-03): the renderer is chosen as the game starts, so a change says a restart is
+            // needed.
+            self.alert = Some(t.s("Restart the game to use the new graphics API"));
         }
+        let s = &mut self.draft;
         let mut smooth = s.look == Look::Enhanced;
         if toggle(ui, &t.s("Smooth textures"), &mut smooth, Some(&t.s("Textures filtered smooth and the world lit by the sun (the enhanced look). Off: the game's own sharp texels and baked light"))) {
             s.look = if smooth { Look::Enhanced } else { Look::Classic };
@@ -709,6 +711,8 @@ impl OptionsPanel {
                 toggle(ui, &t.s("Terrain overlap"), &mut s.terrain_overlap, h("The ground tiles overlap by two pixels, as Monster Truck Madness 2 draws them. Off, they meet edge to edge, as MTM1 draws them. Some HD texture packs need it on. From the next race").as_deref());
                 toggle(ui, &t.s("Shift gears in automatic"), &mut s.shift_in_auto, h("With Automatic gears: the shift keys and a gamepad's LB and RB still change gear, to shift down before a corner. The chosen gear holds until the engine reaches its redline or drops too low, then the automatic box takes over again. Not in the games").as_deref());
                 toggle(ui, &t.s("OpenMTM2 font in-game"), &mut s.system_font, h("Every text in the race, the replays and the fly-bys (the timing board, the messages, the names, the map, the gauges and the loading screen) in OpenMTM2's own font instead of the game's bitmap fonts. Not in the games").as_deref());
+                s.hud_text_size = s.hud_text_size.clamp(HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX);
+                slider_u32(ui, &t.s("HUD text size"), &mut s.hud_text_size, HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX, HUD_TEXT_SIZE_STEP, &|v| format!("{v}%"), h("How big the race's text is: the timing board (lap, best, clock, back, place), the gauges' figures, the drive mode and the loading board. 100% is the game's. The version mark keeps its size. Not in OpenMTM2").as_deref());
                 let mut solo = solo_chat_on(s);
                 let caption = s.caption_bar;
                 if toggle_enabled(ui, &t.s("Chat box in single player"), &mut solo, !caption, h("A chat box in single-player races: the announcer's text commentary and the race's messages go to it as a log, in place of the caption bar, and the Chat key types lines only you see. Off while MTM2 caption bar (MTM2) is on. Not in the games. From the next race").as_deref()) {
@@ -848,7 +852,7 @@ impl OptionsPanel {
         let page = self.subtabs(ui, t, "Data", &["POD mounting", "POD.INI", "Settings", "MTM2 HOF"]);
         match page {
             0 => {
-                muted(ui, &t.s("OpenMTM2 reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI reads every archive the game folder's POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed."));
+                muted(ui, &t.s("OpenMetalCrush reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI reads every archive the game folder's POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed."));
                 if ui.button(t.s("POD manager")).clicked() {
                     self.out.push(PanelAction::PodManager);
                 }

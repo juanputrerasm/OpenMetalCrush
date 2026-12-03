@@ -8,6 +8,7 @@ use crate::race_effects::{EffectsWorld, Flags, Random, TruckIn};
 use omc_render::classic_effects::{ClassicFrame, ClassicPuff, PointInstance, TrackVertex, DROP_POOL, PUFF_FRAMES, PUFF_KINDS, PUFF_POOL, SPARK_POOL, TRACK_POOL};
 use omc_rules::particles::{grip_demand, SimTire, SUBMERGED_FT};
 use omc_rules::tire_effects::{
+    track_contact,
     dust_puffs, dust_share, grey_dust_on, keeps_tread, many_sparks_for_hit, pack_dust, raises_dust, scrape_sparks, sliding_dust, spark_rules, sparks_for_hit_random, CONTACT_GAP_S, DUST_COUNT, DUST_TICK_S, PACK_FT, SMOKE_AFTER_S,
     SMOKE_EVERY_S, SPARK_BURST_GAP_S, TIRE_SPARK_SHARE, TRACK_BREAK_FT, TRACK_STEP_FT,
 };
@@ -247,8 +248,10 @@ impl ClassicEffects {
             let kind = t.kind;
             if flags.tracks && keeps_tread(kind) {
                 for k in 0..4 {
-                    if on_ground[k] {
-                        self.mark(i, k, t.hubs[k][0], t.hubs[k][2], t.tread, terrain);
+                    // Only a tire on the floor under its hub: not one on a loop's wall or roof (`trackContact`).
+                    let h = t.hubs[k];
+                    if on_ground[k] && track_contact(h[1], t.radius, terrain.map(|g| terrain_height_at(g, h[0], h[2])).unwrap_or(0.0)) {
+                        self.mark(i, k, h[0], h[2], t.tread, terrain);
                     } else {
                         self.per[i].last[k] = None;
                     }

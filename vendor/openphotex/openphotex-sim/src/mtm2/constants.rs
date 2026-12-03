@@ -182,6 +182,11 @@ pub struct TriangleCollisionRules {
     pub kf_surface_vel: bool,
     #[serde(default)]
     pub kf_entry_side: bool,
+    /// Beta 0.54 hotfix 4's loops (CP4_EXE_ANALYSIS.md 21, `meshFullSupport`): a tire held up by a surface model (a
+    /// static model with a .SRF, `SimBox::surface_box`) presses with its whole load along the face's normal, whatever
+    /// way the face looks, instead of the load times the normal's world up component. Absent is off.
+    #[serde(default)]
+    pub mesh_full_support: bool,
 }
 
 /// A rule set with every optional field absent.

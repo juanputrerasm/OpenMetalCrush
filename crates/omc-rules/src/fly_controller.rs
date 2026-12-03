@@ -112,6 +112,11 @@ pub struct FlyController {
 }
 
 impl FlyController {
+    /// A new message table (the language changed while it flies).
+    pub fn set_strings(&mut self, strings: Strings) {
+        self.t = strings;
+    }
+
     pub fn new(o: FlyControllerOptions) -> FlyController {
         FlyController {
             fly: FlyCamera::default(),

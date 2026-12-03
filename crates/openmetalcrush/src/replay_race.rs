@@ -10,13 +10,16 @@ use omc_assets::pod_set::PodSet;
 use omc_rules::settings::Settings;
 
 /// The race to play `replay` over, its trucks found by its vehicles. A replay of the race just run keeps its drivers'
-/// names (`names`).
-pub fn build(vfs: &PodSet, settings: &Settings, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>) -> Result<(Race, LoadTimes), String> {
+/// names (`names`) and its surface models (`surface_boxes`, replay.js `replay.surfaceBoxes`; a .rpl file has none).
+pub fn build(
+    vfs: &PodSet, settings: &Settings, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>,
+    surface_boxes: Option<Vec<usize>>,
+) -> Result<(Race, LoadTimes), String> {
     let sit = omc_rules::replay::level_path(&replay.level);
     let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
     let visuals = omc_rules::visuals::track_visuals(settings, replay.weather as i32, None);
     let t = TrackRace {
-        game_mode: None, sit: &sit, weather: replay.weather as i32, truck: None, replay: Some(replay), rules: "omtm2".into(), difficulty: 2, look, install: Some(crate::game_folder::game_folder(&settings.mounts)), tile_overlap: None, mode: None, visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, grass_level: omc_rules::options_lists::grass_level(settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: false, original_backdrops: settings.original_backdrops, system_font: settings.system_font };
+        game_mode: None, sit: &sit, weather: replay.weather as i32, truck: None, replay: Some(replay), rules: "omtm2".into(), difficulty: 2, look, install: Some(crate::game_folder::game_folder(&settings.mounts)), tile_overlap: None, mode: None, visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, grass_level: omc_rules::options_lists::grass_level(settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: false, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes };
     let (mut race, times) = track_race(vfs, t, LoadTimes::default())?;
     if let (Some(names), Some(f)) = (names, race.replay.file.as_mut()) {
         if names.len() == f.names.len() {

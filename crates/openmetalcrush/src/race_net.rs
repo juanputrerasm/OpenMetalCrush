@@ -72,6 +72,9 @@ pub struct RaceNet {
     /// The results barrier: asked, and its answer once it came.
     pub results_asked: bool,
     pub reported: Option<BTreeMap<u32, GameResult>>,
+    /// CP4 beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.6 in OpenMTM2): the host cancelled the game while the scores
+    /// synchronized (the results' `cancelled`): no results, back to the lobby.
+    pub results_cancelled: bool,
     /// The race's own clock for arriving states (`performance.now()`), and when the link was last pumped.
     clock: Instant,
     /// An extension race in a room (none in a classic game or a CP4 room), and whether this machine decides it.
@@ -104,7 +107,7 @@ impl RaceNet {
         sim.send(SimCommand::CrashDamage(crate::truck_damage::CrashCommand::Remote(entrants.iter().map(|e| !e.owned).collect())));
         let n = entrants.len();
         net.borrow_mut().stats.races += 1;
-        let mut me = RaceNet { net, params, entrants, race, replies, host_ended: false, sent_penalty: vec![None; n], results_asked: false, reported: None, clock, mode, decides, host_now };
+        let mut me = RaceNet { net, params, entrants, race, replies, host_ended: false, sent_penalty: vec![None; n], results_asked: false, reported: None, results_cancelled: false, clock, mode, decides, host_now };
         // The penalties heard before the race (`net.penalties.known()`).
         let known: Vec<(i32, u32)> = me.net.borrow().game.as_ref().map(|g| g.session.penalties().into_iter().collect()).unwrap_or_default();
         for (truck, total) in known {
@@ -167,7 +170,10 @@ impl RaceNet {
                 RaceNews::BecameHost => self.race.became_host(),
                 RaceNews::Waiting { left } => out.waiting = Some(left),
                 RaceNews::Synced => {}
-                RaceNews::Results(m) => self.reported = Some(m),
+                RaceNews::Results { by_vehicle, cancelled } => {
+                    self.reported = Some(by_vehicle);
+                    self.results_cancelled = cancelled;
+                }
             }
         }
         // The room's owner left during an extension race and this machine owns the room now: it decides from here on.

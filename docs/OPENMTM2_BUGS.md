@@ -186,6 +186,87 @@ Each entry names the OpenMTM2 source, what goes wrong, and where OMC copies it.
 - **OMC:** omc-render `keyframed::pose` does the same (`LOOP_FRAME_SECONDS`, `DEFAULT_FRAME_SECONDS`, the
   placement's own time only).
 
+### The Garage keeps a removed truck's settings
+
+- **OpenMTM2:** `src/ui/screens/garage.js` (`vehicleGame(driver.lastTruck)`), where the race, the tournament and the
+  network game take `trucks.find((t) => t.file === driver.lastTruck) ?? trucks[0]` (`src/app/flow.js`,
+  `src/ui/screens/race-select.js`).
+- **What happens:** a driver whose truck is a 4x4 Evolution 2 vehicle keeps it as `lastTruck` after its archive is
+  removed. Driver Check-in and the race fall back to the first truck shown (an MTM2 truck), but the Garage still reads
+  the stored name, so it shows the Evo garage (the tread with Studded, the five sliders) for a truck that has none.
+  Fix: the Garage takes the same truck as the race.
+- **OMC:** already changed (the user's report, 2026-12-03): `screens::garage::Garage::new` reads
+  `MenuContext::player_truck` (the driver's truck, or the first shown). OpenMTM2 is to follow.
+
+### The Driver Check-in preview cannot be turned or zoomed, and circles too low
+
+- **OpenMTM2:** `src/render/truck-preview.js` (`placeCamera`: `CAMERA_HEIGHT_FT` 11.5, `ORBIT_RADIUS_FT` 20, a 60
+  degree lens, the circling never stopped) with `src/ui/screens/drivers.js`.
+- **What happens:** the camera circles the truck from 11.5 ft up and the player cannot steer it: no look at a side or
+  the tires of the player's choosing, no closer or wider view. The user wants it a little higher, as classic MTM2's
+  garage view feels (MONSTER_EXE_ANALYSIS.md, "Driver Check-in truck preview", the exact camera unknown).
+- **OMC:** already changed (the user's request, 2026-12-03, OMC's own features): the turn camera circles higher
+  than OpenMTM2's (its eye 14 ft over the floor against 11.5), looking at the truck 2.5 ft up. A drag across the preview turns the camera round the truck
+  left or right, and the circling comes back 3 s after the press is let go, easing up to speed over 1.5 s; the wheel
+  zooms, the circle from 8 ft out to the garage's walls (`MODELS\GARAGE.BIN`'s box less 1.5 ft), and past them
+  zooming out widens the lens from 60 degrees up to the widest the Field of view option gives (120 degrees across a
+  4:3 screen, about 104.8 up it). Zooming back in narrows the lens first. The zoom is kept while the screen stays,
+  for any truck picked. `menu_preview` with `ui::Ui::drag_area` and `context::PreviewControl` (`screens::drivers`),
+  the room's box from omc-assets `preview::PreviewLayout::room`. The Winner's Circle's still keeps the old camera.
+  OpenMTM2 is to follow (the same in truck-preview.js, from pointer events on the preview's canvas).
+
+### The race HUD's text has no size of its own
+
+- **OpenMTM2:** `src/ui/screens/race.js` (the timing board and the drive mode, `driveHud`, at
+  `render/bitmap-text.js` `hudFontScale`: one whole step per 720 lines), `src/render/race-gauges.js` (the gauges'
+  figures) and `src/ui/loading-board.js`.
+- **What happens:** the HUD's text grows only with the window's height, in whole steps, so on some screens the timing
+  board (Lap, Best, Clock, Back, Place) and the other race text are too big, and nothing makes them smaller. Fix: an
+  Options setting for the race HUD's text size.
+- **OMC:** already added (the user's request, 2026-12-03, an OMC feature): Options, Advanced, "HUD text size", 50% to
+  150% in steps of 10, 100% the game's look (`Settings::hud_text_size`, JSON `hudTextSize`, saved with the others;
+  `omc-rules` `options_lists::hud_text_scale`). It scales the timing board (every kind: the race's, a drag's, a Summit
+  Rumble's, a mode's own rows, the free camera's), the gauges' figures (the dials keep their size), the drive mode and
+  the race's end loading board. The version mark (`hud_draw::watermark`) keeps its own size on every screen. OpenMTM2
+  is to get the same setting.
+
+### The FPS graph reads a limited rate the display does not divide as slow frames
+
+- **OpenMTM2:** `src/ui/fps-counter.js` (`barColor`, one column per pixel taking its worst frame) fed by
+  `src/ui/screens/race.js` `loop` with the animation frames' timestamps (`frameTime`, render/frame-limit.js).
+- **What happens:** under the Frame rate limit the frames are shown on the display's refreshes, so at a rate the
+  display's does not divide they come a whole number of refreshes apart, one under the interval and one over it: 60
+  FPS on a 165 Hz display is 3, 3, 3 and 2 refreshes (18.18 and 12.12 ms, 16.67 ms on average). Three frames in four
+  are over 16.67 + `FPS_BAR_SLACK_MS`, and with 300 frames over 200 columns nearly every column holds one: the graph
+  is all yellow while the race runs smoothly at 60. Fix: a frame on the refreshes either side of the limit's interval
+  counts as the interval; a frame a refresh or more further off still shows.
+- **OMC:** already changed (the user's report, 2026-12-03): `omc-rules` `frame_limit::counted_frame_ms`, the FPS
+  counter's time in `app.rs` (`counted_dt`). OpenMTM2 is to follow.
+
+### A 4x4 Evolution 2 vehicle whose tires have no detail level is drawn without wheels
+
+- **OpenMTM2:** `src/worker/foreign-truck-build.js` `evoTruck` (its `tire` looks up only
+  `MODELS\<tireModelBaseName><16|12|08><L|R>.SMF`), and `src/worker/sim-worker.js` (the MTM2 model's
+  `S.createTruckParams` for an Evo vehicle, `spec.truck.evo`, from its full-droop anchors).
+- **What happens:** 4x42.exe names a vehicle's tires one of three ways (`0x5ef9ac`, its `%s16l%s` and `%sl%s`
+  formats): `<base>16l.smf` and its 12 and 08 levels when `MODELS\<base>16l.smf` exists, else `<base>l.smf` and
+  `<base>r.smf` for every level when `<base>l.smf` exists, else `<base>l.bin` and `<base>r.bin`. Add-ons use the
+  second: fordWRC.pod's Ford (`Tire Model Name: XLS12`) carries `MODELS\XLS12l.smf` and `XLS12r.smf` with its own art
+  (`ART\XLs12de.RAW`). OpenMTM2 finds neither, so the car is drawn without wheels and rolls on MTM2's 3 ft tires.
+  Found, the tires show a second fault: under MTM2's physics (the default rules) the vehicle hangs on MTM2's springs
+  from its `static_bpos`, which 4x42.exe treats as full droop (EVO2_PHYSICS.md 5.4), with MTM2's 1 ft sag where the
+  game's default springs give half the travel (`setSprings`, 0x5ecba0; 0.5 ft for the Ford's 1 ft). The Ford sat
+  half a foot low, its sills in the ground and its origin at the ground's height, so the chase camera, which steps
+  out from the origin and stops at the ground, stood at the origin under the ground. Fix: the exe's three names in
+  `evoTruck`'s `tire`; and in sim-worker.js, for an Evo vehicle without `restHubs`, the anchors
+  `cprAnchorsForSag(anchors raised by min(faxle.maxcompr, raxle.maxcompr) * 0.5, params.sagFt)` (OpenPhotex
+  `evoSprings` at 0.5 gives that sag), as it does for a CPR car. The Evo physics and the session's init are unchanged.
+- **OMC:** already changed (the user's report, 2026-12-03): omc-assets `foreign_truck` `evo_truck` (the `tire`
+  lookup) and omc-sim `cpr_anchors::evo_rest_hubs`, used by `session::create_truck`'s MTM2 branch; tests
+  `crates/omc-assets/tests/evo_tire_names.rs` (Evo 2's TRUCK.POD; the Ford itself with `OMC_FORDWRC=<fordWRC.pod>`)
+  and `cpr_anchors`' own. Every Evo vehicle raced under MTM2's physics now rests at 4x42.exe's ride height, not only
+  the Ford. OpenMTM2 is to follow.
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

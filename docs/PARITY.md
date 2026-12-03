@@ -3,18 +3,19 @@
 OpenMetalCrush matches one OpenMTM2 release and carries its version number. A release is made only when every
 row below is done for that version.
 
-**Tracking:** OpenMTM2 v0.7.5, OpenPhotex 1.7.6. The simulation (`omc-sim`) follows OpenMTM2 commit 0a7455a (CP4 beta
-0.54 hotfix 2's physics: keyframed collision for animated models on the race clock, and the computer drag grip only
-under CP4's classic drag AI; see below), and before that tracks OpenMTM2 commit 98ea29a (the
+**Tracking:** OpenMTM2 v0.7.5, OpenPhotex 1.7.6. The simulation (`omc-sim`) follows OpenMTM2 commit 7b6a923 (CP4 beta
+0.54 hotfix 4: `meshFullSupport` on surface models, and under the OpenMTM2 physics the surface models of any track
+colliding by their triangles; see below), and before that 0a7455a (CP4 beta 0.54 hotfix 2's physics: keyframed
+collision for animated models on the race clock, and the computer drag grip only under CP4's classic drag AI) and OpenMTM2 commit 98ea29a (the
 computer trucks on converted courses: `course-repair.js`, the fall rule against the drivable surface, the mesh drop
-look-ahead's steep-road re-look). Its reference traces are recorded from OpenMTM2's clean tree at 936524d (the init
-with `keyframedSoups` and `v6World`, `tools/sim-traces.mjs`); none of the reference cases has an animated collision
+look-ahead's steep-road re-look). Its reference traces are recorded from a clean checkout of OpenMTM2 at 7b6a923 (the init
+with `keyframedSoups`, `v6World` and `surfaceTriangles`, `tools/sim-traces.mjs`); none of the reference cases has an animated collision
 model or a drag race. CHICAGO-cp4's fastest lap is 84.85 s against OpenMTM2's 76.84 s, but
 OpenMTM2 moved by 1e-9 ft gives 84.70 s itself: that lap is chaotic, not a port difference. So a race quantity fails
 only when the Rust run is outside the bound against both OpenMTM2 runs (`omc_sim::trace::race_differences_enveloped`). Its CP4 room rules
 (`progressOut`, `remoteSplit`, the 0x2b and 0x27 handling, `dragCollision`) follow OpenMTM2 commit 85a9040, which
 changes nothing those traces check. The network session (`omc-net` `legacy_session`, `net_race`) follows OpenMTM2 commit
-85a9040 (CP4's fixed build: a racer leaving mid-race no longer ends the race, the host drives the departed truck, a new
+7b6a923 (a CP4 host's cancel ends the results barrier) and 85a9040 (CP4's fixed build: a racer leaving mid-race no longer ends the race, the host drives the departed truck, a new
 host takes departed trucks over, 0x17 by truck index).
 
 ## Targets
@@ -38,7 +39,7 @@ Two hard rules from the player's side:
 | Headset mode (`render/xr/`, `game/vr/`, `app/xr.js`) | later, through OpenXR |
 | Offline copy and service worker (`app/offline.js`, `sw.js`) | a desktop app is already offline |
 | Setup's disc image, ZIP and trial download, "Copy the game's videos", "Clear browser game data", ZIP and `.LTE` add-ons in the POD manager (`ui/screens/install.js`, `ui/options-panel.js`, `ui/pod-manager.js`) | each unpacks or copies into the browser's storage; the desktop reads the install and add-ons where they lie and stores only their paths (`settings.omcMounts`) |
-| OpenMTM2's install copy in the browser's storage (`worker/install-store.js`) | the game folder is found in place (`crates/openmetalcrush/src/game_folder.rs`): `--install`, else the folder Options keeps, else the folder holding the executable when it has a `POD.INI`, else `$OPENMTM2_GAMES/mtm2` or ~/games/mtm2. A folder found that way is not stored, so it is looked for again at each start. The POD manager lists that folder's archives, as the menus mount them. A file is mounted once (`addons::mount_all`): OpenMTM2 stores a copy of each add-on, so the install's own folder added with Add POD.INI is two sets of files there, and here would be the same files listed twice. `POD.INI` is never written, as in OpenMTM2: the mount order and unmounted archives live in the settings (`settings.omcMounts`) |
+| OpenMTM2's install copy in the browser's storage (`worker/install-store.js`) | the game folder is found in place (`crates/openmetalcrush/src/game_folder.rs`): `--install`, else the folder Options keeps, else the folder holding the executable when it has a `POD.INI`, else `$OPENMTM2_GAMES/mtm2` or ~/games/mtm2. A folder found that way is not stored, so it is looked for again at each start. The POD manager lists that folder's archives, as the menus mount them. A file is mounted once (`addons::mount_all`): OpenMTM2 stores a copy of each add-on, so the install's own folder added with Add POD.INI is two sets of files there, and here would be the same files listed twice. `POD.INI` is never written by the mounting, as in OpenMTM2: the mount order and unmounted archives live in the settings (`settings.omcMounts`); only Kpodman lite writes it, when the player saves there (below) |
 | The browser-only settings `touchControls`, `offline`, `vr`, `installTipSeen`, `copyVideos` | kept untouched in the settings JSON (`Settings::extra`) so an options file goes back to OpenMTM2 whole |
 | The classic games' desktop helper (`net/bridge-transport.js`; net-connect.js's helper status, pairing token and `helperPort`) | DirectPlay and CP3's direct connect are opened by the game itself (`omc-net` `classic`); Connect shows what OpenMTM2's shows with the helper running, and `helperToken` and `helperPort` are kept in the settings untouched |
 
@@ -129,3 +130,151 @@ Silent updates to v0.7.5, ported under the same version:
     leaves them out (OpenMTM2's occlusion never sees `placeAnimatedObjects`). An animated model flagged as a 4x4
     Evolution forest object is drawn with the placed objects, as OpenMTM2 does. As in OpenMTM2, the drawn pose does
     not read the model's own frame time, so it can run apart from the collision's (docs/OPENMTM2_BUGS.md).
+- **7b6a923, CP4 beta 0.54 hotfix 4 (OpenPhotex 1.7.6, a5cc0e2):** done, in the simulation, the cameras, the racing
+  line and the CP4 room.
+  - Loops on surface models: OpenPhotex's Rust port carries `meshFullSupport` (`register_surface_boxes`,
+    `SimBox::surface_box`, `TireState::support_surface`, 8,192 surface boxes). The session marks the surface boxes it
+    registers on its own level boxes (the JS's `withSurfaceMeshes` marks the boxes themselves; the Rust ground keeps
+    copies, so the marks are copied back) and reports them as indices in the init's boxes
+    (`Session::surface_box_sources`, sim-worker.js `surfaceBoxSources`). OpenMTM2's own rule: under the OpenMTM2
+    physics on a track not made for CP4, the init's `surfaceTriangles` (`omc-assets` `session`, race.js) gives the
+    surface models alone their triangles under CP4's triangle rules; every other prop keeps the game's box. Classic
+    boxes clears it and `cp4TrackTriangles` (`race_settings::apply_to_init`, as race.js's `raceRules.cp4Collision`
+    test). `cp4_limits::SURFACE_BOXES` is 8,192.
+  - Chase cameras: game/surface-models.js is `omc-rules` `surface_models` (`clear_sight`, `LoopView`, `LineHeights`)
+    and `omc-assets` `surface_models` (`surface_models_from_build`, a `MeshGround` of the session's surface boxes).
+    `ChaseCamera` takes `surfaces` and the truck's `matrix` (`ChaseOptions`), the rig passes them from `CameraWorld`,
+    in the race and in its own replays (`ReplayFile::surface_boxes`, kept by the Winner's Circle's replay; a .rpl file
+    has none). `MeshGround` no longer wraps on a world of 0 ft (the JS's `NO_WRAP`).
+  - Racing line: `race_line::race_line_points` is hotfix 4's closed line through the straights' ends (type 1 entries,
+    at most 512 points, 128 pieces a line, sampled twice round the course), its heights from `LineHeights` over the
+    surface models and the drawn ground (`track_scene::race_line`, `line_straights`).
+  - CP4 room: the host's 0x0e 9 during the results barrier ends it with `cancelled` (`LegacyEvent::Results`,
+    `RaceNews::Results`); the race then finishes the link and goes back to the lobby without results (`app.rs`).
+  - Tests: tests/cp4-054-hotfix4.test.mjs is `omc-assets/tests/cp4_054_hotfix4.rs` (the session and the mesh),
+    `omc-rules` `surface_models`, `cameras` and `race_line` tests (with tests/race-line.test.mjs), and `omc-net`
+    `legacy_session` (the cancel).
+- **8719536, no tire track on a loop's wall or roof:** done. `omc-rules` `tire_effects::track_contact`
+  (game/tire-effects.js `trackContact`): a tire lays a track only when its tread lies within its radius of the floor
+  under its hub, in the rich effects (`race_effects`, against the deck or drawn ground, `bareGround`) and the classic
+  ones (`classic_effects`, against the terrain). OpenMTM2's rich effects look for a drivable mesh under the hub first
+  (race.js `viewMesh`, `meshUnder`), which OMC's effects do not have yet (a gap from before this change): on a track
+  made for CP4's meshes a tire on a mesh deck high over the ground lays no track in OMC.
+- **37417d8, smooth frames at 60 Hz:** done, as three parts.
+  - `omc-rules` `draw_time` (game/draw-time.js `drawAlpha`): a tick that has not reached the frame's time is carried
+    on along its last step, one step at most (`interpolate_pose` takes an alpha to 2, truck-object.js), not while
+    paused, frozen, finishing or older than `DRAW_STALE_MS`; the keyframed models' clock keeps with it (`drawAheadS`).
+    OMC keeps its own short wait for the tick its controls just woke (`SIM_WAIT_MS`, 4 ms): OMC draws the tick of the
+    frame itself where OpenMTM2 draws the answer to the frame before, so without the wait a tick is a frame old
+    (measured hidden on TPARK at 60 FPS, `OMC_BENCH_FPS=60`: up to a third of the frames then drew a tick more than a
+    step old; with the wait, none or one in a run). The carry takes what the wait still misses.
+  - `frame_limit::frame_time` (render/frame-limit.js `frameTime`): with V-sync on a frame is timed by the refresh it
+    is drawn for, which a native window is not given: `frame_limit::refresh_time` (OMC's own) takes the last frame's
+    time on by the whole number of display refreshes (the monitor's rate, asked once a second) nearest to the time
+    passed. The race's `dt` and the trucks' place follow it; the FPS counter and the harness keep the real times.
+  - The FPS graph (`omc-ui` `fps_counter`): a frame within `FPS_BAR_SLACK_MS` (1 ms) of 60 or 30 FPS reads as under it.
+  - Dev switch: `OMC_BENCH_FPS=<n>` paces a `--bench` run at n frames a second.
+  - Under the Frame rate limit (the user's report, 2026-12-03: limited to 60 the graph was all yellow while the race
+    ran smoothly), two OMC changes. The loop wakes `frame_limit::WAKE_EARLY_MS` (4 ms) before a frame is due
+    (`sleep_ms`) instead of OpenMTM2's 1 ms (`nextDelay`): the run loop's timer wakes late by up to a few ms
+    (measured hidden on TPARK at 60 FPS, V-sync off: with 1 ms a quarter of the frames came over 17.67 ms, 15 and 18 ms
+    apart; with 4 ms all within 0.15 ms of 16.67). With V-sync on the frames come a whole number of refreshes apart
+    (60 FPS on this machine's 165 Hz display: 18.18 ms three times in four, then 12.12 ms), so the FPS counter takes
+    `frame_limit::counted_frame_ms`: a frame on the refreshes either side of the interval counts as the interval, one a
+    refresh or more off as it came (`App::counted_dt`, the race's and the replay's counter). OpenMTM2 reads the same
+    refreshes the same way (docs/OPENMTM2_BUGS.md).
+
+## OMC fixes to ported behaviour (2026-12-03)
+
+- **The helicopter on surface models (629cb0c with 7b6a923):** the user's report (the helicopter set the truck down
+  on the terrain under a track's drivable surfaces) came from the 0.7.5 b4 build: it had 629cb0c's `course_ground`
+  and `flight_ground`, but its OpenMTM2 physics gave only a CP4 track's models their triangles, so on any other track
+  the surface models (props with a .SRF) were no meshes and the helicopter asked the terrain. 7b6a923's port (above)
+  gives them their triangles and `tri_meshes` (`surface_triangles`), and with it the helicopter's ground. Checked
+  against OpenMTM2's own session on the recorded inits (CHICAGO-omtm2, ZO0NKITC-omtm2: the same spot and rest height
+  for every trial flight). Tests: heli-flight.test.mjs's two 629cb0c tests in `omc-sim` `heli_flight`, and
+  `omc-assets/tests/cp4_054_hotfix4.rs` (a truck beside a surface model's deck is set down on it under the OpenMTM2
+  physics on any track and on a CP4 track and under CommPatch4's; on the terrain under MTM2's, as in OpenMTM2).
+- **Tab shows the map (bindings.js `map: ["Tab", "KeyM"]`):** egui-winit reports every Tab as consumed (for its focus
+  change), so the race never saw it and only M worked. The panels now keep Tab only while an egui text field has the
+  keys (the chat box, where Tab turns it to the team as in ui/race-chat.js) or a panel blocks the game
+  (`panels::egui_takes`). The menus' own Tab (`screens::menu_key`) now arrives too.
+- **HUD text size (OMC's own, not in OpenMTM2):** Options, Advanced, 50% to 150% (`Settings::hud_text_size`); the
+  version mark keeps its size (docs/OPENMTM2_BUGS.md).
+- **The language everywhere, at once (strings-store.js, options-panel.js `use`):** the user's report: Spanish
+  reached only the HUD, Options and the pause menu, and only after a restart. Two causes. The bitmap menus had no
+  message table at all (`MenuContext` carried none and every screen drew English literals), so the menus, their
+  dialogs, the loading board and the app's alerts stayed English. And the table was built once when the window
+  opened (`UiPanels::new`); `Shell::reload_strings` was never called, so a new language waited for the next start
+  (the `.LOC` wording was never loaded either). Now `omc_rules::strings::StringsStore` holds the table in force and
+  what it was made for; `Shell::sync_strings` makes it again after every panel pass when the language or the wording
+  changed (Options, Setup, the console's settings commands; the archives changing reads the `.LOC` again), so every
+  panel, the HUD and the screens read it from the next frame. The screen under the dialog is made again
+  (`Menus::refresh`, options-panel.js `redraw`), and the replay and the free camera take the new table. Every screen
+  writes through `ctx.t`/`ctx.tr` with OpenMTM2's English tags (the frame's title, labels, bar and corner buttons,
+  the message boxes' buttons, the Monster Manual's text, a `{product}` text found under OpenMTM2's wording), and the
+  loading board's messages and info lines, the native file dialogs' titles and the app's alerts (Import and Export
+  game saves as options-panel.js words them) too. es.json gains the OMC-only strings (44: the Quit question, the
+  desktop wording of Options, Setup and the POD manager, the ordinals 9th to 16th, the About line). Left in English
+  as in OpenMTM2: game data (track, truck, driver names, the install's .TXT and TRN descriptions), the classic
+  session's chat notices, `Default` (es.json's own wording); and the Monster Manual's OMC-reworded paragraphs (72 of
+  182 texts have no Spanish entry yet), and the race console's command answers (OpenMTM2 translates them; the
+  console's commands get no table yet). Tests: `strings` (a language change takes effect at once), `screens` (a
+  sample of screens in Spanish, a switch between two frames of one screen), and the drivers, drag event, tournament
+  and Connect screens' own.
+
+## OMC's own: Kpodman lite (based on KPodman 1.1.1)
+
+Not in OpenMTM2. The POD manager's Kpodman lite button opens the game folder's `pod.ini` (the folder holding
+`POD.INI` that the POD manager lists) in a port of KPodman 1.1.1's main window (`~/dev/KPodman`, by Juan Pablo Utreras
+"Kmaster", Apache-2.0): Mounted PODs in `pod.ini` order and the PODs found under the game folder (by the folder
+depth) and the extra POD folders, each row with its System, conflict, track and truck groups in KPodman's colours;
+<< Add, Remove >> (and double-click), Up, Down, Refresh, POD Lists, live filters; File (Export POD List, Close), Tools
+(Refresh, Restore Stock PODs, Restore Minimal Stock PODs, Sort Mounted PODs, POD List Manager, Preferences), Help
+(About Kpodman lite); the POD List Manager (saved lists, Import pod.ini..., its own Add..., Add current POD files,
+Always include minimal system PODs, Use This List) and Preferences (folder depth, extra POD folders, sort, the minimal
+and full system POD lists; 4x4 Evolution folders use their own set as KPodman's `SystemPodPolicy`). Left out:
+registry info, the POD limit and its presets, keep on top, the main window's Add..., Open game folder, Open, Save,
+Save as `pod.ini`, Save and launch, Save and exit, Fonts & Settings.
+
+- Leaving with changes asks "Save changes to pod.ini?": Save copies the old file to `pod.ini.bak`, writes the new one
+  in KPodman's format (the count line, one path a line, UTF-8, CRLF, no BOM) and mounts the archives again as Reload
+  POD.INI does (an archive the POD manager had unmounted comes back, and the confirmation names it); the menus read
+  the new catalogue. Don't save drops the changes; Cancel stays. Use This List fills Mounted PODs and is saved the
+  same way.
+- The archives OMC needs (`mounts::REQUIRED_PODS` and the trial's names) cannot be removed, and a list without them
+  is not saved.
+- Tracks and conflicts follow OMC's track rules (Community Patch 4 2.0.52.4's, as `omc-assets` catalog lists tracks):
+  every `.SIT`, `.SI2` and `.SI3` is a track of its own, known by its file name with the extension. MONSTER.EXE's
+  version is shown for information only; there is no 2,048-track warning.
+- Preferences and saved lists are `kpodman-lite.json` in the settings folder; on the first run KPodman's own
+  `preferences.json` is imported when there is one.
+- `POD.INI` reading (`omc-assets` `pod_ini`, `install::find_listed`): a file written one path a line keeps a path
+  with spaces whole, and an absolute path (the extra POD folders' archives) is mounted where it lies. Files without
+  either read as before.
+- About Kpodman lite (Help) follows KPodman's About: "Kpodman lite", "Based on Kpodman 1.1.1", what it is, its author,
+  then "openmtm2.github.io" above KPodman's "www.mtm2.com", and the licence. OMC's own About screen is unchanged.
+
+Code: `omc_rules::kpodman_lite` (the rules, pure), `omc_assets::kpodman_lite` (discovery, what each POD holds through
+OpenPhotex), `omc_ui::panels::kpodman_lite` (the windows), `crates/openmetalcrush/src/kpodman_lite.rs` (the disk).
+
+## Gaps closed in the tracked release
+
+- **Instant replay's controls (ui/screens/replay.js):** done. The controls' bar along the bottom (`replay_bar`, egui,
+  `.replay-controls`' look): To the start, Rewind, Frame back, Play or pause, Frame forward, Fast forward, To the end,
+  Slower, Faster, the position slider (moved, the film goes there and stops), the time, the speed ("▶ 1x", "paused"),
+  the Truck list ("1. Mark, Bigfoot"), the Camera list (the ten views), Free camera, Free mouse look (Options'
+  `replayFreeLook`, kept), Save, Save to classic MTM2 and Close, each button's title its tooltip, every string through
+  the message table (all in es.json already). egui's own fonts have no VCR signs, so ⏮ ⏪ ⏸ ▶ ⏩ ⏭ ◀ are painted as
+  their shapes. The keys now as replay.js has them: B the free camera (`FlyController`, its keys first, O its list),
+  the Names key, the FPS counter key, the arrows turning the chase views round the truck and zooming them
+  (`CameraRig::replay_turn`, `replay_zoom`), Backspace to look back; the Camera key and the number keys pick among
+  the ten views, and the replay starts in the stored view (one of the ten, Chase Near for the cockpit) on truck 1. The
+  View keys no longer act in a replay. The mouse: the wheel zooms the outside views, the free look (not the RaceCam)
+  with Free mouse look ticked. The OMC-only S and Shift+S save keys are gone. The names over the trucks, the
+  replay's own caption bar (the message font, over the bar) and the version mark lifted over the bar
+  (`race_hud::replay_layer`); the FPS counter in the top right; the panels' egui pass (the console) runs over the
+  replay. The race's Names mode carries into its instant replay; one from the menus starts with none.
+  Tests: `replay` (the VCR, the keys, the free camera, the mouse), `replay_bar` (the controls in order with their
+  titles, the Spanish table, the layout), and tests/replay.test.mjs's stock Mud Pie box table as
+  `omc-assets/tests/replay_boxes.rs`.

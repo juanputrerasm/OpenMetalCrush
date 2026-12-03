@@ -120,6 +120,10 @@ pub mod test_support {
         pub catalog: Catalog,
         pub race_config: Option<RaceConfig>,
         pub now: f64,
+        /// The message table the screens write in (English: none).
+        pub strings: omc_rules::strings::Strings,
+        /// What the last `frame` wrote.
+        pub texts: Vec<String>,
     }
 
     impl Default for Harness {
@@ -130,7 +134,7 @@ pub mod test_support {
 
     impl Harness {
         pub fn new() -> Harness {
-            Harness { state: UiState::default(), data: data(), catalog: Catalog::default(), race_config: None, now: 1000.0 }
+            Harness { state: UiState::default(), data: data(), catalog: Catalog::default(), race_config: None, now: 1000.0, strings: Default::default(), texts: Vec::new() }
         }
 
         /// Runs `f` with a context over the harness's state; the actions the screens asked for.
@@ -155,6 +159,7 @@ pub mod test_support {
                 today: "2026-01-01".into(),
                 random: &mut random,
                 net,
+                strings: &self.strings,
             };
             let r = f(&mut ctx);
             (r, std::mem::take(&mut ctx.actions))
@@ -174,6 +179,7 @@ pub mod test_support {
                 nav
             });
             self.state = state;
+            self.texts = out.texts;
             r
         }
     }

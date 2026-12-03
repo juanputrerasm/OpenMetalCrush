@@ -19,6 +19,7 @@ use omc_rules::hud::caption::{self, Caption};
 use omc_rules::hud::cockpit::{finder_angle, finder_lined_up, panel_for_look, wheel_frame};
 use omc_rules::hud::course_map::{self as cm, CourseEntry, MapTruck};
 use omc_rules::hud::gauges::{self, gauge_layout, hud_font_scale, name_tag_scale};
+use omc_rules::options_lists::hud_text_scale;
 use omc_rules::race_setup::format_race_time as game_time;
 use omc_rules::settings::{MapStyle, Settings, Units};
 use omc_sim::session::RaceView;
@@ -89,6 +90,30 @@ pub struct HudTruck {
     pub driver: String,
     /// The ground or a fixed object stands between the camera and the truck: no name tag (`name_sight`).
     pub hidden: bool,
+}
+
+/// What the replay screen's own layer draws (`RaceHud::replay_layer`).
+pub struct ReplayLayer<'a> {
+    pub settings: &'a Settings,
+    /// The window in device pixels, and device pixels a point.
+    pub size: [f64; 2],
+    pub ppp: f64,
+    pub dt: f64,
+    pub camera: CameraInput,
+    pub trucks: &'a [HudTruck],
+    /// The truck the camera is on, the view, and whether the camera flies free.
+    pub watched: usize,
+    pub view: u32,
+    pub flying: bool,
+    /// The Names key's mode (`namesMode`).
+    pub names_mode: u32,
+    /// The replay's caption, and a message for it said since the last frame (text, seconds).
+    pub caption: &'a mut Caption,
+    pub said: Option<(String, f64)>,
+    /// The free camera's list of keys, when shown.
+    pub keys: &'a [String],
+    /// The controls' bar's height, points.
+    pub bar_height: f64,
 }
 
 pub struct HudState<'a> {
@@ -185,11 +210,14 @@ impl RaceHud {
             return hud;
         }
         let scale = hud_font_scale(h);
+        // Options' HUD text size (OMC only): the board's, the drive mode's and the loading board's text; the version
+        // mark below keeps its own size.
+        let text_scale = scale * hud_text_scale(s.settings.hud_text_size);
         let cockpit_view = s.view == 0 && !s.flying;
         let art = self.race.art.clone();
         if let (Some(count), None) = (s.finishing, s.results) {
             let mut c = Canvas::new(&mut hud, s.size);
-            loading_board(&mut c, &art, count, &(s.tr)("Determining times for remaining trucks..."), s.race_skill, scale);
+            loading_board(&mut c, &art, count, &(s.tr)("Determining times for remaining trucks..."), s.race_skill, text_scale);
             drop(c);
             return hud;
         }
@@ -213,7 +241,7 @@ impl RaceHud {
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
             }
-            drive_hud(&mut c, &art, s, scale);
+            drive_hud(&mut c, &art, s, text_scale);
             // The finder in every view while the cockpit art is loaded (race.js `cockpit.setFinder`, the `.race-finder`
             // canvas over the race view whatever the camera), hidden by Options, a Summit Rumble, free roam or the mode.
             if let Some(cp) = art.cockpit.as_deref() {
@@ -223,7 +251,7 @@ impl RaceHud {
                 let ring = c.hud.shapes.split_off(from);
                 c.hud.over.extend(ring);
             }
-            timing_board(&mut c, &art, s, scale);
+            timing_board(&mut c, &art, s, text_scale);
             if let Some(d) = s.race.and_then(|r| r.drag.as_ref()) {
                 drag_tree(&mut c, d, s);
             }
@@ -246,7 +274,69 @@ impl RaceHud {
     }
 
     fn caption_draw(&self, c: &mut Canvas, art: &HudArt) {
-        let (Some(m), Some(font)) = (self.caption.message.as_ref(), art.message.as_deref()) else { return };
+        Self::draw_caption(c, art, &self.caption);
+    }
+
+    /// The replay screen's own layer (replay.js): the names over the trucks (`nameTags`), its own caption bar
+    /// (`createCaption`) over the controls' bar (`.replay-view .race-caption`: the view less 44 px), the free camera's
+    /// list of keys, and the version mark lifted over the bar (`liftWatermark`).
+    pub fn replay_layer(&self, hud: &mut Hud, l: ReplayLayer) {
+        let [w, h] = l.size;
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+        let art = &self.race.art;
+        let tr = |s: &str| s.to_string();
+        let s = HudState {
+            race: None,
+            results: None,
+            settings: l.settings,
+            size: l.size,
+            ppp: l.ppp,
+            dt: l.dt,
+            camera: l.camera,
+            trucks: l.trucks,
+            watched: l.watched,
+            player: None,
+            speed_ft: 0.0,
+            rpm: 0.0,
+            gear: 0,
+            gears: 0,
+            drive: None,
+            steer: 0.0,
+            view: l.view,
+            cockpit_mode: 0,
+            look: 0,
+            flying: l.flying,
+            fps: None,
+            paused: false,
+            names: &[],
+            names_mode: l.names_mode,
+            mode: None,
+            wheels: None,
+            tr: &tr,
+            finishing: None,
+            race_skill: ("", ""),
+            overlay: &[],
+            cockpit3d: false,
+            mirror: None,
+        };
+        name_tags(&mut Canvas::new(hud, l.size), art, &s);
+        if let (Some((text, seconds)), Some(font)) = (l.said, art.message.clone()) {
+            let advance = |ch: char, last: bool| advance_of(&font, ch, last);
+            l.caption.show(&text, seconds, &advance);
+        }
+        l.caption.update(l.dt);
+        Self::draw_caption(&mut Canvas::new(hud, [w, (h - (44.0 * l.ppp).round()).max(1.0)]), art, l.caption);
+        for (i, line) in l.keys.iter().enumerate() {
+            hud.texts.push(text(line.clone(), [16.0, 160.0 + i as f32 * 18.0], 15.0, WHITE, Anchor::TopLeft));
+        }
+        crate::hud_draw::watermark(hud, l.size, l.ppp, art.hud.as_deref(), l.bar_height);
+    }
+
+    /// The caption bar (caption.js `draw`).
+    fn draw_caption(c: &mut Canvas, art: &HudArt, caption: &Caption) {
+        let (Some(m), Some(font)) = (caption.message.as_ref(), art.message.as_deref()) else { return };
         // The 640 x 480 canvas kept in shape at the bottom of the view (`object-fit: contain`).
         let [w, h] = [c_size(c).0, c_size(c).1];
         let k = (w / caption::W).min(h / caption::H);
@@ -755,12 +845,14 @@ fn gauges_draw(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let (w, h) = c_size(c);
     let l = gauge_layout(w, h, scale);
     let kph = s.settings.units == Units::Kph;
+    // The figures at Options' HUD text size (OMC only), centred where the game's are; the dials keep theirs.
+    let k = scale * hud_text_scale(s.settings.hud_text_size);
     let label = |c: &mut Canvas, t: &str, x: f64, y: f64, color: Rgb| {
         let Some(font) = art.hud.as_deref() else { return };
-        let tw = Canvas::width(font, t, scale);
-        let (left, top) = ((x - tw / 2.0).round(), (y - 8.0 * scale).round());
-        c.text(font, t, left + scale, top + scale, BLACK, scale);
-        c.text(font, t, left, top, color, scale);
+        let tw = Canvas::width(font, t, k);
+        let (left, top) = ((x - tw / 2.0).round(), (y - 8.0 * k).round());
+        c.text(font, t, left + k, top + k, BLACK, k);
+        c.text(font, t, left, top, color, k);
     };
     let face = |c: &mut Canvas, centre: [f64; 2], angle: &dyn Fn(f64) -> f64, labels: &[u32]| {
         for n in labels {

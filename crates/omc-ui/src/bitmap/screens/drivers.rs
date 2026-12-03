@@ -5,9 +5,12 @@
 //! The name box's list of drivers (the page's `<datalist>`) is the small drop-down beside it. Both skins lay the screen
 //! out on the art's places (`frame` always answers `classic`), so the modern stage has no Races button of its own: the
 //! bar's Races leads on.
+//!
+//! OMC only (user 2026-12-03): a drag across the preview turns its camera round the truck, the wheel over it zooms
+//! (`PreviewControl`, worked by the app's `menu_preview`).
 
 use super::Screen;
-use crate::bitmap::context::{MenuContext, PreviewRequest};
+use crate::bitmap::context::{MenuContext, PreviewControl, PreviewRequest};
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, BarAction, FrameSpec};
 use crate::bitmap::ui::{colors, FontKind, Ui};
@@ -61,14 +64,14 @@ impl Screen for Drivers {
             self.name = names[pick].clone();
             self.commit(ctx);
         }
-        let skills: Vec<String> = DIFFICULTIES.iter().map(|s| s.to_string()).collect();
+        let skills: Vec<String> = DIFFICULTIES.iter().map(|s| ctx.tr(s)).collect();
         let mut skill = (ctx.data.settings.difficulty as usize).min(2);
         if ui.select("drivers.skill", [35.0, 217.0, 184.0, 26.0], &skills, &mut skill, true) {
             ctx.data.settings.difficulty = skill as u32;
             ctx.data.dirty.settings = true;
         }
         if !self.message.is_empty() {
-            ui.paragraph(FontKind::Body, [35.0, 280.0, 184.0, 52.0], &self.message.clone(), colors::ERROR);
+            ui.paragraph(FontKind::Body, [35.0, 280.0, 184.0, 52.0], &ctx.tr(&self.message), colors::ERROR);
         }
         let trucks: Vec<(String, String)> = ctx.trucks_shown().iter().map(|t| (t.file.clone(), t.name.clone())).collect();
         let labels: Vec<String> = trucks.iter().map(|t| t.1.clone()).collect();
@@ -79,8 +82,31 @@ impl Screen for Drivers {
             ctx.data.dirty.profiles = true;
         }
         if let Some((file, _)) = trucks.get(at) {
-            ctx.preview = Some(PreviewRequest { truck: file.clone(), rect: [354.0, 199.0, 242.0, 184.0], mode: "turn" });
+            let rect = [354.0, 199.0, 242.0, 184.0];
+            let drag = ui.drag_area("drivers.preview", rect);
+            let control = PreviewControl { drag: drag.map_or(0.0, |d| d[0]), held: drag.is_some(), zoom: ui.wheel_over(rect) };
+            ctx.preview = Some(PreviewRequest { truck: file.clone(), rect, mode: "turn", control });
         }
         Nav::Stay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::net_kit::test_support::Harness;
+    use super::*;
+    use crate::bitmap::net::NetView;
+
+    #[test]
+    fn the_screen_is_written_in_the_language_in_force() {
+        let mut h = Harness::new();
+        h.strings = omc_rules::strings::load_strings("es", Vec::new());
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, Drivers::new);
+        h.frame(&mut screen, &net, None, "", Vec::new());
+        // The title and the art's labels the modern stage writes: "Driver Check-in", "Player Name", "Skill Level".
+        for want in ["REGISTRO DE CONDUCTOR", "NOMBRE DEL JUGADOR", "HABILIDAD"] {
+            assert!(h.texts.iter().any(|t| t == want), "{want}: {:?}", h.texts);
+        }
     }
 }

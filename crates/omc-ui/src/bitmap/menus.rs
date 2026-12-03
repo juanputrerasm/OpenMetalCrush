@@ -43,8 +43,6 @@ pub enum Nav {
     /// Start the race chosen on the Races screen (the bar's GO, the Garage's GO).
     Race,
     Demo,
-    /// Ask whether to quit the game (the Start screen's X; OMC only).
-    AskQuit,
 }
 
 /// The menus: the stack of routes and the screen on top.
@@ -55,7 +53,7 @@ pub struct Menus {
     /// A message over the screen (`showAlert`), and a question with its race (`showConfirm`, the spectator warning).
     alert: Option<String>,
     confirm: Option<(String, RaceRequest)>,
-    /// The question whether to quit the game (the Start screen's X or Escape; OMC only: the browser has no quit).
+    /// The question whether to quit the game (the stage's X or Escape; OMC only: the browser has no quit).
     quit_ask: bool,
     /// The demo just shown, for the next one to avoid.
     pub last_demo: Option<String>,
@@ -80,6 +78,14 @@ impl Menus {
         }
         self.screen = screens::make(&route, ctx);
         self.stack.push(route);
+        self.ui.reset();
+    }
+
+    /// The screen made again where it is, with the parameters it was opened with (options-panel.js `redraw` after a
+    /// new language or wording: `router.go(current.name, current.params, { replace: true })`).
+    pub fn refresh(&mut self, ctx: &mut MenuContext) {
+        let route = self.route().clone();
+        self.screen = screens::make(&route, ctx);
         self.ui.reset();
     }
 
@@ -119,6 +125,11 @@ impl Menus {
         let modal = self.alert.is_some() || self.confirm.is_some() || self.quit_ask;
         ui.blocked = modal;
         let nav = self.screen.ui(ui, ctx);
+        // The stage's X on any screen (OMC only): the question whether to quit.
+        if std::mem::take(&mut ui.quit) && !modal {
+            self.quit_ask = true;
+            return;
+        }
         if ui.back && !modal {
             ui.back = false;
             let escape = std::mem::take(&mut ui.escape);
@@ -141,14 +152,14 @@ impl Menus {
             }
         }
         if let Some(m) = self.alert.clone() {
-            if modal_box(ui, &m, &["OK"]) == Some(0) {
+            if modal_box(ui, ctx.strings, &m, &["OK"]) == Some(0) {
                 self.alert = None;
             }
             return;
         }
         if self.quit_ask {
-            let question = omc_rules::strings::fill("Quit <<1>>?", &[ctx.product.0]);
-            match modal_box(ui, &question, &["Cancel", "Quit"]) {
+            let question = ctx.t("Quit <<1>>?", &[ctx.product.0]);
+            match modal_box(ui, ctx.strings, &question, &["Cancel", "Quit"]) {
                 Some(1) => {
                     self.quit_ask = false;
                     ctx.actions.push(MenuAction::Quit);
@@ -159,7 +170,7 @@ impl Menus {
             return;
         }
         if let Some((m, req)) = self.confirm.clone() {
-            match modal_box(ui, &m, &["Cancel", "OK"]) {
+            match modal_box(ui, ctx.strings, &ctx.tr(&m), &["Cancel", "OK"]) {
                 Some(1) => {
                     self.confirm = None;
                     ctx.actions.push(MenuAction::StartRace(req));
@@ -180,7 +191,6 @@ impl Menus {
             Nav::Back => self.back(ctx),
             Nav::Race => self.go_race(ctx),
             Nav::Demo => self.go_demo(ctx),
-            Nav::AskQuit => self.quit_ask = true,
             Nav::Bar(a) => self.navigate(a, ctx),
         }
     }
@@ -196,7 +206,7 @@ impl Menus {
             Multi => self.go(if ctx.net.game.is_some() { Route::Multiplayer } else { Route::NetConnect }, true, ctx),
             Continue => self.go(Route::Races, true, ctx),
             Demo => self.go_demo(ctx),
-            Web => ctx.actions.push(MenuAction::OpenUrl("https://mtm2.com/".into())),
+            Web => ctx.actions.push(MenuAction::OpenUrl("https://openmtm2.github.io".into())),
             Manual => self.go(Route::Manual { topic: None }, false, ctx),
             Replay => {
                 if ctx.results.is_some_and(|r| r.replay) {
@@ -243,7 +253,7 @@ impl Menus {
         // A mode that needs more trucks than were picked (two at least) is not started.
         if let Some(short) = extensions::entrants_shortfall(extension, if watching { field.len() } else { cfg.opponents.len() }, watching) {
             let name = extension.map_or("", |e| e.name);
-            ctx.actions.push(MenuAction::Alert(omc_rules::strings::fill("<<1>> needs <<2>> trucks at least. Pick computer opponents on the Races screen.", &[name, &short.to_string()])));
+            ctx.actions.push(MenuAction::Alert(ctx.t("<<1>> needs <<2>> trucks at least. Pick computer opponents on the Races screen.", &[&ctx.tr(name), &short.to_string()])));
             return self.go(Route::Races, true, ctx);
         }
         let game_mode = game_mode.unwrap_or("").to_string();
@@ -322,9 +332,9 @@ impl Menus {
     }
 }
 
-/// A message box over the screen (`ui/dialogs.js`): the text and its buttons; the one pressed. B or Escape is the
-/// first button (Cancel or OK).
-pub fn modal_box(ui: &mut Ui, message: &str, buttons: &[&str]) -> Option<usize> {
+/// A message box over the screen (`ui/dialogs.js`): the text and its buttons (tags, `t(b.label)`); the one pressed. B
+/// or Escape is the first button (Cancel or OK).
+pub fn modal_box(ui: &mut Ui, strings: &omc_rules::strings::Strings, message: &str, buttons: &[&str]) -> Option<usize> {
     ui.fill([0.0, 0.0, 640.0, 480.0], [0, 0, 0, 140]);
     // 400 x 180 as dialogs.js, taller for a longer message (centred, up to the screen's height less a margin).
     let lh = ui.line_height(FontKind::Body) + 2.0;
@@ -343,7 +353,7 @@ pub fn modal_box(ui: &mut Ui, message: &str, buttons: &[&str]) -> Option<usize> 
         let w = 90.0;
         let x = r[0] + r[2] - 16.0 - (n - i as f32) * (w + 8.0) + 8.0;
         let style = if i + 1 == buttons.len() { ButtonStyle::Primary } else { ButtonStyle::Normal };
-        if ui.button(&format!("modal.{i}"), [x, r[1] + r[3] - 40.0, w, 26.0], b, style, true) {
+        if ui.button(&format!("modal.{i}"), [x, r[1] + r[3] - 40.0, w, 26.0], &strings.tr(b), style, true) {
             pressed = Some(i);
         }
     }

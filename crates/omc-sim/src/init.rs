@@ -568,6 +568,11 @@ pub struct SessionInit {
     pub v6_world: bool,
     #[serde(default)]
     pub cp4_track_triangles: bool,
+    /// Any other track under the OpenMTM2 physics (race.js `surfaceTriangles`, OpenMTM2's rule): its surface models
+    /// (static props with a .SRF) collide by their triangles, so a loop built of them is driven round (CP4 beta 0.54
+    /// hotfix 4, docs/CP4_EXE_ANALYSIS.md 21.2).
+    #[serde(default)]
+    pub surface_triangles: bool,
     #[serde(default)]
     pub difficulty: Option<i32>,
     #[serde(default)]

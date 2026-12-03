@@ -28,6 +28,7 @@ use omc_rules::particles::{
 };
 use omc_rules::sound_model::{surface_family, SurfaceFamily};
 use omc_rules::tire_effects::{
+    track_contact,
     dust_puffs, dust_share, grey_dust_on, keeps_tread, pack_dust, raises_dust, rich_dust, scrape_sparks, sliding_dust, spark_rules, sparks_for_hit, sparks_for_hit_random, CONTACT_GAP_S, DUST_TICK_S, GREY_DUST_TONE, PACK_FT, SMOKE_AFTER_S, SMOKE_EVERY_S,
     SPARK_BURST_GAP_S, SPARK_HIT_SPEED, SPARK_MIN_SPEED, TIRE_SPARK_SHARE,
 };
@@ -587,8 +588,10 @@ impl RaceEffects {
             }
             let stood = state.stood[k].unwrap_or(Stood::Hard);
             let sliding = slide_amount(tire, radius, forward_ft_s, sideways_ft_s);
-            // Every tire leaves its own track; on dry soft ground only the types with the game's track flag keep one.
-            let rut = if flags.tracks && !(stood == Stood::Dust && !keeps_tread(kind)) { track_kind(Some(stood), sliding) } else { None };
+            // Every tire leaves its own track; on dry soft ground only the types with the game's track flag keep one. Only a
+            // tire on the floor under its hub: not one on a loop's wall or roof (`trackContact`).
+            let touching = track_contact(hub[1], radius, here.floor(hub[0], hub[2], hub[1]));
+            let rut = if flags.tracks && touching && !(stood == Stood::Dust && !keeps_tread(kind)) { track_kind(Some(stood), sliding) } else { None };
             match rut {
                 None => RutRing::lift(&mut state.ruts[k]),
                 Some(rk) => {

@@ -646,7 +646,7 @@ impl Net {
             Err(e) => {
                 self.view.rooms.connecting = false;
                 self.view.rooms.server_line = (env.t)("Not connected to <<1>>.", &[url.to_string()]);
-                self.say(e.to_string(), true);
+                self.say((env.t)(&e.to_string(), &[]), true);
             }
         }
     }
@@ -968,7 +968,7 @@ impl Net {
                 let address = h.typed.clone();
                 self.view.rooms.connecting = false;
                 self.view.rooms.server_line = (env.t)("Not connected to <<1>>.", &[address]);
-                self.say(e, true);
+                self.say((env.t)(&e, &[]), true);
                 self.pending_invite = None;
                 self.listing_after_connect = false;
                 return;
@@ -1032,7 +1032,7 @@ impl Net {
                     }
                 }
             }
-            Err(e) => self.say(e.to_string(), true),
+            Err(e) => self.say((env.t)(&e.to_string(), &[]), true),
         }
     }
 

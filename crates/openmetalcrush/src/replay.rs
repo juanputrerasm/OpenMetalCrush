@@ -7,21 +7,25 @@
 //! recorder there, so no tick is lost when a frame skips one of the triple buffer, where race.js records each reply as
 //! it reaches the page. `SimCommand::TakeReplay` sends the recording back.
 //!
-//! The playback is drawn in the race's own scene with the race's cameras (the ten views, on any truck), and the VCR's
-//! keys as replay.js has them: Space play or pause, `[` and `]` slower and faster (`RATES`), R rewind, F forward, `,`
-//! and `.` a frame back and on, Home and End, Tab (Shift+Tab) the next (last) truck, the Camera key and the view
-//! shortcuts, Escape back. replay.js's Save and "Save to classic MTM2" buttons are S and Shift+S here until the game
-//! shell draws the controls' bar: the file is written to the Downloads folder as a browser saves a download
-//! (`<level>.rpl`, a number added when the name is taken).
+//! The playback is drawn in the race's own scene with the race's cameras (the ten views, on any truck), with the
+//! VCR's controls' bar along the bottom (`crate::replay_bar`: To the start, Rewind, Frame back, Play or pause, Frame
+//! forward, Fast forward, To the end, Slower, Faster, the position slider, the time and the speed, the Truck and Camera
+//! lists, Free camera, Free mouse look, Save, Save to classic MTM2, Close) and its keys as replay.js has them: Space
+//! play or pause, `[` and `]` slower and faster (`RATES`), R rewind, F forward, `,` and `.` a frame back and on, Home
+//! and End, Tab (Shift+Tab) the next (last) truck, the Camera key (Shift: back) and the number keys for the ten views,
+//! B the free camera (ui/fly-controller.js, which takes its own keys first), the Names key, the FPS counter key, the
+//! arrows to turn the chase views round the truck and zoom them, Backspace held to look back, Escape back. The mouse:
+//! the wheel zooms the outside views, and moving it looks round them (not the RaceCam) with Free mouse look ticked.
+//! Save writes the file to the Downloads folder as a browser saves a download (`<level>.rpl`, a number added when the
+//! name is taken).
 //!
-//! Departures, for now: the free camera (B), the names over the trucks (N), the dust, tracks and sparks read off the
-//! picture, and the sound's reading of the picture (which wheels touch the ground and on what, the hull's hard landings,
-//! the water) wait for those parts of the race screen; the engines, gears and the checkpoint and lap sounds play.
+//! Departures, for now: the sound's reading of the picture (which wheels touch the ground and on what, the hull's hard
+//! landings, the water) waits for those parts of the race screen; the engines, gears and the checkpoint and lap sounds
+//! play.
 
-use crate::race_hud::format_race_time;
 use crate::sim_thread::SimCommand;
 use omc_render::fog::weather_fog;
-use omc_render::{Anchor, CameraInput, FrameInput, Hud, HudText, Light, MovedObject, Renderer, TruckDraw, TruckPose};
+use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
 use omc_rules::replay::{ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
@@ -60,6 +64,9 @@ pub struct ReplayFile {
     /// What the race's extension mode drew (race.js `Object.assign(replay, { extension: extensionDress })`), drawn again
     /// by the replay (replay.js `createExtensionScene(scene, world, replay.extension)`).
     pub extension: Option<serde_json::Value>,
+    /// The race's surface models, as indices in its build's boxes (race.js `Object.assign(replay, { surfaceBoxes })`):
+    /// a replay made here keeps them, a .rpl file does not carry them.
+    pub surface_boxes: Option<Vec<usize>>,
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
@@ -156,23 +163,70 @@ pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// What a key did in the replay.
+/// What a key or a control did in the replay, for the app to finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyResult {
     Handled,
-    /// Escape: back (to the paused race, or out).
+    /// Escape, Close: back (to the paused race, or out).
     Close,
+    /// The FPS counter key: Options' FPS counter on or off, kept.
+    Fps,
+    /// Free mouse look ticked or not: Options' `replayFreeLook`, kept.
+    FreeLook(bool),
+    /// The free camera's C key: its scheme, kept as Options' `flyControls`.
+    FlyScheme(omc_rules::settings::FlyControls),
+}
+
+/// A key as the replay takes it (replay.js `onKey`): its code, Shift, whether it repeats, whether Ctrl, Alt or Cmd is
+/// held, and which of the race's bindings it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplayKey<'a> {
+    pub code: &'a str,
+    pub shift: bool,
+    pub repeat: bool,
+    pub combination: bool,
+    /// The Camera, Names and FPS counter keys (`keyMap.camera`, `keyMap.names`, `keyMap.fps`).
+    pub camera: bool,
+    pub names: bool,
+    pub fps: bool,
+}
+
+/// What the replay draws over its picture this frame, handed to the app before the picture is drawn: the controls'
+/// bar, the names over the trucks, the caption and the free camera's list of keys.
+pub struct ReplayOverlay<'a> {
+    pub bar: crate::replay_bar::BarState,
+    pub camera: CameraInput,
+    pub trucks: Vec<crate::race_hud::HudTruck>,
+    pub watched: usize,
+    pub view: u32,
+    pub flying: bool,
+    pub names_mode: u32,
+    pub caption: &'a mut omc_rules::hud::caption::Caption,
+    pub said: Option<(String, f64)>,
+    pub keys: Vec<String>,
+    pub bar_height: f64,
+}
+
+/// The view a replay starts on (replay.js `viewMode`): the stored view when it is one of the ten, else Chase Far; never
+/// the cockpit, Chase Near in its place.
+pub fn start_view(stored: u32) -> u32 {
+    match omc_rules::cameras::CAMERA_MODES.get(stored as usize).map(|m| m.id).unwrap_or(2) {
+        0 => 1,
+        v => v,
+    }
 }
 
 /// The world a replay is drawn in, lent each frame by the app.
 pub struct ReplayScene<'a> {
     pub renderer: &'a mut Renderer,
-    pub keys: ViewKeys,
     pub terrain: Option<&'a Mtm2Terrain>,
     /// The drawn ground with Smooth terrain (`race_ground`) and each truck model's wheels to seat on it.
     pub ground: Option<&'a crate::race_ground::RaceGround>,
     pub seats: &'a [crate::race_ground::Seat],
     pub straights: &'a [Straight],
+    /// The race's surface models, when the replay was made here and kept them (replay.js `surfaceSight`; a .rpl file
+    /// does not carry them): CP4 beta 0.54 hotfix 4's chase cameras.
+    pub surfaces: Option<&'a omc_sim::mesh_ground::MeshGround>,
     pub weather: i32,
     pub sky_average: [f32; 3],
     pub backdrops: bool,
@@ -190,6 +244,8 @@ pub struct ReplayScene<'a> {
     /// The snow and the puddles a wheel stands in this frame (the ground's clock, as the race's effects take it;
     /// replay.js `tireFx.update`'s `snowDown`, scenery.js `puddleAt`).
     pub fx_ground: crate::race_effects::GroundState,
+    /// Options' Free mouse look (`replayFreeLook`), for the bar's box.
+    pub free_look: bool,
 }
 
 #[allow(dead_code)] // read by `ReplayAudio::hear`, which race_audio's mixer drives
@@ -223,7 +279,25 @@ pub struct ReplayView {
     sound: ReplaySound,
     gates: ReplayGates,
     last_height: Vec<Option<f64>>,
+    /// A message for the caption bar said since the last frame (text, seconds), and the replay's own caption
+    /// (`createCaption`).
     said: Option<(String, f64)>,
+    caption: omc_rules::hud::caption::Caption,
+    /// The message table, for the captions.
+    strings: std::sync::Arc<omc_rules::strings::Strings>,
+    /// Each vehicle's truck as the list names it (`truckTitle`).
+    truck_titles: Vec<String>,
+    /// The Names key's mode (`namesMode`, the race's at the start).
+    names_mode: u32,
+    /// The free camera (B; ui/fly-controller.js), and where the camera last was, which it starts from.
+    flyer: omc_rules::fly_controller::FlyController,
+    last_camera: CameraInput,
+    /// The cursor's last place, window pixels, for the free look's movement.
+    cursor: Option<(f64, f64)>,
+    /// The keys held (replay.js `held`): the arrows and Backspace.
+    held: std::collections::HashSet<String>,
+    /// The controls' bar's height, points (its `ResizeObserver`).
+    pub bar_height: f64,
     /// The film's damage (replay.js `syncDamage`): the codes followed, and the bodies dented.
     damage: crate::truck_damage::SimDamage,
     bodies: crate::truck_damage::BodyDents,
@@ -241,13 +315,42 @@ pub struct ReplayView {
 }
 
 impl ReplayView {
-    /// `slot_models[i]`: the model vehicle i is drawn with; `rig`: the race's cameras as they are.
+    /// A new message table (the language changed while it plays): its captions and its free camera's.
+    pub fn set_strings(&mut self, strings: std::sync::Arc<omc_rules::strings::Strings>) {
+        self.flyer.set_strings((*strings).clone());
+        self.strings = strings;
+    }
+
+    /// `slot_models[i]`: the model vehicle i is drawn with; `rig`: the race's cameras as they are; `o` the rest.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(replay: MtmReplay, slot_models: Vec<usize>, names: Vec<String>, boxes: &[usize], gates: &[Gate], rig: CameraRig, world_ft: f64, in_race: bool) -> ReplayView {
+    pub fn new(replay: MtmReplay, slot_models: Vec<usize>, names: Vec<String>, boxes: &[usize], gates: &[Gate], rig: CameraRig, world_ft: f64, in_race: bool, o: ReplayOptions) -> ReplayView {
         let playback = Playback::new(&replay, (!boxes.is_empty()).then_some(boxes), world_ft);
         let n = playback.vehicle_count;
         let mut rig = rig;
-        rig.target = rig.target.min(n.saturating_sub(1));
+        // The camera starts on the first truck, in the stored view (one of the ten, never the cockpit).
+        rig.target = 0;
+        rig.view = start_view(o.stored_view);
+        rig.replay_turn = 0.0;
+        rig.replay_zoom = 1.0;
+        // The list names each driver with its truck: the catalogue's name, else the file's without ".TRK".
+        let truck_titles = (0..replay.vehicles.len())
+            .map(|i| {
+                o.truck_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| {
+                    let f = &replay.vehicles[i].truck;
+                    if f.to_uppercase().ends_with(".TRK") { f[..f.len() - 4].to_string() } else { f.clone() }
+                })
+            })
+            .collect();
+        // replay.js `createFlyController`: the course to follow, the stored scheme, Chase Near's lens; O shows its keys.
+        let flyer = omc_rules::fly_controller::FlyController::new(omc_rules::fly_controller::FlyControllerOptions {
+            course: o.course,
+            course_open: o.course_open,
+            scheme: o.fly_controls,
+            base_fov: omc_rules::cameras::fov_for(1, omc_rules::cameras::fov_base(o.chase_fov)),
+            world_ft,
+            own_list_key: false,
+            strings: (*o.strings).clone(),
+        });
         // A Summit Rumble has no checkpoints: its gates are empty.
         ReplayView {
             replay,
@@ -265,6 +368,15 @@ impl ReplayView {
             gates: ReplayGates::new(gates.to_vec()),
             last_height: vec![None; n],
             said: None,
+            caption: omc_rules::hud::caption::Caption::new(0x5eed_ca97),
+            strings: o.strings,
+            truck_titles,
+            names_mode: o.names_mode,
+            flyer,
+            last_camera: CameraInput { position: [4096.0, 200.0, 4096.0], forward: [0.0, -0.3, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 },
+            cursor: None,
+            held: Default::default(),
+            bar_height: 0.0,
             damage: crate::truck_damage::SimDamage::new(n, true),
             bodies: Default::default(),
             in_race,
@@ -294,55 +406,227 @@ impl ReplayView {
         self.clock = (((self.clock / FRAME_SECONDS).round() + n) * FRAME_SECONDS).clamp(0.0, self.playback.duration);
     }
 
-    fn say(&mut self, text: String) {
-        self.said = Some((text, 0.0));
+    /// Rewind (R): the film runs backward at its rate.
+    fn rewind(&mut self) {
+        self.rate = -self.rate.abs();
+        self.playing = true;
     }
 
-    /// A key pressed (replay.js `onKey`); `camera_key` whether it is the Camera binding, `shortcut` the view a shortcut
-    /// key picks.
-    pub fn on_key(&mut self, code: &str, shift: bool, camera_key: bool, shortcut: Option<u32>) -> KeyResult {
-        match code {
+    /// Fast forward (F): the film runs forward at its rate.
+    fn forward(&mut self) {
+        self.rate = self.rate.abs();
+        self.playing = true;
+    }
+
+    /// The position slider moved to `value` of 1000: the film goes there and stops (`scrub`'s `input`).
+    fn seek(&mut self, value: f64) {
+        self.clock = value / 1000.0 * self.playback.duration;
+        self.playing = false;
+    }
+
+    /// A message for the caption bar (`say`), two seconds unless said otherwise.
+    fn say(&mut self, text: String, seconds: f64) {
+        self.said = Some((text, seconds));
+    }
+
+    /// "Chase Far of Mark" (`announceView`).
+    fn announce_view(&mut self) {
+        let t = &self.strings;
+        let view = omc_rules::cameras::camera_mode(self.rig.view).map(|m| t.tr(m.name)).unwrap_or_default();
+        let name = self.names.get(self.rig.target).cloned().unwrap_or_default();
+        let text = t.t("<<1>> of <<2>>", &[&view, &name]);
+        self.say(text, 2.0);
+    }
+
+    /// The camera on truck `i` (Tab, the Truck list).
+    fn watch(&mut self, i: usize) {
+        self.rig.target = i.min(self.playback.vehicle_count.saturating_sub(1));
+        self.rig.reset_chase();
+        self.announce_view();
+    }
+
+    /// The camera in view `v` (the Camera key, a number key, the Camera list).
+    fn set_view(&mut self, v: u32) {
+        self.rig.view = v;
+        self.announce_view();
+    }
+
+    /// The free camera on or off (`setFlying`): on, it starts where the camera is, looking the same way.
+    fn set_flying(&mut self, on: bool) {
+        if self.flyer.enabled() == on {
+            return;
+        }
+        if on {
+            let (p, f) = (self.last_camera.position, self.last_camera.forward);
+            self.flyer.place(p, Some(f[0].atan2(f[2])), Some(f[1].clamp(-1.0, 1.0).asin()));
+            self.flyer.set_enabled(true);
+            let c = self.flyer.announce();
+            self.say(c.text, c.seconds);
+        } else {
+            self.flyer.set_enabled(false);
+            self.rig.reset_view();
+            self.announce_view();
+        }
+    }
+
+    /// Save the whole replay, or (`ring`) only its last 2240 records (`save`).
+    fn save(&mut self, ring: bool) {
+        match save_rpl(&self.replay, ring) {
+            Ok(_) => {
+                let text = self.strings.tr("Replay saved");
+                self.say(text, 2.0);
+            }
+            Err(e) => self.say(e, 2.0),
+        }
+    }
+
+    /// A control of the bar used (`controls`).
+    pub fn act(&mut self, a: crate::replay_bar::ReplayAction) -> KeyResult {
+        use crate::replay_bar::ReplayAction as A;
+        match a {
+            A::ToStart => self.clock = 0.0,
+            A::Rewind => self.rewind(),
+            A::FrameBack => self.step_frame(-1.0),
+            A::PlayPause => self.toggle(),
+            A::FrameForward => self.step_frame(1.0),
+            A::FastForward => self.forward(),
+            A::ToEnd => self.clock = self.playback.duration,
+            A::Slower => self.set_rate(-1),
+            A::Faster => self.set_rate(1),
+            A::Seek(v) => self.seek(v),
+            A::Truck(i) => self.watch(i),
+            A::Camera(v) => self.set_view(v),
+            A::FreeCamera => self.set_flying(!self.flyer.enabled()),
+            A::FreeLook(on) => {
+                if !on {
+                    self.rig.look.reset();
+                }
+                return KeyResult::FreeLook(on);
+            }
+            A::Save => self.save(false),
+            A::SaveClassic => self.save(true),
+            A::Close => return KeyResult::Close,
+        }
+        KeyResult::Handled
+    }
+
+    /// A key pressed (replay.js `onKey`, after the free camera's own, which it takes first while it flies).
+    pub fn on_key(&mut self, k: ReplayKey) -> KeyResult {
+        use omc_rules::fly_controller::FlyKeyOutcome as F;
+        match self.flyer.key_down(k.code, k.repeat, k.combination) {
+            F::Scheme(scheme, c) => {
+                self.say(c.text, c.seconds);
+                return KeyResult::FlyScheme(scheme);
+            }
+            F::Following(c) => {
+                self.say(c.text, c.seconds);
+                return KeyResult::Handled;
+            }
+            F::Held | F::ListToggled | F::ListKey => return KeyResult::Handled,
+            F::Ignored => {}
+        }
+        self.held.insert(k.code.to_string());
+        if k.combination {
+            return KeyResult::Handled;
+        }
+        let shortcut = omc_rules::cameras::mode_for_shortcut(k.code, false).map(|m| m as u32);
+        match k.code {
+            "KeyB" if !k.repeat => self.set_flying(!self.flyer.enabled()),
+            "KeyB" => {}
             "Escape" => return KeyResult::Close,
             "Space" => self.toggle(),
             "Comma" => self.step_frame(-1.0),
             "Period" => self.step_frame(1.0),
             "BracketLeft" => self.set_rate(-1),
             "BracketRight" => self.set_rate(1),
-            "KeyR" => {
-                self.rate = -self.rate.abs();
-                self.playing = true;
-            }
-            "KeyF" => {
-                self.rate = self.rate.abs();
-                self.playing = true;
-            }
+            "KeyR" => self.rewind(),
+            "KeyF" => self.forward(),
             "Home" => self.clock = 0.0,
             "End" => self.clock = self.playback.duration,
             "Tab" => {
                 let n = self.playback.vehicle_count.max(1);
-                self.rig.target = (self.rig.target + if shift { n - 1 } else { 1 }) % n;
-                let name = self.names.get(self.rig.target).cloned().unwrap_or_default();
-                self.say(format!("{} of {name}", self.rig.view_name()));
+                self.watch((self.rig.target + if k.shift { n - 1 } else { 1 }) % n);
             }
-            "KeyS" => {
-                let said = match save_rpl(&self.replay, shift) {
-                    Ok(p) => format!("Replay saved: {}", p.display()),
-                    Err(e) => e,
-                };
-                self.say(said);
+            _ if (k.camera || shortcut.is_some()) && !k.repeat => {
+                let v = shortcut.unwrap_or_else(|| omc_rules::cameras::next_mode(self.rig.view, k.shift, omc_rules::cameras::CAMERA_MODES.len() as u32));
+                self.set_view(v);
             }
-            _ if camera_key || shortcut.is_some() => {
-                let v = self.rig.next_view(shortcut, shift);
-                let name = self.names.get(self.rig.target).cloned().unwrap_or_default();
-                self.say(format!("{v} of {name}"));
-            }
+            _ if k.names && !k.repeat => self.names_mode = omc_rules::names::next_names_mode(self.names_mode.min(3) as u8) as u32,
+            _ if k.fps && !k.repeat => return KeyResult::Fps,
             _ => {}
         }
         KeyResult::Handled
     }
 
-    /// One frame: the film's clock on, the trucks placed, the camera, the picture. Returns what the sound needs.
-    pub fn frame(&mut self, dt: f64, s: ReplayScene) -> FilmFrame {
+    /// A key let go: the free camera's too.
+    pub fn key_up(&mut self, code: &str) {
+        self.held.remove(code);
+        self.flyer.key_up(code);
+    }
+
+    /// The window lost the focus: nothing is held (the free camera's `onBlur`).
+    pub fn blur(&mut self) {
+        self.held.clear();
+        self.flyer.blur();
+    }
+
+    /// The mouse moved to `(x, y)` window pixels (replay.js `onLookMove`, the free camera's `onMouseMove`): flying,
+    /// the free camera's drag; otherwise, with Free mouse look ticked, it looks round the outside views but the
+    /// RaceCam, as Options' Free look and Click to look allow.
+    pub fn mouse_move(&mut self, x: f64, y: f64, buttons_held: bool, free_look: bool) {
+        if self.flyer.enabled() {
+            self.flyer.mouse_move(x, y);
+        } else if let Some((lx, ly)) = self.cursor {
+            let v = self.rig.view;
+            if free_look && v != 0 && v != 4 && omc_rules::camera_look::looks_with(self.rig.look.options, buttons_held) {
+                self.rig.look.move_by(x - lx, y - ly);
+            }
+        }
+        self.cursor = Some((x, y));
+    }
+
+    /// The cursor left the window.
+    pub fn mouse_left(&mut self) {
+        self.cursor = None;
+    }
+
+    /// A mouse button (0 left) pressed or let go over the picture: the free camera's drag.
+    pub fn mouse_button(&mut self, button: u32, pressed: bool) {
+        if pressed {
+            let (x, y) = self.cursor.unwrap_or_default();
+            self.flyer.mouse_down(button, x, y);
+        } else {
+            self.flyer.mouse_up();
+        }
+    }
+
+    /// The wheel (`onWheel`): the free camera's zoom while it flies, else the view's zoom (not the cockpit's).
+    pub fn wheel(&mut self, delta_y: f64) {
+        if self.flyer.wheel(delta_y) {
+            return;
+        }
+        if !self.flyer.enabled() && self.rig.view != 0 {
+            self.rig.look.wheel(self.rig.view, delta_y);
+        }
+    }
+
+    /// The bar's state this frame.
+    fn bar_state(&self, free_look: bool) -> crate::replay_bar::BarState {
+        crate::replay_bar::BarState {
+            playing: self.playing,
+            rate: self.rate,
+            clock: self.clock,
+            duration: self.playback.duration,
+            focus: self.rig.target,
+            trucks: self.names.iter().enumerate().map(|(i, n)| format!("{}. {n}, {}", i + 1, self.truck_titles.get(i).map_or("", String::as_str))).collect(),
+            view: self.rig.view,
+            free_look,
+        }
+    }
+
+    /// One frame: the film's clock on, the trucks placed, the camera, the picture. `overlay` draws what goes over the
+    /// picture (the controls' bar, the names, the caption) before it is drawn. Returns what the sound needs.
+    pub fn frame(&mut self, dt: f64, s: ReplayScene, overlay: impl FnOnce(&mut Renderer, &mut Hud, ReplayOverlay<'_>)) -> FilmFrame {
         if self.playing {
             self.clock += self.rate * dt;
             if self.clock >= self.playback.duration {
@@ -358,6 +642,19 @@ impl ReplayView {
                     self.rate = self.rate.abs();
                 }
             }
+        }
+        // Arrow keys turn the camera round the truck and zoom it.
+        if self.held.contains("ArrowLeft") {
+            self.rig.replay_turn -= dt * 1.2;
+        }
+        if self.held.contains("ArrowRight") {
+            self.rig.replay_turn += dt * 1.2;
+        }
+        if self.held.contains("ArrowUp") {
+            self.rig.replay_zoom = (self.rig.replay_zoom / (1.0 + dt * 1.5)).max(0.4);
+        }
+        if self.held.contains("ArrowDown") {
+            self.rig.replay_zoom = (self.rig.replay_zoom * (1.0 + dt * 1.5)).min(6.0);
         }
         let state: PlayedFrame = self.playback.at(self.clock);
         // Damage is replayed from the codes: a zone that appears or worsens is pushed in; going back repairs first.
@@ -397,9 +694,25 @@ impl ReplayView {
             let height = |x: f64, z: f64| s.terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0);
             // The views follow the drawn ground and the snow lying on it (replay.js `ground = scenery.surfaceAt`).
             let drawn_height = |x: f64, z: f64| s.ground.map_or_else(|| height(x, z), |g| g.surface_at(x, z, s.ground_down));
-            let world = CameraWorld { height: &drawn_height, straights: s.straights, centroid: course_centroid(s.straights) };
-            let v = self.rig.frame(&wt, s.keys, 0.0, dt, &world);
+            let sight = s.surfaces.map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let world = CameraWorld {
+                height: &drawn_height,
+                straights: s.straights,
+                centroid: course_centroid(s.straights),
+                surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn),
+            };
+            // The free camera flies instead (`placeCamera`: `flyer.step`, `flyer.apply`), over the bare ground.
+            let v = if self.flyer.enabled() {
+                let bare = |x: f64, z: f64| s.ground.map_or_else(|| height(x, z), |g| g.ground_at(x, z));
+                self.flyer.step(dt, &bare);
+                self.flyer.view()
+            } else {
+                // Backspace held looks back (`mouseLook.setBack`); the View keys are the race's, not the replay's.
+                let keys = ViewKeys { look_back: self.held.contains(omc_rules::camera_look::LOOK_BACK_KEY), ..Default::default() };
+                self.rig.frame(&wt, keys, 0.0, dt, &world)
+            };
             camera = CameraInput { position: v.position, forward: v.forward, up: v.up, fov_deg: v.fov_deg };
+            self.last_camera = camera;
         }
 
         // The sound follows the film forward; a jump starts each engine afresh where its truck then is.
@@ -554,7 +867,28 @@ impl ReplayView {
         // The keyframed placed models on the world's clock, the top-crush cabs at the film's crush (replay.js
         // `updateTrackWorld`, `world.userData.crush`): no race clock in a replay.
         s.renderer.advance_keyframes(dt, None, state.crush.as_deref());
-        let hud = self.hud(dt);
+        // What is drawn over the picture: the app's (the bar in its egui pass, the names, the caption, the mark).
+        let mut hud = Hud::default();
+        let hud_trucks: Vec<crate::race_hud::HudTruck> = poses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| crate::race_hud::HudTruck {
+                pos: p.map_or([0.0; 3], |p| p.pos),
+                heading: p.map_or(0.0, |p| p.matrix[2].atan2(p.matrix[8])),
+                truck_name: self.truck_titles.get(i).cloned().unwrap_or_default(),
+                driver: self.names.get(i).cloned().unwrap_or_default(),
+                hidden: p.is_none(),
+            })
+            .collect();
+        let flying = self.flyer.enabled();
+        let keys = if flying && self.flyer.list_shown() { std::iter::once(self.flyer.list_title()).chain(self.flyer.key_lines()).collect() } else { Vec::new() };
+        let bar = self.bar_state(s.free_look);
+        let said = self.said.take();
+        overlay(
+            &mut *s.renderer,
+            &mut hud,
+            ReplayOverlay { bar, camera, trucks: hud_trucks, watched: target, view: self.rig.view, flying, names_mode: self.names_mode, caption: &mut self.caption, said, keys, bar_height: self.bar_height },
+        );
         // Lightning, as in the race (weather-scene.js `update`, `applyLight`); the thunder only while the film plays forward.
         let rng = &mut self.rng;
         let mut random = || {
@@ -585,26 +919,27 @@ impl ReplayView {
         FilmFrame { sounds, passed, camera, dt: film_dt, forward, positions, thunder }
     }
 
-    /// The controls' bar as text: the speed, the time, and a word said a moment ago.
-    fn hud(&mut self, dt: f64) -> Hud {
-        let mut hud = Hud::default();
-        let speed = if self.playing { format!("{} {}x", if self.rate < 0.0 { "<" } else { ">" }, self.rate.abs()) } else { "paused".into() };
-        let line = format!("Replay  {speed}  {} / {}", format_race_time(self.clock), format_race_time(self.playback.duration));
-        let white = [255, 255, 255, 255];
-        hud.texts.push(HudText { text: line, at: [16.0, 14.0], size: 22.0, color: white, anchor: Anchor::BottomLeft });
-        if let Some((text, age)) = self.said.as_mut() {
-            *age += dt;
-            if *age < 2.5 {
-                hud.texts.push(HudText { text: text.clone(), at: [0.0, 60.0], size: 22.0, color: [255, 220, 60, 255], anchor: Anchor::TopCentre });
-            }
-        }
-        if self.said.as_ref().is_some_and(|(_, a)| *a >= 2.5) {
-            self.said = None;
-        }
-        // The version mark (ui/watermark.js), as the plain text it is without the HUD's font.
-        hud.texts.push(HudText { text: crate::product::watermark(), at: [8.0, 6.0], size: 18.0, color: [255, 255, 255, 178], anchor: Anchor::BottomRight });
-        hud
+    /// The view announced as the replay opens (replay.js's last step, `announceView()`).
+    pub fn opened(&mut self) {
+        self.announce_view();
     }
+}
+
+/// What a replay takes from the race and the options beside the film (replay.js's `context`, `params`).
+#[derive(Clone)]
+pub struct ReplayOptions {
+    /// Options' stored view (`settings.view`), the view it starts on (`start_view`).
+    pub stored_view: u32,
+    /// The Names key's mode to start with (the race's `namesMode`; 0 from the menus).
+    pub names_mode: u32,
+    /// Each vehicle's truck name from the catalogue, by vehicle.
+    pub truck_names: Vec<String>,
+    /// The free camera's course, its scheme and the lens (`fovBase`'s option).
+    pub course: Vec<Straight>,
+    pub course_open: bool,
+    pub fly_controls: omc_rules::settings::FlyControls,
+    pub chase_fov: Option<f64>,
+    pub strings: std::sync::Arc<omc_rules::strings::Strings>,
 }
 
 #[cfg(test)]
@@ -626,6 +961,179 @@ mod tests {
         assert_eq!(back.records.len(), replay.records.len());
         assert!(load_rpl(&dir.join("missing.rpl")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A ten-second film of two trucks, in its view.
+    fn view() -> ReplayView {
+        let vehicles = vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "Mark".into() }, MtmReplayVehicle { truck: "GRAVE.TRK".into(), driver: "Ann".into() }];
+        let mut r = ReplayRecorder::new(RecorderConfig { level: "tpark.sit".into(), vehicles, ..Default::default() });
+        for k in 0..=600 {
+            let snap = |x: f64| TruckSnap { pos: [x + k as f64 * 0.1, 0.0, 0.0], ..Default::default() };
+            r.update(k as f64 / 60.0, &[snap(100.0), snap(200.0)], &[], &|_| 0, None, None);
+        }
+        let replay = r.build(None);
+        let o = ReplayOptions {
+            stored_view: 2,
+            names_mode: 0,
+            truck_names: vec!["Bigfoot".into(), String::new()],
+            course: Vec::new(),
+            course_open: false,
+            fly_controls: omc_rules::settings::FlyControls::Traxx,
+            chase_fov: None,
+            strings: Default::default(),
+        };
+        let rig = CameraRig::new(Default::default(), Some(14));
+        ReplayView::new(replay, vec![0, 1], vec!["Mark".into(), "Ann".into()], &[], &[], rig, 8192.0, true, o)
+    }
+
+    fn key(code: &str) -> ReplayKey<'_> {
+        ReplayKey { code, ..Default::default() }
+    }
+
+    #[test]
+    fn it_starts_on_one_of_the_ten_views_never_the_cockpit() {
+        assert_eq!(start_view(0), 1);
+        assert_eq!(start_view(5), 5);
+        assert_eq!(start_view(14), 2, "a view past the ten starts on Chase Far");
+        let v = view();
+        assert_eq!(v.rig.view, 2);
+        assert_eq!(v.bar_state(false).trucks, ["1. Mark, Bigfoot", "2. Ann, GRAVE"]);
+    }
+
+    #[test]
+    fn the_vcr_plays_pauses_steps_and_changes_speed_as_replay_js_does() {
+        use crate::replay_bar::ReplayAction as A;
+        let mut v = view();
+        let d = v.playback.duration;
+        assert!(d > 9.0);
+        assert!(v.playing && v.rate == 1.0);
+        v.act(A::PlayPause);
+        assert!(!v.playing);
+        // At the end, Play starts it again from the start.
+        v.act(A::ToEnd);
+        assert_eq!(v.clock, d);
+        v.act(A::PlayPause);
+        assert!(v.playing && v.clock == 0.0);
+        // Faster and Slower step through the rates and stop at either end; the way is kept.
+        v.act(A::Faster);
+        assert_eq!(v.rate, RATES[RATES.iter().position(|r| *r == 1.0).unwrap() + 1]);
+        for _ in 0..20 {
+            v.act(A::Faster);
+        }
+        assert_eq!(v.rate, *RATES.last().unwrap());
+        v.act(A::Rewind);
+        assert!(v.playing && v.rate == -RATES.last().unwrap());
+        for _ in 0..20 {
+            v.act(A::Slower);
+        }
+        assert_eq!(v.rate, -RATES[0]);
+        v.act(A::FastForward);
+        assert_eq!(v.rate, RATES[0]);
+        // A frame step pauses on the game's frames.
+        v.clock = 1.3;
+        v.act(A::FrameForward);
+        assert!(!v.playing);
+        assert!(((v.clock / FRAME_SECONDS).round() * FRAME_SECONDS - v.clock).abs() < 1e-9);
+        let at = v.clock;
+        v.act(A::FrameBack);
+        assert!((at - v.clock - FRAME_SECONDS).abs() < 1e-9);
+        v.act(A::ToStart);
+        v.act(A::FrameBack);
+        assert_eq!(v.clock, 0.0, "not before the start");
+        // The slider takes the film to its share and stops it.
+        v.playing = true;
+        v.act(A::Seek(500.0));
+        assert!(!v.playing && (v.clock - d / 2.0).abs() < 1e-9);
+        assert_eq!(v.act(A::Close), KeyResult::Close);
+    }
+
+    #[test]
+    fn the_keys_are_replay_js_keys() {
+        let mut v = view();
+        assert_eq!(v.on_key(key("Space")), KeyResult::Handled);
+        assert!(!v.playing);
+        v.on_key(key("KeyR"));
+        assert!(v.playing && v.rate < 0.0);
+        v.on_key(key("KeyF"));
+        assert!(v.rate > 0.0);
+        v.on_key(key("BracketRight"));
+        assert!(v.rate > 1.0);
+        v.on_key(key("BracketLeft"));
+        assert_eq!(v.rate, 1.0);
+        v.on_key(key("End"));
+        assert_eq!(v.clock, v.playback.duration);
+        v.on_key(key("Home"));
+        assert_eq!(v.clock, 0.0);
+        v.on_key(key("Period"));
+        assert_eq!(v.clock, FRAME_SECONDS);
+        v.on_key(key("Comma"));
+        assert_eq!(v.clock, 0.0);
+        // Tab watches the next truck, Shift+Tab the one before, and the caption names the view and the driver.
+        v.on_key(key("Tab"));
+        assert_eq!(v.rig.target, 1);
+        assert_eq!(v.said.take().unwrap().0, "Chase Far of Ann");
+        v.on_key(ReplayKey { shift: true, ..key("Tab") });
+        assert_eq!(v.rig.target, 0);
+        // The Camera key steps round the ten, Shift back; a number key picks one (0 the tenth).
+        v.on_key(ReplayKey { camera: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, 3);
+        v.on_key(ReplayKey { camera: true, shift: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, 2);
+        v.on_key(key("Digit0"));
+        assert_eq!(v.rig.view, 9);
+        v.on_key(ReplayKey { camera: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, 0);
+        v.on_key(ReplayKey { camera: true, repeat: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, 0, "a held key steps once");
+        // Names, the FPS counter, and nothing with Ctrl, Alt or Cmd; S is no key of the replay's.
+        v.on_key(ReplayKey { names: true, ..key("KeyN") });
+        assert_eq!(v.names_mode, 1);
+        assert_eq!(v.on_key(ReplayKey { fps: true, ..key("F9") }), KeyResult::Fps);
+        let clock = v.clock;
+        v.on_key(ReplayKey { combination: true, ..key("End") });
+        assert_eq!(v.clock, clock);
+        v.said = None;
+        v.on_key(key("KeyS"));
+        assert!(v.said.is_none());
+        assert_eq!(v.on_key(key("Escape")), KeyResult::Close);
+    }
+
+    #[test]
+    fn b_flies_the_camera_free_from_where_it_was_and_back() {
+        let mut v = view();
+        v.last_camera.position = [10.0, 20.0, 30.0];
+        v.on_key(key("KeyB"));
+        assert!(v.flyer.enabled());
+        assert_eq!(v.flyer.view().position, [10.0, 20.0, 30.0]);
+        v.on_key(ReplayKey { repeat: true, ..key("KeyB") });
+        assert!(v.flyer.enabled(), "a held B does not put it away");
+        v.act(crate::replay_bar::ReplayAction::FreeCamera);
+        assert!(!v.flyer.enabled());
+        assert_eq!(v.said.take().unwrap().0, "Chase Far of Mark");
+    }
+
+    #[test]
+    fn the_mouse_looks_only_with_free_mouse_look_and_the_wheel_zooms() {
+        let mut v = view();
+        v.mouse_move(100.0, 100.0, false, false);
+        v.mouse_move(200.0, 100.0, false, false);
+        assert_eq!(v.rig.look.yaw(), 0.0, "off unless ticked");
+        v.mouse_move(300.0, 100.0, false, true);
+        assert!(v.rig.look.yaw() != 0.0);
+        assert_eq!(v.act(crate::replay_bar::ReplayAction::FreeLook(false)), KeyResult::FreeLook(false));
+        assert_eq!(v.rig.look.yaw(), 0.0, "unticked, the look goes back");
+        // Not the RaceCam.
+        v.rig.view = 4;
+        v.mouse_move(400.0, 100.0, false, true);
+        assert_eq!(v.rig.look.yaw(), 0.0);
+        v.rig.view = 2;
+        let before = v.rig.look.zoom(2);
+        v.wheel(100.0);
+        assert!(v.rig.look.zoom(2) != before);
+        v.rig.view = 0;
+        let cockpit = v.rig.look.zoom(0);
+        v.wheel(100.0);
+        assert_eq!(v.rig.look.zoom(0), cockpit, "the cockpit does not zoom");
     }
 }
 

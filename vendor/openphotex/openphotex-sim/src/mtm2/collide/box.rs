@@ -57,6 +57,9 @@ pub struct SimBox {
     pub shape: Option<Arc<CollShape>>,
     /// A ground box (RA0/RA1), which always stays classic.
     pub ground: bool,
+    /// Community Patch 4: one of the level's surface boxes (a static model with a .SRF, CP4_EXE_ANALYSIS.md 5), as
+    /// `cp4::surface_mesh::register_surface_boxes` marks them. A tire on one gets beta 0.54 hotfix 4's full support (21).
+    pub surface_box: bool,
     /// The support cylinder's hold slots (11.5), by tire. The TS keeps them in a WeakMap keyed by the box and the
     /// tire object; here the box keeps them, keyed by the tire's address (see `cp4::truck_tri`).
     pub holds: Vec<(usize, Hold)>,
@@ -106,6 +109,7 @@ pub fn create_box(pos: &[f64; 3], size: &[f64; 3], mass: f64, angles: &[f64; 3])
         impact_force: 0.0,
         shape: None,
         ground: false,
+        surface_box: false,
         holds: Vec::new(),
         kf_trackers: Vec::new(),
     }

@@ -58,12 +58,12 @@ pub struct RaceInfo {
 }
 
 /// `raceInfoLines`.
-pub fn race_info_lines(r: &RaceInfo) -> Vec<String> {
+pub fn race_info_lines(r: &RaceInfo, t: &dyn Fn(&str) -> String) -> Vec<String> {
     let mut lines = Vec::new();
     let track = if !r.track.is_empty() && !r.track_type.is_empty() { format!("{} ({})", r.track, r.track_type) } else { r.track.clone() };
     for (label, value) in [("Track:", track), ("Truck:", r.truck.clone()), ("Game mode:", r.mode.clone()), ("Physics:", r.physics.clone()), ("Computer AI:", r.ai.clone()), ("Cameras:", r.cameras.clone())] {
         if !value.is_empty() {
-            lines.push(format!("{label} {value}"));
+            lines.push(format!("{} {value}", t(label)));
         }
     }
     lines
@@ -107,8 +107,8 @@ mod tests {
     #[test]
     fn the_top_left_lines() {
         let all = RaceInfo { track: "Farm Road 29".into(), track_type: "Circuit Race".into(), truck: "Bigfoot".into(), mode: "Default".into(), physics: "Monster Truck Madness 2".into(), ai: "OMTM2".into(), cameras: "OMTM2".into() };
-        assert_eq!(race_info_lines(&all), ["Track: Farm Road 29 (Circuit Race)", "Truck: Bigfoot", "Game mode: Default", "Physics: Monster Truck Madness 2", "Computer AI: OMTM2", "Cameras: OMTM2"]);
+        assert_eq!(race_info_lines(&all, &|s| s.to_string()), ["Track: Farm Road 29 (Circuit Race)", "Truck: Bigfoot", "Game mode: Default", "Physics: Monster Truck Madness 2", "Computer AI: OMTM2", "Cameras: OMTM2"]);
         let few = RaceInfo { track: "Aztec".into(), truck: "Rex".into(), ..Default::default() };
-        assert_eq!(race_info_lines(&few), ["Track: Aztec", "Truck: Rex"]);
+        assert_eq!(race_info_lines(&few, &|s| s.to_string()), ["Track: Aztec", "Truck: Rex"]);
     }
 }

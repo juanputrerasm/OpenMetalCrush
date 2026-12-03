@@ -33,6 +33,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         weather,
         truck: None,
         replay: None,
+        surface_boxes: None,
         rules: "omtm2".into(),
         difficulty: 2,
         look,

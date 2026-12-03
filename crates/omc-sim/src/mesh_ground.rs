@@ -170,8 +170,9 @@ struct Hit {
 }
 
 impl MeshGround {
+    /// No wrap on a world of 0 ft (the JS's `NO_WRAP` default; game/surface-models.js meets the models of a test so).
     fn wrap_delta(&self, d: f64) -> f64 {
-        openphotex_sim::mtm2::wrap_delta(d, self.world_ft)
+        if self.world_ft > 0.0 { openphotex_sim::mtm2::wrap_delta(d, self.world_ft) } else { d }
     }
 
     /// The boxes whose reach comes within `reach` feet of `pos` (x, z), into `out`.

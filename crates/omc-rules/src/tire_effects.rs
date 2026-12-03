@@ -113,6 +113,14 @@ pub fn track_level(edge: &[[f64; 4]], floor_ft: f64) -> bool {
     edge.iter().all(|p| (p[1] - floor_ft).abs() <= TRACK_LEDGE_FT)
 }
 
+/// Whether a tire touches the floor found under its hub (`trackContact`): its tread, `radius_ft` under the hub, lies
+/// within its radius of `floor_ft`. A track is a ribbon laid on the floor under the tire, so it is laid only then; a
+/// tire on a steep face, a wall or the roof of a loop (a surface model, CP4_EXE_ANALYSIS.md 21.2) touches no floor under
+/// its hub, and laid there the ribbon hung from the face down to the deck or the ground under it.
+pub fn track_contact(hub_y: f64, radius_ft: f64, floor_ft: f64) -> bool {
+    (hub_y - radius_ft - floor_ft).abs() <= radius_ft
+}
+
 /// How much of a piece of track is shown when `behind` pieces have been laid since it (`trackShown`).
 pub fn track_shown(behind: usize, pool: usize, fade: usize) -> f64 {
     ((pool as f64 - 1.0 - behind as f64) / fade as f64).clamp(0.0, 1.0)
@@ -362,5 +370,17 @@ mod tests {
         assert!((wheel_share(Some((1.27, 0.8))) - 0.0358).abs() < 0.001);
         assert_eq!(tread_share(Some(0.8)), 0.2);
         assert_eq!(tread_share(Some(0.1)), 0.1);
+    }
+
+    // tests/tire-effects.test.mjs: "a tire lays a track only on the floor under its hub: not on a loop's wall or roof".
+    #[test]
+    fn a_tire_lays_a_track_only_on_the_floor_under_its_hub() {
+        // On level ground the tread is a radius under the hub, the tire a little squashed or not.
+        assert!(track_contact(12.75, 2.75, 10.0));
+        assert!(track_contact(12.2, 2.75, 10.0));
+        // Upside down on a loop's roof at 220 ft: the floor under the hub is the deck at 10 ft.
+        assert!(!track_contact(217.0, 2.75, 10.0));
+        // On a wall: the floor under the hub is the loop's lower curve, well under the tread.
+        assert!(!track_contact(60.0, 2.75, 52.0));
     }
 }

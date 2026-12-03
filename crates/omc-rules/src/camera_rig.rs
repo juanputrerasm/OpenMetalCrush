@@ -85,6 +85,9 @@ pub struct CameraWorld<'a> {
     pub height: &'a dyn Fn(f64, f64) -> f64,
     pub straights: &'a [Straight],
     pub centroid: Option<[f64; 3]>,
+    /// The race's surface models' `segment_hit` (omc-assets `surface_models`; race.js and replay.js `surfaceSight`):
+    /// CP4 beta 0.54 hotfix 4's chase cameras keep out of them and follow a truck round a loop of them.
+    pub surfaces: Option<crate::cameras::BlockedFn<'a>>,
 }
 
 /// The race's camera state.
@@ -101,6 +104,10 @@ pub struct CameraRig {
     chase: ChaseCamera,
     pub look: CameraLook,
     fov: f64,
+    /// The instant replay's arrow keys (ui/screens/replay.js `turn`, `zoom`): radians the chase views are turned round
+    /// the truck, and the factor on their distance, beside the race's own. 0 and 1 in a race.
+    pub replay_turn: f64,
+    pub replay_zoom: f64,
 }
 
 fn mat_vec(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
@@ -118,7 +125,17 @@ impl CameraRig {
         let views = system_views(&settings.camera_system, settings.z_mode_cameras);
         let view = saved_view.filter(|v| views.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0 }
+        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0 }
+    }
+
+    /// The chase camera starts afresh (replay.js `chase.reset()`: another truck watched).
+    pub fn reset_chase(&mut self) {
+        self.chase.reset();
+    }
+
+    /// The view is placed as if newly picked on the next frame (replay.js `lastView = -1`: the free camera put away).
+    pub fn reset_view(&mut self) {
+        self.last_view = None;
     }
 
     /// The Camera key's views: the camera system's, with the Inertia view under Z-mode cameras.
@@ -264,8 +281,8 @@ impl CameraRig {
             ),
             None => {
                 let o = ChaseOptions {
-                    turn: self.heading_by,
-                    scale: self.look.zoom(mode),
+                    turn: self.heading_by + self.replay_turn,
+                    scale: self.replay_zoom * self.look.zoom(mode),
                     speed_ft: p.speed,
                     pitch_by: self.pitch_by,
                     clear_ft: if self.settings.camera_clearance { CAMERA_CLEAR_FT } else { 0.0 },
@@ -273,6 +290,8 @@ impl CameraRig {
                     solid: None,
                     blocked: None,
                     inertia_lens: self.settings.inertia_lens,
+                    surfaces: world.surfaces,
+                    matrix: Some(p.matrix),
                 };
                 match self.chase.update(mode, p.pos, p.yaw, world.height, dt, &o) {
                     Some(c) => (c.position, c.target, c.zoom),
@@ -317,7 +336,7 @@ mod tests {
     fn the_cockpit_looks_along_the_body_and_turns_the_head() {
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(0));
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None };
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
         let v = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert_eq!(v.position, [100.0, 14.0, 101.0]);
         assert_eq!(v.forward, [0.0, 0.0, 1.0]);
@@ -329,12 +348,32 @@ mod tests {
     fn the_chase_view_looks_at_the_truck_and_tilts_with_the_keys() {
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None };
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
         let v = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert!(v.position[2] < 100.0 && v.forward[2] > 0.0);
         let up = rig.frame(&truck(), ViewKeys { camera_up: true, ..Default::default() }, 0.0, 0.5, &world);
         assert!(up.position[1] > v.position[1]);
         rig.step_truck(-1, 8);
         assert_eq!(rig.target, 7);
+    }
+
+    /// "Inertia widens the lens" opens Z mode's Inertia view (10) as the truck speeds up, and only that view: the EVO
+    /// camera system's Inertia (15) keeps its lens.
+    #[test]
+    fn inertia_widens_the_lens_of_z_modes_inertia_view_only() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let fov_at = |view: u32, lens: bool, speed: f64| {
+            let mut rig = CameraRig::new(RigSettings { z_mode_cameras: true, inertia_lens: lens, camera_system: if view == 15 { "evo".into() } else { "mtm2".into() }, ..Default::default() }, Some(view));
+            let mut v = rig.frame(&WatchedTruck { speed, ..truck() }, ViewKeys::default(), 0.0, 0.016, &world);
+            for _ in 0..600 {
+                v = rig.frame(&WatchedTruck { speed, ..truck() }, ViewKeys::default(), 0.0, 0.016, &world);
+            }
+            v.fov_deg
+        };
+        let (slow, fast) = (fov_at(10, true, 0.0), fov_at(10, true, 100.0));
+        assert!(fast > slow + 30.0, "Z mode's Inertia: {slow} to {fast} degrees");
+        let (slow, fast) = (fov_at(15, true, 0.0), fov_at(15, true, 100.0));
+        assert!((fast - slow).abs() < 1e-6, "EVO Inertia: {slow} to {fast} degrees");
     }
 }

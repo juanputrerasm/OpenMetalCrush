@@ -1788,8 +1788,8 @@
   "text": "Datos"
  },
  {
-  "tag": "OpenMTM2 reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI picks the game folder again (or another Monster Truck Madness 2 folder) and reads every archive its POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed.",
-  "text": "OpenMTM2 lee las pistas y los vehículos de Monster Truck Madness 1 y 2, CART Precision Racing y 4x4 Evolution 1 y 2. 'Agregar POD.INI' lee el POD.INI de la carpeta de otro juego y monta todos los archivos que lista. Volver a cargar POD.INI elige de nuevo la carpeta del juego (u otra carpeta de Monster Truck Madness 2) y vuelve a leer todos los archivos que lista su POD.INI, en su orden. El administrador de POD muestra lo que está montado y agrega archivos POD sueltos de cualquier juego sin necesidad de tenerlo instalado."
+  "tag": "OpenMetalCrush reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI picks the game folder again (or another Monster Truck Madness 2 folder) and reads every archive its POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed.",
+  "text": "OpenMetalCrush lee las pistas y los vehículos de Monster Truck Madness 1 y 2, CART Precision Racing y 4x4 Evolution 1 y 2. 'Agregar POD.INI' lee el POD.INI de la carpeta de otro juego y monta todos los archivos que lista. Volver a cargar POD.INI elige de nuevo la carpeta del juego (u otra carpeta de Monster Truck Madness 2) y vuelve a leer todos los archivos que lista su POD.INI, en su orden. El administrador de POD muestra lo que está montado y agrega archivos POD sueltos de cualquier juego sin necesidad de tenerlo instalado."
  },
  {
   "tag": "Add POD.INI",
@@ -7850,5 +7850,497 @@
  {
   "tag": "ground-cover clumps on one tile",
   "text": "matas de cobertura en una baldosa"
+ },
+ {
+  "tag": "<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.",
+  "text": "<<1>> es una reimplementación de código abierto de Monster Truck Madness 2 que se juega con tu propia copia del juego. Licencia Apache 2.0."
+ },
+ {
+  "tag": "9th",
+  "text": "9.º"
+ },
+ {
+  "tag": "10th",
+  "text": "10.º"
+ },
+ {
+  "tag": "<<1>> is not installed.",
+  "text": "<<1>> no está instalado."
+ },
+ {
+  "tag": "No truck is installed.",
+  "text": "No hay ningún camión instalado."
+ },
+ {
+  "tag": "The tournament has no drivers.",
+  "text": "El torneo no tiene pilotos."
+ },
+ {
+  "tag": "Truck for driver <<1>>",
+  "text": "Camión del piloto <<1>>"
+ },
+ {
+  "tag": "11th",
+  "text": "11.º"
+ },
+ {
+  "tag": "12th",
+  "text": "12.º"
+ },
+ {
+  "tag": "13th",
+  "text": "13.º"
+ },
+ {
+  "tag": "14th",
+  "text": "14.º"
+ },
+ {
+  "tag": "15th",
+  "text": "15.º"
+ },
+ {
+  "tag": "16th",
+  "text": "16.º"
+ },
+ {
+  "tag": "Quit <<1>>?",
+  "text": "¿Salir de <<1>>?"
+ },
+ {
+  "tag": "Quit",
+  "text": "Salir"
+ },
+ {
+  "tag": "<<1>> could not be read",
+  "text": "No se pudo leer <<1>>"
+ },
+ {
+  "tag": "<<1>> could not be read.",
+  "text": "No se pudo leer <<1>>."
+ },
+ {
+  "tag": "<<1>> error",
+  "text": "Error de <<1>>"
+ },
+ {
+  "tag": "<<1>> seconds",
+  "text": "<<1>> segundos"
+ },
+ {
+  "tag": "A fan remake of Monster Truck Madness 2.",
+  "text": "Una versión mejorada de Monster Truck Madness 2."
+ },
+ {
+  "tag": "A video after each race for your place: first, last or between",
+  "text": "Un video después de cada carrera según tu puesto: primero, último o entre medio"
+ },
+ {
+  "tag": "Add POD files from any game: each is mounted where it is, nothing is copied",
+  "text": "Agrega archivos POD de cualquier juego: cada uno se monta donde está, no se copia nada"
+ },
+ {
+  "tag": "Direct3D 12",
+  "text": "Direct3D 12"
+ },
+ {
+  "tag": "Vulkan",
+  "text": "Vulkan"
+ },
+ {
+  "tag": "Draw with the display's refresh. Off draws as fast as the machine allows",
+  "text": "Dibuja al ritmo de actualización de la pantalla. Desactivado dibuja tan rápido como lo permita el equipo"
+ },
+ {
+  "tag": "Graphics API",
+  "text": "API gráfica"
+ },
+ {
+  "tag": "HUD text size",
+  "text": "Tamaño del texto del HUD"
+ },
+ {
+  "tag": "Load track",
+  "text": "Cargar pista"
+ },
+ {
+  "tag": "OpenMetalCrush reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI reads every archive the game folder's POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed.",
+  "text": "OpenMetalCrush lee las pistas y los vehículos de Monster Truck Madness 1 y 2, CART Precision Racing y 4x4 Evolution 1 y 2. 'Agregar POD.INI' lee el POD.INI de la carpeta de otro juego y monta todos los archivos que lista. Volver a cargar POD.INI vuelve a leer todos los archivos que lista el POD.INI de la carpeta del juego, en su orden. El administrador de POD muestra lo que está montado y agrega archivos POD sueltos de cualquier juego sin necesidad de tenerlo instalado."
+ },
+ {
+  "tag": "Pick the Monster Truck Madness 2 folder again, or another one: its POD.INI is read and every archive it lists is mounted in the file's order",
+  "text": "Elige de nuevo la carpeta de Monster Truck Madness 2, u otra: se lee su POD.INI y se monta cada archivo que lista, en el orden del archivo"
+ },
+ {
+  "tag": "Restart",
+  "text": "Reiniciar"
+ },
+ {
+  "tag": "Saved shader cache",
+  "text": "Caché de shaders guardada"
+ },
+ {
+  "tag": "Take it out of the list: the file stays where it is",
+  "text": "Quitarlo de la lista: el archivo se queda donde está"
+ },
+ {
+  "tag": "The folder that holds POD.INI",
+  "text": "La carpeta que contiene POD.INI"
+ },
+ {
+  "tag": "The game's start videos at launch, read from the install's VIDEOS folder",
+  "text": "Los videos de inicio del juego al abrirlo, leídos de la carpeta VIDEOS de la instalación"
+ },
+ {
+  "tag": "The gamepad shakes with crashes, hard landings and rough ground, as the game's force feedback pushed a joystick. Needs a pad with rumble (an Xbox or PlayStation pad)",
+  "text": "El mando vibra con los choques, los aterrizajes fuertes y el terreno irregular, como la retroalimentación de fuerza del juego empujaba un joystick. Necesita un mando con vibración (un mando de Xbox o PlayStation)"
+ },
+ {
+  "tag": "The names of the computer drivers",
+  "text": "Los nombres de los pilotos de la computadora"
+ },
+ {
+  "tag": "This pad has no rumble",
+  "text": "Este mando no tiene vibración"
+ },
+ {
+  "tag": "Unmount it: Reload POD.INI (Options, Data) mounts it again",
+  "text": "Desmontarlo: Volver a cargar POD.INI (Opciones, Datos) lo monta de nuevo"
+ },
+ {
+  "tag": "Use only files from a copy of the game you own. Nothing is copied: the game is read where it is installed.",
+  "text": "Usa solo archivos de una copia del juego del cual eres dueño. No se copia nada: el juego se lee donde está instalado."
+ },
+ {
+  "tag": "Welcome to <<1>>",
+  "text": "Bienvenido a <<1>>"
+ },
+ {
+  "tag": "Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start",
+  "text": "Qué API gráfica dibuja el juego. Automático es Direct3D 12. Prueba Vulkan si un controlador dibuja mal, se traba o no arranca con Direct3D 12. Si la elegida no puede abrirse, se usa la otra. No está en OpenMTM2. Desde el próximo inicio"
+ },
+ {
+  "tag": "Saved player.pro and MTM2 High Scores in <<1>>.",
+  "text": "player.pro y MTM2 High Scores guardados en <<1>>."
+ },
+ {
+  "tag": "The race could not be built.",
+  "text": "No se pudo armar la carrera."
+ },
+ {
+  "tag": "Restart the game to use the new graphics API",
+  "text": "Reinicia el juego para usar la nueva API gráfica"
+ },
+ {
+  "tag": "<< Add",
+  "text": "<< Agregar"
+ },
+ {
+  "tag": "<<1>> entries, <<2>> missing, <<3>> conflicts.",
+  "text": "<<1>> entradas, <<2>> faltantes, <<3>> conflictos."
+ },
+ {
+  "tag": "<<1>> is needed to run OpenMTM2 and cannot be removed.",
+  "text": "OpenMTM2 necesita <<1>> para funcionar y no se puede quitar."
+ },
+ {
+  "tag": "<<1>>, based on Kpodman <<2>>",
+  "text": "<<1>>, basado en Kpodman <<2>>"
+ },
+ {
+  "tag": "About <<1>>",
+  "text": "Acerca de <<1>>"
+ },
+ {
+  "tag": "Add Folder...",
+  "text": "Agregar carpeta..."
+ },
+ {
+  "tag": "Add POD Files",
+  "text": "Agregar archivos POD"
+ },
+ {
+  "tag": "Add POD files from anywhere on disk to this list",
+  "text": "Agrega a esta lista archivos POD de cualquier lugar del disco"
+ },
+ {
+  "tag": "Add current POD files",
+  "text": "Agregar los POD actuales"
+ },
+ {
+  "tag": "Add...",
+  "text": "Agregar..."
+ },
+ {
+  "tag": "Always include minimal system PODs",
+  "text": "Incluir siempre los POD mínimos del sistema"
+ },
+ {
+  "tag": "Apache License 2.0",
+  "text": "Licencia Apache 2.0"
+ },
+ {
+  "tag": "Available PODs (<<1>>)",
+  "text": "POD disponibles (<<1>>)"
+ },
+ {
+  "tag": "Based on Kpodman <<1>>",
+  "text": "Basado en Kpodman <<1>>"
+ },
+ {
+  "tag": "Choose POD Folder",
+  "text": "Elegir carpeta de POD"
+ },
+ {
+  "tag": "Conflict",
+  "text": "Conflicto"
+ },
+ {
+  "tag": "Conflicts",
+  "text": "Conflictos"
+ },
+ {
+  "tag": "Delete \"<<1>>\"?",
+  "text": "¿Eliminar \"<<1>>\"?"
+ },
+ {
+  "tag": "Don't save",
+  "text": "No guardar"
+ },
+ {
+  "tag": "Edit the game folder's pod.ini: which PODs it mounts, in what order",
+  "text": "Edita el pod.ini de la carpeta del juego: qué POD monta y en qué orden"
+ },
+ {
+  "tag": "Export POD List",
+  "text": "Exportar lista de POD"
+ },
+ {
+  "tag": "Export POD List...",
+  "text": "Exportar lista de POD..."
+ },
+ {
+  "tag": "Exported POD list",
+  "text": "Lista de POD exportada"
+ },
+ {
+  "tag": "Extra POD folders:",
+  "text": "Carpetas de POD adicionales:"
+ },
+ {
+  "tag": "Filter:",
+  "text": "Filtro:"
+ },
+ {
+  "tag": "Folder depth (-1 = all):",
+  "text": "Profundidad de carpetas (-1 = todas):"
+ },
+ {
+  "tag": "Help",
+  "text": "Ayuda"
+ },
+ {
+  "tag": "Import pod.ini",
+  "text": "Importar pod.ini"
+ },
+ {
+  "tag": "Import pod.ini...",
+  "text": "Importar pod.ini..."
+ },
+ {
+  "tag": "Kpodman lite is not available here.",
+  "text": "Kpodman lite no está disponible aquí."
+ },
+ {
+  "tag": "List PODs (<<1>>)",
+  "text": "POD de la lista (<<1>>)"
+ },
+ {
+  "tag": "List name:",
+  "text": "Nombre de la lista:"
+ },
+ {
+  "tag": "MONSTER.EXE <<1>>",
+  "text": "MONSTER.EXE <<1>>"
+ },
+ {
+  "tag": "MONSTER.EXE version unknown",
+  "text": "Versión de MONSTER.EXE desconocida"
+ },
+ {
+  "tag": "MTM/default additional system POD files:",
+  "text": "Archivos POD adicionales del sistema (MTM/predeterminado):"
+ },
+ {
+  "tag": "MTM/default minimal system POD files:",
+  "text": "Archivos POD mínimos del sistema (MTM/predeterminado):"
+ },
+ {
+  "tag": "Mounted PODs (<<1>>)",
+  "text": "POD montados (<<1>>)"
+ },
+ {
+  "tag": "Mounted again (the POD manager had unmounted them): <<1>>.",
+  "text": "Montados de nuevo (el administrador de POD los había desmontado): <<1>>."
+ },
+ {
+  "tag": "New POD List",
+  "text": "Nueva lista de POD"
+ },
+ {
+  "tag": "New list name:",
+  "text": "Nombre de la nueva lista:"
+ },
+ {
+  "tag": "No pod.ini found; a new one will be created on save.",
+  "text": "No se encontró pod.ini; se creará uno nuevo al guardar."
+ },
+ {
+  "tag": "Not saved",
+  "text": "Sin guardar"
+ },
+ {
+  "tag": "OpenMTM2 needs <<1>> to run. Add them to the mounted PODs before saving.",
+  "text": "OpenMTM2 necesita <<1>> para funcionar. Agrégalos a los POD montados antes de guardar."
+ },
+ {
+  "tag": "Opened <<1>>",
+  "text": "Abierto <<1>>"
+ },
+ {
+  "tag": "POD List Manager",
+  "text": "Administrador de listas de POD"
+ },
+ {
+  "tag": "POD Lists",
+  "text": "Listas de POD"
+ },
+ {
+  "tag": "POD mounting utility for TRI games",
+  "text": "Utilidad para montar POD de juegos de TRI"
+ },
+ {
+  "tag": "PODs found in the extra folders are written to pod.ini by their full path.",
+  "text": "Los POD de las carpetas adicionales se escriben en pod.ini con su ruta completa."
+ },
+ {
+  "tag": "Preferences",
+  "text": "Preferencias"
+ },
+ {
+  "tag": "Preferences could not be saved:",
+  "text": "No se pudieron guardar las preferencias:"
+ },
+ {
+  "tag": "Preferences imported from <<1>>",
+  "text": "Preferencias importadas de <<1>>"
+ },
+ {
+  "tag": "Refreshed available PODs",
+  "text": "POD disponibles actualizados"
+ },
+ {
+  "tag": "Remove >>",
+  "text": "Quitar >>"
+ },
+ {
+  "tag": "Rename",
+  "text": "Renombrar"
+ },
+ {
+  "tag": "Rename list:",
+  "text": "Renombrar lista:"
+ },
+ {
+  "tag": "Restore Minimal Stock PODs",
+  "text": "Restaurar los POD originales mínimos"
+ },
+ {
+  "tag": "Restore Stock PODs",
+  "text": "Restaurar los POD originales"
+ },
+ {
+  "tag": "Save List",
+  "text": "Guardar lista"
+ },
+ {
+  "tag": "Save changes to pod.ini?",
+  "text": "¿Guardar los cambios en pod.ini?"
+ },
+ {
+  "tag": "Saved Lists",
+  "text": "Listas guardadas"
+ },
+ {
+  "tag": "Shown for information. Tracks and conflicts follow OMC's track rules (Community Patch 4 2.0.52.4's): every .SIT, .SI2 and .SI3 is a track of its own, known by its file name with the extension.",
+  "text": "Se muestra como información. Las pistas y los conflictos siguen las reglas de pistas de OMC (las de Community Patch 4 2.0.52.4): cada .SIT, .SI2 y .SI3 es una pista propia, conocida por su nombre de archivo con la extensión."
+ },
+ {
+  "tag": "Sort Mounted PODs",
+  "text": "Ordenar POD montados"
+ },
+ {
+  "tag": "Sort mounted PODs",
+  "text": "Ordenar POD montados"
+ },
+ {
+  "tag": "System",
+  "text": "Sistema"
+ },
+ {
+  "tag": "The following POD files will be removed because they are missing:",
+  "text": "Los siguientes archivos POD se quitarán porque faltan:"
+ },
+ {
+  "tag": "The following SIT/SI2/SI3/TRK files have name conflicts:",
+  "text": "Los siguientes archivos SIT/SI2/SI3/TRK tienen conflictos de nombre:"
+ },
+ {
+  "tag": "The list is now in Mounted PODs. pod.ini is written when you leave Kpodman lite and save.",
+  "text": "La lista ya está en POD montados. pod.ini se escribe al salir de Kpodman lite y guardar."
+ },
+ {
+  "tag": "This folder is a 4x4 Evolution game's: its own system PODs are used.",
+  "text": "Esta carpeta es de un juego 4x4 Evolution: se usan sus propios POD del sistema."
+ },
+ {
+  "tag": "Tools",
+  "text": "Herramientas"
+ },
+ {
+  "tag": "Updated mounted POD list",
+  "text": "Lista de POD montados actualizada"
+ },
+ {
+  "tag": "Use This List",
+  "text": "Usar esta lista"
+ },
+ {
+  "tag": "missing",
+  "text": "falta"
+ },
+ {
+  "tag": "pod.ini could not be imported:",
+  "text": "No se pudo importar pod.ini:"
+ },
+ {
+  "tag": "pod.ini could not be read. Starting with an empty list:",
+  "text": "No se pudo leer pod.ini. Se empieza con una lista vacía:"
+ },
+ {
+  "tag": "pod.ini could not be saved, so nothing was written.",
+  "text": "No se pudo guardar pod.ini, así que no se escribió nada."
+ },
+ {
+  "tag": "pod.ini saved.",
+  "text": "pod.ini guardado."
+ },
+ {
+  "tag": "pod.ini saved. The old one is kept as pod.ini.bak.",
+  "text": "pod.ini guardado. El anterior se conserva como pod.ini.bak."
+ },
+ {
+  "tag": "Save and close",
+  "text": "Guardar y cerrar"
  }
 ]

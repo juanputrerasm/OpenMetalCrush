@@ -301,4 +301,73 @@ mod tests {
         let all: Vec<usize> = course_window(6, Some(1), 2, 6).collect();
         assert_eq!(all, vec![0, 1, 2, 3, 4, 5]);
     }
+
+    fn straight(start: [f64; 3], end: [f64; 3]) -> CourseSegment {
+        CourseSegment::Straight(openphotex_sim::mtm2::CourseStraight {
+            ctype: 1,
+            cspeed_type: 0,
+            start,
+            end,
+            dec_point: 0.0,
+            speed: 0.0,
+            speed_limit: 0.0,
+            track_width: 0.0,
+            last_entry: false,
+        })
+    }
+
+    // OpenMTM2 tests/heli-flight.test.mjs (629cb0c): "the ground is asked with the height the course runs at, so a
+    // deck is told from what lies under it".
+    #[test]
+    fn the_ground_is_asked_with_the_height_the_course_runs_at() {
+        // A bridge: a straight climbing from 10 ft to 30 ft, an arc, a straight level at 30 ft.
+        let up = straight([0.0, 10.0, 0.0], [0.0, 30.0, 100.0]);
+        let bend = CourseSegment::Arc(openphotex_sim::mtm2::CourseArc {
+            centre: [50.0, 0.0, 100.0],
+            entry_angle: -PI / 2.0,
+            exit_angle: 0.0,
+            radius: 50.0,
+            dec_point: 0.0,
+            speed: 0.0,
+            bank: 0.0,
+            last_entry: false,
+        });
+        let level = straight([50.0, 30.0, 150.0], [200.0, 40.0, 150.0]);
+        let course = [up, bend, level];
+        assert_eq!(course_height(&course, 0, 0.25), 15.0);
+        assert_eq!(course_height(&course, 2, 0.5), 35.0);
+        // Round an arc: between the end of the straight before it and the start of the one after.
+        assert_eq!(course_height(&course, 1, 0.5), 30.0);
+        // A ground of meshes: the deck where it is asked at the deck's height, the water under it otherwise.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ground = |_: f64, _: f64, y: f64| {
+            asked.borrow_mut().push(y);
+            if y > 12.0 { y } else { 0.0 }
+        };
+        let spot = nearest_course_spot(&course, &[5.0, 0.0, 50.0], ground, None).unwrap();
+        assert_eq!(spot.pos, [0.0, 20.0, 50.0]);
+        assert_eq!(*asked.borrow(), [20.0], "asked once, for the spot chosen, at the course's height there");
+        // A ground that takes no height (the terrain) is asked as before.
+        assert_eq!(nearest_course_spot(&course, &[5.0, 0.0, 50.0], |_, _, _| 7.0, None).unwrap().pos, [0.0, 7.0, 50.0]);
+    }
+
+    // OpenMTM2 tests/heli-flight.test.mjs (629cb0c): "in the air the truck clears what lies under the height it flies at".
+    #[test]
+    fn in_the_air_the_truck_clears_what_lies_under_the_height_it_flies_at() {
+        let mut s = openphotex_sim::mtm2::create_truck_state(&[0.0, 50.0, 0.0], 0.0, 1, None);
+        s.euler = [0.0; 3];
+        let mut flight = create_flight(&s, [100.0, 50.0, 0.0], 0.0, false);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut t = 0.0;
+        while t < APPROACH_S + CARRY_S + SET_DOWN_S + 0.1 {
+            step_flight(&mut flight, &mut s, 1.0 / 60.0, |_, _, y| {
+                seen.borrow_mut().push(y);
+                50.0
+            });
+            t += 1.0 / 60.0;
+        }
+        let seen = seen.borrow();
+        assert!(!seen.is_empty() && seen.iter().all(|y| y.is_finite()), "every question carries the flight's height");
+        assert!((s.pos[1] - 58.0).abs() < 0.01, "set down from the clearance over the spot's own surface");
+    }
 }

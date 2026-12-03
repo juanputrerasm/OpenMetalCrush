@@ -12,12 +12,22 @@ use crate::bitmap::context::{MenuAction, MenuContext, RaceRequest};
 use crate::bitmap::menus::{modal_box, Nav, Route};
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui};
-use omc_rules::drag_event::{can_simulate, choose_lane, current_pairing, final_order, round_name, simulate_others, simulate_pairing, win_odds, DragEvent, FieldEntry, How, Last, Outcome, Phase, Strip};
+use omc_rules::drag_event::{can_simulate, choose_lane, current_pairing, final_order, simulate_others, simulate_pairing, win_odds, DragEvent, FieldEntry, How, Last, Outcome, Phase, Strip};
 use omc_rules::drag_weekend::{next_pass, start_drag_weekend, DragWeekend, StartWeekend, LEFT, RIGHT};
 use omc_rules::race_points::series_place_points;
 use omc_rules::tournament::{drag_event_points, DragDriver};
 
+/// Message tags.
 const LANES: [&str; 2] = ["left", "right"];
+
+/// `roundName` with the table in force: Final, Semi-final, Round of 8.
+fn round(ctx: &MenuContext, event: &DragEvent, round: usize) -> String {
+    match event.bracket.len() - round {
+        1 => ctx.tr("Final"),
+        2 => ctx.tr("Semi-final"),
+        left => ctx.t("Round of <<1>>", &[&(1usize << left).to_string()]),
+    }
+}
 
 fn seconds(v: Option<f64>) -> String {
     v.map(|v| format!("{v:.2}")).unwrap_or_default()
@@ -38,7 +48,7 @@ pub fn run_pass(ctx: &mut MenuContext, lane: usize) {
     let pass = next_pass(w, lane);
     let (difficulty, weather, ai_speed, laps) = (w.difficulty, w.weather, w.ai_speed, w.laps);
     let Some((track, mode)) = pass_mode(ctx, &strip) else {
-        ctx.actions.push(MenuAction::Alert(format!("{strip} is not installed.")));
+        ctx.actions.push(MenuAction::Alert(ctx.t("<<1>> is not installed.", &[&strip])));
         return;
     };
     let Some(first) = pass.entrants.first().cloned() else { return };
@@ -71,7 +81,7 @@ pub fn begin_for_tournament(ctx: &mut MenuContext, strip: Strip, weather: Option
     }
     let Some(t) = ctx.data.tournament.clone() else { return Ok(()) };
     let trucks: Vec<String> = ctx.trucks_shown().iter().map(|t| t.file.clone()).collect();
-    let me = t.run.drivers.first().ok_or("The tournament has no drivers.")?;
+    let me = t.run.drivers.first().ok_or_else(|| ctx.tr("The tournament has no drivers."))?;
     let names = ctx.data.settings.ai_names.clone();
     let field: Vec<FieldEntry> = t.run.drivers.iter().map(|d| FieldEntry { name: d.name.clone(), truck: d.truck.clone(), player: d.player, personality: None }).collect();
     let o = StartWeekend {
@@ -124,12 +134,12 @@ fn take_drag_weekend(ctx: &mut MenuContext) {
 }
 
 /// What the last pass, simulation or bye came to.
-fn last_note(event: &DragEvent) -> String {
+fn last_note(ctx: &MenuContext, event: &DragEvent) -> String {
     let name = |d: Option<usize>| d.map(|d| event.drivers[d].name.clone()).unwrap_or_default();
     let Some(last) = &event.last else {
-        return if event.phase == Phase::Bracket { format!("Qualifying is over. The baseline is {} s.", seconds(event.baseline)) } else { String::new() };
+        return if event.phase == Phase::Bracket { ctx.t("Qualifying is over. The baseline is <<1>> s.", &[&seconds(event.baseline)]) } else { String::new() };
     };
-    let which = round_name(event, last.round);
+    let which = round(ctx, event, last.round);
     let again = match last.outcome {
         Outcome::DeadHeat => Some("a dead heat"),
         Outcome::DoubleDq => Some("both trucks were disqualified"),
@@ -138,19 +148,19 @@ fn last_note(event: &DragEvent) -> String {
         Outcome::Settled => None,
     };
     if let Some(again) = again {
-        return format!("{which}: {again}. The pairing is run again.");
+        return ctx.t("<<1>>: <<2>>. The pairing is run again.", &[&which, &ctx.tr(again)]);
     }
     let Some(w) = last.winner else { return String::new() };
     let loser = last.drivers[1 - w];
     let how = if last.dq[1 - w] {
-        format!("{} was disqualified", name(loser))
+        ctx.t("<<1>> was disqualified", &[&name(loser)])
     } else if last.times[1 - w].is_none() {
-        format!("{} set no time", name(loser))
+        ctx.t("<<1>> set no time", &[&name(loser)])
     } else {
-        format!("{} to {}", seconds(last.times[w]), seconds(last.times[1 - w]))
+        ctx.t("<<1>> to <<2>>", &[&seconds(last.times[w]), &seconds(last.times[1 - w])])
     };
-    let sim = if last.how == How::Simulated { " (simulated)" } else { "" };
-    format!("{which}: {} beat {}{sim}, {how}.", name(last.drivers[w]), name(loser))
+    let tag = if last.how == How::Simulated { "<<1>>: <<2>> beat <<3>> (simulated), <<4>>." } else { "<<1>>: <<2>> beat <<3>>, <<4>>." };
+    ctx.t(tag, &[&which, &name(last.drivers[w]), &name(loser), &how])
 }
 
 /// What a pairing's odds were worked out for: its round, its pair and the last pass.
@@ -183,6 +193,7 @@ impl DragEventScreen {
         let heads = ["", "Driver", "Truck", "Seed", "Qualify", "Best", ""];
         let mut x = r[0] + 3.0;
         for (h, cw) in heads.iter().zip(cols.iter().chain([&0.0])) {
+            let h = if h.is_empty() { String::new() } else { ctx.tr(h) };
             ui.text(FontKind::Small, x, r[1], &h.to_uppercase(), colors::GOLD);
             x += cw;
         }
@@ -192,13 +203,13 @@ impl DragEventScreen {
             .enumerate()
             .map(|(k, &i)| {
                 let d = &event.drivers[i];
-                let standing = if Some(i) == event.winner { "Winner".to_string() } else { d.out.map(|o| format!("Out: {}", round_name(event, o))).unwrap_or_default() };
+                let standing = if Some(i) == event.winner { ctx.tr("Winner") } else { d.out.map(|o| ctx.t("Out: <<1>>", &[&round(ctx, event, o)])).unwrap_or_default() };
                 vec![
                     (k + 1).to_string(),
                     d.name.clone(),
                     ctx.catalog.truck_name(&d.truck),
                     d.seed.map(|s| s.to_string()).unwrap_or_default(),
-                    if d.qualify.is_none() { "no time".into() } else { seconds(d.qualify) },
+                    if d.qualify.is_none() { ctx.tr("no time") } else { seconds(d.qualify) },
                     seconds(d.best),
                     standing,
                 ]
@@ -211,7 +222,7 @@ impl DragEventScreen {
     }
 
     /// The bracket: a column a round, each pairing its two drivers with their seeds and times.
-    fn bracket(ui: &mut Ui, event: &DragEvent, r: [f32; 4]) {
+    fn bracket(ui: &mut Ui, ctx: &MenuContext, event: &DragEvent, r: [f32; 4]) {
         let now = current_pairing(event);
         let rounds = event.bracket.len();
         let gap = 6.0;
@@ -223,7 +234,7 @@ impl DragEventScreen {
         let pair_h = lh * 2.0 + 3.0;
         for (ri, entries) in event.bracket.iter().enumerate() {
             let x = r[0] + ri as f32 * (cw + gap);
-            ui.text(FontKind::Small, x + 2.0, r[1], &round_name(event, ri).to_uppercase(), colors::GOLD);
+            ui.text(FontKind::Small, x + 2.0, r[1], &round(ctx, event, ri).to_uppercase(), colors::GOLD);
             let top = r[1] + head;
             // The pairs spread down the column, a later round's between the two that feed it.
             let step = ((r[3] - head) / entries.len() as f32).max(pair_h);
@@ -238,7 +249,7 @@ impl DragEventScreen {
                     let bye = entry.how == Some(How::Bye);
                     let label = match driver {
                         Some(d) => format!("{}. {}", event.drivers[d].seed.unwrap_or(0), event.drivers[d].name),
-                        None if bye => "bye".into(),
+                        None if bye => ctx.tr("bye"),
                         None => String::new(),
                     };
                     let time = if bye { String::new() } else if entry.dq[slot] { "DQ".into() } else { seconds(entry.times[slot]) };
@@ -272,7 +283,7 @@ impl Screen for DragEventScreen {
         ui.panel(p);
         let Some(w) = ctx.data.drag_weekend.clone() else {
             // A weekend lives for the session: after a restart there is none to show.
-            ui.paragraph(FontKind::Body, [p[0] + 12.0, p[1] + 12.0, p[2] - 24.0, 40.0], "No drag weekend is in progress. Start one from the Races screen, on a drag strip.", colors::TEXT);
+            ui.paragraph(FontKind::Body, [p[0] + 12.0, p[1] + 12.0, p[2] - 24.0, 40.0], &ctx.tr("No drag weekend is in progress. Start one from the Races screen, on a drag strip."), colors::TEXT);
             return Nav::Stay;
         };
         let event = &w.event;
@@ -289,20 +300,20 @@ impl Screen for DragEventScreen {
         };
         let head_r = [x, p[1] + 6.0, inner, 18.0];
         let note_r = [x, p[1] + 24.0, inner, 16.0];
-        ui.text_in(FontKind::Small, note_r, &last_note(event), colors::MUTED, Align::Left);
+        ui.text_in(FontKind::Small, note_r, &last_note(ctx, event), colors::MUTED, Align::Left);
         match event.phase {
             Phase::Qualifying => {
-                ui.text_in(FontKind::PxBold(15), head_r, &format!("{}: qualifying, {} drivers", event.strip.name, event.drivers.len()), colors::GOLD, Align::Left);
+                ui.text_in(FontKind::PxBold(15), head_r, &ctx.t("<<1>>: qualifying, <<2>> drivers", &[&event.strip.name, &event.drivers.len().to_string()]), colors::GOLD, Align::Left);
                 let mut y = p[1] + 50.0;
-                y += ui.paragraph(FontKind::Body, [x, y, inner, 60.0], "Run one pass alone, in the lane you like. Your elapsed time is your qualifying time, and the order is the seeding for the bracket.", colors::TEXT) + 8.0;
-                ui.paragraph(FontKind::Body, [x, y, inner, 60.0], "A computer truck runs beside you: its time is the weekend's baseline, which the computer drivers' own times come from.", colors::MUTED);
-                if button(ui, "drag.qualify.left", "Qualify: left lane", true) {
+                y += ui.paragraph(FontKind::Body, [x, y, inner, 60.0], &ctx.tr("Run one pass alone, in the lane you like. Your elapsed time is your qualifying time, and the order is the seeding for the bracket."), colors::TEXT) + 8.0;
+                ui.paragraph(FontKind::Body, [x, y, inner, 60.0], &ctx.tr("A computer truck runs beside you: its time is the weekend's baseline, which the computer drivers' own times come from."), colors::MUTED);
+                if button(ui, "drag.qualify.left", &ctx.tr("Qualify: left lane"), true) {
                     run_pass(ctx, LEFT);
                 }
-                if button(ui, "drag.qualify.right", "Qualify: right lane", true) {
+                if button(ui, "drag.qualify.right", &ctx.tr("Qualify: right lane"), true) {
                     run_pass(ctx, RIGHT);
                 }
-                if button(ui, "drag.cancel", "Cancel", false) {
+                if button(ui, "drag.cancel", &ctx.tr("Cancel"), false) {
                     self.confirm = true;
                 }
             }
@@ -312,31 +323,32 @@ impl Screen for DragEventScreen {
                 let table_top = p[1] + 44.0;
                 let bracket_top = by - 8.0 - bracket_h;
                 Self::table(ui, ctx, &w, [x, table_top, inner, bracket_top - 8.0 - table_top]);
-                Self::bracket(ui, event, [x, bracket_top, inner, bracket_h]);
+                Self::bracket(ui, ctx, event, [x, bracket_top, inner, bracket_h]);
                 if event.phase == Phase::Done {
-                    ui.text_in(FontKind::PxBold(15), head_r, &format!("{}: {} wins the drag weekend", event.strip.name, event.winner.map(name).unwrap_or_default()), colors::GOLD, Align::Left);
+                    ui.text_in(FontKind::PxBold(15), head_r, &ctx.t("<<1>>: <<2>> wins the drag weekend", &[&event.strip.name, &event.winner.map(name).unwrap_or_default()]), colors::GOLD, Align::Left);
                     // A tournament's drag event: its points go to the tournament, which shows what is next.
                     if w.tournament && ctx.data.tournament.is_some() {
-                        if button(ui, "drag.continue", "Continue tournament", true) {
+                        if button(ui, "drag.continue", &ctx.tr("Continue tournament"), true) {
                             take_drag_weekend(ctx);
                             nav = Nav::Replace(Route::Tournament);
                         }
-                    } else if button(ui, "drag.continue", "Continue", true) {
+                    } else if button(ui, "drag.continue", &ctx.tr("Continue"), true) {
                         ctx.data.drag_weekend = None;
                         nav = Nav::Replace(Route::Races);
                     }
                 } else if let Some(pairing) = current_pairing(event) {
                     let [a, b] = pairing.drivers;
                     let odds = self.odds(ctx, event);
-                    let lanes = pairing.lanes.map(|l| format!(", {} in the {} lane", name(a), LANES[l[0]])).unwrap_or_default();
-                    let odds = odds.map(|o| format!(" ({}% to {}%)", (o * 100.0).round(), ((1.0 - o) * 100.0).round())).unwrap_or_default();
-                    ui.text_in(FontKind::PxBold(15), head_r, &format!("{}: {}, {} against {}{lanes}{odds}", event.strip.name, round_name(event, pairing.round), name(a), name(b)), colors::GOLD, Align::Left);
+                    let lanes = pairing.lanes.map(|l| format!(", {}", ctx.t("<<1>> in the <<2>> lane", &[&name(a), &ctx.tr(LANES[l[0]])]))).unwrap_or_default();
+                    let odds = odds.map(|o| format!(" ({})", ctx.t("<<1>>% to <<2>>%", &[&(o * 100.0).round().to_string(), &((1.0 - o) * 100.0).round().to_string()]))).unwrap_or_default();
+                    let against = ctx.t("<<1>> against <<2>>", &[&name(a), &name(b)]);
+                    ui.text_in(FontKind::PxBold(15), head_r, &format!("{}: {}, {against}{lanes}{odds}", event.strip.name, round(ctx, event, pairing.round)), colors::GOLD, Align::Left);
                     // The better seed picks the lane: a player who has the choice makes it here.
                     match pairing.lanes {
                         Some(l) => {
                             let label = match pairing.drivers.iter().position(|&i| event.drivers[i].player) {
-                                Some(slot) => format!("Race ({} lane)", LANES[l[slot]]),
-                                None => "Watch".into(),
+                                Some(slot) => ctx.t("Race (<<1>> lane)", &[&ctx.tr(LANES[l[slot]])]),
+                                None => ctx.tr("Watch"),
                             };
                             if button(ui, "drag.race", &label, true) {
                                 run_pass(ctx, LEFT);
@@ -344,7 +356,7 @@ impl Screen for DragEventScreen {
                         }
                         None => {
                             for (lane, key, label) in [(LEFT, "drag.race.left", "Race: left lane"), (RIGHT, "drag.race.right", "Race: right lane")] {
-                                if button(ui, key, label, true) {
+                                if button(ui, key, &ctx.tr(label), true) {
                                     if let Some(w) = ctx.data.drag_weekend.as_mut() {
                                         choose_lane(&mut w.event, lane);
                                     }
@@ -353,17 +365,17 @@ impl Screen for DragEventScreen {
                             }
                         }
                     }
-                    if can_simulate(event) && button(ui, "drag.simulate", "Simulate", false) {
+                    if can_simulate(event) && button(ui, "drag.simulate", &ctx.tr("Simulate"), false) {
                         if let Some(w) = ctx.data.drag_weekend.as_mut() {
                             let _ = simulate_pairing(&mut w.event, ctx.random, None);
                         }
                     }
-                    if button(ui, "drag.others", "Run all others", false) {
+                    if button(ui, "drag.others", &ctx.tr("Run all others"), false) {
                         if let Some(w) = ctx.data.drag_weekend.as_mut() {
                             simulate_others(&mut w.event, ctx.random);
                         }
                     }
-                    if button(ui, "drag.cancel", "Cancel", false) {
+                    if button(ui, "drag.cancel", &ctx.tr("Cancel"), false) {
                         self.confirm = true;
                     }
                 }
@@ -371,7 +383,7 @@ impl Screen for DragEventScreen {
         }
         ui.blocked = false;
         if self.confirm {
-            match modal_box(ui, "Abandon the drag weekend?", &["Cancel", "OK"]) {
+            match modal_box(ui, ctx.strings, &ctx.tr("Abandon the drag weekend?"), &["Cancel", "OK"]) {
                 Some(1) => {
                     self.confirm = false;
                     // Abandoning a tournament's drag event abandons the tournament.
@@ -387,5 +399,22 @@ impl Screen for DragEventScreen {
             }
         }
         nav
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitmap::net::NetView;
+    use crate::bitmap::screens::net_kit::test_support::Harness;
+
+    #[test]
+    fn no_weekend_is_said_in_spanish() {
+        let mut h = Harness::new();
+        h.strings = omc_rules::strings::load_strings("es", Vec::new());
+        let net = NetView::default();
+        let mut screen = h.with(&net, DragEventScreen::new).0;
+        h.frame(&mut screen, &net, None, "", Vec::new());
+        assert!(h.texts.iter().any(|t| t == "FIN DE SEMANA DE ACELERACIÓN"), "{:?}", h.texts);
     }
 }

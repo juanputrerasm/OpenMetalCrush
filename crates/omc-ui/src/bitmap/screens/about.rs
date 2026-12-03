@@ -10,7 +10,7 @@ use crate::bitmap::context::MenuContext;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, FontKind, Ui};
-use omc_rules::about::{about_text, credits_done, credits_offset, openmtm2_credits, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING};
+use omc_rules::about::{build_kind, credits_done, credits_offset, openmtm2_credits, original_legal_lines, AboutText, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING};
 
 const STRIP_WIDTH: f32 = 237.0;
 
@@ -34,6 +34,35 @@ fn line_height(k: CreditKind) -> f32 {
     }
 }
 
+/// about.js `installedVersionText`, translated.
+fn installed_version(ctx: &MenuContext) -> String {
+    match (ctx.exe_version, build_kind(ctx.exe_version)) {
+        (None, _) => ctx.tr("Monster Truck Madness 2, version unknown"),
+        (Some(v), "patch") => ctx.t("Monster Truck Madness 2, Version <<1>> (community patch)", &[v]),
+        (Some(v), "beta") => ctx.t("Monster Truck Madness 2, Version <<1>> (beta)", &[v]),
+        (Some(v), _) => ctx.t("Monster Truck Madness 2, Version <<1>>", &[v]),
+    }
+}
+
+/// about.js `aboutText(t, ...)`: `omc_rules::about::about_text` in the table in force, with the product's own name.
+fn translated_about(ctx: &MenuContext, legal_raw: Option<&str>) -> AboutText {
+    let (product, version) = ctx.product;
+    let legal = original_legal_lines(legal_raw);
+    let installed = installed_version(ctx);
+    let mut text = vec![
+        format!("{product} {version}"),
+        ctx.t("Installed version: <<1>>", &[&installed]),
+        String::new(),
+        ctx.t("<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.", &[product]),
+    ];
+    if !legal.is_empty() {
+        text.push(String::new());
+        text.push(ctx.tr("Original game"));
+        text.extend(legal);
+    }
+    AboutText { pairs: vec![(ctx.tr(product), ctx.t("Version <<1>>", &[version])), (ctx.tr("Installed version:"), installed)], text }
+}
+
 pub struct About {
     opened: f64,
     backdrop: &'static str,
@@ -54,7 +83,7 @@ impl Screen for About {
         if let Some(a) = out.action {
             return Nav::Bar(a);
         }
-        let about = about_text(ctx.product.0, ctx.product.1, ctx.exe_version, self.legal.as_deref());
+        let about = translated_about(ctx, self.legal.as_deref());
         let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 72.0], [24.0, 144.0, 340.0, 246.0]) };
         if !out.art {
             ui.panel(info);
@@ -89,9 +118,24 @@ impl Screen for About {
         let boxr = [bx, by, STRIP_WIDTH, bh];
         ui.fill(boxr, [0, 0, 0, 255]);
         let strip = ctx.art.ui_image("CREDLIST");
-        let mut lines = openmtm2_credits();
+        // The tags are translated, the names are not (about.js `openmtm2Credits(t)`).
+        let mut lines: Vec<(String, CreditKind)> = openmtm2_credits()
+            .into_iter()
+            .map(|(t, k)| {
+                let text = if let Some(name) = t.strip_suffix(" & collaborators") {
+                    ctx.t("<<1>> & collaborators", &[name])
+                } else if let Some(name) = t.strip_prefix("Special thanks to ").and_then(|r| r.strip_suffix(" for enhanced graphics.")) {
+                    ctx.t("Special thanks to <<1>> for enhanced graphics.", &[name])
+                } else if matches!(k, CreditKind::Text | CreditKind::Heading) {
+                    ctx.tr(&t)
+                } else {
+                    t
+                };
+                (text, k)
+            })
+            .collect();
         if strip.is_some() {
-            lines.extend([(String::new(), CreditKind::Gap), (String::new(), CreditKind::Gap), (GAME_CREDITS_HEADING.into(), CreditKind::Heading), (String::new(), CreditKind::Gap)]);
+            lines.extend([(String::new(), CreditKind::Gap), (String::new(), CreditKind::Gap), (ctx.tr(GAME_CREDITS_HEADING), CreditKind::Heading), (String::new(), CreditKind::Gap)]);
         }
         let mut wrapped = Vec::new();
         for (t, k) in lines {

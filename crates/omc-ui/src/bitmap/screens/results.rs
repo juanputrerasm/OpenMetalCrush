@@ -79,14 +79,37 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
         };
         if let Some(rank) = add_entry(&mut data.hall, entry) {
             data.dirty.hall = true;
-            note = Some(format!("Hall of Fame: {} on {}.", ordinal(rank as u32), track.map(|t| t.name.as_str()).unwrap_or("")));
+            note = Some(note_part("Hall of Fame: <<1>> on <<2>>.", &[&ordinal(rank as u32), track.map(|t| t.name.as_str()).unwrap_or("")]));
         }
     }
     if let Some(l) = results.rows.iter().find(|r| r.lost_on_penalties) {
-        let line = format!("{} loses on penalties.", l.name);
-        note = Some(note.map(|n| format!("{n} {line}")).unwrap_or(line));
+        let line = note_part("<<1>> loses on penalties.", &[&l.name]);
+        note = Some(note.map(|n| format!("{n}{NOTE_PARTS}{line}")).unwrap_or(line));
     }
     note
+}
+
+/// The note is kept as its messages' tags and arguments, worded when the screen draws it (`context.t`), so a language
+/// changed afterwards words it too: parts apart by `NOTE_PARTS`, a part's tag and arguments by `NOTE_ARGS`.
+const NOTE_PARTS: char = '\u{1e}';
+const NOTE_ARGS: char = '\u{1f}';
+
+fn note_part(tag: &str, args: &[&str]) -> String {
+    std::iter::once(tag).chain(args.iter().copied()).collect::<Vec<_>>().join(&NOTE_ARGS.to_string())
+}
+
+/// The note in the table in force: "Hall of Fame: 2nd on Farm Road 29." (the place worded too, as results.js
+/// `context.t(ordinal(rank))`).
+pub fn note_text(note: &str, ctx: &MenuContext) -> String {
+    note.split(NOTE_PARTS)
+        .map(|part| {
+            let mut it = part.split(NOTE_ARGS);
+            let tag = it.next().unwrap_or("");
+            let args: Vec<String> = it.enumerate().map(|(i, a)| if i == 0 && tag.starts_with("Hall of Fame") { ctx.tr(a) } else { a.to_string() }).collect();
+            ctx.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub struct Results {
@@ -114,6 +137,7 @@ impl Screen for Results {
         let summit = req.mode == "summit";
         let extension = !req.game_mode.is_empty();
         let bar = if req.tournament && ctx.data.tournament.is_some() { Bar::Tournament } else { Bar::Results };
+        // Tags: the frame words the title and the labels.
         let labels = [("First", [24.0, 62.0, 140.0, 16.0]), ("Second", [328.0, 62.0, 140.0, 16.0])];
         let out = frame(ui, ctx, &FrameSpec { title: "Winner's Circle", backdrop: Some("RESULTS"), bar, labels: &labels, ..Default::default() });
         if let Some(a) = out.action {
@@ -145,22 +169,22 @@ impl Screen for Results {
         for (row, name_at, stats_at) in [(sorted.first(), first_name, first_stats), (sorted.get(1), second_name, second_stats)] {
             let Some(r) = row else { continue };
             let c = winner_cells(r, summit, extension, req.laps, req.difficulty as i32, pts(r));
-            for (i, l) in [r.name.clone(), r.truck_name.clone(), c[3].clone()].iter().enumerate() {
+            for (i, l) in [r.name.clone(), r.truck_name.clone(), ctx.tr(&c[3])].iter().enumerate() {
                 ui.text_shadowed(font, name_at[0], name_at[1] + i as f32 * lh, l, WINNER, HARD_SHADOW);
             }
             let p = if c[4].is_empty() { pts(r).unwrap_or(0).to_string() } else { c[4].clone() };
             let lap = if c[6].is_empty() { "-".to_string() } else { c[6].clone() };
-            let time = if c[5].is_empty() { "-".to_string() } else { c[5].clone() };
+            let time = if c[5].is_empty() { "-".to_string() } else { ctx.tr(&c[5]) };
             for (i, (label, value)) in [("Points", p), ("Lap", lap), ("Time", time)].iter().enumerate() {
-                winner_stat(ui, font, [stats_at[0], stats_at[1] + i as f32 * lh], label, value);
+                winner_stat(ui, font, [stats_at[0], stats_at[1] + i as f32 * lh], &ctx.tr(label), value);
             }
         }
         // First place crowned on the globe, second standing in the garage, drawn once (`createPreviewSlot`).
         if let Some(r) = sorted.first().filter(|r| !r.file.is_empty()) {
-            ctx.preview = Some(PreviewRequest { truck: r.file.clone(), rect: first_preview, mode: "crown" });
+            ctx.preview = Some(PreviewRequest { truck: r.file.clone(), rect: first_preview, mode: "crown", control: Default::default() });
         }
         if let Some(r) = sorted.get(1).filter(|r| !r.file.is_empty()) {
-            ctx.preview_second = Some(PreviewRequest { truck: r.file.clone(), rect: second_preview, mode: "still" });
+            ctx.preview_second = Some(PreviewRequest { truck: r.file.clone(), rect: second_preview, mode: "still", control: Default::default() });
         }
         // The table.
         let table = if out.art { [32.0, 287.0, 572.0, 95.0] } else { [24.0, 214.0, 592.0, 184.0] };
@@ -169,7 +193,7 @@ impl Screen for Results {
             let mut x = table[0] + 3.0;
             // `.stage-modern .winners-table th`: 9 px, bold, gold.
             for (h, w) in ["Place", "Player Name", "Truck", "Skill Level", "Points", "Time", "Fast Lap"].iter().zip(COLS) {
-                ui.text(FontKind::PxBold(9), x, table[1] - 12.0, h, colors::GOLD);
+                ui.text(FontKind::PxBold(9), x, table[1] - 12.0, &ctx.tr(h), colors::GOLD);
                 x += w;
             }
         }
@@ -177,8 +201,11 @@ impl Screen for Results {
             .iter()
             .map(|r| {
                 let mut c = winner_cells(r, summit, extension, req.laps, req.difficulty as i32, pts(r)).to_vec();
+                for i in [0, 3, 5] {
+                    c[i] = ctx.tr(&c[i]);
+                }
                 if r.left {
-                    c[1] = format!("{} (autopilot)", c[1]);
+                    c[1] = ctx.t("<<1>> (autopilot)", &[&c[1]]);
                 }
                 if out.art {
                     c[0] = String::new();
@@ -197,7 +224,7 @@ impl Screen for Results {
                     let h = rh.min(img.height as f32);
                     ui.picture_fit(&img, [table[0] + 3.0, table[1] + i as f32 * rh, 40.0, h]);
                 } else {
-                    ui.text(FontKind::Body, table[0] + 3.0, table[1] + i as f32 * rh + 1.0, &ordinal(r.place), colors::WHITE);
+                    ui.text(FontKind::Body, table[0] + 3.0, table[1] + i as f32 * rh + 1.0, &ctx.tr(&ordinal(r.place)), colors::WHITE);
                 }
             }
         }
@@ -215,7 +242,7 @@ impl Screen for Results {
             below = top + me.detail.len().div_ceil(cols) as f32 * lh + 2.0;
         }
         if let Some(n) = &res.note {
-            ui.text(FontKind::Small, table[0], below, n, colors::GOLD);
+            ui.text(FontKind::Small, table[0], below, &note_text(n, ctx), colors::GOLD);
         }
         Nav::Stay
     }

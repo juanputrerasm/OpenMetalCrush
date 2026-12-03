@@ -4,6 +4,7 @@
 //! and RaceCam (4) are not chase views (`blimp_camera`, `race_camera`). Also the other games' views and the port's own
 //! (the camera systems), and the lens.
 
+use crate::surface_models::{clear_sight, LoopView, LoopViewInput};
 use std::f64::consts::PI;
 
 const TURN: f64 = 65536.0;
@@ -334,11 +335,28 @@ pub struct ChaseOptions<'a> {
     /// The share of the line from the truck to the camera at which something solid stands (game/mesh-ground.js).
     pub blocked: Option<BlockedFn<'a>>,
     pub inertia_lens: bool,
+    /// The race's surface models' `segment_hit` (omc-assets `surface_models`) and `matrix` the truck's (row-major, body
+    /// to world): Community Patch 4 beta 0.54 hotfix 4's chase camera on a loop and its line of sight
+    /// (CP4_EXE_ANALYSIS.md 21.3, 21.4; crate::surface_models).
+    pub surfaces: Option<BlockedFn<'a>>,
+    pub matrix: Option<[f64; 9]>,
 }
 
 impl Default for ChaseOptions<'_> {
     fn default() -> Self {
-        ChaseOptions { turn: 0.0, scale: 1.0, speed_ft: 0.0, pitch_by: 0.0, clear_ft: 0.0, look: None, solid: None, blocked: None, inertia_lens: false }
+        ChaseOptions {
+            turn: 0.0,
+            scale: 1.0,
+            speed_ft: 0.0,
+            pitch_by: 0.0,
+            clear_ft: 0.0,
+            look: None,
+            solid: None,
+            blocked: None,
+            inertia_lens: false,
+            surfaces: None,
+            matrix: None,
+        }
     }
 }
 
@@ -352,6 +370,7 @@ pub struct ChaseCamera {
     lifted: Option<f64>,
     last_pitch: Option<f64>,
     evo_share: Option<f64>,
+    loop_view: LoopView,
 }
 
 impl ChaseCamera {
@@ -495,7 +514,23 @@ impl ChaseCamera {
                 t = (f * t - VIEW_MARGIN_FT).max(0.0);
             }
         }
-        Some(CameraPlace { position: at(t, tilt), target: pos, zoom })
+        let mut position = at(t, tilt);
+        // CP4 beta 0.54 hotfix 4 (21.4): over a surface model and tipped past the vertical, the view swings into the
+        // truck's own frame, so it follows round a loop; then (21.3) the line from just over the truck is kept clear.
+        match (o.surfaces, &o.matrix) {
+            (Some(surfaces), Some(matrix)) => {
+                let offset = angle(m.offset) + o.turn + look.yaw;
+                let (share, swing) =
+                    self.loop_view.update(&LoopViewInput { pos, matrix, dist, pitch: tilt, offset, dt, blocked: Some(surfaces) });
+                if let (true, Some(swing)) = (share > 0.0, swing) {
+                    position = std::array::from_fn(|k| position[k] + (swing[k] - position[k]) * share);
+                }
+                position = clear_sight(Some(surfaces), pos, position);
+            }
+            (None, _) => self.loop_view.reset(),
+            _ => {}
+        }
+        Some(CameraPlace { position, target: pos, zoom })
     }
 }
 
@@ -892,5 +927,27 @@ mod tests {
         assert_eq!(chase_mirror_figures(None), CHASE_MIRROR);
         assert_eq!(chase_mirror_rect((1000.0, 640.0), false, chase_mirror_figures(Some("small"))), (420.0, 20.0, 160.0, 48.0));
         assert_eq!(chase_mirror_rect((1000.0, 640.0), true, chase_mirror_figures(Some("small"))).2, 120.0);
+    }
+
+    // tests/cp4-054-hotfix4.test.mjs
+    #[test]
+    fn the_chase_camera_takes_the_loop_view_and_the_line_of_sight_when_given_surface_models() {
+        // A truck matrix rolled about the forward (z) axis.
+        let rolled = |a: f64| [a.cos(), -a.sin(), 0.0, a.sin(), a.cos(), 0.0, 0.0, 0.0, 1.0];
+        let (mut plain_cam, mut cp4) = (ChaseCamera::new(), ChaseCamera::new());
+        // Upright over open ground: the same view.
+        let nothing = |_: [f64; 3], _: [f64; 3]| None;
+        let a = plain_cam.update(1, [0.0, 10.0, 0.0], 0.0, &flat, 1.0 / 60.0, &plain()).unwrap();
+        let b = cp4.update(1, [0.0, 10.0, 0.0], 0.0, &flat, 1.0 / 60.0, &ChaseOptions { surfaces: Some(&nothing), matrix: Some(rolled(0.0)), ..plain() }).unwrap();
+        assert_eq!(b.position, a.position);
+        // Upside down over a surface model for a second: the camera moves into the truck's frame, under it.
+        let over = |p: [f64; 3], q: [f64; 3]| if q[1] > p[1] { Some(0.9) } else { None };
+        let o = ChaseOptions { surfaces: Some(&over), matrix: Some(rolled(PI)), ..plain() };
+        let mut v = None;
+        for _ in 0..60 {
+            v = cp4.update(1, [0.0, 500.0, 0.0], 0.0, &flat, 1.0 / 60.0, &o);
+        }
+        let v = v.unwrap();
+        assert!(v.position[1] < 500.0, "{:?}", v.position);
     }
 }

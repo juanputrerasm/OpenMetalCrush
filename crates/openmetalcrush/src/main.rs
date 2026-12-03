@@ -23,6 +23,7 @@ mod gold;
 mod hitch_log;
 mod hud_art;
 mod hud_draw;
+mod kpodman_lite;
 mod panels;
 mod party_layout;
 mod pause_menu;
@@ -39,6 +40,7 @@ mod race_scene;
 mod race_net;
 mod race_settings;
 mod replay;
+mod replay_bar;
 mod replay_race;
 mod saved_races;
 mod screens;
@@ -110,6 +112,8 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         mode_dress: None,
         notices: Vec::new(),
         track_notices: Vec::new(),
+        surface_boxes: Vec::new(),
+        surface_models: None,
     };
     Ok((race, load::LoadTimes { stages: vec![("fixture", t.elapsed().as_secs_f64() * 1e3)] }))
 }

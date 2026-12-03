@@ -347,7 +347,11 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         let [fx, _, fz] = ground_f[i];
         let fb = [t.roll_g.cos() * fx, t.roll_g.sin() * fx + t.pitch_g.sin() * fz, t.pitch_g.cos() * fz];
         let n = t.normal;
-        let lw = to_world(&m, 0.0, t.load * n[1], 0.0);
+        // CP4 beta 0.54 hotfix 4 (meshFullSupport): on a surface model the whole load, so a loop's wall and roof hold the tire.
+        let full_support = rules.and_then(|r| r.triangles.as_ref()).is_some_and(|tr| tr.mesh_full_support)
+            && t.support_source == Some(3)
+            && t.support_surface;
+        let lw = to_world(&m, 0.0, t.load * if full_support { 1.0 } else { n[1] }, 0.0);
         let s1 = dot(&n, &lw);
         let nb = to_body(&m, n[0] * s1, n[1] * s1, n[2] * s1);
         t.force = [fb[0] + nb[0], fb[1] + nb[1], fb[2] + nb[2]];

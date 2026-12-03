@@ -6,7 +6,8 @@
 //! from the first that has it. On the desktop nothing is copied: an added archive is mounted where it lies and only
 //! its path is stored (`omc_rules::mounts`); removing one forgets the path and leaves the file alone. One of the
 //! install's is unmounted until Reload POD.INI; the ones OpenMTM2 needs stay. ZIP and 4x4 Evolution Lite add-ons are
-//! not offered (they would have to be unpacked).
+//! not offered (they would have to be unpacked). The Kpodman lite button (OMC's own, `super::kpodman_lite`) closes it
+//! and opens the game folder's `pod.ini` for editing; it opens again when Kpodman lite closes.
 
 use super::widgets::{muted, Tr};
 use super::{megabytes, PanelAction, PanelHost, PodRow};
@@ -156,6 +157,11 @@ impl PodManager {
                         }
                         if ui.button(t.s("Add PODs")).on_hover_text(t.s("Add POD files from any game: each is mounted where it is, nothing is copied")).clicked() {
                             self.add(&t, host);
+                        }
+                        // OMC's own: the game folder's pod.ini edited as KPodman edits it (`kpodman_lite`).
+                        if ui.button("Kpodman lite").on_hover_text(t.s("Edit the game folder's pod.ini: which PODs it mounts, in what order")).clicked() {
+                            self.close();
+                            self.out.push(PanelAction::KpodmanLite);
                         }
                     });
                 });

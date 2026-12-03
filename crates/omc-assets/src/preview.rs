@@ -26,6 +26,23 @@ pub struct PreviewLayout {
     pub trucks: Vec<(String, usize)>,
     pub garage: bool,
     pub winner: bool,
+    /// The mini garage's box in game feet, its least and greatest corner (OMC only: the Driver Check-in preview's
+    /// zoom keeps the camera inside it).
+    pub room: Option<[[f64; 3]; 2]>,
+}
+
+/// A model's box in game feet: its vertices (scene frame, z the other way) placed at `pos`.
+fn model_box(model: &crate::render_data::Model, pos: [f64; 3]) -> Option<[[f64; 3]; 2]> {
+    let mut b: Option<[[f64; 3]; 2]> = None;
+    for v in model.meshes.iter().flat_map(|m| m.positions.as_chunks::<3>().0.iter()) {
+        let p = [v[0] as f64 + pos[0], v[1] as f64 + pos[1], -(v[2] as f64) + pos[2]];
+        let e = b.get_or_insert([p, p]);
+        for k in 0..3 {
+            e[0][k] = e[0][k].min(p[k]);
+            e[1][k] = e[1][k].max(p[k]);
+        }
+    }
+    b
 }
 
 /// `loadVehicleModels` for one model, placed in `render` at `pos` (game frame); true when it was there to load.
@@ -70,6 +87,9 @@ pub fn truck_previews(vfs: &PodSet, files: &[&str], winner: bool) -> (RenderData
     let palettes = PaletteResolver::new(vfs, "MTM2", None);
     let mut r = RenderData { game: "MTM2".into(), world_ft: 8192.0, ..Default::default() };
     let mut layout = PreviewLayout { garage: add_model(vfs, &palettes, &mut r, "GARAGE.BIN", [0.0; 3], None), ..Default::default() };
+    if layout.garage {
+        layout.room = r.models.last().and_then(|m| model_box(m, [0.0; 3]));
+    }
     if winner {
         layout.winner = add_model(vfs, &palettes, &mut r, "WINNER.BIN", WINNER_AT, Some(WINNER_INDEX));
     }
@@ -104,6 +124,9 @@ mod tests {
         }
         let (r, layout) = truck_previews(&install.pods, &["BIGFOOT.TRK", "BIGFOOT.TRK", "NOPE.TRK"], true);
         assert!(layout.garage);
+        let room = layout.room.expect("the garage's box");
+        // MONSTER_EXE_ANALYSIS.md: a room about 48 x 48 x 24 ft, the truck's stand inside it.
+        assert!(room[1][0] - room[0][0] > 30.0 && room[1][2] - room[0][2] > 30.0, "{room:?}");
         assert_eq!(layout.trucks.len(), 1);
         assert_eq!(r.trucks.len(), 1);
         assert_eq!(r.objects.len(), 1 + layout.winner as usize);

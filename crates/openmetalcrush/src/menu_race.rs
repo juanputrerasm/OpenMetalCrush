@@ -238,12 +238,18 @@ pub fn build_with(
     let fallback_index = render_index(&fallback).unwrap_or(0);
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
+    let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
     let terrain = crate::debug_scene::terrain_of(&init);
     lap(&mut times, "session init", &mut clock);
     let hud_course = init.course.clone().unwrap_or_default();
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
     let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
+    // `surfaceModelsFromBuild`; CP4 beta 0.54 hotfix 4).
+    let surface_boxes = session.surface_box_sources().to_vec();
+    let surface_models = omc_assets::surface_models::surface_models_from_build(&build.sim.boxes, &build.sim.collision_soups, &surface_boxes, session.world.world_ft)
+        .map(std::sync::Arc::new);
     lap(&mut times, "session", &mut clock);
     let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
@@ -284,9 +290,12 @@ pub fn build_with(
         Some(g) => g.ground_at(x, z),
         None => terrain.as_ref().map(|t| openphotex_sim::mtm2::terrain_height_at(t, x, z)).unwrap_or(0.0),
     };
-    // Community Patch 3's racing line on the drawn ground (race.js `createRaceLine(straights, ground)`), in a race of
-    // the menus' (a free roam is neither a Circuit nor a Rally).
-    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &straights, &ground_at));
+    // Community Patch 3's racing line (race.js `createRaceLine`), in a race of the menus' (a free roam is neither a
+    // Circuit nor a Rally), on the surface models as CP4 beta 0.54 hotfix 4 lays it, else on the drawn ground
+    // (`createLineHeights(ground, surfaceSight)`).
+    let sight = surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn));
+    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &line_straights, &mut |x, z, c| heights.height(x, z, c)));
     if req.mode == "drag" {
         // On the drawn ground (race.js `createDragBeams(..., ground)`).
         adapted.scene.drag_beams = crate::track_scene::drag_beams_mesh(&build.sim.checkpoints, &ground_at);
@@ -337,6 +346,8 @@ pub fn build_with(
         mode_dress: None,
         notices: crate::load::truck_notices(&build.render.trucks),
         track_notices: crate::load::track_notices(&build),
+        surface_boxes,
+        surface_models,
     };
     let sit_text = vfs.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;

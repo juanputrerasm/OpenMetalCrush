@@ -70,7 +70,7 @@ impl NetConnect {
     fn browse(ctx: &mut MenuContext, address: &str) {
         let a = address.trim();
         if a.is_empty() {
-            Self::net(ctx, NetRequest::Say { text: "Type a room server's address.".into(), error: true });
+            Self::net(ctx, NetRequest::Say { text: ctx.tr("Type a room server's address."), error: true });
         } else {
             Self::net(ctx, NetRequest::BrowseRooms { address: a.to_string() });
         }
@@ -78,10 +78,10 @@ impl NetConnect {
 
     fn rooms_card(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, mut y: f32, w: f32) -> f32 {
         let busy = ctx.net.busy;
-        y += heading(ui, x, y, "Online rooms", true);
-        ui.text(FontKind::Body, x, y, "Join or create an online room on an OpenMTM2 server.", colors::MUTED);
+        y += heading(ui, x, y, &ctx.tr("Online rooms"), true);
+        ui.text(FontKind::Body, x, y, &ctx.tr("Join or create an online room on an OpenMTM2 server."), colors::MUTED);
         y += ui.line_height(FontKind::Body) + 6.0;
-        let lw = label(ui, x, y, ROW, "Server");
+        let lw = label(ui, x, y, ROW, &ctx.tr("Server"));
         let bw = 110.0;
         let field = [x + lw, y, w - lw - bw - 6.0, ROW];
         let typed = ui.editing_text("net.server").map(String::from).unwrap_or_else(|| self.server_url.clone());
@@ -89,7 +89,7 @@ impl NetConnect {
         if typed.is_empty() && ui.editing_text("net.server").is_none() {
             ui.text_in(FontKind::Body, [field[0] + 4.0, field[1], field[2] - 8.0, field[3]], "rooms.example.org", colors::MUTED, Align::Left);
         }
-        if ui.button_sound("net.browse", [x + w - bw, y, bw, ROW], "Browse rooms", ButtonStyle::Primary, !busy, "STARTOFF") || entered {
+        if ui.button_sound("net.browse", [x + w - bw, y, bw, ROW], &ctx.tr("Browse rooms"), ButtonStyle::Primary, !busy, "STARTOFF") || entered {
             let a = self.server_url.clone();
             Self::browse(ctx, &a);
         }
@@ -118,15 +118,15 @@ impl NetConnect {
 
     fn classic_card(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, mut y: f32, w: f32) -> f32 {
         let busy = ctx.net.busy;
-        y += heading(ui, x, y, "Classic TCP/IP", false);
+        y += heading(ui, x, y, &ctx.tr("Classic TCP/IP"), false);
         y += ui.paragraph(
             FontKind::Body,
             [x, y, w, 60.0],
-            "Plays with Monster Truck Madness 2 itself and with other OpenMTM2 players. DirectPlay plays with every version (2.00.42, the patched game, Community Patch 3); CP3 direct connect is Community Patch 3's own UDP connection.",
+            &ctx.tr("Plays with Monster Truck Madness 2 itself and with other OpenMTM2 players. DirectPlay plays with every version (2.00.42, the patched game, Community Patch 3); CP3 direct connect is Community Patch 3's own UDP connection."),
             colors::MUTED,
         ) + 6.0;
-        let lw = label(ui, x, y, ROW, "Connection");
-        let options: Vec<String> = CONNECTIONS.iter().map(|s| s.to_string()).collect();
+        let lw = label(ui, x, y, ROW, &ctx.tr("Connection"));
+        let options: Vec<String> = CONNECTIONS.iter().map(|s| ctx.tr(s)).collect();
         let mut kind = usize::from(Self::cp3(ctx));
         if ui.select("net.connection", [x + lw, y, (w - lw).min(260.0), ROW], &options, &mut kind, true) {
             ctx.data.settings.net.classic_kind = if kind == 1 { "cp3" } else { "dplay" }.into();
@@ -140,23 +140,23 @@ impl NetConnect {
         let (rx, rw) = (x + left_w + 12.0, w - left_w - 12.0);
 
         // ---- Host ----
-        let mut ly = y + subheading(ui, x, y, "Host a game");
+        let mut ly = y + subheading(ui, x, y, &ctx.tr("Host a game"));
         if cp3 {
-            let l = label(ui, x, ly, ROW, "UDP port");
+            let l = label(ui, x, ly, ROW, &ctx.tr("UDP port"));
             ui.text_field("net.cp3port", [x + l, ly, 70.0, ROW], &mut self.cp3_port, 5);
             ly += ROW + 6.0;
         } else {
-            let l = label(ui, x, ly, ROW, "Game name");
+            let l = label(ui, x, ly, ROW, &ctx.tr("Game name"));
             ui.text_field("net.name", [x + l, ly, left_w - l, ROW], &mut self.name, 60);
             ly += ROW + 6.0;
-            let l = label(ui, x, ly, ROW, "Players");
+            let l = label(ui, x, ly, ROW, &ctx.tr("Players"));
             let counts: Vec<String> = (2..=8).map(|n: u32| n.to_string()).collect();
             ui.select("net.players", [x + l, ly, 60.0, ROW], &counts, &mut self.players, true);
             ly += ROW + 6.0;
-            ui.checkbox("net.migrate", [x, ly, left_w, 20.0], "Another player hosts if you leave", &mut self.migrate, true);
+            ui.checkbox("net.migrate", [x, ly, left_w, 20.0], &ctx.tr("Another player hosts if you leave"), &mut self.migrate, true);
             ly += 26.0;
         }
-        if ui.button_sound("net.host", [x, ly, 90.0, ROW], "Host", ButtonStyle::Primary, !busy, "STARTOFF") {
+        if ui.button_sound("net.host", [x, ly, 90.0, ROW], &ctx.tr("Host"), ButtonStyle::Primary, !busy, "STARTOFF") {
             if cp3 {
                 let port = Self::port_of(&self.cp3_port);
                 ctx.data.settings.net.cp3_port = port;
@@ -169,22 +169,22 @@ impl NetConnect {
         ly += ROW + 6.0;
 
         // ---- Join ----
-        let mut ry = y + subheading(ui, rx, y, "Join a game");
-        let l = label(ui, rx, ry, ROW, "Host");
+        let mut ry = y + subheading(ui, rx, y, &ctx.tr("Join a game"));
+        let l = label(ui, rx, ry, ROW, &ctx.tr("Host"));
         let field = [rx + l, ry, rw - l, ROW];
         let entered = field_entered(ui, "net.hostip", field, &mut self.host_ip, 64);
         if self.host_ip.is_empty() && ui.editing_text("net.hostip").is_none() {
-            ui.text_in(FontKind::Body, [field[0] + 4.0, field[1], field[2] - 8.0, field[3]], "Host's IP address", colors::MUTED, Align::Left);
+            ui.text_in(FontKind::Body, [field[0] + 4.0, field[1], field[2] - 8.0, field[3]], &ctx.tr("Host's IP address"), colors::MUTED, Align::Left);
         }
         ry += ROW + 6.0;
         if cp3 {
-            let l = label(ui, rx, ry, ROW, "Port");
+            let l = label(ui, rx, ry, ROW, &ctx.tr("Port"));
             ui.text_field("net.cp3joinport", [rx + l, ry, 70.0, ROW], &mut self.cp3_join_port, 5);
             ry += ROW + 6.0;
-            if ui.button_sound("net.cp3join", [rx, ry, 90.0, ROW], "Join", ButtonStyle::Primary, !busy, "STARTOFF") || entered {
+            if ui.button_sound("net.cp3join", [rx, ry, 90.0, ROW], &ctx.tr("Join"), ButtonStyle::Primary, !busy, "STARTOFF") || entered {
                 let ip = self.host_ip.trim().to_string();
                 if ip.is_empty() {
-                    Self::net(ctx, NetRequest::Say { text: "Type the host's IP address.".into(), error: true });
+                    Self::net(ctx, NetRequest::Say { text: ctx.tr("Type the host's IP address."), error: true });
                 } else {
                     let port = Self::port_of(&self.cp3_join_port);
                     ctx.data.settings.net.last_host = ip.clone();
@@ -195,8 +195,8 @@ impl NetConnect {
             }
             ry += ROW + 6.0;
         } else {
-            let find = ui.button("net.find", [rx, ry, 96.0, ROW], "Find games", ButtonStyle::Normal, !busy) || entered;
-            let auto = ui.button("net.auto", [rx + 102.0, ry, 96.0, ROW], "Auto Select", ButtonStyle::Normal, !busy);
+            let find = ui.button("net.find", [rx, ry, 96.0, ROW], &ctx.tr("Find games"), ButtonStyle::Normal, !busy) || entered;
+            let auto = ui.button("net.auto", [rx + 102.0, ry, 96.0, ROW], &ctx.tr("Auto Select"), ButtonStyle::Normal, !busy);
             if find || auto {
                 let ip = self.host_ip.trim().to_string();
                 ctx.data.settings.net.last_host = ip.clone();
@@ -213,20 +213,20 @@ impl NetConnect {
     fn sessions(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, mut y: f32, w: f32) -> f32 {
         let cols = [w * 0.6, w * 0.22];
         let head = ui.line_height(FontKind::TableHead) + 4.0;
-        ui.text(FontKind::TableHead, x + 5.0, y + 2.0, "Game", colors::GOLD);
-        ui.text(FontKind::TableHead, x + cols[0] + 5.0, y + 2.0, "Players", colors::GOLD);
+        ui.text(FontKind::TableHead, x + 5.0, y + 2.0, &ctx.tr("Game"), colors::GOLD);
+        ui.text(FontKind::TableHead, x + cols[0] + 5.0, y + 2.0, &ctx.tr("Players"), colors::GOLD);
         y += head;
         ui.fill([x, y - 1.0, w, 1.0], [0x2a, 0x32, 0x3a, 255]);
         let found = ctx.net.found.clone();
         if found.is_empty() {
-            ui.text(FontKind::Px(12), x + 5.0, y + 3.0, "No games found yet.", colors::MUTED);
+            ui.text(FontKind::Px(12), x + 5.0, y + 3.0, &ctx.tr("No games found yet."), colors::MUTED);
             return y + 20.0;
         }
         for (i, s) in found.iter().take(4).enumerate() {
             let h = 22.0;
             ui.text_in(FontKind::Px(12), [x + 5.0, y, cols[0] - 10.0, h], &s.name, colors::TEXT, Align::Left);
             ui.text_in(FontKind::Px(12), [x + cols[0] + 5.0, y, cols[1] - 10.0, h], &format!("{}/{}", s.current_players, s.max_players), colors::TEXT, Align::Left);
-            if ui.button_sound(&format!("net.join.{i}"), [x + w - 60.0, y + 2.0, 56.0, h - 4.0], "Join", ButtonStyle::Normal, !ctx.net.busy, "STARTOFF") {
+            if ui.button_sound(&format!("net.join.{i}"), [x + w - 60.0, y + 2.0, 56.0, h - 4.0], &ctx.tr("Join"), ButtonStyle::Normal, !ctx.net.busy, "STARTOFF") {
                 Self::net(ctx, NetRequest::JoinFound { instance: s.instance.clone() });
             }
             y += h;
@@ -247,8 +247,10 @@ impl Screen for NetConnect {
         }
         // The other way to play, in the top corner (`stage-event stage-tourney`).
         let classic = ctx.net.classic_view;
-        let other = if classic { "Online rooms" } else { "Classic TCP/IP" };
-        if ui.button_sound("net.view", ui.utility_rect(96.0, other), other, ButtonStyle::Utility, true, "STARTOFF") {
+        let other = ctx.tr(if classic { "Online rooms" } else { "Classic TCP/IP" });
+        // Left of Options, however long a language words it.
+        let right = 96f32.max(10.0 + ui.utility_rect(10.0, &ctx.tr("Options"))[2] + 8.0);
+        if ui.button_sound("net.view", ui.utility_rect(right, &other), &other, ButtonStyle::Utility, true, "STARTOFF") {
             Self::net(ctx, NetRequest::SetView(!classic));
         }
         let r = if out.art { CLASSIC_REGION } else { MODERN_REGION };
@@ -266,6 +268,19 @@ mod tests {
     use super::super::net_kit::test_support::Harness;
     use super::*;
     use crate::bitmap::net::{LobbyView, NetView};
+
+    #[test]
+    fn it_writes_in_the_language_in_force() {
+        let mut h = Harness::new();
+        h.strings = omc_rules::strings::load_strings("es", Vec::new());
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, NetConnect::new);
+        h.frame(&mut s, &net, None, "", vec![]);
+        for spanish in ["Salas en línea", "Servidor"] {
+            assert!(h.texts.iter().any(|t| t == spanish), "{spanish} in {:?}", h.texts);
+        }
+        assert!(!h.texts.iter().any(|t| t == "Server" || t == "Online rooms"));
+    }
 
     #[test]
     fn in_a_game_it_goes_to_the_multiplayer_screen() {
@@ -295,9 +310,9 @@ mod tests {
             }
         }
         assert_eq!(hit.as_deref(), Some(DEFAULT_SERVER));
-        // The view's button asks for the classic card.
-        let (_, a) = h.frame(&mut s, &net, Some([640.0 - 96.0 - 20.0, 22.0]), "", vec![]);
-        assert!(a.contains(&MenuAction::Net(NetRequest::SetView(true))), "{a:?}");
+        // The view's button asks for the classic card (96 px from the right of the row left of the X that quits).
+        let asked = (440..560).step_by(4).any(|x| h.frame(&mut s, &net, Some([x as f32, 22.0]), "", vec![]).1.contains(&MenuAction::Net(NetRequest::SetView(true))));
+        assert!(asked);
         assert_eq!(NetConnect::port_of("70000"), 65535);
         assert_eq!(NetConnect::port_of("x"), 2350);
     }

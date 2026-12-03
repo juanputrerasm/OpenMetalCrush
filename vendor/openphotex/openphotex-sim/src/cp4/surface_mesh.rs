@@ -19,8 +19,8 @@ use crate::mtm2::world::ground::Mtm2Ground;
 
 /// Untyped faces (no .SRF entry matched): skipped by the lookup.
 pub const UNTYPED_SURFACE: i16 = -2;
-/// CP4 keeps at most this many surface boxes (5).
-pub const MAX_SURFACE_BOXES: usize = 64;
+/// CP4 keeps at most this many surface boxes (64 until beta 0.54 hotfix 4, 8,192 since; sections 5 and 21).
+pub const MAX_SURFACE_BOXES: usize = 8192;
 
 /// The typed face under (x, y, z): its type value and height, or None.
 pub fn surface_mesh_hit(boxes: &[SimBox], x: f64, y: f64, z: f64) -> Option<(i32, f64)> {
@@ -66,16 +66,29 @@ pub struct SurfaceMeshGround<G: Mtm2Ground> {
     pub boxes: Vec<SimBox>,
 }
 
+/// Whether a box can be a surface box: a usable shape with surface types.
+fn surface_candidate(b: &SimBox) -> bool {
+    shape_usable(b.shape.as_deref()) && b.shape.as_ref().is_some_and(|s| s.surface_types.is_some())
+}
+
 /// Give a ground CP4's surface meshes. `limit`: how many of the usable typed boxes count, in their order; CP4 takes
-/// the first 64 (MAX_SURFACE_BOXES) and ignores the rest. A host may pass more.
+/// the first 8,192 (MAX_SURFACE_BOXES; 64 before beta 0.54 hotfix 4) and ignores the rest. A host may pass more. The
+/// boxes are copied: mark the host's own with `register_surface_boxes` first (the TS marks them here).
 pub fn with_surface_meshes<G: Mtm2Ground>(base: G, boxes: &[SimBox], limit: usize) -> SurfaceMeshGround<G> {
-    let list: Vec<SimBox> = boxes
-        .iter()
-        .filter(|b| shape_usable(b.shape.as_deref()) && b.shape.as_ref().is_some_and(|s| s.surface_types.is_some()))
-        .take(limit)
-        .cloned()
-        .collect();
+    let list: Vec<SimBox> = boxes.iter().filter(|b| surface_candidate(b)).take(limit).cloned().collect();
     SurfaceMeshGround { base, boxes: list }
+}
+
+/// Mark the boxes `with_surface_meshes` keeps (the same `limit`) as surface boxes (`SimBox::surface_box`), the others
+/// not: a tire on one gets beta 0.54 hotfix 4's full support (21). The TS's `withSurfaceMeshes` does this itself.
+pub fn register_surface_boxes(boxes: &mut [SimBox], limit: usize) {
+    let mut left = limit;
+    for b in boxes.iter_mut() {
+        b.surface_box = left > 0 && surface_candidate(b);
+        if b.surface_box {
+            left -= 1;
+        }
+    }
 }
 
 impl<G: Mtm2Ground> Mtm2Ground for SurfaceMeshGround<G> {

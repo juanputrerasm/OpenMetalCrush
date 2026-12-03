@@ -140,8 +140,11 @@ fn mount(args: &Args, settings: &omc_rules::settings::Settings) -> Result<PodSet
     Ok(PodSet::new(mounts))
 }
 
-/// A screen by its name in OpenMTM2's router (`--menu`).
+/// A screen by its name in OpenMTM2's router (`--menu`); `manual:<topic>` opens the Monster Manual on a topic.
 fn route_named(name: &str) -> Option<Route> {
+    if let Some(topic) = name.strip_prefix("manual:") {
+        return Some(Route::Manual { topic: Some(topic.to_string()) });
+    }
     Some(match name {
         "start" => Route::Start,
         "drivers" => Route::Drivers,
@@ -211,6 +214,8 @@ pub struct Game {
     preview: crate::menu_preview::MenuPreview,
     rng: u64,
     frames: u64,
+    /// The message table the screen on show was made with (`Shell::strings_generation`).
+    strings_seen: u64,
     first: Route,
     last_frame: Option<Instant>,
     alerts: Vec<String>,
@@ -279,6 +284,7 @@ impl Game {
             preview: Default::default(),
             rng: seed,
             frames: 0,
+            strings_seen: 0,
             first,
             last_frame: None,
             alerts: Vec::new(),
@@ -379,6 +385,7 @@ impl Game {
             }
             *menus = Some(m);
         });
+        self.strings_seen = self.panels.as_ref().map_or(0, |p| p.strings_generation());
         Ok(())
     }
 
@@ -393,6 +400,7 @@ impl Game {
         let mut rng = self.rng;
         let mut random = move || xorshift(&mut rng);
         let art = self.art.as_mut().expect("the art");
+        let strings = panels.strings();
         let mut ctx = MenuContext {
             art,
             catalog: &self.catalog,
@@ -411,6 +419,7 @@ impl Game {
             today,
             random: &mut random,
             net: &self.net_view,
+            strings: &strings,
         };
         let out = f(&mut self.menus, &mut self.ui_state, &mut ctx);
         let actions = std::mem::take(&mut ctx.actions);
@@ -522,7 +531,14 @@ impl Game {
                 }
             };
             let alerts = std::mem::take(&mut self.alerts);
+            // A new language or wording (Options, Setup, the console): the screen under the dialog is made again with
+            // it, as options-panel.js `redraw` does.
+            let generation = self.panels.as_ref().map_or(0, |p| p.strings_generation());
+            let redraw = std::mem::replace(&mut self.strings_seen, generation) != generation;
             let ((), a, p) = self.run_menus(|menus, state, ctx| {
+                if let (Some(m), true) = (menus.as_mut(), redraw) {
+                    m.refresh(ctx);
+                }
                 ctx.actions.extend(alerts.into_iter().map(MenuAction::Alert));
                 let mut ui = Ui::new(&input, state, &mut out, &fonts, map, skin);
                 if let Some(m) = menus.as_mut() {
@@ -592,6 +608,16 @@ impl Game {
             self.menu_action(a, event_loop);
         }
         self.poll_loading();
+        // `--panel <name>`: a panel opened over the screen once it is up (a dev check).
+        if self.frames == 10 && matches!(self.phase, Phase::Menus) {
+            if let (Some(name), Some(panels), Some(window), Some(renderer)) = (self.args.panel.clone(), self.panels.as_mut(), self.window.as_ref(), self.renderer.as_ref()) {
+                let adapter = renderer.adapter_name().to_string();
+                let settings = panels.settings.clone();
+                if let Some(ui) = panels.ui.as_mut() {
+                    ui.open_named(window, &mut self.pads, &adapter, &settings, &name);
+                }
+            }
+        }
         // The hidden picture of a screen (`--menu <screen> --shot <file>`).
         if let (Some(path), true, true) = (self.args.shot.clone(), matches!(self.phase, Phase::Menus), self.args.menu.is_some()) {
             if self.frames >= 40 {
@@ -647,11 +673,12 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension),
-                None => self.alert("There is no replay to show."),
+                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes),
+                None => self.alert_tag("There is no replay to show.", &[]),
             },
             MenuAction::Alert(m) => self.alert(&m),
             MenuAction::OpenFile { purpose, title, extensions } => {
+                let title = self.panels.as_ref().map(|p| p.strings().tr(title)).unwrap_or_default();
                 let pick = rfd::FileDialog::new().set_title(title).add_filter(extensions.join(", "), extensions).pick_file();
                 if let Some(path) = pick {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -662,6 +689,7 @@ impl Game {
                 }
             }
             MenuAction::SaveFile { title, name, bytes, extensions } => {
+                let title = self.panels.as_ref().map(|p| p.strings().tr(title)).unwrap_or_default();
                 let pick = rfd::FileDialog::new().set_title(title).set_file_name(&name).add_filter(extensions.join(", "), extensions).save_file();
                 if let Some(path) = pick {
                     if let Err(e) = std::fs::write(&path, bytes) {
@@ -804,6 +832,21 @@ impl Game {
         self.alerts.push(message.to_string());
     }
 
+    /// A tag in the message table in force (`t`), `<<n>>` filled.
+    fn t(&self, tag: &str, args: &[&str]) -> String {
+        self.panels.as_ref().map(|p| p.strings().t(tag, args)).unwrap_or_else(|| omc_rules::strings::fill(tag, args))
+    }
+
+    fn tr(&self, tag: &str) -> String {
+        self.t(tag, &[])
+    }
+
+    /// `showAlert(t, t(tag, ...))`.
+    fn alert_tag(&mut self, tag: &str, args: &[&str]) {
+        let text = self.t(tag, args);
+        self.alert(&text);
+    }
+
     fn panel_action(&mut self, a: PanelAction, _event_loop: &ActiveEventLoop) {
         match a {
             PanelAction::JukeboxCommand(c) => {
@@ -843,11 +886,14 @@ impl Game {
                     self.side.resume = Some(saved);
                     self.start_loading(req);
                 }
-                Err(e) => self.alert(&format!("The race could not be loaded: {e}")),
+                Err(e) => {
+                    let e = self.tr(&e);
+                    self.alert_tag("The race could not be loaded: <<1>>", &[&e]);
+                }
             },
             // Options, Instant Replay: a saved replay played on its track.
             PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None),
+                Ok(r) => self.start_replay(r, None, None, None),
                 Err(e) => self.alert(&e),
             },
             _ => {}
@@ -860,23 +906,32 @@ impl Game {
         use omc_rules::mtm2_saves::{drivers_from_player_pro, merge_drivers, merge_high_scores};
         let mut lines = Vec::new();
         let today = crate::storage::iso_now()[..10].to_string();
+        let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+        let t = |tag: &str, args: &[&str]| strings.t(tag, args);
         let Some(data) = self.data.as_mut() else { return lines };
         for p in paths {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let Ok(bytes) = std::fs::read(p) else {
-                lines.push(format!("{name} could not be read."));
+                lines.push(t("<<1>> could not be read.", &[&name]));
                 continue;
             };
             if let Some(pro) = openphotex::mtm::player_pro::parse_mtm_player_pro(&bytes) {
                 let (added, kept) = merge_drivers(&mut data.profiles, drivers_from_player_pro(&pro, &self.catalog.trucks));
                 data.dirty.profiles = true;
-                lines.push(format!("Drivers added: {}{}", if added.is_empty() { "none".into() } else { added.join(", ") }, if kept.is_empty() { String::new() } else { format!(" (kept: {})", kept.join(", ")) }));
+                // options-panel.js `importGameSaves`'s lines.
+                lines.push(t("<<1>>: <<2>> drivers added.", &[&name, &added.len().to_string()]));
+                if !kept.is_empty() {
+                    lines.push(t("Already here, kept as they are: <<1>>.", &[&kept.join(", ")]));
+                }
             } else if let Some(boards) = openphotex::mtm::high_scores::parse_mtm_high_scores(&bytes) {
                 let (added, skipped) = merge_high_scores(&mut data.hall, &boards, &self.catalog, &today);
                 data.dirty.hall = true;
-                lines.push(format!("Hall of Fame entries added: {added}{}", if skipped.is_empty() { String::new() } else { format!(" (tracks not installed: {})", skipped.join(", ")) }));
+                lines.push(t("<<1>>: <<2>> Hall of Fame entries added.", &[&name, &added.to_string()]));
+                if !skipped.is_empty() {
+                    lines.push(t("Tracks not installed: <<1>>.", &[&skipped.join(", ")]));
+                }
             } else {
-                lines.push(format!("{name} is not a Monster Truck Madness 2 player.pro or MTM2 High Scores file."));
+                lines.push(t("<<1>> is not a Monster Truck Madness 2 player.pro or MTM2 High Scores file.", &[&name]));
             }
         }
         self.save_data();
@@ -894,7 +949,7 @@ impl Game {
         let scores = openphotex::mtm::high_scores::write_mtm_high_scores(&high_scores_from_hall(&data.hall, &self.catalog));
         let r = std::fs::write(&pro_path, pro).and_then(|_| std::fs::write(folder.join(openphotex::mtm::high_scores::HIGH_SCORES_FILE), scores));
         match r {
-            Ok(()) => format!("Saved player.pro and MTM2 High Scores in {}.", folder.display()),
+            Ok(()) => self.t("Saved player.pro and MTM2 High Scores in <<1>>.", &[&folder.display().to_string()]),
             Err(e) => format!("{}: {e}", folder.display()),
         }
     }
@@ -946,16 +1001,21 @@ impl Game {
         let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(900, i.width as u32, i.height as u32, i.rgba));
         let strings = panels.strings();
         let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
-        let info = race_info_lines(&RaceInfo {
-            track: track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
-            track_type: track.as_ref().map(|t| t.type_label.clone().unwrap_or_else(|| race_type_name(&t.race_type).to_string())).unwrap_or_default(),
-            truck: truck_name,
-            mode: if req.free_roam { "Free Roam".into() } else { "Default".into() },
-            physics: omc_rules::settings::physics_model(omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str()).label.to_string(),
-            ai: panels.settings.ai_behaviour.label().to_string(),
-            cameras: panels.settings.camera_system_id().to_uppercase(),
-        });
-        let board = Board { info, race, skill, bar: Some((1, LOAD_STEPS)), message: LOAD_MESSAGES[0].into() };
+        // race.js `showRaceInfo`: each value worded with `t`, and the labels.
+        let tr = |tag: &str| strings.tr(tag);
+        let info = race_info_lines(
+            &RaceInfo {
+                track: track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+                track_type: track.as_ref().map(|t| t.type_label.clone().unwrap_or_else(|| tr(race_type_name(&t.race_type)))).unwrap_or_default(),
+                truck: truck_name,
+                mode: tr(if req.free_roam { "Free Roam" } else { "Default" }),
+                physics: tr(omc_rules::settings::physics_model(omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str()).label),
+                ai: tr(panels.settings.ai_behaviour.label()),
+                cameras: panels.settings.camera_system_id().to_uppercase(),
+            },
+            &tr,
+        );
+        let board = Board { info, race, skill, bar: Some((1, LOAD_STEPS)), message: tr(LOAD_MESSAGES[0]) };
         if let Some(r) = self.renderer.as_mut() {
             r.unload_track();
         }
@@ -968,14 +1028,16 @@ impl Game {
         if self.poll_sync() {
             return;
         }
+        let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
         let Phase::Loading(l) = &mut self.phase else { return };
         let k = ((l.began.elapsed().as_secs_f64() / 0.25) as usize).min(LOAD_MESSAGES.len() - 1);
         l.board.bar = Some((k as i64 + 1, LOAD_STEPS));
-        l.board.message = LOAD_MESSAGES[k].into();
+        // race.js `board.step(t(text))`.
+        l.board.message = strings.tr(LOAD_MESSAGES[k]);
         let got = match l.rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("The race could not be built.".into()),
+            Err(_) => Err(strings.tr("The race could not be built.")),
         };
         // A network race waits for every machine to have loaded (the `sync` barrier), behind the board.
         if let (Ok(b), true) = (&got, l.request.net.is_some()) {
@@ -1266,7 +1328,7 @@ impl Game {
 
     /// Fly-by on a track (`fly-by.js`): the weather asked for as the track allows it, or Random.
     fn start_fly_by(&mut self, track: &str, weather: Option<i32>, overlap: Option<bool>) {
-        let Some(t) = self.catalog.track(track).cloned() else { return self.alert(&format!("{track} is not installed.")) };
+        let Some(t) = self.catalog.track(track).cloned() else { return self.alert_tag("<<1>> is not installed.", &[track]) };
         let weather = match weather {
             Some(w) => omc_rules::weather::resolve_weather(w, t.weather_mask),
             None => {
@@ -1310,11 +1372,13 @@ impl Game {
     }
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
-    fn start_replay(&mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>) {
+    fn start_replay(
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>,
+    ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::replay_race::build(&vfs, &settings, replay, names, extension) {
+        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();
