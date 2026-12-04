@@ -753,6 +753,8 @@ pub struct Renderer {
     sky_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
     shadow_frames: ShadowFrames,
+    /// The placements that came loose last frame, for the race camera's culling (occlusion.rs `pin_slot`).
+    came_loose: Vec<u32>,
     /// The trucks' ribbons this frame and their dented bodies (`truck_parts`).
     truck_parts: crate::truck_parts::TruckParts,
     sky_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
@@ -1109,6 +1111,7 @@ impl Renderer {
             sky_sampler,
             shadow_sampler,
             shadow_frames: ShadowFrames::default(),
+            came_loose: Vec::new(),
             truck_parts: Default::default(),
             sky_mesh,
             track: None,
@@ -1403,13 +1406,15 @@ impl Renderer {
     }
 
     /// AI life's birds this frame (render/evo-life.js `update`), before `render`.
-    /// Skip hidden scenery (Options; race.js `createOcclusion` with `occlusionCulling`), after `load_track`: the boxes
-    /// watched, their pipeline and the race camera's culled bundles; off (or without indirect draws from a first
-    /// instance) everything is drawn as before.
+    /// The race camera's culling, after `load_track`: the boxes watched, their pipeline and the race camera's culled
+    /// bundles. What is wholly out of view is always left out (three.js `frustumCulled`); `on` is Skip hidden scenery
+    /// (Options; race.js `createOcclusion` with `occlusionCulling`), which also leaves out what is hidden behind
+    /// something. Without indirect draws from a first instance everything is drawn.
     pub fn load_occlusion(&mut self, on: bool) {
+        self.came_loose.clear();
         let Some(t) = self.track.as_mut() else { return };
         t.occlusion = None;
-        if !on || !self.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+        if !self.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
             return;
         }
         let statics: Vec<crate::occlusion::StaticDraw> = t
@@ -1421,7 +1426,7 @@ impl Renderer {
         let chunks = t.ground.as_ref().map(|g| g.chunk_boxes()).unwrap_or_default();
         let target = crate::water::Target { format: self.pipelines.set.key.format, samples: self.pipelines.set.key.samples };
         let copies = if t.scenery.copies { 9 } else { 1 };
-        match crate::occlusion::Occlusion::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, target, &statics, copies, t.instance_count, &chunks) {
+        match crate::occlusion::Occlusion::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, target, &statics, copies, t.instance_count, &chunks, t.world_ft as f32, on) {
             Ok(o) => {
                 let (solid, blend) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
                 t.bytes += o.bytes();
@@ -1786,10 +1791,17 @@ impl Renderer {
             let casts = scene.casting_terrain.contains(&k);
             let ground = self.visuals.light && scene.ground == Some(k);
             let own = ground_pipelines.is_some() && (scene.ground == Some(k) || casts);
+            // The game's own ground in chunks, so the race camera leaves out those out of view (occlusion.rs); the drawn
+            // ground has its own.
+            let chunked = (own && scene.ground == Some(k) && scene.ground_levels.is_none()).then(|| crate::ground::chunk_plain(m)).flatten();
+            let m = chunked.as_ref().map_or(m, |(c, _)| c);
             for dr in geo.add(m) {
                 if own && !dr.key.blended && !dr.key.double_sided {
                     if scene.ground == Some(k) {
-                        ground_runs.plain = Some(run_of(&dr));
+                        match &chunked {
+                            Some((_, chunks)) => ground_runs.chunks = chunks.iter().map(|c| crate::ground::ChunkRuns::of(c, run_of(&dr), c, run_of(&dr))).collect(),
+                            None => ground_runs.plain = Some(run_of(&dr)),
+                        }
                     } else {
                         ground_runs.boxes = Some(run_of(&dr));
                     }
@@ -2698,7 +2710,13 @@ impl Renderer {
             (Some(t), None) => {
                 let ground = t.ground.as_ref();
                 match t.occlusion.as_mut() {
-                    Some((o, _, _)) => o.prepare(&self.queue, &(drawn_proj * view), eye, &copies, &|_| true, &|c, k| ground.is_some_and(|g| g.chunk_drawn(c, k, &copies))),
+                    Some((o, _, _)) => {
+                        // What came loose last frame is never left out for being out of view from now on.
+                        for slot in self.came_loose.drain(..) {
+                            o.pin_slot(slot);
+                        }
+                        o.prepare(&self.queue, &(drawn_proj * view), eye, &copies, &|_| true, &|c, k| ground.is_some_and(|g| g.chunk_drawn(c, k, &copies)))
+                    }
                     None => None,
                 }
             }
@@ -2753,6 +2771,7 @@ impl Renderer {
                             };
                             frames.cascades.bump_static(Some(vec![at(&ms.placed), at(&model)]));
                             frames.loose.insert(ms.slot, (model, ms.object, reach));
+                            self.came_loose.push(ms.slot);
                             let info = [ms.facing as u32, 1, 0, 0];
                             self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&info));
                             cast_moved = true;
@@ -3449,6 +3468,15 @@ impl Renderer {
                 }
             }
             if let Some(t) = &self.track {
+                // The copies of the world out of the race camera's view are not drawn (occlusion.rs `copy_seen`).
+                let mut race_copies = copies;
+                if let Some((o, _, _)) = t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()) {
+                    for (k, c) in race_copies.iter_mut().enumerate().skip(1) {
+                        if !o.copy_seen(k) {
+                            c[3] = 0.0;
+                        }
+                    }
+                }
                 let w = WorldDraw {
                     pipelines: &self.pipelines,
                     t,
@@ -3458,7 +3486,7 @@ impl Renderer {
                     dented_bodies: &dented_bodies,
                     ribbon_draws: &ribbon_draws,
                     cockpit_draws: &cockpit_draws,
-                    copies: &copies,
+                    copies: &race_copies,
                     backdrops: f.backdrops,
                     drag_beams: f.race.drag_beams,
                     water: t.water.as_ref(),
@@ -5048,4 +5076,3 @@ mod present_mode_tests {
         assert_eq!(present_mode(&[Fifo], false), AutoNoVsync);
     }
 }
-

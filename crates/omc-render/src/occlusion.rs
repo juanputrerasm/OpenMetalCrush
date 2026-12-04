@@ -15,6 +15,13 @@
 //! which the GPU reads as it draws: the bundles stay as they are and the processor does no more work a frame. The ground's
 //! chunks are drawn one call each and are simply not called. The answers come back through a ring of read buffers, as
 //! the GPU's pass times do (timing.rs), a frame or two late, as WebGL's queries do.
+//!
+//! The same watch also leaves out what lies wholly outside the view (`Frustum::meets_box`), as three.js does for every
+//! mesh (`frustumCulled`) and OpenMTM2 gets for free: each placed model's box and each ground chunk in each copy, and a
+//! whole copy of the world whose box is out of view. That part needs no answer from the GPU, so it is decided the same
+//! frame and is on even without Skip hidden scenery (`Occlusion::queries` off: nothing asked, nothing occluded). A
+//! placed model one of whose placements has come loose (`pin_slot`) is never left out for being out of view, since its
+//! box is where it stood.
 
 use glam::{Mat4, Vec3, Vec4};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +35,8 @@ pub const HIDDEN_FRAMES: u32 = 2;
 pub const MAX_ASKED: usize = 4096;
 /// Read buffers in flight.
 const RING: usize = 3;
+/// How much larger every way than what is watched a copy's box is, feet.
+const COPY_MARGIN_FT: f32 = 256.0;
 
 /// A box: its middle and half its size each way, scene feet.
 pub type Bounds = ([f32; 3], [f32; 3]);
@@ -43,6 +52,8 @@ struct Item {
     asked: u64,
     /// The frame from which it has been in view all along.
     since: u64,
+    /// Wholly outside the view this frame (left out without asking).
+    outside: bool,
 }
 
 /// The view's six planes (`THREE.Frustum.setFromProjectionMatrix`), each `n.p + d >= 0` inside, for wgpu's 0 to 1 depth.
@@ -61,6 +72,15 @@ impl Frustum {
     /// `intersectsSphere`.
     pub fn meets_sphere(&self, centre: Vec3, radius: f32) -> bool {
         self.planes.iter().all(|p| p.truncate().dot(centre) + p.w >= -radius)
+    }
+
+    /// Whether a box (its middle and half its size) is not wholly outside any one plane (`intersectsBox`): the corner
+    /// furthest along each plane's normal is tested.
+    pub fn meets_box(&self, centre: Vec3, half: Vec3) -> bool {
+        self.planes.iter().all(|p| {
+            let n = p.truncate();
+            n.dot(centre) + n.abs().dot(half) + p.w >= 0.0
+        })
     }
 }
 
@@ -88,6 +108,11 @@ impl Watch {
         self.items.get(i).is_some_and(|t| t.hidden)
     }
 
+    /// Left out of the picture this frame: hidden behind something, or wholly outside the view.
+    pub fn left_out(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|t| t.hidden || t.outside)
+    }
+
     /// The answer for item `i`'s box: whether any of it showed. An answer about a frame in which it was not in view all
     /// along says nothing now.
     pub fn answer(&mut self, i: usize, seen: bool) {
@@ -103,14 +128,26 @@ impl Watch {
     /// while not drawn at all), which of those are left out, and which are asked (pushed onto `ask` with their boxes,
     /// grown by the margin, up to `max_ask`). Returns how many are left out.
     pub fn prepare(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
+        self.prepare_culled(frustum, eye, bounds, &|_| false, ask, max_ask)
+    }
+
+    /// `prepare`, and the items `cull(i)` allows are left out while their box is wholly outside the view (counted in the
+    /// return). Such an item is out of view for the watching too: when it comes back it is drawn until its box has been
+    /// hidden anew, so nothing learnt while it was outside leaves it out at the edge of the picture.
+    pub fn prepare_culled(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, cull: &dyn Fn(usize) -> bool, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
         self.frame += 1;
         let frame = self.frame;
         let mut left_out = 0;
         for (i, t) in self.items.iter_mut().enumerate() {
+            t.outside = false;
             let in_view = bounds(i).is_some_and(|(c, h)| {
                 let (c, h) = (Vec3::from(c), Vec3::from(h) + Vec3::splat(MARGIN_FT));
                 // The eye in the box: it is about the eye, and no answer could say it is hidden.
                 let inside = ((eye - c).abs() - (h + Vec3::splat(2.0))).max_element() < 0.0;
+                if !inside && cull(i) && !frustum.meets_box(c, h) {
+                    t.outside = true;
+                    return false;
+                }
                 let in_view = !inside && frustum.meets_sphere(c, h.length());
                 if in_view && !t.pending && ask.len() < max_ask {
                     ask.push((i as u32, (c.to_array(), h.to_array())));
@@ -124,6 +161,9 @@ impl Watch {
                 t.hidden = false;
                 t.runs = 0;
                 t.since = frame + 1;
+                if t.outside {
+                    left_out += 1;
+                }
                 continue;
             }
             if t.hidden {
@@ -220,6 +260,16 @@ pub struct Occlusion {
     triangles: Vec<u64>,
     /// Whether the race camera's picture is culled this frame (not in a replay: OpenMTM2's replay screen draws all).
     pub active: bool,
+    /// Skip hidden scenery: boxes asked of the GPU and left out when hidden. Off, only what is out of view is left out.
+    pub queries: bool,
+    /// Each watched model's run of instances in the first copy (first, count), for `pin_slot`.
+    runs: Vec<(u32, u32)>,
+    /// The watched models with a placement come loose: never left out for being out of view.
+    pinned: Vec<bool>,
+    /// The box round the whole world in the first copy, for leaving a copy out (`copy_seen`).
+    world: Bounds,
+    /// Which copies of the world are in view this frame (all while not culling).
+    seen: [bool; 9],
 }
 
 /// What the occlusion needs to make its draws' arguments: each static draw's index run, base vertex and instances, and
@@ -236,20 +286,23 @@ pub struct StaticDraw {
 impl Occlusion {
     /// Made with the track (`createOcclusion` and the `watch` of every occludee): `statics` the scenery's draws in the
     /// order the bundles record them, `copies` 9 or 1, `instance_stride` the instances a copy takes, `chunks` the
-    /// ground's chunks' boxes, `target` the race picture's format and samples.
+    /// ground's chunks' boxes, `target` the race picture's format and samples, `world_ft` the world's side (a copy's
+    /// box takes in at least its square), `queries` Skip hidden scenery.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(d: &wgpu::Device, shaders: &mut crate::shader::Shaders, view_layout: &wgpu::BindGroupLayout, target: crate::water::Target, statics: &[StaticDraw], copies: usize, instance_stride: u32, chunks: &[Bounds]) -> Result<Occlusion, String> {
+    pub fn new(d: &wgpu::Device, shaders: &mut crate::shader::Shaders, view_layout: &wgpu::BindGroupLayout, target: crate::water::Target, statics: &[StaticDraw], copies: usize, instance_stride: u32, chunks: &[Bounds], world_ft: f32, queries: bool) -> Result<Occlusion, String> {
         use wgpu::util::DeviceExt;
         // The items: each watched static draw's model (draws of one model share its box), then each chunk; a copy each.
         let mut boxes: Vec<Option<Bounds>> = Vec::new();
         let mut triangles: Vec<u64> = Vec::new();
         let mut watched: Vec<Option<usize>> = Vec::with_capacity(statics.len());
         let mut by_model: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
         for s in statics {
             watched.push(s.watched.map(|b| {
                 let j = *by_model.entry((s.first_instance, s.instance_count)).or_insert_with(|| {
                     boxes.push(Some(b));
                     triangles.push(0);
+                    runs.push((s.first_instance, s.instance_count));
                     boxes.len() - 1
                 });
                 triangles[j] += (s.index_count / 3) as u64 * s.instance_count as u64;
@@ -258,6 +311,7 @@ impl Occlusion {
         }
         let models = boxes.len();
         boxes.extend(chunks.iter().map(|b| Some(*b)));
+        let world = world_box(&boxes, world_ft);
         triangles.extend(std::iter::repeat_n(0, chunks.len()));
         let mut args: Vec<u32> = Vec::with_capacity(statics.len() * copies * 5);
         for k in 0..copies as u32 {
@@ -317,7 +371,25 @@ impl Occlusion {
             left_triangles: 0,
             triangles,
             active: true,
+            queries,
+            runs,
+            pinned: vec![false; models],
+            world,
+            seen: [true; 9],
         })
+    }
+
+    /// The placed model whose placement has instance `slot` (first copy) has come loose: its box no longer holds it, so
+    /// it is never left out for being out of view from now on (hidden behind something it still is, as before).
+    pub fn pin_slot(&mut self, slot: u32) {
+        if let Some(j) = self.runs.iter().position(|&(first, count)| slot >= first && slot < first + count) {
+            self.pinned[j] = true;
+        }
+    }
+
+    /// Whether copy `k` of the world is in the race camera's view this frame.
+    pub fn copy_seen(&self, k: usize) -> bool {
+        self.seen.get(k).copied().unwrap_or(true)
     }
 
     /// The bytes on the card.
@@ -331,7 +403,7 @@ impl Occlusion {
 
     /// Whether ground chunk `c` in copy `k` is left out of the race camera's picture.
     pub fn chunk_hidden(&self, c: usize, k: usize) -> bool {
-        self.active && self.watch.hidden(self.item(self.statics + c, k))
+        self.active && self.watch.left_out(self.item(self.statics + c, k))
     }
 
     /// Before the race camera's picture: the boxes in view, those left out (their draws' instances set to 0, the rest's
@@ -351,11 +423,17 @@ impl Occlusion {
         }
         self.was_active = self.active;
         let frustum = Frustum::new(view_proj);
-        let (statics, n_copies, boxes) = (self.statics, self.copies, &self.boxes);
+        // A copy other than the one the eye is over is left out whole while its box is out of view.
+        let (wc, wh) = (Vec3::from(self.world.0), Vec3::from(self.world.1));
+        for (k, seen) in self.seen.iter_mut().enumerate() {
+            let copy = copies[k];
+            *seen = !self.active || k == 0 || (copy[3] != 0.0 && frustum.meets_box(wc + Vec3::new(copy[0], 0.0, copy[1]), wh));
+        }
+        let (statics, n_copies, boxes, seen, pinned) = (self.statics, self.copies, &self.boxes, self.seen, &self.pinned);
         let bounds = |i: usize| -> Option<Bounds> {
             let (thing, k) = (i / n_copies, i % n_copies);
             let copy = copies[k];
-            if k != 0 && copy[3] == 0.0 {
+            if k != 0 && (copy[3] == 0.0 || !seen[k]) {
                 return None;
             }
             let shown = if thing < statics { drawn(k) } else { chunk_drawn(thing - statics, k) };
@@ -363,15 +441,19 @@ impl Occlusion {
             Some(([c[0] + copy[0], c[1], c[2] + copy[1]], h))
         };
         let mut asking = std::mem::take(&mut self.asking);
-        let max = if slot.is_some() && self.active { MAX_ASKED } else { 0 };
+        let max = if slot.is_some() && self.active && self.queries { MAX_ASKED } else { 0 };
+        let cull = |i: usize| {
+            let thing = i / n_copies;
+            thing >= statics || !pinned[thing]
+        };
         if self.active {
-            self.watch.prepare(&frustum, eye, &bounds, &mut asking, max);
+            self.watch.prepare_culled(&frustum, eye, &bounds, &cull, &mut asking, max);
         }
         // The placed models' draws whose state changed.
         let stride = (self.counts.len() * 20) as u64;
         self.left_triangles = 0;
         for i in 0..self.watch.len() {
-            let hidden = self.active && self.watch.hidden(i);
+            let hidden = self.active && self.watch.left_out(i);
             let thing = i / n_copies;
             if hidden && thing < statics {
                 self.left_triangles += self.triangles[thing];
@@ -470,6 +552,23 @@ impl Occlusion {
     }
 }
 
+/// The box round everything watched (`boxes`, first copy) and the world's own square (scene x 0 to `world_ft`, z
+/// `-world_ft` to 0), grown by `COPY_MARGIN_FT` every way for what is not watched (keyframed models, the ground boxes,
+/// what has come loose).
+fn world_box(boxes: &[Option<Bounds>], world_ft: f32) -> Bounds {
+    let (mut lo, mut hi) = (Vec3::new(0.0, f32::MAX, -world_ft), Vec3::new(world_ft, f32::MIN, 0.0));
+    for (c, h) in boxes.iter().flatten() {
+        let (c, h) = (Vec3::from(*c), Vec3::from(*h));
+        lo = lo.min(c - h);
+        hi = hi.max(c + h);
+    }
+    if lo.y > hi.y {
+        (lo.y, hi.y) = (0.0, 0.0);
+    }
+    let (lo, hi) = (lo - Vec3::splat(COPY_MARGIN_FT), hi + Vec3::splat(COPY_MARGIN_FT));
+    (((lo + hi) * 0.5).to_array(), ((hi - lo) * 0.5).to_array())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,6 +619,57 @@ mod tests {
         w.answer(0, false);
         w.answer(0, false);
         assert!(!w.hidden(0));
+    }
+
+    #[test]
+    fn a_box_meets_the_view_unless_wholly_outside_one_plane() {
+        let (f, _) = looking_down_z();
+        assert!(f.meets_box(Vec3::new(0.0, 0.0, -500.0), Vec3::splat(10.0)));
+        assert!(!f.meets_box(Vec3::new(0.0, 0.0, 500.0), Vec3::splat(10.0)));
+        // Far off to the side, but wide enough to reach into the view.
+        assert!(!f.meets_box(Vec3::new(2000.0, 0.0, -500.0), Vec3::splat(10.0)));
+        assert!(f.meets_box(Vec3::new(2000.0, 0.0, -500.0), Vec3::new(1700.0, 10.0, 10.0)));
+        // Straddling the eye's plane.
+        assert!(f.meets_box(Vec3::new(0.0, 0.0, 0.0), Vec3::splat(5.0)));
+    }
+
+    #[test]
+    fn out_of_view_is_left_out_at_once_and_drawn_the_frame_it_comes_back() {
+        let (f, eye) = looking_down_z();
+        let mut w = Watch::new(2);
+        let behind = |_: usize| Some(([0.0, 0.0, 500.0], [10.0, 10.0, 10.0]));
+        let mut ask = Vec::new();
+        // Item 1 may not be culled (a loose model's): it stays drawn.
+        assert_eq!(w.prepare_culled(&f, eye, &behind, &|i| i == 0, &mut ask, 10), 1);
+        assert!(w.left_out(0) && !w.hidden(0) && !w.left_out(1));
+        assert!(ask.is_empty());
+        let ahead = |_: usize| Some(([0.0, 0.0, -500.0], [10.0, 10.0, 10.0]));
+        assert_eq!(w.prepare_culled(&f, eye, &ahead, &|i| i == 0, &mut ask, 10), 0);
+        assert!(!w.left_out(0));
+    }
+
+    #[test]
+    fn nothing_learnt_outside_the_view_hides_it_when_it_comes_back() {
+        let (f, eye) = looking_down_z();
+        let mut w = Watch::new(1);
+        let ahead = |_: usize| Some(([0.0, 0.0, -500.0], [10.0, 10.0, 10.0]));
+        let behind = |_: usize| Some(([0.0, 0.0, 500.0], [10.0, 10.0, 10.0]));
+        let mut ask = Vec::new();
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        w.prepare_culled(&f, eye, &behind, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        assert!(!w.left_out(0));
+    }
+
+    #[test]
+    fn the_world_box_holds_its_square_and_what_is_watched() {
+        let (c, h) = world_box(&[Some(([100.0, 50.0, -100.0], [10.0, 60.0, 10.0])), None], 8192.0);
+        let (lo, hi) = (Vec3::from(c) - Vec3::from(h), Vec3::from(c) + Vec3::from(h));
+        assert!(lo.x <= -COPY_MARGIN_FT + 0.01 && hi.x >= 8192.0 + COPY_MARGIN_FT - 0.01);
+        assert!(lo.z <= -8192.0 - COPY_MARGIN_FT + 0.01 && hi.z >= COPY_MARGIN_FT - 0.01);
+        assert!(lo.y <= -10.0 - COPY_MARGIN_FT + 0.01 && hi.y >= 110.0 + COPY_MARGIN_FT - 0.01);
     }
 
     #[test]

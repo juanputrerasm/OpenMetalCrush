@@ -461,6 +461,47 @@ impl ChunkRuns {
     }
 }
 
+/// The game's own ground (two triangles a cell, one part) with its triangles put in order of the chunk of `CHUNK_FT`
+/// their middle lies in, and those chunks, so the plain ground is drawn and left out of view chunk by chunk as the drawn
+/// ground is. None for a mesh of more than one part, or none at all.
+pub fn chunk_plain(mesh: &crate::scene::SceneMesh) -> Option<(crate::scene::SceneMesh, Vec<GroundChunk>)> {
+    let [part] = mesh.parts.as_slice() else { return None };
+    if part.first_index != 0 || part.index_count as usize != mesh.indices.len() || mesh.indices.is_empty() {
+        return None;
+    }
+    let pos = |v: u32| {
+        let i = v as usize * 3;
+        [mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]]
+    };
+    // Each triangle's chunk: column by scene x, row by game z (scene z mirrored).
+    let mut by_chunk: std::collections::BTreeMap<(i64, i64), Vec<[u32; 3]>> = std::collections::BTreeMap::new();
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(pos);
+        let (x, z) = ((a[0] + b[0] + c[0]) as f64 / 3.0, -(a[2] + b[2] + c[2]) as f64 / 3.0);
+        by_chunk.entry(((z / CHUNK_FT).floor() as i64, (x / CHUNK_FT).floor() as i64)).or_default().push(*t);
+    }
+    if by_chunk.keys().any(|&(r, c)| r < 0 || c < 0) {
+        return None;
+    }
+    let mut out = mesh.clone();
+    out.indices.clear();
+    let mut chunks = Vec::with_capacity(by_chunk.len());
+    for ((row, col), tris) in by_chunk {
+        let first_index = out.indices.len() as u32;
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for t in &tris {
+            for &v in t {
+                let y = pos(v)[1];
+                low = low.min(y);
+                high = high.max(y);
+            }
+            out.indices.extend_from_slice(t);
+        }
+        chunks.push(GroundChunk { row: row as u32, col: col as u32, first_index, index_count: (tris.len() * 3) as u32, low, high });
+    }
+    Some((out, chunks))
+}
+
 /// One frame's input (`Renderer::render`).
 pub struct GroundFrame {
     /// The eye, game feet (z not mirrored), for the levels of detail.
@@ -1033,6 +1074,24 @@ impl Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plain_ground_is_cut_into_chunks_by_each_triangles_middle() {
+        // Two cells' quads: one in chunk (row 0, col 0), one in (row 1, col 2); scene z is the game's mirrored.
+        let quad = |x: f32, z: f32, y: f32| [[x, y, -z], [x + 32.0, y, -z], [x, y + 5.0, -(z + 32.0)], [x + 32.0, y, -(z + 32.0)]];
+        let mut positions = Vec::new();
+        for q in [quad(0.0, 0.0, 1.0), quad(2.0 * CHUNK_FT as f32 + 64.0, CHUNK_FT as f32 + 64.0, 7.0)] {
+            positions.extend(q.iter().flatten());
+        }
+        let indices = vec![4, 5, 6, 0, 1, 2, 6, 5, 7, 2, 1, 3];
+        let mesh = crate::scene::SceneMesh { positions, indices, parts: vec![crate::scene::MeshPart { first_index: 0, index_count: 12, material: Default::default() }], ..Default::default() };
+        let (out, chunks) = chunk_plain(&mesh).unwrap();
+        assert_eq!(out.indices, vec![0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
+        assert_eq!(chunks.iter().map(|c| (c.row, c.col, c.first_index, c.index_count)).collect::<Vec<_>>(), vec![(0, 0, 0, 6), (1, 2, 6, 6)]);
+        assert_eq!((chunks[1].low, chunks[1].high), (7.0, 12.0));
+        let two = crate::scene::SceneMesh { parts: vec![mesh.parts[0].clone(), mesh.parts[0].clone()], ..mesh };
+        assert!(chunk_plain(&two).is_none());
+    }
 
     #[test]
     fn a_race_begun_in_rain_is_wet_and_full_and_dries_over_45_s() {
