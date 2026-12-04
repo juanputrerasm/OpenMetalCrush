@@ -267,6 +267,18 @@ Each entry names the OpenMTM2 source, what goes wrong, and where OMC copies it.
   and `cpr_anchors`' own. Every Evo vehicle raced under MTM2's physics now rests at 4x42.exe's ride height, not only
   the Ford. OpenMTM2 is to follow.
 
+### The next race forgets a view the short camera cycle picked
+
+- **OpenMTM2:** `src/ui/screens/race.js` (`viewMode`'s start: `viewList().includes(savedView)`, with `nextView`
+  saving `settings.view` from `shortViews` when "Short camera cycle" is on).
+- **What happens:** with Options, Advanced, "Short camera cycle" on, the Camera key steps through the views the player
+  listed, which may be views of another camera system: the default list is MTM2's Cockpit, Chase Near and Chase Far
+  (0, 1, 2), and the default system is OMTM2's (0, 19, 14). The view picked is saved, but the next race keeps a saved
+  view only when it is one of the camera system's own, so every race after the first starts in OMTM2's Chase Far.
+  Fix: the start keeps a saved view the Camera key reaches, the system's views and, with the short cycle on, its views.
+- **OMC:** already changed (a player's report, 2026-12-03): `omc-rules` `camera_rig::CameraRig::new`, test
+  `the_short_cycles_view_is_kept_for_the_next_race`. OpenMTM2 is to follow.
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

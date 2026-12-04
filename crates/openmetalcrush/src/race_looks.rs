@@ -7,7 +7,7 @@
 
 use crate::sim_thread::SimFrame;
 use crate::track_scene::RaceLooks;
-use omc_render::renderer::{CockpitDraw, LampDraw, MirrorView};
+use omc_render::renderer::{CockpitDraw, LampDraw, LampGlow, MirrorView};
 use omc_render::{CameraInput, TruckPose};
 use omc_rules::cockpit3d::{self as c3, Eye};
 use omc_rules::hud::cockpit::{mirror_shown, mirror_target_size, MirrorCase, MIRROR_EVERY_FRAMES, MIRROR_FOV_DEG};
@@ -50,6 +50,8 @@ pub struct LooksCx<'a> {
 pub struct LooksFrame {
     pub inside: Option<usize>,
     pub lamps: Vec<LampDraw>,
+    /// The 4x4 Evolution lens groups glowing (`evo_glows`).
+    pub glows: Vec<LampGlow>,
     pub cockpit: Option<CockpitDraw>,
     pub mirror: Option<MirrorView>,
     pub centre_shift: f32,
@@ -125,11 +127,30 @@ pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &La
     out
 }
 
+/// A 4x4 Evolution truck's lens groups' glow this frame (truck-object.js `createEvoLampGlow` `update`): each group's
+/// brightness the level of the lamp it is paired with (`evo_lamp_level`, blinking as the lamp does) times how squarely
+/// it faces the camera (`evo_lamp_facing`, the eye in the body's game axes), times the passes 4x42.exe draws it.
+/// `glows` are the truck's `(lamp, passes)` (`RaceLooks::truck_glows`).
+pub fn evo_glows(index: usize, pose: &TruckPose, list: &[tl::Lamp], glows: &[(usize, f64)], state: &LampState, eye: [f64; 3], clock_ms: f64) -> Vec<LampGlow> {
+    let viewer = to_body(pose, eye);
+    glows
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &(lamp, passes))| {
+            let light = list.get(lamp)?;
+            let level = if tl::blink_on(light, clock_ms) { tl::evo_lamp_level(light, state) } else { 0.0 };
+            let brightness = if level > 0.0 { level * tl::evo_lamp_facing(light, viewer) } else { 0.0 };
+            (brightness > 1.0 / 255.0).then_some(LampGlow { truck: index, glow: k, brightness: (brightness * passes) as f32 })
+        })
+        .collect()
+}
+
 /// Every truck's lamps in a race (race.js: `lamps[i]`, the brakes and the gear; `cockpit` for the player's truck in
-/// the cockpit view).
-fn lamps(cx: &LooksCx) -> Vec<LampDraw> {
+/// the cockpit view), and a 4x4 Evolution truck's lens groups' glow.
+fn lamps(cx: &LooksCx) -> (Vec<LampDraw>, Vec<LampGlow>) {
     let night = omc_rules::weather::weather_look(cx.weather).headlights;
     let mut out = Vec::new();
+    let mut glows = Vec::new();
     for (i, pose) in cx.shown.iter().enumerate() {
         let Some(list) = cx.slot_models.get(i).and_then(|m| cx.looks.truck_lamps.get(*m)) else { continue };
         let tf = cx.frame.trucks.get(i);
@@ -143,13 +164,17 @@ fn lamps(cx: &LooksCx) -> Vec<LampDraw> {
         };
         let rich = cx.settings.truck_lamps.then(|| RichLamps::in_weather(cx.weather));
         out.extend(truck_lamps(i, pose, list, &state, cx.knocks.get(i).copied().unwrap_or(&[]), cx.camera.position, cx.lamp_clock_ms, rich));
+        if let Some(g) = cx.slot_models.get(i).and_then(|m| cx.looks.truck_glows.get(*m)).filter(|g| !g.is_empty()) {
+            glows.extend(evo_glows(i, pose, list, g, &state, cx.camera.position, cx.lamp_clock_ms));
+        }
     }
-    out
+    (out, glows)
 }
 
 /// The frame's look.
 pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
-    let mut out = LooksFrame { lamps: lamps(cx), ..Default::default() };
+    let (lamps, glows) = lamps(cx);
+    let mut out = LooksFrame { lamps, glows, ..Default::default() };
     if cx.fly_by || cx.shown.is_empty() {
         return out;
     }

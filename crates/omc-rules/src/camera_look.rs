@@ -127,6 +127,11 @@ impl CameraLook {
     pub fn back(&self) -> bool {
         self.back
     }
+    /// Every view's zoom the wheel changed (`onZoom`'s `zooms`), to keep for the next games.
+    pub fn zooms(&self) -> &BTreeMap<u32, f64> {
+        &self.zooms
+    }
+
     /// The zoom of view `mode`, 1 until the wheel changes it.
     pub fn zoom(&self, mode: u32) -> f64 {
         self.zooms.get(&mode).copied().unwrap_or(1.0)

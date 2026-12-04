@@ -170,7 +170,19 @@ pub struct RaceDraw<'a> {
     pub truck_looks: &'a [crate::extensions::combat_scene::TruckLook],
     /// The loose wheels (combat-scene.js: a truck's own tire drawn on its own).
     pub loose_tires: &'a [crate::extensions::combat_scene::LooseTire],
+    /// The 4x4 Evolution lens groups glowing this frame (truck-object.js `createEvoLampGlow` `update`).
+    pub lamp_glows: &'a [LampGlow],
 }
+
+/// A 4x4 Evolution lens group's glow this frame: truck `truck` of `FrameInput::trucks`, its model's glow `glow`
+/// (`TruckModel::glows`), at `brightness` (the lamp's level times its facing, times the passes 4x42.exe draws it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LampGlow {
+    pub truck: usize,
+    pub glow: usize,
+    pub brightness: f32,
+}
+
 
 /// A start lamp's glow (start-lamps.js): a soft round lens (truck-object.js `lensTexture`) at `centre` (scene feet),
 /// `half` across each way from it, `glow` times white in `tone`.
@@ -408,6 +420,10 @@ struct Draw {
 /// Instances a truck takes: the body, four wheels, two axles, two driveshafts.
 const TRUCK_SLOTS: usize = 9;
 
+/// An instance's flag (`Instance::info.x`, world.wgsl `inst_flags`): its colour times `info.w`'s float (a 4x4 Evolution
+/// lens group's glow, `LampGlow::brightness`).
+const GLOW_INSTANCE: u32 = 4;
+
 /// A loaded truck model: its parts' draws, its hubs, and how far it reaches from its origin (feet, for its shadow).
 struct LoadedTruck {
     body: Vec<Draw>,
@@ -423,6 +439,8 @@ struct LoadedTruck {
     body_template: Vec<Vertex>,
     /// The lamps (`glow`).
     lamps: Vec<crate::scene::TruckLamp>,
+    /// A 4x4 Evolution truck's lens groups' glow draws (`TruckModel::glows`).
+    glows: Vec<Vec<Draw>>,
 }
 
 /// The recovery helicopters (heli.rs, heli-object.js): the airframe's, the rotors' blades' and discs' draws (drawn with
@@ -1922,6 +1940,7 @@ impl Renderer {
                 tire_lift: t.tire_lift,
                 radius: truck_reach(t),
                 lamps: t.lamps.clone(),
+                glows: t.glows.iter().map(|g| geo.add(g)).collect(),
             })
             .collect();
         // The 3D cockpits, each part in the body frame (render/cockpit3d.js `createCockpit3d`).
@@ -1959,7 +1978,10 @@ impl Renderer {
         bytes += keyframed.as_ref().map(|k| k.bytes).unwrap_or(0);
         let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX, &mut bytes);
         let instance_buf = buffer(d, "instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, &mut bytes);
-        let truck_capacity = trucks.len().max(8) * TRUCK_SLOTS * 2;
+        // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
+        // glows.
+        let glows = trucks.iter().map(|t| t.glows.len()).max().unwrap_or(0);
+        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows);
         let truck_instances = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truck instances"),
             size: (truck_capacity * std::mem::size_of::<Instance>()) as u64,
@@ -2746,6 +2768,7 @@ impl Renderer {
             }
             frames.trucks = poses;
             let mut inst: Vec<Instance> = Vec::with_capacity(f.trucks.len() * TRUCK_SLOTS);
+            let mut glows: Vec<(Mat4, f32, &Vec<Draw>)> = Vec::new();
             for (k_truck, d) in f.trucks.iter().take(t.truck_capacity / TRUCK_SLOTS).enumerate() {
                 let Some(model) = t.trucks.get(d.model) else { continue };
                 let (body, wheels, axles) = truck_matrices(&d.pose, &model.hubs, &model.tire_lift);
@@ -2798,12 +2821,24 @@ impl Renderer {
                     dented_bodies.push((base, k_truck, d.model));
                 }
                 truck_draws.extend(model.body.iter().map(|dr| (dr, base)));
+                // Its lens groups' glow (truck-object.js `createEvoLampGlow`), placed after every truck's slots so a body's
+                // stays a multiple of TRUCK_SLOTS.
+                glows.extend(f.race.lamp_glows.iter().filter(|g| g.truck == k_truck && g.brightness > 1.0 / 255.0).filter_map(|g| Some((body, g.brightness, model.glows.get(g.glow)?))));
                 for (k, wd) in model.wheels.iter().enumerate().filter(|(k, _)| !look.hidden_tires.get(*k).copied().unwrap_or(false)) {
                     truck_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
                 }
                 for (k, ad) in model.axles.iter().enumerate().filter(|(k, _)| !look.hidden_axles.get(*k).copied().unwrap_or(false)) {
                     truck_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
                 }
+            }
+            // The 4x4 Evolution lens groups' glow: each over its body, at its brightness in the instance (world.wgsl's glow
+            // instance, `GLOW_INSTANCE`).
+            for (body, brightness, draws) in glows {
+                if inst.len() >= t.truck_capacity {
+                    break;
+                }
+                truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
             }
             // The loose wheels (combat-scene.js: `tireModel`, the truck's own tire on its own), drawn with the trucks.
             for lt in f.race.loose_tires {
@@ -3877,7 +3912,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
         pass.set_vertex_buffer(0, t.vertices.slice(..));
         pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
         let dented = |slot: u32| w.dented_bodies.iter().any(|b| b.0 == slot);
-        for (dr, slot) in w.truck_draws.iter().filter(|(_, s)| *s % TRUCK_SLOTS as u32 == 0 && !dented(*s)) {
+        for (dr, slot) in w.truck_draws.iter().filter(|(dr, s)| *s % TRUCK_SLOTS as u32 == 0 && !dr.key.additive && !dented(*s)) {
             pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
             stats.draw_calls += 1;
             stats.triangles += (dr.index_count / 3) as u64;

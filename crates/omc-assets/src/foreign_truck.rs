@@ -9,15 +9,16 @@
 //! wheels; an Evolution truck its `.SMF` body and tires, its axle groups taken out and scaled to their track, its
 //! stock parts fitted to its figures.
 //!
-//! PHASE 5: an Evolution truck's bump maps as normal maps, its lamps and their glow, its axle bars and shocks (the
-//! suspension art); a CPR car has no lamps.
+//! An Evolution truck's lamps are the TRK's, drawn through MTM2's lamps (`evoLights`), with its lens groups' glow.
+//! PHASE 5: an Evolution truck's bump maps as normal maps, its axle bars and shocks (the suspension art); a CPR car
+//! has no lamps.
 
 use crate::art::{load_art_texture, ArtOptions};
 use crate::evo_models::{decode_smf_model, load_evo_model_textures, stem_upper, SmfMeshInfo};
 use crate::model::decode_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
-use crate::render_data::{Bounds, Model, ModelMesh, Texture, TruckPart, TruckRender};
+use crate::render_data::{lamp_texture_key, Bounds, Model, ModelMesh, Texture, TruckLight, TruckPart, TruckRender};
 use crate::truck::{BuiltTruck, TireSize, TruckSim};
 use openphotex::cpr::cmd::{cmd_face_triangles, cmd_wing_packages, parse_cpr_cmd, CMD_NORMAL_SCALE, CMD_POSITION_SCALE, CMD_UV_SCALE};
 use openphotex::cpr::garage::cpr_default_setup;
@@ -269,6 +270,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             }
         }
     }
+    let (lights, light_textures) = evo_lights(view, &manifest);
     let mut parts = vec![TruckPart { role: "body".into(), model: body }];
     for (role, m) in [("tireLeft", tire_left), ("tireRight", tire_right), ("axleFront", axle_front), ("axleRear", axle_rear)] {
         if let Some(model) = m {
@@ -278,7 +280,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
     let textures: Vec<Texture> = textures.into_iter().map(|(k, mut t)| {
         t.name = k;
         t
-    }).collect();
+    }).chain(light_textures).collect();
     // What it names and no archive has (`TruckRender::missing`): an add-on that uses the stock tires of a game whose
     // archives are not mounted has none, and rolls on MTM2's tires (sim-worker.js `S.TRUCK.tireRadiusFt`).
     let mut missing: Vec<String> = missing.into_iter().collect();
@@ -295,7 +297,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             rest_hubs: None,
             game: Some(game.into()),
         },
-        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, missing, ..Default::default() },
+        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, missing, lights, ..Default::default() },
         textures,
     })
 }
@@ -330,6 +332,54 @@ pub fn with_helmet(body: Model, helmet: Option<Model>, at: Option<[f64; 3]>) -> 
     out.bounds = bounds;
     out
 }
+
+/// The TRK's lights in the shape MTM2's lamps take (foreign-truck-build.js `evoLights`), with their lens bitmaps' and
+/// cones' textures under their lamp keys (`lamp_texture_key`). A name of `NULL` is none.
+fn evo_lights(view: &PodSet, manifest: &openphotex::evo::trk::EvoTrk) -> (Vec<TruckLight>, Vec<Texture>) {
+    let named = |name: Option<&String>| {
+        let title = name.map(|n| pod_path_title(n).to_uppercase()).unwrap_or_default();
+        if title == "NULL" || title.starts_with("NULL.") { String::new() } else { title }
+    };
+    let lights: Vec<TruckLight> = manifest
+        .lights
+        .iter()
+        .map(|l| TruckLight {
+            kind: l.light_type.unwrap_or(0.0) as i32,
+            pos: l.pos.as_ref().map(|p| [p.x, p.y, p.z]).unwrap_or([0.0; 3]),
+            radius: l.bitmap_radius.unwrap_or(0.0),
+            heading: l.heading.unwrap_or(0.0),
+            pitch: l.pitch.unwrap_or(0.0),
+            spin: l.spin_speed.unwrap_or(0.0),
+            cone_length: l.cone_length.unwrap_or(0.0),
+            cone_base: l.cone_base_radius.unwrap_or(0.0),
+            cone_rim: l.cone_rim_radius.unwrap_or(0.0),
+            ms_on: l.ms_on.unwrap_or(0.0),
+            ms_off: l.ms_off.unwrap_or(0.0),
+            source: named(l.source_bitmap.as_ref()),
+            cone_texture: named(l.cone_texture.as_ref()),
+            ..Default::default()
+        })
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for l in &lights {
+        for n in [l.source.clone(), if l.cone_length > 0.0 { l.cone_texture.clone() } else { String::new() }] {
+            if !n.is_empty() && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    let textures = names
+        .iter()
+        .filter_map(|n| {
+            crate::evo_models::load_evo_texture(view, n).map(|mut t| {
+                t.name = lamp_texture_key(n);
+                t
+            })
+        })
+        .collect();
+    (lights, textures)
+}
+
 
 /// Where a CPR car's wheels go and the one tire the simulation rolls on (`cprWheelPlaces`): `(anchors, rest_hubs,
 /// tire, tire_lift)`. `parts` are tireFR, tireFL, tireRR, tireRL, then the fallback left and right.

@@ -265,6 +265,10 @@ pub struct TruckModel {
     pub hull: Vec<[f64; 3]>,
     /// The TRK's lamps as the base look draws them (truck-object.js `createLamps`), in the TRK's order.
     pub lamps: Vec<TruckLamp>,
+    /// A 4x4 Evolution truck's lens groups drawn again as their glow (truck-object.js `createEvoLampGlow`): each its
+    /// group's triangles in its own art, added to the picture, unlit, at the brightness the race gives it
+    /// (`RaceDraw::lamp_glows`).
+    pub glows: Vec<SceneMesh>,
 }
 
 /// A lamp as the base look draws it: a lens sprite `radius * 2` across in its own bitmap, and for a lamp with a cone

@@ -232,6 +232,8 @@ pub struct App {
     pause_pad: omc_ui::bitmap::nav::PadNav,
     desk: crate::race_console::SharedDesk,
     gold: crate::gold::Gold,
+    /// When the views' tilts and zooms the keys or the wheel last changed are written (`keep_camera`).
+    camera_save_at: Option<Instant>,
     flyer: Option<omc_rules::fly_controller::FlyController>,
     /// The message table the free camera and the replay were given (`Shell::strings_generation`).
     strings_seen: u64,
@@ -387,6 +389,7 @@ impl App {
             pause_pad: Default::default(),
             desk: Default::default(),
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
+            camera_save_at: None,
             flyer: None,
             strings_seen: 0,
             watching: false,
@@ -520,6 +523,8 @@ impl App {
         let saved_view = self.args.view.or(Some(s.view));
         let (target, view) = (self.rig.target, self.rig.view);
         self.rig = CameraRig::new(crate::race_settings::rig_settings(s, camera), saved_view);
+        // Each view's tilt and wheel zoom from the last races (race.js `keptTilt`, `createCameraLook`'s `saved`).
+        self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
         self.rig.target = target;
         if self.args.view.is_none() && view != self.rig.view && self.menu_flow.as_ref().is_some_and(|f| f.demo) {
             self.rig.view = view;
@@ -1144,7 +1149,9 @@ impl App {
     /// The window back from a race the menus started; the session stopped.
     pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
         let mut r = self.run.take()?;
-        // What the race's keys changed (the view, the zoom held in Z mode) kept for the next races.
+        // What the race's keys changed (the view, the zoom held in Z mode, each view's tilt and wheel zoom) kept for the
+        // next races.
+        let _ = self.keep_camera(true);
         self.save_settings();
         crate::race_console::unregister(&mut self.shell.console);
         crate::fly_by::unregister(&mut self.shell.console);
@@ -1278,6 +1285,7 @@ impl App {
         if let Some(z) = keep {
             self.shell.settings.z_mode_zoom = z;
         }
+        let _ = self.keep_camera(false);
         let buttons = self.pause_buttons();
         self.update_desk();
 
@@ -1853,6 +1861,7 @@ impl App {
             race: omc_render::renderer::RaceDraw {
                 inside: looks.inside,
                 lamps: &looks.lamps,
+                lamp_glows: &looks.glows,
                 cockpit: looks.cockpit,
                 mirror: looks.mirror,
                 drag_beams: self.shell.settings.drag_beams,
@@ -2165,6 +2174,9 @@ impl App {
 /// The longest a frame waits for the session's tick that takes a step boundary just passed, ms.
 const SIM_WAIT_MS: u64 = 4;
 
+/// How long the camera's keys and the wheel rest before each view's tilt and zoom are written (race.js `zoomSave`).
+const KEEP_CAMERA_S: f64 = 0.4;
+
 /// A race message (race.js `say`): a notice in a single-player race's chat box when it has one (`soloChat.notice`),
 /// else the caption bar's (`caption.show`). The fields apart, for the frame's code that holds the running race.
 fn race_message(chat: &mut Option<crate::race_chat::RaceChat>, caption: &mut Option<(String, Instant, f64)>, settings: &omc_rules::settings::Settings, text: String, seconds: f64) {
@@ -2293,7 +2305,13 @@ impl ApplicationHandler for App {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // The views' tilts and zooms not yet written, kept for the next game.
+                if self.keep_camera(true) {
+                    self.save_settings();
+                }
+                event_loop.exit()
+            }
             WindowEvent::Resized(size) => {
                 if let Some(r) = self.run.as_mut() {
                     r.renderer.resize(size.width, size.height, r.window.scale_factor());
@@ -2698,6 +2716,7 @@ impl App {
             time_s,
             trucks: &self.truck_models,
             lamps: &self.looks.truck_lamps,
+            glows: &self.looks.truck_glows,
             flags: crate::race_effects::Flags::of(&self.shell.settings),
             rich_lamps: self.shell.settings.truck_lamps.then(|| crate::race_looks::RichLamps::in_weather(self.weather)),
             ground_down: self.ground_clock.down,
@@ -3013,6 +3032,25 @@ impl App {
         } else {
             f.set_enabled(false);
         }
+    }
+
+    /// Each view's tilt and wheel zoom, when the keys or the wheel changed them, kept for the next races and games:
+    /// written once they rest `KEEP_CAMERA_S` (race.js `zoomSave`, 400 ms), or at once with `now` (the race's end).
+    /// True when `now` left something for the caller to write.
+    fn keep_camera(&mut self, now: bool) -> bool {
+        if let Some((tilts, zooms)) = self.rig.take_kept() {
+            self.shell.settings.camera_tilt = crate::race_settings::stored_by_view(&tilts);
+            self.shell.settings.camera_zoom = crate::race_settings::stored_by_view(&zooms);
+            self.camera_save_at = Some(Instant::now() + std::time::Duration::from_secs_f64(KEEP_CAMERA_S));
+        }
+        if !self.camera_save_at.is_some_and(|at| now || Instant::now() >= at) {
+            return false;
+        }
+        self.camera_save_at = None;
+        if !now {
+            self.save_settings();
+        }
+        now
     }
 
     /// GOLD's asks of the race.

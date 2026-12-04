@@ -434,6 +434,102 @@ pub fn start_lamp_glow(lit: f64, daylight: f64) -> f64 {
     lit * START_LAMPS.glow * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
 }
 
+/*
+  4x4 Evolution's lamp groups (EVO2_EXE_ANALYSIS.md 6.6). An Evolution truck's body model has a group per lamp lens
+  (LIGHTHL and the rest). At load 4x42.exe moves each a little off the body (`0x5d6f50`) and pairs it with a TRK light
+  by the light's type and side. After the body it draws each group again, added to the picture, in white at the
+  light's brightness this frame (`0x5f8a40`): the lamp's level times how squarely it faces the viewer.
+*/
+
+/// The lamp groups 4x42.exe knows, in `EVO_LAMP_NUDGE`'s order.
+pub const EVO_LAMP_GROUPS: [&str; 9] = ["BC", "BL", "BR", "FL", "FR", "HL", "HR", "RL", "RR"];
+
+/// How many times `0x5f8a40` draws each group's glow (`EVO_LAMP_PASSES`): twice for the head, fog and brake lamps,
+/// once for the rest.
+pub fn evo_lamp_passes(group: &str) -> f64 {
+    match group {
+        "BC" | "RL" | "RR" => 1.0,
+        _ => 2.0,
+    }
+}
+
+/// A body group's lamp (`evoLampGroup`: "HL" for LIGHTHL), or None for a group that is not one.
+pub fn evo_lamp_group(group_name: &str) -> Option<&'static str> {
+    let upper = group_name.to_uppercase();
+    let rest = upper.strip_prefix("LIGHT")?;
+    EVO_LAMP_GROUPS.iter().copied().find(|g| *g == rest)
+}
+
+/// Each lamp group's light by its index in `lights` (`evoLampLights`), as `0x5d6f50` pairs them: a headlight (type 0)
+/// with HL and FL left of the middle, HR and FR right of it; a brake lamp (type 1) more than 0.1 ft off the middle
+/// with BL or BR, else BC; a reversing lamp (type 5) with RL or RR. A later light of the same place takes it.
+pub fn evo_lamp_lights(lights: &[Lamp]) -> Vec<(&'static str, usize)> {
+    let mut paired: Vec<(&'static str, usize)> = Vec::new();
+    let mut set = |g: &'static str, i: usize| match paired.iter_mut().find(|(k, _)| *k == g) {
+        Some(slot) => slot.1 = i,
+        None => paired.push((g, i)),
+    };
+    for (i, light) in lights.iter().enumerate() {
+        let x = light.pos[0];
+        match light.kind {
+            1 if x <= -0.1 || x > 0.1 => set(if x >= 0.0 { "BR" } else { "BL" }, i),
+            1 => set("BC", i),
+            0 if x >= 0.0 => {
+                set("HR", i);
+                set("FR", i);
+            }
+            0 => {
+                set("HL", i);
+                set("FL", i);
+            }
+            5 => set(if x >= 0.0 { "RR" } else { "RL" }, i),
+            _ => {}
+        }
+    }
+    paired
+}
+
+/// The light a lamp group is paired with (`evoLampLights(lights)[group]`).
+pub fn evo_lamp_light(lights: &[Lamp], group: &str) -> Option<usize> {
+    evo_lamp_lights(lights).into_iter().find(|(g, _)| *g == group).map(|(_, i)| i)
+}
+
+/// A lamp's level, 0 to 1, by `0x44cc50` (`evoLampLevel`). With the lamp switch as MTM2's (0 or 2): a headlight (types
+/// 0 and 3) at 2, type 2 at 1 or more, a reversing lamp (5) in reverse, a lamp of another type at 2. A brake lamp (1)
+/// off the middle runs at half and is full under the brakes; on the middle it shines only under the brakes. None from
+/// the truck's own cockpit.
+pub fn evo_lamp_level(light: &Lamp, s: &LampState) -> f64 {
+    if light.kind < 0 {
+        return if s.night { 1.0 } else { 0.0 };
+    }
+    if s.cockpit {
+        return 0.0;
+    }
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    match light.kind {
+        0 | 3 => on(s.lamps == 2),
+        1 if s.braking => 1.0,
+        1 => if light.pos[0] != 0.0 { 0.5 } else { 0.0 },
+        2 => on(s.lamps >= 1),
+        5 => on(s.reverse),
+        _ => on(s.lamps >= 2),
+    }
+}
+
+/// How squarely a lamp faces the viewer (`viewer` in body game axes), by `0x44cc50` (`evoLampFacing`): the share of the
+/// way to the viewer that lies along the lamp's heading, not below 0. A brake or reversing lamp shows at least 0.7.
+pub fn evo_lamp_facing(light: &Lamp, viewer: [f64; 3]) -> f64 {
+    let d = [viewer[0] - light.pos[0], viewer[1] - light.pos[1], viewer[2] - light.pos[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let len = if len > 0.0 { len } else { 1.0 };
+    let facing = ((d[0] * light.heading.sin() + d[2] * light.heading.cos()) / len).max(0.0);
+    if (light.kind == 1 || light.kind == 5) && facing < 0.7 {
+        0.7
+    } else {
+        facing
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +773,33 @@ mod tests {
         // A replay's truck, given without its lamps, takes the game's pool 6 ft ahead of it.
         let (_, slots) = place_headlight_pools(&[PoolTruck { own_pool: false, pool: None, ..t }], &PoolEnv { daylight: 0.0, ..DAY }, 1);
         assert_eq!((slots[0].intensity, slots[0].angle), (2.4, DEFAULT_POOL_ANGLE));
+    }
+
+    /// game/truck-lights.js's 4x4 Evolution lamp groups (tests/truck-lights.test.mjs).
+    #[test]
+    fn evolution_lamp_groups_pair_light_and_glow() {
+        assert_eq!(evo_lamp_group("LightHL"), Some("HL"));
+        assert_eq!(evo_lamp_group("LIGHTX"), None);
+        assert_eq!(evo_lamp_group("BODY"), None);
+        let lamp = |kind: i32, x: f64, heading: f64| Lamp { kind, pos: [x, 1.0, if kind == 0 { 5.0 } else { -5.0 }], heading, ..Default::default() };
+        let lights = [lamp(0, -2.0, 0.0), lamp(0, 2.0, 0.0), lamp(1, -2.0, std::f64::consts::PI), lamp(1, 0.0, std::f64::consts::PI), lamp(5, 1.0, std::f64::consts::PI)];
+        assert_eq!(evo_lamp_light(&lights, "HL"), Some(0));
+        assert_eq!(evo_lamp_light(&lights, "FR"), Some(1));
+        assert_eq!(evo_lamp_light(&lights, "BL"), Some(2));
+        assert_eq!(evo_lamp_light(&lights, "BC"), Some(3));
+        assert_eq!(evo_lamp_light(&lights, "RR"), Some(4));
+        assert_eq!(evo_lamp_light(&lights, "RL"), None);
+        let on = LampState { lamps: 2, ..Default::default() };
+        assert_eq!(evo_lamp_level(&lights[0], &on), 1.0);
+        assert_eq!(evo_lamp_level(&lights[0], &LampState::default()), 0.0);
+        assert_eq!(evo_lamp_level(&lights[2], &LampState::default()), 0.5);
+        assert_eq!(evo_lamp_level(&lights[3], &LampState::default()), 0.0);
+        assert_eq!(evo_lamp_level(&lights[3], &LampState { braking: true, ..Default::default() }), 1.0);
+        assert_eq!(evo_lamp_level(&lights[0], &LampState { cockpit: true, ..on }), 0.0);
+        // Straight ahead of a headlight it faces in full, behind it not at all; a brake lamp always shows 0.7.
+        assert!((evo_lamp_facing(&lights[0], [-2.0, 1.0, 50.0]) - 1.0).abs() < 1e-9);
+        assert_eq!(evo_lamp_facing(&lights[0], [-2.0, 1.0, -50.0]), 0.0);
+        assert_eq!(evo_lamp_facing(&lights[2], [-2.0, 1.0, 50.0]), 0.7);
+        assert_eq!((evo_lamp_passes("HL"), evo_lamp_passes("RL")), (2.0, 1.0));
     }
 }

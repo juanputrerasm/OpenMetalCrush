@@ -234,6 +234,8 @@ pub struct ReplayScene<'a> {
     /// The race's truck models, whose bodies the film's damage dents, and their lamps (by model).
     pub trucks: &'a [omc_render::TruckModel],
     pub lamps: &'a [Vec<omc_rules::truck_lights::Lamp>],
+    /// Each model's 4x4 Evolution lens groups' glows (`RaceLooks::truck_glows`).
+    pub glows: &'a [Vec<(usize, f64)>],
     /// Options, Effects, for what the trucks throw up ("Replay effects" with "Rich particles": `effects`).
     pub flags: crate::race_effects::Flags,
     /// "Truck lamps", with the weather's daylight (`race_looks::truck_lamps`).
@@ -784,9 +786,13 @@ impl ReplayView {
         // The sparks' light in the dark (tire-effects.js `sparkLight`).
         pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
         let mut lamps = Vec::new();
+        let mut glows = Vec::new();
         for (k, (i, pose)) in poses.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i, p))).enumerate() {
             let Some(list) = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)) else { continue };
             lamps.extend(crate::race_looks::truck_lamps(k, pose, list, &lamp_state, self.bodies.knocks(i), camera.position, self.clock * 1000.0, s.rich_lamps));
+            if let Some(g) = self.slot_models.get(i).and_then(|m| s.glows.get(*m)).filter(|g| !g.is_empty()) {
+                glows.extend(crate::race_looks::evo_glows(k, pose, list, g, &lamp_state, camera.position, self.clock * 1000.0));
+            }
         }
         // Dust, tracks, spray and sparks, as in the race, read off the film (replay.js `tireFx.update`, `hit`): only as
         // the film plays forward; played backward, or jumped about in, nothing new is thrown. The port's own with "Rich
@@ -912,7 +918,7 @@ impl ReplayView {
             backdrops: s.backdrops,
             hud: &hud,
             layer: None,
-            race: omc_render::renderer::RaceDraw { lamps: &lamps, contact: &contact, pools: &pools, ground_lit: headlights, ..Default::default() },
+            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, ground_lit: headlights, ..Default::default() },
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();

@@ -35,6 +35,25 @@ pub fn rig_settings(s: &Settings, camera_system: Option<&str>) -> RigSettings {
     }
 }
 
+/// A value kept for each view (`settings.cameraTilt`, `settings.cameraZoom`: `{ [view]: number }`) as the rig takes it:
+/// keys that are view numbers, values that are finite numbers.
+pub fn kept_by_view(stored: &serde_json::Map<String, serde_json::Value>) -> std::collections::BTreeMap<u32, f64> {
+    stored
+        .iter()
+        .filter_map(|(k, v)| Some((k.parse::<u32>().ok().filter(|_| k.bytes().all(|b| b.is_ascii_digit()))?, v.as_f64().filter(|x| x.is_finite())?)))
+        .collect()
+}
+
+/// The rig's kept values as stored (`{ [view]: number }`); a whole number stays one, as race.js's rounded tilt.
+pub fn stored_by_view(kept: &std::collections::BTreeMap<u32, f64>) -> serde_json::Map<String, serde_json::Value> {
+    kept.iter()
+        .map(|(k, v)| {
+            let value = if v.fract() == 0.0 && v.abs() < 1e15 { serde_json::Value::from(*v as i64) } else { serde_json::Value::from(*v) };
+            (k.to_string(), value)
+        })
+        .collect()
+}
+
 /// The gamepad as the race reads it each frame (`createGamepadInput` with the settings' getters, `createRumble`).
 #[derive(Debug, Clone)]
 pub struct PadSettings {
@@ -98,6 +117,16 @@ pub fn apply_to_init(init: &mut SessionInit, s: &Settings, demo: bool, player: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `settings.cameraTilt` and `cameraZoom` as race.js stores them, `{ "14": -1200, "19": 1.21 }`.
+    #[test]
+    fn views_kept_values_round_trip() {
+        let stored: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{ "14": -1200, "19": 1.21, "x": 2, "3": "a" }"#).unwrap();
+        let kept = kept_by_view(&stored);
+        assert_eq!(kept.into_iter().collect::<Vec<_>>(), vec![(14, -1200.0), (19, 1.21)]);
+        let back = stored_by_view(&kept_by_view(&stored));
+        assert_eq!(serde_json::Value::Object(back).to_string(), r#"{"14":-1200,"19":1.21}"#);
+    }
 
     #[test]
     fn the_draw_distance_and_the_cameras_follow_the_settings() {

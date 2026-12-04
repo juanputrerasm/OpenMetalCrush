@@ -13,6 +13,7 @@ use crate::cameras::{
     short_views, system_shortcut, system_views, zoom_to_fov, ChaseCamera, ChaseOptions, Look, Straight, CAMERA_CLEAR_FT, CAMERA_PITCH_MAX,
     CAMERA_PITCH_MIN, CAMERA_PITCH_RATE, CAMERA_TILT_RATE, COCKPIT_EYE,
 };
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 /// The camera options (Options, Advanced, Cameras).
@@ -108,6 +109,10 @@ pub struct CameraRig {
     /// the truck, and the factor on their distance, beside the race's own. 0 and 1 in a race.
     pub replay_turn: f64,
     pub replay_zoom: f64,
+    /// The tilt kept for each view from the last races (race.js `keptTilt`, `settings.cameraTilt`), game units.
+    kept_tilt: BTreeMap<u32, f64>,
+    /// A view's tilt or the wheel's zoom changed since `take_kept`.
+    kept_changed: bool,
 }
 
 fn mat_vec(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
@@ -120,12 +125,36 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
 }
 
 impl CameraRig {
-    /// The views of the camera system; a saved view that is one of them, else the system's third (or last).
+    /// The views of the camera system; a saved view the Camera key reaches (one of them, or with the short cycle one
+    /// of its views), else the system's third (or last). OpenMTM2 takes the system's views only, so a view of the short
+    /// cycle outside them (the MTM2 Chase Near or Chase Far under OMTM2's cameras) started the next race in Chase Far
+    /// (docs/OPENMTM2_BUGS.md).
     pub fn new(settings: RigSettings, saved_view: Option<u32>) -> CameraRig {
         let views = system_views(&settings.camera_system, settings.z_mode_cameras);
-        let view = saved_view.filter(|v| views.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
+        let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
+        let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0 }
+        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_changed: false }
+    }
+
+    /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
+    /// `createCameraLook`'s `saved`: `settings.cameraTilt`, `settings.cameraZoom`).
+    pub fn keep(&mut self, tilts: BTreeMap<u32, f64>, zooms: &BTreeMap<u32, f64>) {
+        self.kept_tilt = tilts.into_iter().filter(|(_, v)| v.is_finite()).collect();
+        self.look = CameraLook::new(self.settings.look, Some(zooms));
+        self.last_view = None;
+    }
+
+    /// The tilts and zooms to keep for the next races, when either changed since the last ask (race.js: saved once
+    /// the wheel or the keys rest).
+    pub fn take_kept(&mut self) -> Option<(BTreeMap<u32, f64>, BTreeMap<u32, f64>)> {
+        std::mem::take(&mut self.kept_changed).then(|| (self.kept_tilt.clone(), self.look.zooms().clone()))
+    }
+
+    /// The tilt kept for a view, held to the pitches it allows (`keptTilt`); 0 for none.
+    fn kept_tilt_of(&self, mode: u32) -> f64 {
+        let (Some(base), Some(kept)) = (camera_mode(mode).map(|m| m.pitch), self.kept_tilt.get(&mode)) else { return 0.0 };
+        kept.clamp(CAMERA_PITCH_MIN - base, CAMERA_PITCH_MAX - base)
     }
 
     /// The chase camera starts afresh (replay.js `chase.reset()`: another truck watched).
@@ -190,6 +219,10 @@ impl CameraRig {
             return;
         }
         self.pitch_by = (self.pitch_by + way * CAMERA_TILT_RATE * dt).clamp(CAMERA_PITCH_MIN - base, CAMERA_PITCH_MAX - base);
+        // Kept for this view in the next races, as the wheel's zoom is (the game's sticky view keeps one view's pitch,
+        // 0x52b780).
+        self.kept_tilt.insert(self.view, self.pitch_by.round());
+        self.kept_changed = true;
     }
 
     /// View Left and View Right turn the chase camera round the truck, a quarter turn a second (`0x52cd90`).
@@ -229,8 +262,8 @@ impl CameraRig {
 
     /// The wheel: zoom the view (not the cockpit).
     pub fn wheel(&mut self, delta_y: f64) {
-        if self.view != 0 {
-            self.look.wheel(self.view, delta_y);
+        if self.view != 0 && self.look.wheel(self.view, delta_y).is_some() {
+            self.kept_changed = true;
         }
     }
 
@@ -239,7 +272,7 @@ impl CameraRig {
         let base_fov = fov_base(self.settings.chase_fov);
         if self.last_view != Some(self.view) {
             self.last_view = Some(self.view);
-            self.pitch_by = 0.0;
+            self.pitch_by = self.kept_tilt_of(self.view);
             self.heading_by = 0.0;
             self.look.reset();
             if !camera_mode(self.view).is_some_and(|m| m.dist > 0.0) {
@@ -330,6 +363,40 @@ mod tests {
         rig.next_view(None, true);
         assert_eq!(rig.view, 14);
         assert_eq!(rig.shortcut("Digit2", false), Some(19));
+    }
+
+    /// A view of the short cycle outside the system's views is the next race's view too (OpenMTM2 started Chase Far).
+    #[test]
+    fn the_short_cycles_view_is_kept_for_the_next_race() {
+        let short = RigSettings { short_view_cycle: Some(vec![0, 1, 2]), ..Default::default() };
+        assert_eq!(CameraRig::new(short.clone(), Some(1)).view, 1, "MTM2's Chase Near under OMTM2's cameras");
+        assert_eq!(CameraRig::new(RigSettings::default(), Some(1)).view, 14, "not a view the Camera key reaches");
+        assert_eq!(CameraRig::new(short, Some(5)).view, 14);
+    }
+
+    /// Each view's tilt and wheel zoom are kept for the next races (race.js `keptTilt`, `cameraZoom`).
+    #[test]
+    fn each_views_tilt_and_zoom_are_kept() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let mut rig = CameraRig::new(RigSettings::default(), Some(14));
+        rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert!(rig.take_kept().is_none(), "nothing changed");
+        rig.wheel(100.0);
+        rig.frame(&truck(), ViewKeys { camera_up: true, ..Default::default() }, 0.0, 0.1, &world);
+        let (tilts, zooms) = rig.take_kept().expect("kept");
+        assert!(tilts[&14] != 0.0 && zooms[&14] > 1.0, "{tilts:?} {zooms:?}");
+        assert!(rig.take_kept().is_none(), "asked once");
+        // The next race starts each view where it was left.
+        let mut next = CameraRig::new(RigSettings::default(), Some(14));
+        next.keep(tilts.clone(), &zooms);
+        next.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert_eq!(next.pitch_by, tilts[&14]);
+        assert_eq!(next.look.zoom(14), zooms[&14]);
+        // Another view starts level, at its own distance.
+        next.next_view(None, false);
+        next.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert_eq!((next.pitch_by, next.look.zoom(next.view)), (0.0, 1.0));
     }
 
     #[test]

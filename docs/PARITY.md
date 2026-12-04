@@ -222,6 +222,21 @@ Silent updates to v0.7.5, ported under the same version:
   console's commands get no table yet). Tests: `strings` (a language change takes effect at once), `screens` (a
   sample of screens in Spanish, a switch between two frames of one screen), and the drivers, drag event, tournament
   and Connect screens' own.
+- **A 4x4 Evolution vehicle's lamps (foreign-truck-build.js `evoLights`, truck-object.js `createEvoLampGlow`):** a
+  player's report: Evo 1 and 2 vehicles showed no lamps. OMC's `foreign_truck::evo_truck` left the TRK's lights out,
+  so they had no lens, beam, headlight pool or Headlights key, and the lens groups' glow (game/truck-lights.js
+  `evoLampLights`, `evoLampLevel`, `evoLampFacing`, `EVO_LAMP_PASSES`) was never ported. Now the lights and their art
+  are built (`evo_lights`), and each lens group paired with a light is drawn again over the body, added to the picture
+  at its brightness (`track_scene::evo_glow_groups`, `race_looks::evo_glows`, renderer `LampGlow`, world.wgsl's glow
+  instance). Unlike OpenMTM2, whose glow shares the body's geometry, the glow does not follow a dented panel. Tests:
+  `truck_lights` `evolution_lamp_groups_pair_light_and_glow`, `omc-assets/tests/evo_lamps.rs` (Evo 2's TRUCK.POD).
+- **Each view's tilt and wheel zoom kept (race.js `keptTilt`, `createCameraLook`'s `saved` and `onZoom`):** a
+  player's report: the wheel's zoom started afresh every race. OMC never read or wrote `settings.cameraTilt` and
+  `settings.cameraZoom`. Now the rig takes them at the start (`CameraRig::keep`) and gives back what the keys and the
+  wheel changed (`take_kept`), written 0.4 s after they rest, at the race's end and when the window closes
+  (`App::keep_camera`). Tests: `camera_rig` `each_views_tilt_and_zoom_are_kept`, `race_settings`
+  `views_kept_values_round_trip`. The same report's view forgotten between races is an OpenMTM2 bug with the short
+  camera cycle (docs/OPENMTM2_BUGS.md), changed here.
 
 ## OMC's own: Kpodman lite (based on KPodman 1.1.1)
 

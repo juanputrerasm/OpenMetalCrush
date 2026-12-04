@@ -195,6 +195,11 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 #endif
     out.uv = v.uv;
     out.color = v.color;
+    // A 4x4 Evolution lens group's glow (renderer.rs `GLOW_INSTANCE`): its art's colour times its brightness, added to
+    // the picture by its alpha as three.js's `AdditiveBlending` at `color` passes and `opacity` brightness.
+    if (inst.info.x & 4u) != 0u {
+        out.color = vec4<f32>(v.color.rgb * bitcast<f32>(inst.info.w), v.color.a);
+    }
     out.flags = v.flags;
     out.depth = view_depth(world);
     out.world = world;
@@ -392,6 +397,14 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
 #ifdef START_LAMPS
     rgb += lamp_glow;
+#endif
+#ifndef BACKDROP
+    // A 4x4 Evolution lens group's glow (renderer.rs `GLOW_INSTANCE`): light added to the picture, not tone mapped, and
+    // dimmed by the fog's cover as the classic fog has it (atmosphere.js `classicFogDims`).
+    if (in.inst_flags & 4u) != 0u {
+        let f = clamp((in.depth - view.fog.x) / max(view.fog.y - view.fog.x, 1e-3), 0.0, 1.0) * view.fog.z;
+        return vec4<f32>(rgb * (1.0 - f), c.a);
+    }
 #endif
     rgb = tone(rgb);
 #ifdef BACKDROP

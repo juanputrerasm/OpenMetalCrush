@@ -568,6 +568,9 @@ pub struct RaceLooks {
     pub truck_cockpits: Vec<Option<usize>>,
     /// The TRK lamps of each built truck, as the rules read them.
     pub truck_lamps: Vec<Vec<omc_rules::truck_lights::Lamp>>,
+    /// Each built truck's 4x4 Evolution lens groups' glows (`TruckModel::glows`): the lamp of `truck_lamps` each is
+    /// paired with and how many times 4x42.exe draws it (`EVO_LAMP_PASSES`).
+    pub truck_glows: Vec<Vec<(usize, f64)>>,
     /// The drag tree's layer and its level palette colours (track-build.js `dragTreeColours`).
     pub drag_tree: Option<TextureRef>,
     pub drag_tree_colours: Vec<(u8, [u8; 3])>,
@@ -911,20 +914,13 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
         }
     }
     scene.textures = TextureSet { arrays: p.arrays, cp4_mips: p.cp4_mips.into_iter().collect(), clamp_v: p.backdrop_arrays.into_iter().collect() };
-    let truck_lamps = r
-        .trucks
-        .iter()
-        .map(|t| {
-            t.lights
-                .iter()
-                .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius })
-                .collect()
-        })
-        .collect();
+    let truck_lamps = r.trucks.iter().map(rule_lamps).collect();
+    let truck_glows = r.trucks.iter().map(|t| evo_glow_groups(t).into_iter().map(|(_, lamp, passes)| (lamp, passes)).collect()).collect();
     let looks = RaceLooks {
         cockpit_layouts: r.cockpits.iter().map(|c| c.layout.clone()).collect(),
         truck_cockpits: r.trucks.iter().map(|t| t.cockpit).collect(),
         truck_lamps,
+        truck_glows,
         drag_tree: scene.drag_tree,
         drag_tree_colours: r.drag_tree_colours.clone().unwrap_or_default(),
         drag_beams: false,
@@ -1047,6 +1043,38 @@ pub fn drag_beams_mesh(checkpoints: &[openphotex_sim::mtm2::world::checkpoints::
     Some(out)
 }
 
+/// A truck's TRK lamps as the rules read them.
+fn rule_lamps(t: &TruckRender) -> Vec<omc_rules::truck_lights::Lamp> {
+    t.lights
+        .iter()
+        .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius })
+        .collect()
+}
+
+/// A 4x4 Evolution truck's lens groups that glow (truck-object.js `createEvoLampGlow`, game/truck-lights.js
+/// `evoLampGroup`, `evoLampLights`): each body mesh of a lamp group paired with a TRK light, as `(mesh, lamp, passes)`.
+/// Empty for a truck with none (every MTM truck).
+fn evo_glow_groups(t: &TruckRender) -> Vec<(usize, usize, f64)> {
+    use omc_rules::truck_lights as tl;
+    let Some(body) = t.parts.iter().find(|x| x.role == "body") else { return Vec::new() };
+    if t.game.is_none() || t.lights.is_empty() {
+        return Vec::new();
+    }
+    let lamps = rule_lamps(t);
+    let paired = tl::evo_lamp_lights(&lamps);
+    body.model
+        .meshes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !m.positions.is_empty())
+        .filter_map(|(k, m)| {
+            let group = tl::evo_lamp_group(&m.group_name)?;
+            let lamp = paired.iter().find(|(g, _)| *g == group)?.1;
+            Some((k, lamp, tl::evo_lamp_passes(group)))
+        })
+        .collect()
+}
+
 /// A truck's parts by role (`createTruckObject`): the body at the origin, each corner's tire (its own, else the left
 /// or right one by the side it is on) about its hub, the axles about their middles.
 fn truck_model(p: &mut Packer, r: &RenderData, t: &TruckRender, look: Look) -> TruckModel {
@@ -1083,7 +1111,22 @@ fn truck_model(p: &mut Packer, r: &RenderData, t: &TruckRender, look: Look) -> T
             beam: (l.cone_length > 0.0).then(|| Beam { length: l.cone_length as f32, base: l.cone_base as f32, rim: l.cone_rim as f32, fuzz: l.cone_texture_id.and_then(|id| p.texture(r, id)) }),
         })
         .collect();
+    // A 4x4 Evolution truck's lens groups again, as their glow (truck-object.js `createEvoLampGlow`): each in its own
+    // art, added to the picture, unlit, not writing depth; its brightness is the race's.
+    let glows = evo_glow_groups(t)
+        .into_iter()
+        .filter_map(|(k, _, _)| {
+            let mesh = &part("body")?.meshes[k];
+            let texture = mesh.texture.and_then(|id| p.texture(r, id));
+            let n = mesh.positions.len() / 3;
+            let mut uvs = mesh.uvs.clone();
+            uvs.resize(n * 2, 0.0);
+            let material = Material { texture, color: [255; 4], double_sided: mesh.double_sided, blended: true, additive: true, lighting: Lighting::Unlit, ..Default::default() };
+            Some(SceneMesh { positions: mesh.positions[..n * 3].to_vec(), uvs, indices: (0..n as u32).collect(), parts: vec![MeshPart { first_index: 0, index_count: n as u32, material }], ..Default::default() })
+        })
+        .collect();
     TruckModel {
+        glows,
         lamps,
         body: mesh(p, part("body")),
         wheels,
