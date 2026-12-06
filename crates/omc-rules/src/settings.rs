@@ -4,7 +4,7 @@
 //! Pure: no IO. The app stores the JSON in the platform's config folder (`openmetalcrush/src/storage.rs`). The JSON is
 //! OpenMTM2's own shape (its keys, its values), so a file exported by OpenMTM2 reads here and one written here reads
 //! there. What OpenMetalCrush does not port keeps its place in `extra` untouched: the browser-only settings
-//! (`touchControls`, `offline`, `vr`, `installTipSeen`, `copyVideos`; docs/PARITY.md) and keys of a newer release.
+//! (`touchControls`, `offline`, `installTipSeen`, `copyVideos`; docs/PARITY.md) and keys of a newer release.
 //!
 //! The one desktop addition is `mounts` (stored as `omcMounts`): the install folder and the add-on archives as paths,
 //! the desktop's counterpart of OpenMTM2's OPFS copy, which is never exported in an options file.
@@ -593,6 +593,8 @@ pub struct Settings {
     pub fly_controls: FlyControls,
     /// One of `LANGUAGES` by id; `None` until Setup picks it from the system's.
     pub language: Option<String>,
+    /// Headset mode preferences (`vr::settings`, OpenMTM2 `game/vr/settings.js`).
+    pub vr: crate::vr::settings::VrSettings,
     /// The desktop's install folder and add-on archives, as paths (never exported).
     #[serde(rename = "omcMounts")]
     pub mounts: Mounts,
@@ -781,6 +783,7 @@ impl Default for Settings {
             physics: Physics::Auto,
             fly_controls: FlyControls::Traxx,
             language: None,
+            vr: crate::vr::settings::VrSettings::default(),
             mounts: Mounts::default(),
             extra: Map::new(),
         }
@@ -1453,7 +1456,7 @@ mod tests {
         assert_eq!(s.sound.master, 1.0);
         // The browser's settings stay as they were, for a file taken back to OpenMTM2.
         assert_eq!(s.extra["touchControls"], "on");
-        assert_eq!(s.extra["vr"], json!({ "hud": false }));
+        assert!(!s.vr.hud);
         assert_eq!(Settings::from_json("{ not json"), Settings::default());
         assert_eq!(Settings::migrate(json!([1, 2])), Settings::default());
     }

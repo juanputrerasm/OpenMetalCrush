@@ -30,6 +30,7 @@ mtmnet = { path = "../mtmnet" }
 url.workspace = true
 egui = { workspace = true }
 egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard"] }
+ab_glyph.workspace = true
 rfd = "0.18.0"
 
 [build-dependencies]

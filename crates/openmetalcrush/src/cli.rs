@@ -51,7 +51,10 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
                          picture)
   --panel <name>         with --menu, a panel opened over the screen (a dev check; with --shot, its hidden picture):
                          pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about
-  --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once";
+  --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once
+  --vr                   start in VR headset mode through OpenXR (PCVR via Vulkan)
+  --vr-mock              start in simulated stereo VR mode on the desktop window (for testing without a headset)
+  --vr-view <view>       starting VR view for this run: cab, chase-near or chase-far (not stored)";
 
 #[derive(Debug, Clone, Default)]
 pub struct Args {
@@ -105,6 +108,12 @@ pub struct Args {
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
     pub graphics_api: Option<omc_rules::settings::GraphicsApi>,
+    /// `--vr`: start in OpenXR headset mode.
+    pub vr: bool,
+    /// `--vr-mock`: start in simulated desktop stereo VR mode.
+    pub vr_mock: bool,
+    /// `--vr-view cab|chase-near|chase-far`: override starting VR view for this run.
+    pub vr_view: Option<omc_rules::vr::settings::VrView>,
     /// Filled in when the first frame is shown.
     pub load_ms: Option<f64>,
 }
@@ -160,6 +169,12 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--normal-water" => a.normal_water = true,
             "--puddles" => a.puddles = true,
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
+            "--vr" => a.vr = true,
+            "--vr-mock" => a.vr_mock = true,
+            "--vr-view" => {
+                let v = it.next().unwrap_or_default();
+                a.vr_view = Some(omc_rules::vr::settings::VrView::parse(&v).ok_or("--vr-view is cab, chase-near or chase-far")?);
+            }
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }

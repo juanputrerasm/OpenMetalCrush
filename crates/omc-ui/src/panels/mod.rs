@@ -101,6 +101,14 @@ pub trait PanelHost {
     fn kpodman(&mut self) -> Option<&mut dyn kpodman_lite::KpodmanHost> {
         None
     }
+    /// Whether an OpenXR runtime or mock VR mode is available.
+    fn vr_available(&self) -> bool {
+        false
+    }
+    /// Whether the game is currently presenting in VR.
+    fn vr_active(&self) -> bool {
+        false
+    }
 }
 
 /// A screen the Options footer leaves for (after asking about unsaved changes).
@@ -121,6 +129,7 @@ pub enum PanelAction {
     /// The mounted archives changed: mount again and read the catalogue afresh (ui/pod-refresh.js).
     Remount,
     ToggleFullscreen,
+    ToggleVr,
     Go(Screen),
     /// Instant Replay: a replay file to watch.
     Replay(PathBuf),

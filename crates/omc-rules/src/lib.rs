@@ -91,6 +91,7 @@ pub mod truck_lights;
 pub mod vegetation;
 pub mod videos;
 pub mod visuals;
+pub mod vr;
 pub mod water;
 pub mod water_waves;
 pub mod weather;

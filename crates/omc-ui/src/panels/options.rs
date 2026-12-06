@@ -3,7 +3,7 @@
 //!
 //! The controls edit a draft. Save puts it to use and stores it (`PanelAction::Use`); Close asks first when the draft
 //! differs from what is stored, then leaves without it. Every tab and control is OpenMTM2's, in its order, except the
-//! browser's (docs/PARITY.md): the Headset tab, the Touch controls, "Start without the server", "Copy the game's
+//! browser's (docs/PARITY.md): the Touch controls, "Start without the server", "Copy the game's
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
@@ -22,12 +22,13 @@ use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_P
 use omc_rules::settings::*;
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
+use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The tabs, in OpenMTM2's order (the Headset tab is the browser's).
-pub const TABS: [&str; 8] = ["Game", "Display", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
+/// The tabs, in OpenMTM2's order.
+pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -268,11 +269,12 @@ impl OptionsPanel {
                         option_columns(ui, |ui| match self.tab {
                             0 => self.game(ui, &t, host),
                             1 => self.display(ui, &t),
-                            2 => self.sound(ui, &t),
-                            3 => self.keys(ui, &t, host),
-                            4 => self.multiplayer(ui, &t),
-                            5 => self.extensions(ui, &t),
-                            6 => self.advanced(ui, &t),
+                            2 => self.headset(ui, &t, host),
+                            3 => self.sound(ui, &t),
+                            4 => self.keys(ui, &t, host),
+                            5 => self.multiplayer(ui, &t),
+                            6 => self.extensions(ui, &t),
+                            7 => self.advanced(ui, &t),
                             _ => self.data(ui, &t, host),
                         });
                     });
@@ -449,6 +451,50 @@ impl OptionsPanel {
         let scales: Vec<(usize, String)> = RENDER_SCALES.iter().enumerate().map(|(i, v)| (i, format!("{}%", (v * 100.0).round()))).collect();
         if choose(ui, "opt-scale", &t.s("Picture size"), &mut scale_i, &scales, Some(&t.s("How many of the screen's points a race is drawn at, stretched to fill it. Smaller is faster where the graphics chip is what holds the frame rate down; the HUD and the menus stay sharp. From the next race"))) {
             s.render_scale = RENDER_SCALES[scale_i];
+        }
+    }
+
+    fn headset(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
+        let vr = &mut self.draft.vr;
+        let views: Vec<(VrView, String)> = VR_VIEWS.iter().map(|v| (v.id, t.s(v.name))).collect();
+        choose(ui, "opt-vr-view", &t.s("View"), &mut vr.view, &views, None);
+        let steers = [(VrSteering::Stick, t.s("Thumbstick")), (VrSteering::Wheel, t.s("Hands as a wheel"))];
+        choose(ui, "opt-vr-steering", &t.s("Steering"), &mut vr.steering, &steers, None);
+        toggle(ui, &t.s("Keep the horizon level"), &mut vr.horizon_lock, None);
+        toggle(ui, &t.s("Cab around the driver"), &mut vr.cab, None);
+        toggle(ui, &t.s("Timing and gauges"), &mut vr.hud, None);
+        let styles: Vec<(CabStyle, String)> = CAB_STYLES.iter().map(|(id, _, name)| (*id, t.s(name))).collect();
+        choose(ui, "opt-vr-cab-style", &t.s("Cab style"), &mut vr.cab_style, &styles, None);
+        let scale_note = t.s("Sharpness and Edge detail take effect the next time the headset is entered.");
+        let nearest_scale = RENDER_SCALE_CHOICES
+            .iter()
+            .min_by(|(_, a), (_, b)| (a - vr.render_scale).abs().total_cmp(&(b - vr.render_scale).abs()))
+            .map(|(_, v)| *v)
+            .unwrap_or(1.0);
+        let mut scale = nearest_scale;
+        let scales: Vec<(f64, String)> = RENDER_SCALE_CHOICES.iter().map(|(label, v)| (*v, (*label).to_string())).collect();
+        if choose(ui, "opt-vr-scale", &t.s("Sharpness"), &mut scale, &scales, Some(&scale_note)) {
+            vr.render_scale = scale;
+        }
+        let nearest_fov = FOVEATION_CHOICES
+            .iter()
+            .min_by(|(_, a), (_, b)| (a - vr.foveation).abs().total_cmp(&(b - vr.foveation).abs()))
+            .map(|(_, v)| *v)
+            .unwrap_or(1.0);
+        let mut fov = nearest_fov;
+        let fovs: Vec<(f64, String)> = FOVEATION_CHOICES.iter().map(|(label, v)| (*v, t.s(label))).collect();
+        if choose(ui, "opt-vr-foveation", &t.s("Edge detail"), &mut fov, &fovs, Some(&scale_note)) {
+            vr.foveation = fov;
+        }
+        let dists: Vec<(ViewDistance, String)> = VIEW_DISTANCES.iter().map(|v| (v.id, t.s(v.name))).collect();
+        choose(ui, "opt-vr-dist", &t.s("View distance"), &mut vr.view_distance, &dists, None);
+        muted(ui, &scale_note);
+        if host.vr_available() {
+            ui.add_space(6.0);
+            let label = if host.vr_active() { t.s("Leave VR") } else { t.s("Enter VR") };
+            if button(ui, &label, None).clicked() {
+                self.out.push(PanelAction::ToggleVr);
+            }
         }
     }
 

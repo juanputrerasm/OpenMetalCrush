@@ -202,6 +202,8 @@ pub enum MenuAction {
     SaveFile { title: &'static str, name: String, bytes: Vec<u8>, extensions: &'static [&'static str] },
     /// Something of the network game (`app/net.js`; `bitmap::net`).
     Net(super::net::NetRequest),
+    /// Enter or leave headset mode (`app/xr.js`).
+    ToggleVr,
     Quit,
 }
 
@@ -271,6 +273,10 @@ pub struct MenuContext<'a> {
     /// The message table in force (`context.t`): the language's, the install's `.LOC` first. Every player-visible text
     /// of the screens goes through it by its English tag, as OpenMTM2's screens call `t(...)`.
     pub strings: &'a Strings,
+    /// Whether an OpenXR runtime or mock VR headset is available to enter.
+    pub vr_available: bool,
+    /// Whether the app is currently presenting in VR.
+    pub vr_active: bool,
 }
 
 impl MenuContext<'_> {

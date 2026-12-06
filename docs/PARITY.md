@@ -36,11 +36,10 @@ Two hard rules from the player's side:
 |---|---|
 | Touch controls (`ui/touch-controls.js`, `game/input/touch.js`) | no touch screens targeted |
 | OPFS install copy, POD manager uploads (`worker/addon-store.js`) | the install is mounted in place through `POD.INI`; nothing is copied |
-| Headset mode (`render/xr/`, `game/vr/`, `app/xr.js`) | later, through OpenXR |
 | Offline copy and service worker (`app/offline.js`, `sw.js`) | a desktop app is already offline |
 | Setup's disc image, ZIP and trial download, "Copy the game's videos", "Clear browser game data", ZIP and `.LTE` add-ons in the POD manager (`ui/screens/install.js`, `ui/options-panel.js`, `ui/pod-manager.js`) | each unpacks or copies into the browser's storage; the desktop reads the install and add-ons where they lie and stores only their paths (`settings.omcMounts`) |
 | OpenMTM2's install copy in the browser's storage (`worker/install-store.js`) | the game folder is found in place (`crates/openmetalcrush/src/game_folder.rs`): `--install`, else the folder Options keeps, else the folder holding the executable when it has a `POD.INI`, else `$OPENMTM2_GAMES/mtm2` or ~/games/mtm2. A folder found that way is not stored, so it is looked for again at each start. The POD manager lists that folder's archives, as the menus mount them. A file is mounted once (`addons::mount_all`): OpenMTM2 stores a copy of each add-on, so the install's own folder added with Add POD.INI is two sets of files there, and here would be the same files listed twice. `POD.INI` is never written by the mounting, as in OpenMTM2: the mount order and unmounted archives live in the settings (`settings.omcMounts`); only Kpodman lite writes it, when the player saves there (below) |
-| The browser-only settings `touchControls`, `offline`, `vr`, `installTipSeen`, `copyVideos` | kept untouched in the settings JSON (`Settings::extra`) so an options file goes back to OpenMTM2 whole |
+| The browser-only settings `touchControls`, `offline`, `installTipSeen`, `copyVideos` | kept untouched in the settings JSON (`Settings::extra`) so an options file goes back to OpenMTM2 whole |
 | The classic games' desktop helper (`net/bridge-transport.js`; net-connect.js's helper status, pairing token and `helperPort`) | DirectPlay and CP3's direct connect are opened by the game itself (`omc-net` `classic`); Connect shows what OpenMTM2's shows with the helper running, and `helperToken` and `helperPort` are kept in the settings untouched |
 
 ## Phases

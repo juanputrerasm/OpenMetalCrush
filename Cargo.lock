@@ -2197,6 +2197,7 @@ dependencies = [
 name = "omc-render"
 version = "0.7.5"
 dependencies = [
+ "ash",
  "bytemuck",
  "egui",
  "egui-wgpu",
@@ -2204,9 +2205,11 @@ dependencies = [
  "naga_oil",
  "omc-rules",
  "openphotex-sim",
+ "openxr",
  "pollster",
  "serde_json",
  "wgpu",
+ "wgpu-hal",
 ]
 
 [[package]]
@@ -2253,6 +2256,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "openmetalcrush"
 version = "0.7.5"
 dependencies = [
+ "ab_glyph",
  "crossbeam-channel",
  "egui",
  "egui-winit",
@@ -2288,6 +2292,27 @@ version = "1.7.6"
 dependencies = [
  "openphotex",
  "serde",
+]
+
+[[package]]
+name = "openxr"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a2d6934d2508f94fd4cbda6c2a326f111f60ce59fd9136df6d478564397dd40"
+dependencies = [
+ "libc",
+ "libloading",
+ "ndk-context",
+ "openxr-sys",
+]
+
+[[package]]
+name = "openxr-sys"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f10e7e38c47f2175fc39363713b656db899fa0b4a14341029702cbdfa6f44d05"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

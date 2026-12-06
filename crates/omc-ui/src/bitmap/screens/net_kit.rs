@@ -160,6 +160,8 @@ pub mod test_support {
                 random: &mut random,
                 net,
                 strings: &self.strings,
+                vr_available: false,
+                vr_active: false,
             };
             let r = f(&mut ctx);
             (r, std::mem::take(&mut ctx.actions))

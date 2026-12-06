@@ -240,6 +240,11 @@ pub struct Game {
     /// The hidden harness is done: the app quits.
     quit: bool,
     pub exit_code: i32,
+    /// Headset mode (VR) state across menus, loading, racing, and results.
+    vr: crate::vr::VrSession,
+    /// Whether an OpenXR runtime and HMD (or `--vr-mock`) are available.
+    vr_available: bool,
+    vr_mouse_held: bool,
 }
 
 fn xorshift(s: &mut u64) -> f64 {
@@ -258,6 +263,7 @@ impl Game {
             None => args.menu.as_deref().and_then(route_named).unwrap_or(Route::Start),
         };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+        let vr_available = args.vr_mock || omc_render::xr::probe_xr().is_available();
         Game {
             args,
             launched,
@@ -300,6 +306,9 @@ impl Game {
             net_test: crate::net_test::NetTest::from_env(),
             quit: false,
             exit_code: 0,
+            vr: crate::vr::VrSession::default(),
+            vr_available,
+            vr_mouse_held: false,
         }
     }
 
@@ -358,8 +367,20 @@ impl Game {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let panels = self.panels.as_mut().expect("the panels");
         let filtered = panels.settings.look.as_str() != "classic";
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None)?;
+        let xr = if self.args.vr_mock {
+            omc_render::xr::XrMode::Mock
+        } else if self.args.vr {
+            omc_render::xr::XrMode::OpenXr
+        } else {
+            omc_render::xr::XrMode::Off
+        };
+        let scale = panels.settings.vr.render_scale;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None, xr, scale)?;
         panels.attach(&window, &renderer);
+        if let Some(ui) = panels.ui.as_mut() {
+            ui.vr_available = self.vr_available;
+        }
+        let started_vr = renderer.xr_active();
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.remount()?;
@@ -386,6 +407,9 @@ impl Game {
             *menus = Some(m);
         });
         self.strings_seen = self.panels.as_ref().map_or(0, |p| p.strings_generation());
+        if started_vr {
+            self.open_vr_lobby();
+        }
         Ok(())
     }
 
@@ -420,6 +444,8 @@ impl Game {
             random: &mut random,
             net: &self.net_view,
             strings: &strings,
+            vr_available: self.vr_available,
+            vr_active: self.renderer.as_ref().is_some_and(|r| r.xr_active()),
         };
         let out = f(&mut self.menus, &mut self.ui_state, &mut ctx);
         let actions = std::mem::take(&mut ctx.actions);
@@ -488,6 +514,12 @@ impl Game {
         let dt = self.last_frame.map(|t| (now - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
         self.last_frame = Some(now);
         self.frames += 1;
+        // When Headset mode (VR) is active in the menus/loading phase, draw the VR idle stage
+        // with the 3D Lobby / Loading / Winner's Circle board and controller laser pointers.
+        if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+            self.vr_menus_frame(event_loop);
+            return;
+        }
         // The start videos, over everything, before the menus (ui/video-player.js).
         if self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) {
             self.pads.update();
@@ -701,6 +733,13 @@ impl Game {
                 self.net_request(r);
                 self.net_outs();
             }
+            MenuAction::ToggleVr => {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    self.leave_vr();
+                } else {
+                    self.enter_vr();
+                }
+            }
             MenuAction::Quit => event_loop.exit(),
         }
     }
@@ -896,6 +935,13 @@ impl Game {
                 Ok(r) => self.start_replay(r, None, None, None),
                 Err(e) => self.alert(&e),
             },
+            PanelAction::ToggleVr => {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    self.leave_vr();
+                } else {
+                    self.enter_vr();
+                }
+            }
             _ => {}
         }
     }
@@ -1134,6 +1180,7 @@ impl Game {
         args.bench = None;
         let mut app = Box::new(App::new(args, self.launched, race, times));
         app.shell = panels;
+        app.vr = std::mem::take(&mut self.vr);
         // race.js and replay.js each make their own FPS counter (`createFpsCounter`): a race starts with a fresh one.
         if let Some(ui) = app.shell.ui.as_mut() {
             ui.fps = omc_ui::panels::fps_counter::FpsCounter::new(app.shell.settings.fps_counter);
@@ -1188,6 +1235,7 @@ impl Game {
             self.save_data();
         }
         let detached = r.app.detach();
+        self.vr = std::mem::take(&mut r.app.vr);
         // The mixer back to the menus, and their music.
         if let Some(m) = self.menu_sound.as_mut() {
             m.give_back(r.app.audio.sound.take());
@@ -1251,6 +1299,13 @@ impl Game {
                         m.show_results(ctx);
                     }
                 });
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+                    let tr = |s: &str| strings.tr(s);
+                    if let Some(res) = self.results.as_ref() {
+                        self.vr.open_results(res, &tr);
+                    }
+                }
             }
             // A demo that ran to its end: the next one, on another track.
             Some(_) => {
@@ -1265,7 +1320,249 @@ impl Game {
                     }
                 }
             }
-            None => {}
+            None => {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    self.open_vr_lobby();
+                }
+            }
+        }
+    }
+
+    /// Opens the VR Lobby board over the dark idle stage (`docs/VR.md` "Between races").
+    fn open_vr_lobby(&mut self) {
+        let saved_track = self.race_config.as_ref().map(|c| c.track.as_str());
+        let saved_truck = self.data.as_ref().and_then(|d| d.profiles.current_driver().last_truck.as_deref());
+        let saved_opponents = self.race_config.as_ref().map(|c| c.opponents.as_slice()).unwrap_or(&[]);
+        let saved_weather = self.panels.as_ref().map(|p| p.settings.weather).unwrap_or_default();
+        if let Some(lobby) = omc_rules::vr::lobby::LobbyState::new(
+            &self.catalog.tracks,
+            &self.catalog.trucks,
+            saved_track,
+            saved_truck,
+            saved_opponents,
+            None,
+            saved_weather,
+        ) {
+            let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+            let tr = |s: &str| strings.tr(s);
+            let menu = lobby.to_menu(&tr, None);
+            self.vr.lobby = Some(lobby);
+            self.vr.open_menu(crate::vr::VrMenuKind::Lobby, menu);
+        }
+    }
+
+    /// Enters VR mode (Mock if `--vr-mock`, else OpenXR on the existing or recreated Vulkan device).
+    fn enter_vr(&mut self) {
+        let scale = self.panels.as_ref().map_or(1.0, |p| p.settings.vr.render_scale);
+        if self.args.vr_mock {
+            if let Some(r) = self.renderer.as_mut() {
+                r.enter_mock_xr(scale);
+                self.open_vr_lobby();
+            }
+            return;
+        }
+        let has_bridge = self.renderer.as_ref().is_some_and(|r| r.has_openxr_bridge());
+        if has_bridge {
+            let res = self.renderer.as_mut().unwrap().enter_openxr(scale);
+            match res {
+                Ok(()) => self.open_vr_lobby(),
+                Err(e) => self.alert(&format!("{}: {e}", self.tr("VR did not start"))),
+            }
+            return;
+        }
+        // Renderer was created without the OpenXR Vulkan bridge (e.g. DX12 or plain desktop):
+        // recreate it on the existing window with `XrMode::OpenXr`.
+        let Some(window) = self.window.clone() else { return };
+        let (filtered, shader_cache) = self
+            .panels
+            .as_ref()
+            .map(|p| (p.settings.look.as_str() != "classic", p.settings.pipeline_cache))
+            .unwrap_or((true, true));
+        match crate::app::open_renderer_on_window(
+            window.clone(),
+            &self.args,
+            filtered,
+            shader_cache,
+            None,
+            omc_render::xr::XrMode::OpenXr,
+            scale,
+        ) {
+            Ok(new_renderer) => {
+                if let Some(panels) = self.panels.as_mut() {
+                    panels.attach(&window, &new_renderer);
+                    if let Some(ui) = panels.ui.as_mut() {
+                        ui.vr_available = self.vr_available;
+                    }
+                }
+                self.preview.forget();
+                self.renderer = Some(new_renderer);
+                self.open_vr_lobby();
+            }
+            Err(e) => self.alert(&format!("{}: {e}", self.tr("VR did not start"))),
+        }
+    }
+
+    /// Leaves VR mode and returns to the flat desktop menus.
+    fn leave_vr(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.leave_xr();
+        }
+        self.vr.close_menu();
+    }
+
+    /// Handles a VR menu event on the idle stage (Lobby or Winner's Circle).
+    fn vr_handle_menu_event(&mut self, ev: omc_rules::vr::menu::VrMenuEvent) {
+        use crate::vr::VrMenuKind;
+        use omc_rules::vr::menu::VrMenuEvent;
+        match self.vr.menu_kind {
+            VrMenuKind::Lobby => match ev {
+                VrMenuEvent::Back => self.leave_vr(),
+                VrMenuEvent::Action(id) if id == "leave" => self.leave_vr(),
+                VrMenuEvent::Action(id) if id == "start" => {
+                    let Some(choice) = self.vr.lobby.as_ref().map(|l| l.start_choice()) else { return };
+                    let weather = match choice.weather {
+                        omc_rules::settings::WeatherChoice::Fixed(w) => Some(w),
+                        omc_rules::settings::WeatherChoice::Random => None,
+                    };
+                    let req = RaceRequest {
+                        track: choice.track.file.clone(),
+                        mode: choice.track.race_type.clone(),
+                        laps: choice.laps,
+                        difficulty: 1,
+                        opponents: choice.opponents,
+                        weather,
+                        free_roam: false,
+                        truck: choice.truck.file.clone(),
+                        setup: None,
+                        demo: false,
+                        spectator: false,
+                        tournament: false,
+                        ai_speed: None,
+                        drag: None,
+                        net: None,
+                        game_mode: String::new(),
+                    };
+                    let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+                    let tr = |s: &str| strings.tr(s);
+                    self.vr.open_loading(&tr, &choice.track.name);
+                    self.start_loading(req);
+                }
+                VrMenuEvent::Change(id, dir) => {
+                    let keep = self.vr.menu.as_ref().and_then(|m| m.index);
+                    let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+                    let tr = |s: &str| strings.tr(s);
+                    if let Some(lobby) = self.vr.lobby.as_mut() {
+                        lobby.step(&id, dir);
+                        self.vr.menu = Some(lobby.to_menu(&tr, keep));
+                    }
+                }
+                _ => {}
+            },
+            VrMenuKind::Results => match ev {
+                VrMenuEvent::Back => self.open_vr_lobby(),
+                VrMenuEvent::Action(id) if id == "lobby" => self.open_vr_lobby(),
+                VrMenuEvent::Action(id) if id == "leave" => self.leave_vr(),
+                VrMenuEvent::Action(id) if id == "again" => {
+                    if let Some(req) = self.results.as_ref().map(|r| r.request.clone()) {
+                        let track_name = self.catalog.track(&req.track).map(|t| t.name.clone()).unwrap_or_else(|| req.track.clone());
+                        let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+                        let tr = |s: &str| strings.tr(s);
+                        self.vr.open_loading(&tr, &track_name);
+                        self.start_loading(req);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// One stereo VR frame on the idle stage (Lobby, Loading, or Winner's Circle).
+    fn vr_menus_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.net_frame();
+        if self.quit {
+            event_loop.exit();
+            return;
+        }
+        let Some(xf) = self.renderer.as_mut().and_then(|r| r.xr_begin_frame(self.vr.calibration)) else {
+            return;
+        };
+        if xf.session_exited {
+            self.leave_vr();
+            return;
+        }
+        if !self.vr.calibrated || xf.recentered {
+            self.vr.recenter(xf.head_pos_m, xf.head_quat);
+        }
+        if self.vr.menu.is_none() {
+            if matches!(self.phase, Phase::Loading(_)) {
+                let strings = self.panels.as_ref().map(|p| p.strings()).unwrap_or_default();
+                let tr = |s: &str| strings.tr(s);
+                self.vr.open_loading(&tr, "");
+            } else {
+                self.open_vr_lobby();
+            }
+        }
+        if let Some(ev) = self.vr.step_menu(&xf) {
+            self.vr_handle_menu_event(ev);
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            if r.xr_active() {
+                r.draw_offscreen = self.args.hidden();
+                let mut boards = Vec::new();
+                if let Some(mb) = self.vr.menu_board.board() {
+                    boards.push(mb);
+                }
+                let mark = Hud::default();
+                let idle_input = FrameInput {
+                    camera: CameraInput { position: [0.0, 5.2, 0.0], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 90.0 },
+                    trucks: &[],
+                    moved: &[],
+                    start_lights_on: false,
+                    fog: omc_render::fog::weather_fog(0, omc_render::fog::sky_average(&[]), 2000.0),
+                    draw_distance_ft: 2000.0,
+                    time_s: self.launched.elapsed().as_secs_f64(),
+                    light: Light::default(),
+                    backdrops: false,
+                    hud: &mark,
+                    layer: None,
+                    race: Default::default(),
+                };
+                let xr_in = omc_render::xr::XrRenderInput {
+                    seat_pos_scene: [0.0, 5.2, 0.0],
+                    seat_quat: [0.0, 0.0, 0.0, 1.0],
+                    calibration: self.vr.calibration,
+                    eyes: xf.eyes,
+                    idle_stage: true,
+                    cab: None,
+                    boards: &boards,
+                    beams: &self.vr.beams,
+                    hit_dot_m: self.vr.hit_dot_m,
+                };
+                r.render_xr(&idle_input, &xr_in);
+            }
+        }
+        self.poll_loading();
+        // Capture hidden screenshot for `--menu <screen> --vr-mock --shot <file>`.
+        if let (Some(path), true, true) = (self.args.shot.clone(), matches!(self.phase, Phase::Menus), self.args.menu.is_some()) {
+            if self.frames >= 10 {
+                if let Some(r) = self.renderer.as_ref() {
+                    r.wait_idle();
+                    match r.read_hidden_frame() {
+                        Some((w, h, px)) => {
+                            if let Err(e) = crate::bench::write_bmp(&path, w, h, &px) {
+                                eprintln!("{path}: {e}");
+                                self.exit_code = 1;
+                            }
+                        }
+                        None => {
+                            eprintln!("--shot: no picture was drawn");
+                            self.exit_code = 1;
+                        }
+                    }
+                }
+                event_loop.exit();
+            }
         }
     }
 }
@@ -1533,8 +1830,22 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.vr_mouse_held && self.renderer.as_ref().is_some_and(|r| r.xr_is_mock()) {
+                    if let Some(prev) = self.cursor {
+                        self.vr.mock_yaw -= (position.x as f32 - prev[0]) * 0.005;
+                        self.vr.mock_pitch = (self.vr.mock_pitch - (position.y as f32 - prev[1]) * 0.005).clamp(-1.2, 1.2);
+                        if let Some(r) = self.renderer.as_mut() {
+                            r.xr_set_mock_pose([0.0; 3], self.vr.mock_yaw, self.vr.mock_pitch);
+                        }
+                    }
+                }
+                self.cursor = Some([position.x as f32, position.y as f32]);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                self.vr_mouse_held = false;
+            }
             // A key or a click skips a start video, Escape the rest of them.
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat && self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
                 if let Some(m) = self.menu_sound.as_mut() {
@@ -1548,6 +1859,7 @@ impl ApplicationHandler for Game {
             }
             _ if taken => {}
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.vr_mouse_held = state == ElementState::Pressed;
                 self.input.down = state == ElementState::Pressed;
                 if state == ElementState::Pressed {
                     self.input.pressed = true;
@@ -1573,6 +1885,15 @@ impl ApplicationHandler for Game {
                         }
                         return;
                     }
+                    if !event.repeat && self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                        let code_name = crate::app::key_code_name(code);
+                        if code == KeyCode::KeyC {
+                            self.vr.calibrated = false;
+                        } else if let Some(ev) = self.vr.menu_key(&code_name) {
+                            self.vr_handle_menu_event(ev);
+                        }
+                        return;
+                    }
                     if let Some(k) = menu_key(code, self.modifiers.shift_key()) {
                         self.input.keys.push(k);
                     }
@@ -1582,10 +1903,14 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
-                let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, hz));
-                if self.pacer.take(limit, self.launched) {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
                     self.menus_frame(event_loop);
+                } else {
+                    let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
+                    let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, hz));
+                    if self.pacer.take(limit, self.launched) {
+                        self.menus_frame(event_loop);
+                    }
                 }
             }
             _ => {}
@@ -1597,9 +1922,14 @@ impl ApplicationHandler for Game {
             Phase::Racing(r) => r.app.about_to_wait(event_loop),
             _ => {
                 if let Some(w) = &self.window {
-                    let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, crate::app::refresh_hz(w)));
-                    let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
-                    self.pacer.ask(limit, self.launched, event_loop, w, hidden);
+                    if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                        event_loop.set_control_flow(ControlFlow::Poll);
+                        w.request_redraw();
+                    } else {
+                        let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, crate::app::refresh_hz(w)));
+                        let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
+                        self.pacer.ask(limit, self.launched, event_loop, w, hidden);
+                    }
                 }
             }
         }

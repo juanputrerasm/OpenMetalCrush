@@ -55,6 +55,7 @@ pub mod water_ripples;
 pub mod water_sprites;
 pub mod water_surface;
 pub mod waterfall_spray;
+pub mod xr;
 
 pub use fog::Fog;
 pub use hud::{Anchor, Hud, HudFade, HudPanel, HudShape, HudText, MIRROR_IMAGE};

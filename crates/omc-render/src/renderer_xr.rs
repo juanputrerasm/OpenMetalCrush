@@ -1,0 +1,1146 @@
+//! Stereo VR rendering on `Renderer` (included from `renderer.rs`, as `renderer_particles.rs` is).
+//!
+//! Draws shared per-frame work once (shadows, keyframed geometry, water ripples, volumetric fog
+//! slices from the cyclops mid-eye, trucks, lamps), then renders Left and Right eyes with their
+//! exact OpenXR asymmetric projections and scale-stripped poses (view space stays in feet,
+//! docs/VR.md "View space stays in feet"), overlays the VR cab, HUD boards, menu board and beams,
+//! submits to OpenXR, and blits a companion view to the desktop window.
+
+use super::*;
+use crate::xr::overlay::VrOverlayPass;
+use crate::xr::vr_cab::{build_modelled_cab, build_stock_panel_quads, STOCK_PANEL_IDS};
+use crate::xr::{asymmetric_perspective_rh, StockPanelsArt, XrBoard, XrFrameState, XrHaptic, XrRenderInput, XrSession};
+use glam::{Mat4, Quat, Vec3};
+use omc_rules::vr::pose::{tracking_pose_to_scene_feet, Calibration};
+use omc_rules::vr::settings::CabStyle;
+use omc_rules::vr::FEET_PER_METRE;
+
+/// Near plane in feet for headset views (~10 cm, docs/VR.md "View space stays in feet").
+const XR_NEAR_FT: f32 = 0.33;
+
+impl Renderer {
+    /// Whether an XR session (OpenXR or Mock) is currently active.
+    pub fn xr_active(&self) -> bool {
+        self.xr.is_some()
+    }
+
+    /// Whether this renderer was initialized with the OpenXR Vulkan bridge (can enter OpenXR without recreating).
+    pub fn has_openxr_bridge(&self) -> bool {
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        {
+            self.xr_bridge.is_some()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+        {
+            false
+        }
+    }
+
+    /// Whether the active XR session is the cross-platform mock backend.
+    pub fn xr_is_mock(&self) -> bool {
+        self.xr.as_ref().is_some_and(XrSession::is_mock)
+    }
+
+    /// Active XR eye texture resolution `[w, h]`.
+    pub fn xr_eye_size(&self) -> Option<[u32; 2]> {
+        self.xr.as_ref().map(XrSession::eye_size)
+    }
+
+    /// Opens an OpenXR session on this renderer (requires `RenderOptions::xr == XrMode::OpenXr`).
+    pub fn enter_openxr(&mut self, render_scale: f64) -> Result<(), String> {
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        {
+            let Some(bridge) = self.xr_bridge.as_ref() else {
+                return Err("needs_xr_device".into());
+            };
+            // Use 1 sample by default when format doesn't advertise 4x MSAA, else 4x MSAA for crisp VR edges.
+            let samples = self.xr_msaa_samples(wgpu::TextureFormat::Rgba8UnormSrgb);
+            let host = crate::xr::openxr_backend::OpenXrHost::new(&self.device, bridge, render_scale, samples)?;
+            let fmt = host.format();
+            let smp = host.samples();
+            self.xr_overlay = Some(VrOverlayPass::new(&self.device, fmt, smp, self.config.format));
+            self.xr = Some(XrSession::OpenXr(Box::new(host)));
+            // Disable desktop V-sync while XR is presenting so xrWaitFrame paces the loop cleanly.
+            self.set_vsync(false);
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+        {
+            let _ = render_scale;
+            Err("OpenXR is not supported on this platform".into())
+        }
+    }
+
+    /// Opens the cross-platform simulated stereo XR backend (`--vr-mock`) on any renderer.
+    pub fn enter_mock_xr(&mut self, render_scale: f64) {
+        let fmt = self.config.format;
+        let samples = self.xr_msaa_samples(fmt);
+        let host = crate::xr::mock_backend::MockXrHost::new(&self.device, fmt, render_scale, samples);
+        self.xr_overlay = Some(VrOverlayPass::new(&self.device, host.format(), host.samples(), self.config.format));
+        self.xr = Some(XrSession::Mock(host));
+    }
+
+    /// Leaves the active XR session and returns to flat desktop rendering.
+    pub fn leave_xr(&mut self) {
+        self.wait_idle();
+        self.xr = None;
+        self.xr_overlay = None;
+    }
+
+    /// Begins an XR frame (polls OpenXR events, waits for frame timing, locates eyes & hands).
+    pub fn xr_begin_frame(&mut self, cal: Calibration) -> Option<XrFrameState> {
+        self.xr.as_mut().map(|xr| xr.begin_frame(cal))
+    }
+
+    /// Sends a haptic vibration pulse to a VR controller.
+    pub fn xr_apply_haptic(&mut self, h: XrHaptic) {
+        if let Some(xr) = self.xr.as_mut() {
+            xr.apply_haptic(h);
+        }
+    }
+
+    /// Updates the simulated head pose in `--vr-mock` mode.
+    pub fn xr_set_mock_pose(&mut self, pos_m: [f32; 3], yaw: f32, pitch: f32) {
+        if let Some(xr) = self.xr.as_mut() {
+            xr.set_mock_pose(pos_m, yaw, pitch);
+        }
+    }
+
+    /// Uploads the 4 stock 2D cockpit pictures (`front, right, back, left`) for the stock-panels VR cab.
+    pub fn xr_set_stock_panels(&mut self, art: &StockPanelsArt) {
+        let Some(ov) = self.xr_overlay.as_mut() else { return };
+        let mut boards = Vec::new();
+        for (i, panel) in art.panels.iter().enumerate() {
+            if let Some((w, h, rgba)) = panel {
+                boards.push(XrBoard {
+                    id: STOCK_PANEL_IDS[i],
+                    place_m: [0.0; 3],
+                    size_m: [1.0, 1.0],
+                    face_origin: false,
+                    width: *w,
+                    height: *h,
+                    version: 1,
+                    rgba: Some(rgba.as_slice()),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                });
+            }
+        }
+        ov.sync_boards(&self.device, &self.queue, &boards);
+    }
+
+    fn xr_msaa_samples(&self, format: wgpu::TextureFormat) -> u32 {
+        let ok = self
+            .sample_counts
+            .iter()
+            .any(|(f, flags)| *f == format && flags.sample_count_supported(4));
+        if ok { 4 } else { 1 }
+    }
+
+    /// Renders one stereo VR frame into both headset eyes and blits a companion view to the desktop window.
+    pub fn render_xr(&mut self, f: &FrameInput, xr_in: &XrRenderInput) -> FrameStats {
+        let started = Instant::now();
+        let mut stats = FrameStats::default();
+        if self.xr.is_none() {
+            stats.skipped = true;
+            return stats;
+        }
+        let eye_format = self.xr.as_ref().unwrap().eye_format();
+        let eye_samples = self.xr.as_ref().unwrap().eye_samples();
+        let eye_size = self.xr.as_ref().unwrap().eye_size();
+        let is_mock = self.xr.as_ref().unwrap().is_mock();
+
+        // Ensure overlay pass matches active XR eye format & samples.
+        if self.xr_overlay.as_ref().is_none_or(|o| !o.matches(eye_format, eye_samples)) {
+            self.xr_overlay = Some(VrOverlayPass::new(&self.device, eye_format, eye_samples, self.config.format));
+        }
+        if let Some(ov) = self.xr_overlay.as_mut() {
+            ov.sync_boards(&self.device, &self.queue, xr_in.boards);
+        }
+
+        // Compute both eyes' rigid scene-feet poses and asymmetric projections.
+        let far = (f.draw_distance_ft * 1.5).max(1000.0);
+        let mut eye_mats = [(Vec3::ZERO, Vec3::NEG_Z, Mat4::IDENTITY, Mat4::IDENTITY); 2];
+        for i in 0..2 {
+            let ep = &xr_in.eyes[i];
+            let (pos_ft, quat) = tracking_pose_to_scene_feet(
+                xr_in.seat_pos_scene,
+                xr_in.seat_quat,
+                xr_in.calibration,
+                FEET_PER_METRE,
+                [ep.pos_m[0] as f64, ep.pos_m[1] as f64, ep.pos_m[2] as f64],
+                [ep.quat[0] as f64, ep.quat[1] as f64, ep.quat[2] as f64, ep.quat[3] as f64],
+            );
+            let p = Vec3::new(pos_ft[0] as f32, pos_ft[1] as f32, pos_ft[2] as f32);
+            let q = Quat::from_xyzw(quat[0] as f32, quat[1] as f32, quat[2] as f32, quat[3] as f32).normalize();
+            let fwd = (q * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+            let up = (q * Vec3::Y).normalize_or(Vec3::Y);
+            let view = look_to_rh(p, fwd, up);
+            let proj = asymmetric_perspective_rh(ep.fov, XR_NEAR_FT, far);
+            eye_mats[i] = (p, fwd, view, proj);
+        }
+
+        // Cyclops mid-eye for shared per-frame work (shadows, atmosphere fog slices, water, lods, lamps).
+        let c = &f.camera;
+        let eye = (eye_mats[0].0 + eye_mats[1].0) * 0.5;
+        let fwd = (eye_mats[0].1 + eye_mats[1].1).normalize_or(Vec3::NEG_Z);
+        let cyclops_view = eye_mats[0].2;
+        let cyclops_proj = eye_mats[0].3;
+
+        // Shared per-frame updates when a track is loaded and not in idle stage.
+        let draw_track = self.track.is_some() && !xr_in.idle_stage;
+        let under_fog = if draw_track {
+            match self.track.as_mut().and_then(|t| t.water.as_mut()) {
+                Some(w) => {
+                    w.mirror_matrix(&self.queue, None);
+                    w.frame(&self.queue, f);
+                    w.under_fog(f.light.weather)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let fog = under_fog.unwrap_or(f.fog);
+        let fog_c = fog.color.map(srgb_to_linear);
+        let (mut lamp_red, mut lamp_green) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let mut copies = [[0.0f32; 4]; 9];
+        copies[0][3] = 1.0;
+        let mut instance_count = 1u32;
+        let mut sun = [0.0, 1.0, 0.0];
+
+        if draw_track {
+            if let Some(fv) = self.track.as_mut().and_then(|t| t.fog_volumes.as_mut()) {
+                fv.frame(&self.queue, c.position, f.time_s, f.light.weather, f.draw_distance_ft as f64);
+            }
+            if let Some(fo) = self.track.as_mut().and_then(|t| t.forest.as_mut()) {
+                fo.frame(&self.queue, eye.to_array());
+            }
+            if let Some(v) = self.track.as_mut().and_then(|t| t.vegetation.as_mut()) {
+                if v.frame(&self.queue, eye.to_array()) && v.casts() {
+                    self.shadow_frames.cascades.bump_static(None);
+                }
+            }
+            if let Some(t) = self.track.as_mut() {
+                if let Some(sh) = t.shells.as_mut() {
+                    let loose = &self.shadow_frames.loose;
+                    if let Some(spheres) = sh.frame(&self.queue, &t.instances, c.position, &|slot| loose.contains_key(&slot)) {
+                        self.shadow_frames.cascades.bump_static(Some(spheres));
+                    }
+                }
+            }
+            if let Some(t) = &self.track {
+                if let Some(b) = &t.water_bed {
+                    b.write(&self.queue, t.water.as_ref(), f.light.weather);
+                }
+                sun = t.sun;
+                instance_count = t.instance_count;
+                if let Some(cols) = t.lamp_colours {
+                    let lin = |k: usize| {
+                        let [r, g, b] = cols[k].map(|v| srgb_to_linear(v as f32 / 255.0));
+                        [r, g, b, 1.0]
+                    };
+                    (lamp_red, lamp_green) = if f.start_lights_on { (lin(1), lin(0)) } else { (lin(0), lin(2)) };
+                }
+                if t.copies {
+                    let w = t.world_ft;
+                    let (kx, kz) = ((c.position[0] / w).floor(), (c.position[2] / w).floor());
+                    let reach = f.draw_distance_ft as f64 + COPY_MARGIN_FT;
+                    for (k, [i, j]) in WORLD_COPIES.iter().enumerate() {
+                        let (x0, z0) = ((kx + *i as f64) * w, (kz + *j as f64) * w);
+                        let dx = (x0 - c.position[0]).max(0.0).max(c.position[0] - (x0 + w));
+                        let dz = (z0 - c.position[2]).max(0.0).max(c.position[2] - (z0 + w));
+                        let shown = dx.hypot(dz) <= reach;
+                        copies[k] = [x0 as f32, -z0 as f32, 0.0, shown as u32 as f32];
+                    }
+                }
+            }
+        }
+
+        let level_sun = Vec3::from(sun);
+        let light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        let lit = match &light_scene {
+            Some(ls) => crate::light_rig::frame_light(ls, self.visuals.light, level_sun, &f.light),
+            None => crate::light_rig::FrameLight { to_sun: level_sun, sun_light: [f.light.sun; 3], sky: [f.light.ambient; 3], ground: [f.light.ambient; 3], shadow: 1.0 },
+        };
+        let sun = lit.to_sun.to_array();
+        let sky_on = self.track.as_ref().is_some_and(|t| t.sky.is_some());
+        let haze = self.track.as_ref().map(|t| t.weather.atmosphere.uniform.s).filter(|s| s[0][0] > 0.5).map(|s| [s[0][1], s[1][0], s[1][1]]);
+        let puddle_drop = self.track.as_ref().and_then(|t| t.ground.as_ref()).map(|g| *g.clock()).filter(|c| c.puddles && c.wet > 0.0 && c.filled > 0.0).map(|c| (1.0 - c.filled) * omc_rules::water::PUDDLE_FILL_DROP_FT);
+        if draw_track {
+            if let Some(w) = self.track.as_mut().and_then(|t| t.water.as_mut()) {
+                w.light(&self.queue, f.light.weather, &lit, self.visuals.light, f.light.ambient, f.light.flash, sky_on, fog_c);
+                w.prepare(&self.device, &self.queue, f, &lit, self.visuals.light, &fog, haze, puddle_drop, eye_size[1] as f32, self.timer.as_ref());
+            }
+        }
+        let gloss = light_scene.as_ref().map(|ls| crate::light_rig::gloss_light(ls, &lit, f.light.weather));
+        // Headset has no lens bloom pass, so materials always apply their own tone curve when Natural light is on.
+        let curve = self.visuals.light as u32 as f32;
+        let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
+        let gantry = match self.track.as_ref().filter(|t| draw_track && !t.gantry.is_empty()) {
+            Some(t) => {
+                let drawn: Vec<[f32; 2]> = copies.iter().filter(|c| c[3] > 0.5).map(|c| [c[0], c[1]]).collect();
+                let look = omc_rules::weather::weather_look(f.light.weather);
+                crate::start_lamps::frame(&t.gantry, eye, f.start_lights_on, look.light, look.headlights, if drawn.is_empty() { &[[0.0, 0.0]] } else { &drawn })
+            }
+            None => Default::default(),
+        };
+        let track_lights = match self.track.as_ref().filter(|t| draw_track && !t.track_lights.is_empty()) {
+            Some(t) => omc_rules::track_lights::lights_frame(&t.track_lights, c.position, c.forward, omc_rules::weather::weather_look(f.light.weather).headlights, self.visuals.on.lamps, t.world_ft),
+            None => Default::default(),
+        };
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).collect();
+        let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
+
+        let mut base_u = ViewUniform {
+            view_proj: (cyclops_proj * cyclops_view).to_cols_array(),
+            eye: [eye.x, eye.y, eye.z, 1.0],
+            forward: [fwd.x, fwd.y, fwd.z, 0.0],
+            fog_color: [fog_c[0], fog_c[1], fog_c[2], 1.0],
+            fog: [fog.near, fog.far, 1.0, 0.0],
+            lamp_red,
+            lamp_green,
+            sun: [sun[0], sun[1], sun[2], f.light.sun],
+            light: [f.light.ambient, cycle, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
+            copies,
+            shadow: ShadowUniform::default(),
+            sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
+            sky_light: [lit.sky[0], lit.sky[1], lit.sky[2], 0.0],
+            ground_light: [lit.ground[0], lit.ground[1], lit.ground[2], 0.0],
+            gloss_zenith: gloss.map(|g| g.zenith).unwrap_or_default(),
+            gloss_horizon: gloss.map(|g| g.horizon).unwrap_or_default(),
+            gloss_ground: gloss.map(|g| g.ground).unwrap_or_default(),
+            gloss_sun: gloss.map(|g| g.sun).unwrap_or_default(),
+            pool_at: pool_u.0,
+            pool_way: pool_u.1,
+            pool_cone: pool_u.2,
+            pool_colour: pool_u.3,
+            pools: pool_u.4,
+            gantry_face: gantry.faces,
+            gantry_lit: gantry.lit,
+            gantry_bars: gantry.bars,
+            gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
+        };
+
+        // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
+        if draw_track {
+            if let Some(t) = self.track.as_mut() {
+                let tw = &mut t.weather;
+                let dt = tw.last_time.map(|l| (f.time_s - l).clamp(0.0, 0.25) as f32).unwrap_or(0.0);
+                tw.last_time = Some(f.time_s);
+                let under = t.water.as_ref().is_some_and(|w| w.eye_under());
+                tw.atmosphere.frame(&crate::atmosphere::AtmosFrame {
+                    weather: if under { -1 } else { f.light.weather },
+                    fog_color: fog_c,
+                    flash: f.light.flash,
+                    to_sun: lit.to_sun,
+                    draw_distance_ft: f.draw_distance_ft,
+                    backdrop: f.backdrops && !t.backdrops.is_empty(),
+                    eye,
+                    proj: cyclops_proj,
+                    view: cyclops_view,
+                    size: eye_size,
+                    time_s: f.time_s,
+                    encoded: eye_format.is_srgb(),
+                });
+                tw.atmosphere.write(&self.queue);
+                if let Some(p) = tw.precipitation.as_mut() {
+                    p.set_floor(t.water.as_ref().and_then(|w| w.level_now()));
+                    let frame = crate::precipitation::PrecipFrame { weather: f.light.weather, dt, eye, flash: f.light.flash, view_height: eye_size[1] as f32, focal: cyclops_proj.y_axis.y, hdr: false };
+                    p.frame(&self.device, &self.queue, &frame);
+                }
+                if let Some(fl) = tw.flare.as_mut() {
+                    // Sun disc in stereo; 2D flat lens flare overlay is disabled in headset.
+                    fl.hide();
+                }
+                let sky_shown = !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on;
+                if let Some(g) = t.ground.as_mut() {
+                    let frame = crate::ground::GroundFrame {
+                        eye_game: c.position,
+                        copies,
+                        draw_distance_ft: f.draw_distance_ft as f64,
+                        time_s: f.time_s,
+                        weather: f.light.weather,
+                        flash: f.light.flash,
+                        to_sun: lit.to_sun.to_array(),
+                        fog: fog_c,
+                        sky_shown: sky_shown && t.sky.is_some(),
+                    };
+                    g.frame(&self.queue, &frame);
+                    if self.visuals.light {
+                        g.contact(&self.queue, f.race.contact, lit.shadow);
+                    }
+                }
+            }
+        }
+
+        // Keyframes, moved objects, trucks, CP4 3D cockpit, helicopters.
+        let keyframes_moved = if draw_track {
+            self.track.as_mut().and_then(|t| t.keyframed.as_mut()).is_some_and(|k| k.frame(&self.queue))
+        } else {
+            false
+        };
+        let mut truck_draws: Vec<(&Draw, u32)> = Vec::new();
+        let mut ghost_draws: Vec<(&Draw, u32)> = Vec::new();
+        let mut ribbon_draws: Vec<(usize, PipeKey, u32, u32, u32)> = Vec::new();
+        let mut ribbon_verts: Vec<Vertex> = Vec::new();
+        let mut dented_bodies: Vec<(u32, usize, usize)> = Vec::new();
+        let mut movers: Vec<Caster> = Vec::new();
+        let mut truck_slots: Vec<u32> = Vec::new();
+        let mut loose_now: Vec<(u32, usize)> = Vec::new();
+        let mut cast_moved = keyframes_moved;
+        let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
+        let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+
+        if draw_track {
+            let frames = &mut self.shadow_frames;
+            if let Some(t) = &self.track {
+                let stride = std::mem::size_of::<Instance>() as u64;
+                for m in f.moved {
+                    let Some(slots) = t.moving.slots.get(&m.sit_index) else { continue };
+                    let at = to_scene_matrix(&m.matrix, m.pos);
+                    for ms in slots {
+                        let model = instance_matrix(at, ms.scale, ms.facing);
+                        let reach = t.object_draws.get(ms.object).map(|o| o.1).unwrap_or(0.0);
+                        match frames.loose.get_mut(&ms.slot) {
+                            Some(last) => {
+                                if !matrices_close(&last.0, &model) {
+                                    last.0 = model;
+                                    cast_moved = true;
+                                }
+                            }
+                            None if !matrices_close(&ms.placed, &model) => {
+                                let at = |m: &Mat4| {
+                                    let p = m.w_axis;
+                                    [p.x, p.y, p.z, reach]
+                                };
+                                frames.cascades.bump_static(Some(vec![at(&ms.placed), at(&model)]));
+                                frames.loose.insert(ms.slot, (model, ms.object, reach));
+                                self.came_loose.push(ms.slot);
+                                let info = [ms.facing as u32, 1, 0, 0];
+                                self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&info));
+                                cast_moved = true;
+                            }
+                            None => {}
+                        }
+                        self.queue.write_buffer(&t.instances, ms.slot as u64 * stride, bytemuck::bytes_of(&model.to_cols_array()));
+                    }
+                }
+                let poses: Vec<TruckPose> = f.trucks.iter().map(|d| d.pose).collect();
+                if poses.len() != frames.trucks.len() || poses.iter().zip(&frames.trucks).any(|(a, b)| !poses_close(a, b)) {
+                    cast_moved = true;
+                }
+                frames.trucks = poses;
+                let mut inst: Vec<Instance> = Vec::with_capacity(f.trucks.len() * TRUCK_SLOTS);
+                let mut glows: Vec<(Mat4, f32, &Vec<Draw>)> = Vec::new();
+                for (k_truck, d) in f.trucks.iter().take(t.truck_capacity / TRUCK_SLOTS).enumerate() {
+                    let Some(model) = t.trucks.get(d.model) else { continue };
+                    let (body, wheels, axles) = truck_matrices(&d.pose, &model.hubs, &model.tire_lift);
+                    let look = f.race.truck_looks.get(k_truck).copied().unwrap_or_default();
+                    let wheels = crate::truck::wobbled_wheels(&d.pose, &model.hubs, &model.tire_lift, look.wobble, wheels);
+                    bodies[k_truck] = Some(body);
+                    if f.race.inside == Some(k_truck) {
+                        continue;
+                    }
+                    let base = inst.len() as u32;
+                    movers.push(Caster { center: body.w_axis.truncate(), radius: model.radius });
+                    truck_slots.push(base);
+                    let near = (body.w_axis.truncate() - eye).length() < crate::truck_parts::FINE_PARTS_FT;
+                    let fine = model.ribbons.filter(|_| near);
+                    let shafts = fine.map(|r| crate::truck_parts::shaft_matrices(&d.pose, &model.hubs, &r).map(|m| body * m)).unwrap_or([body; 2]);
+                    let shine = |k: usize| match k {
+                        0 => crate::light_rig::GLOSS_BODY,
+                        5 | 6 => crate::light_rig::GLOSS_GEAR,
+                        1..=4 => crate::light_rig::GLOSS_TIRE,
+                        _ => 0.0,
+                    };
+                    for (k, m) in std::iter::once(body).chain(wheels).chain(axles).chain(shafts).enumerate() {
+                        inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine(k).to_bits(), 0] });
+                    }
+                    if let Some(r) = fine {
+                        for k in (0..2u32).filter(|&k| !look.hidden_axles[k as usize]) {
+                            truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
+                        }
+                        let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
+                        for (mut verts, mat) in [(bars, r.bar), (shocks, r.shock)] {
+                            let half = verts.len() / 2;
+                            for (k, v) in verts.iter_mut().enumerate() {
+                                if look.hidden_axles[usize::from(k >= half)] {
+                                    v.pos = [0.0; 3];
+                                }
+                            }
+                            let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
+                            let key = PipeKey { double_sided: true, ..Default::default() };
+                            ribbon_draws.push((array, key, ribbon_verts.len() as u32, verts.len() as u32, base));
+                            ribbon_verts.extend(verts);
+                        }
+                    }
+                    if self.truck_parts.dented.contains_key(&k_truck) {
+                        dented_bodies.push((base, k_truck, d.model));
+                    }
+                    truck_draws.extend(model.body.iter().map(|dr| (dr, base)));
+                    glows.extend(f.race.lamp_glows.iter().filter(|g| g.truck == k_truck && g.brightness > 1.0 / 255.0).filter_map(|g| Some((body, g.brightness, model.glows.get(g.glow)?))));
+                    for (k, wd) in model.wheels.iter().enumerate().filter(|(k, _)| !look.hidden_tires.get(*k).copied().unwrap_or(false)) {
+                        truck_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
+                    }
+                    for (k, ad) in model.axles.iter().enumerate().filter(|(k, _)| !look.hidden_axles.get(*k).copied().unwrap_or(false)) {
+                        truck_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+                    }
+                }
+                for (body, brightness, draws) in glows {
+                    if inst.len() >= t.truck_capacity {
+                        break;
+                    }
+                    truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                    inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
+                }
+                for lt in f.race.loose_tires {
+                    let Some(model) = f.trucks.get(lt.truck).and_then(|d| t.trucks.get(d.model)) else { continue };
+                    let Some(wd) = model.wheels.get(lt.wheel) else { continue };
+                    if inst.len() >= t.truck_capacity {
+                        break;
+                    }
+                    truck_draws.extend(wd.iter().map(|dr| (dr, inst.len() as u32)));
+                    inst.push(Instance { model: lt.model.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_TIRE.to_bits(), 0] });
+                }
+                if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
+                    if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
+                        let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
+                        let base = inst.len() as u32;
+                        let shine = [crate::light_rig::GLOSS_BODY, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_GEAR, crate::light_rig::GLOSS_GEAR];
+                        for (k, m) in std::iter::once(body).chain(wheels).chain(axles).enumerate() {
+                            inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine[k].to_bits(), 0] });
+                        }
+                        ghost_draws.extend(model.body.iter().map(|dr| (dr, base)));
+                        for (k, wd) in model.wheels.iter().enumerate() {
+                            ghost_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
+                        }
+                        for (k, ad) in model.axles.iter().enumerate() {
+                            ghost_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+                        }
+                    }
+                }
+                if let Some((cd, lc, Some(body))) = f.race.cockpit.and_then(|cd| Some((cd, t.cockpits.get(cd.cockpit)?, bodies.get(cd.truck).copied().flatten()))) {
+                    fn add<'d>(m: Mat4, draws: &'d [Draw], inst: &mut Vec<Instance>) -> (u32, &'d [Draw]) {
+                        let slot = inst.len() as u32;
+                        inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
+                        (slot, draws)
+                    }
+                    let mut placed: Vec<(u32, &[Draw])> = vec![add(body, &lc.cab, &mut inst)];
+                    for (k, part) in lc.parts.iter().enumerate() {
+                        if let Some((draws, pivot)) = part {
+                            let (axis, angle) = cd.turns[k];
+                            let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
+                            placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
+                        }
+                    }
+                    if let Some(l) = cd.gear_lamp.and_then(|k| lc.gear_lamps.get(k)) {
+                        placed.push(add(body, l, &mut inst));
+                    }
+                    if cd.shift_light {
+                        placed.push(add(body, &lc.shift_light, &mut inst));
+                    }
+                    for (slot, draws) in placed {
+                        cockpit_draws.extend(draws.iter().map(|dr| (dr, slot)));
+                    }
+                }
+                if let Some(lh) = &t.heli {
+                    for h in lh.flights.iter().flatten().filter(|h| !(h.teryl && lh.teryl.is_some()) && !lh.airframe.is_empty()) {
+                        if inst.len() + 5 > t.truck_capacity {
+                            break;
+                        }
+                        let root = crate::heli::root_matrix(h);
+                        let mut parts = vec![(root, &lh.airframe)];
+                        for r in &crate::heli::ROTORS {
+                            let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
+                            parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
+                        }
+                        for (m, draws) in parts {
+                            truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                            inst.push(Instance { model: m.to_cols_array(), info: [0; 4] });
+                        }
+                    }
+                }
+                if !inst.is_empty() {
+                    self.queue.write_buffer(&t.truck_instances, 0, bytemuck::cast_slice(&inst[..inst.len().min(t.truck_capacity)]));
+                }
+                self.truck_parts.write_ribbons(&self.device, &self.queue, &ribbon_verts);
+                let offset = [copies[0][0], copies[0][1]];
+                for (&slot, (m, object, reach)) in &frames.loose {
+                    movers.push(Caster { center: m.w_axis.truncate() + Vec3::new(offset[0], 0.0, offset[1]), radius: *reach });
+                    loose_now.push((slot, *object));
+                }
+                if offset != frames.offset {
+                    frames.offset = offset;
+                    frames.cascades.bump_static(None);
+                }
+                if let Some((_, ub)) = &t.sky {
+                    let radius = 6000f32.min(far * 0.95);
+                    self.queue.write_buffer(ub, 0, bytemuck::bytes_of(&radius));
+                }
+            }
+        }
+        truck_draws.sort_by_key(|(dr, _)| (dr.key, dr.array));
+        cockpit_draws.sort_by_key(|(dr, _)| (dr.key, dr.array));
+
+        // Lamps vertex upload (aimed at cyclops mid-eye).
+        let (mut beam_verts, mut lens_verts) = (Vec::new(), Vec::new());
+        let (mut beam_runs, mut lens_runs) = (Vec::new(), Vec::new());
+        let mut shaft_verts: Vec<crate::glow::ShaftVertex> = Vec::new();
+        if draw_track {
+            if let Some(t) = &self.track {
+                let right = Vec3::new(cyclops_view.x_axis.x, cyclops_view.y_axis.x, cyclops_view.z_axis.x);
+                let up_axis = Vec3::new(cyclops_view.x_axis.y, cyclops_view.y_axis.y, cyclops_view.z_axis.y);
+                let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
+                for l in f.race.lamps {
+                    if f.race.inside == Some(l.truck) {
+                        continue;
+                    }
+                    let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
+                    let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
+                    if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
+                        if l.rich {
+                            shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)));
+                        } else if let Some(fuzz) = beam.fuzz {
+                            let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
+                            crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
+                        }
+                    }
+                    let Some((centre, strength)) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
+                    let (kind, half, array, layer) = match (lamp.lens, l.rich) {
+                        (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
+                        (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
+                        (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
+                        (None, false) => continue,
+                    };
+                    let world = body.transform_point3(scene_local(centre));
+                    let quad = crate::glow::lens_quad(world, half, right, up_axis, strength, layer, kind);
+                    crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
+                }
+                for g in &gantry.glows {
+                    let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
+                    crate::glow::push_run(&mut lens_runs, &mut lens_verts, 0, &quad);
+                }
+                crate::track_lights::append(&track_lights, eye, &mut beam_runs, &mut beam_verts, &mut shaft_verts);
+            }
+        }
+        if !shaft_verts.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&shaft_verts);
+            if self.shafts.as_ref().is_none_or(|g| g.1 < bytes.len() as u64) {
+                let size = (bytes.len() as u64).next_power_of_two().max(64 * 1024);
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("lamp shafts"), size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.shafts = Some((buf, size));
+            }
+            if let Some((buf, _)) = &self.shafts {
+                self.queue.write_buffer(buf, 0, bytes);
+            }
+        }
+        let shaft_count = if self.shafts.is_some() { shaft_verts.len() as u32 } else { 0 };
+        for r in &mut lens_runs {
+            r.first += beam_verts.len() as u32;
+        }
+        let mut glow_verts = beam_verts;
+        glow_verts.append(&mut lens_verts);
+        if !glow_verts.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&glow_verts);
+            if self.glow.as_ref().is_none_or(|g| g.1 < bytes.len() as u64) {
+                let size = (bytes.len() as u64).next_power_of_two().max(64 * 1024);
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("lamps"), size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.glow = Some((buf, size));
+            }
+            if let Some((buf, _)) = &self.glow {
+                self.queue.write_buffer(buf, 0, bytes);
+            }
+        }
+        let main_glow: Vec<crate::glow::GlowRun> = beam_runs.iter().chain(&lens_runs).copied().collect();
+
+        // Prepare one command encoder for shadows, atmosphere, both eyes, swapchain copy, and desktop mirror.
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("xr frame") });
+        if draw_track {
+            if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
+                k.dispatch(&mut encoder);
+            }
+        }
+
+        let timer = self.timer.as_ref();
+        // Sun shadows once per frame from cyclops mid-eye.
+        let sun_up = Vec3::from(sun).y > 0.0 && lit.shadow > 0.0;
+        if let Some(t) = self.track.as_ref().filter(|t| draw_track && t.shadows.enabled && sun_up && !self.sun_shadows_held) {
+            let fov = (c.fov_deg as f32).to_radians().max(90f32.to_radians());
+            let aspect = eye_size[0] as f32 / eye_size[1].max(1) as f32;
+            let to_sun = Vec3::from(sun);
+            let frames = &mut self.shadow_frames;
+            frames.cascades.moved(cast_moved);
+            let plans = frames.cascades.update(eye, fov, aspect, far, -to_sun);
+            base_u.shadow = frames.cascades.uniform(far, lit.shadow);
+            let sh = &t.shadows;
+            let turn = shadows::sun_turn(to_sun);
+            let mut slots = vec![0u8; CASTER_SLOTS * CASTER_STRIDE as usize];
+            for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
+                let Some(fit) = cascade.fit else { continue };
+                for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, 0, 0], copies: [[0.0; 4]; 9] };
+                    let at = (slot + i) * CASTER_STRIDE as usize;
+                    slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
+                }
+                if t.ground_casts {
+                    let copies = shadows::ground_copies(&copies, &fit, t.world_ft as f32);
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], 0.0, 0.0], mode: [1, i as u32, 1, t.identity_slot], copies };
+                    let at = (SLOT_GROUND + i) * CASTER_STRIDE as usize;
+                    slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
+                }
+            }
+            self.queue.write_buffer(&sh.caster_buf, 0, &slots);
+            let layer = |i: usize| wgpu::TexelCopyTextureInfo { texture: &sh.map, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 }, aspect: wgpu::TextureAspect::All };
+            let kept = |i: usize| wgpu::TexelCopyTextureInfo { texture: &sh.kept, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 }, aspect: wgpu::TextureAspect::All };
+            let whole = wgpu::Extent3d { width: MAP_SIZE, height: MAP_SIZE, depth_or_array_layers: 1 };
+            let depth_pass = |enc: &mut wgpu::CommandEncoder, i: usize, clear: bool| {
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("xr shadow cascade"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &sh.map_layers[i],
+                        depth_ops: Some(wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timer.and_then(|t| t.begin(crate::timing::SHADOWS)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime()
+            };
+            for (i, plan) in plans.iter().enumerate().filter(|(_, p)| p.draw) {
+                if plan.rebuild {
+                    {
+                        let mut pass = depth_pass(&mut encoder, i, true);
+                        pass.execute_bundles(std::iter::once(&sh.bundles[i].0));
+                        stats.draw_calls += sh.bundles[i].1;
+                        if let Some(v) = &t.vegetation {
+                            stats.draw_calls += v.draw_shadow(&mut pass, &sh.static_group, ((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32, &t.arrays, &t.vertices, &t.indices);
+                        }
+                    }
+                    encoder.copy_texture_to_texture(layer(i), kept(i), whole);
+                } else {
+                    match frames.cascades.cascades[i].drawn.take() {
+                        None => encoder.copy_texture_to_texture(kept(i), layer(i), whole),
+                        Some(patches) if !patches.is_empty() => {
+                            let mut pass = depth_pass(&mut encoder, i, false);
+                            pass.set_pipeline(&self.pipelines.shadow_restore);
+                            pass.set_bind_group(0, &sh.restore_group, &[(i as u64 * CASTER_STRIDE) as u32]);
+                            for [x0, y0, x1, y1] in patches {
+                                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                                pass.draw(0..3, 0..1);
+                                stats.draw_calls += 1;
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let (shown, patches) = frames.cascades.overlay(i, &movers, eye, fwd, far);
+                frames.cascades.cascades[i].drawn = if shown.is_empty() { Some(Vec::new()) } else { shadows::patches_to_restore(patches) };
+                if shown.is_empty() {
+                    continue;
+                }
+                let mut pass = depth_pass(&mut encoder, i, false);
+                pass.set_vertex_buffer(0, t.vertices.slice(..));
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                let mut dented_casts = (0u32, 0u64);
+                let mut draw = |pass: &mut wgpu::RenderPass, dr: &Draw, slot: u32| {
+                    pass.set_pipeline(&self.pipelines.shadow_casters[dr.key.double_sided as usize]);
+                    pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                    pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, slot..slot + 1);
+                    stats.draw_calls += 1;
+                    stats.triangles += (dr.index_count / 3) as u64;
+                };
+                let trucks_shown: Vec<u32> = shown.iter().filter_map(|&k| truck_slots.get(k).copied()).collect();
+                if !trucks_shown.is_empty() {
+                    pass.set_bind_group(0, &sh.truck_group, &[((SLOT_TRUCKS + i) as u64 * CASTER_STRIDE) as u32]);
+                    let dented = |slot: u32| dented_bodies.iter().any(|b| b.0 == slot);
+                    for (dr, slot) in &truck_draws {
+                        if !dented(*slot) && trucks_shown.iter().any(|b| (*b..*b + TRUCK_SLOTS as u32).contains(slot)) {
+                            draw(&mut pass, dr, *slot);
+                        }
+                    }
+                    for &(slot, index, model) in dented_bodies.iter().filter(|b| trucks_shown.contains(&b.0)) {
+                        let (Some((_, buf)), Some(m)) = (self.truck_parts.dented.get(&index), t.trucks.get(model)) else { continue };
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        for dr in &m.body {
+                            pass.set_pipeline(&self.pipelines.shadow_casters[dr.key.double_sided as usize]);
+                            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, 0, slot..slot + 1);
+                            dented_casts.0 += 1;
+                            dented_casts.1 += (dr.index_count / 3) as u64;
+                        }
+                        pass.set_vertex_buffer(0, t.vertices.slice(..));
+                    }
+                }
+                let loose_shown: Vec<(u32, usize)> = shown.iter().filter_map(|&k| k.checked_sub(truck_slots.len()).and_then(|j| loose_now.get(j).copied())).collect();
+                if !loose_shown.is_empty() {
+                    pass.set_bind_group(0, &sh.static_group, &[((SLOT_LOOSE + i) as u64 * CASTER_STRIDE) as u32]);
+                    for (slot, object) in loose_shown {
+                        for dr in t.object_draws.get(object).map(|o| o.0.as_slice()).unwrap_or(&[]) {
+                            draw(&mut pass, dr, slot);
+                        }
+                    }
+                }
+                stats.draw_calls += dented_casts.0;
+                stats.triangles += dented_casts.1;
+            }
+        }
+
+        // Write both eye view uniforms into dedicated staging buffers before encoding.
+        let eye_uniforms: [ViewUniform; 2] = std::array::from_fn(|i| {
+            let (ep, ef, ev, eproj) = eye_mats[i];
+            ViewUniform {
+                view_proj: (eproj * ev).to_cols_array(),
+                eye: [ep.x, ep.y, ep.z, 1.0],
+                forward: [ef.x, ef.y, ef.z, 0.0],
+                ..base_u
+            }
+        });
+        let u_size = std::mem::size_of::<ViewUniform>() as u64;
+        let eye_staging: [wgpu::Buffer; 2] = std::array::from_fn(|i| {
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("xr eye view"),
+                contents: bytemuck::bytes_of(&eye_uniforms[i]),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            })
+        });
+
+        // Precompute modelled cab geometry once for both eyes if active.
+        let modelled_cab = xr_in.cab.filter(|c| c.style == CabStyle::Model).map(|c| (build_modelled_cab(&c), c.light));
+        let stock_panels = xr_in.cab.filter(|c| c.style == CabStyle::Panels).map(|c| (build_stock_panel_quads(), c.light));
+        let seat_rot = Quat::from_xyzw(xr_in.seat_quat[0] as f32, xr_in.seat_quat[1] as f32, xr_in.seat_quat[2] as f32, xr_in.seat_quat[3] as f32);
+        let seat_pos = Vec3::new(xr_in.seat_pos_scene[0] as f32, xr_in.seat_pos_scene[1] as f32, xr_in.seat_pos_scene[2] as f32);
+        let seat_to_scene = Mat4::from_rotation_translation(seat_rot, seat_pos);
+
+        // Atmosphere fog slices once per frame before the eye passes.
+        if draw_track {
+            if let Some(t) = &self.track {
+                stats.draw_calls += t.weather.atmosphere.dispatch(&mut encoder, timer);
+            }
+        }
+
+        // Acquire XR eye targets.
+        let acquired = match self.xr.as_mut().unwrap() {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+            XrSession::OpenXr(oxr) => oxr.acquire_eyes(),
+            XrSession::Mock(m) => Some(m.eye_targets()),
+        };
+
+        let Some(eye_targets) = acquired else {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+            if let Some(XrSession::OpenXr(oxr)) = self.xr.as_mut() {
+                oxr.end_frame(false);
+            }
+            stats.skipped = true;
+            return stats;
+        };
+
+        let lamps_lit = draw_track && ((!main_glow.is_empty() && self.glow.is_some()) || shaft_count > 0);
+        let classic_on = draw_track && self.classic.as_ref().is_some_and(|c| c.any());
+        let water_sprites = draw_track && self.track.as_ref().and_then(|t| t.water.as_ref()).is_some_and(|w| w.sprites_any());
+        let rich_particles = draw_track && self.particles.as_ref().is_some_and(|p| p.any());
+        let precip_after = draw_track && self.track.as_ref().is_some_and(|t| t.weather.precipitation.as_ref().is_some_and(|p| p.falls()));
+        let has_cab = modelled_cab.is_some() || stock_panels.is_some();
+        let has_overlays = !xr_in.boards.is_empty() || !xr_in.beams.is_empty() || xr_in.hit_dot_m.is_some();
+        let extra_after_world = lamps_lit || classic_on || water_sprites || rich_particles || precip_after || has_cab || has_overlays;
+
+        // Render Left Eye (0) and Right Eye (1).
+        for i in 0..2 {
+            let et = &eye_targets[i];
+            let (ep, _, ev, eproj) = eye_mats[i];
+            let vp = eproj * ev;
+            encoder.copy_buffer_to_buffer(&eye_staging[i], 0, &self.view_buffer, 0, u_size);
+
+            // 1. World pass (or idle stage dark clear + floor grid).
+            let bg = if draw_track {
+                wgpu::Color { r: fog_c[0] as f64, g: fog_c[1] as f64, b: fog_c[2] as f64, a: 1.0 }
+            } else {
+                wgpu::Color { r: 0.012, g: 0.016, b: 0.025, a: 1.0 }
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if i == 0 { "xr world left" } else { "xr world right" }),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: et.color,
+                        depth_slice: None,
+                        resolve_target: if extra_after_world { None } else { et.resolve },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(bg),
+                            store: if !extra_after_world && et.resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: et.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: if extra_after_world { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: if i == 0 { timer.and_then(|t| t.begin(crate::timing::WORLD)) } else { None },
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if draw_track {
+                    if let Some(t) = &self.track {
+                        let w = WorldDraw {
+                            pipelines: &self.pipelines,
+                            t,
+                            parts: &self.truck_parts,
+                            sky_mesh: &self.sky_mesh,
+                            truck_draws: &truck_draws,
+                            dented_bodies: &dented_bodies,
+                            ribbon_draws: &ribbon_draws,
+                            cockpit_draws: &cockpit_draws,
+                            copies: &copies,
+                            backdrops: f.backdrops,
+                            drag_beams: f.race.drag_beams,
+                            water: t.water.as_ref(),
+                            weather: f.light.weather,
+                            precipitation: t.weather.precipitation.as_ref(),
+                            fields_in_world: false,
+                            fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (ep, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
+                            sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                            flare: t.weather.flare.as_ref(),
+                            truck_reflections: true,
+                            occlusion: None,
+                        };
+                        draw_world(&w, &mut pass, &mut stats);
+                        if let Some(r) = self.ruts.as_ref() {
+                            stats.triangles += r.draw(&mut pass, &t.static_group);
+                            stats.draw_calls += 1;
+                        }
+                        if let Some(d) = self.debris.as_ref() {
+                            stats.draw_calls += d.draw(&mut pass, &t.static_group);
+                        }
+                        if let Some(x) = self.extension.as_ref() {
+                            draw_extension(x, t, &ghost_draws, &mut pass, &mut stats);
+                        }
+                    }
+                } else if let Some(ov) = &self.xr_overlay {
+                    ov.draw_idle_grid(&mut pass, seat_to_scene, vp, &self.queue);
+                }
+            }
+
+            // 2. VR cab (modelled roll cage or stock 4-panel box), depth-tested against the scene.
+            if has_cab {
+                let more_after_cab = lamps_lit || classic_on || water_sprites || rich_particles || precip_after || has_overlays;
+                if let Some(ov) = &self.xr_overlay {
+                    if let Some(((cab_model, ref cab_verts), _)) = modelled_cab {
+                        ov.write_uniform(&self.queue, vp * cab_model, [1.0; 4]);
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("xr cab"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: et.color,
+                                depth_slice: None,
+                                resolve_target: if more_after_cab { None } else { et.resolve },
+                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if !more_after_cab && et.resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: et.depth,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if more_after_cab { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        ov.draw_solid_depth(&self.device, &mut pass, cab_verts);
+                    } else if let Some((ref quads, dim)) = stock_panels {
+                        let d = dim.clamp(0.15, 1.0);
+                        ov.write_uniform(&self.queue, vp * seat_to_scene, [d, d, d, 1.0]);
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("xr stock panels"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: et.color,
+                                depth_slice: None,
+                                resolve_target: if more_after_cab { None } else { et.resolve },
+                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if !more_after_cab && et.resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: et.depth,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if more_after_cab { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        for (id, verts) in quads {
+                            ov.draw_quad_depth(&self.device, &mut pass, *id, verts);
+                        }
+                    }
+                }
+            }
+
+            // 3. Lamps, classic effects, rich particles, rain/snow.
+            let more_after_lamps = classic_on || water_sprites || rich_particles || precip_after || has_overlays;
+            if let (Some(t), true) = (&self.track, lamps_lit) {
+                let target = GlowTarget {
+                    view: et.gamma,
+                    resolve: if more_after_lamps { None } else { et.resolve_gamma },
+                    depth: et.depth,
+                    keep_depth: more_after_lamps,
+                };
+                let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count));
+                draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, &main_glow, None, &mut stats);
+            }
+            let more_after_classic = rich_particles || precip_after || has_overlays;
+            if let (Some(t), true) = (self.track.as_ref(), classic_on || water_sprites) {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("xr classic fx"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: et.gamma,
+                        depth_slice: None,
+                        resolve_target: if more_after_classic { None } else { et.resolve_gamma },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if !more_after_classic && et.resolve_gamma.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: et.depth, depth_ops: None, stencil_ops: None }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Some(cl) = self.classic.as_ref() {
+                    stats.draw_calls += cl.draw(&mut pass, &t.static_group);
+                }
+                if let (Some(w), true) = (t.water.as_ref(), water_sprites) {
+                    stats.draw_calls += w.draw_sprites(&mut pass, &t.static_group);
+                }
+            }
+            let more_after_particles = precip_after || has_overlays;
+            if let (Some(pp), Some(t), true) = (self.particles.as_mut(), self.track.as_ref(), rich_particles) {
+                stats.draw_calls += pp.draw(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    (ev, eproj),
+                    et.size,
+                    et.gamma,
+                    if more_after_particles { None } else { et.resolve_gamma },
+                    et.depth,
+                    &t.static_group,
+                    None,
+                );
+            }
+            if let (Some(t), true) = (self.track.as_ref(), precip_after) {
+                if let Some(p) = &t.weather.precipitation {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("xr rain and snow"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: et.gamma,
+                            depth_slice: None,
+                            resolve_target: if has_overlays { None } else { et.resolve_gamma },
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if !has_overlays && et.resolve_gamma.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: et.depth, depth_ops: None, stencil_ops: None }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    p.draw(&mut pass, &t.truck_group, &mut stats, Some(true), false);
+                }
+            }
+
+            // 4. VR HUD boards, VR menu board, laser beams and hit dot (drawn over everything, resolves MSAA).
+            if has_overlays {
+                if let Some(ov) = &self.xr_overlay {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("xr overlays"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: et.color,
+                            depth_slice: None,
+                            resolve_target: et.resolve,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if et.resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: et.depth,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    ov.draw_overlays(&self.device, &self.queue, &mut pass, xr_in.seat_pos_scene, xr_in.seat_quat, vp, xr_in.boards, xr_in.beams, xr_in.hit_dot_m);
+                }
+            }
+        }
+
+        // Copy resolved eye textures to OpenXR swapchain images.
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        if let Some(XrSession::OpenXr(oxr)) = self.xr.as_ref() {
+            oxr.copy_to_swapchains(&mut encoder);
+        }
+
+        // Desktop companion window mirror (or offscreen target for `--shot` / `--hidden`).
+        let mut desktop_frame = None;
+        let mirror_target: Option<wgpu::TextureView> = if self.draw_offscreen {
+            let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+            if self.offscreen.as_ref().is_none_or(|o| o.0 != w || o.1 != h) {
+                let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("offscreen"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                self.offscreen = Some((w, h, view, tex));
+            }
+            stats.offscreen = true;
+            self.offscreen.as_ref().map(|o| o.2.clone())
+        } else {
+            match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    let v = t.texture.create_view(&Default::default());
+                    desktop_frame = Some(t);
+                    Some(v)
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    self.surface.configure(&self.device, &self.config);
+                    None
+                }
+                _ => None,
+            }
+        };
+
+        if let (Some(target_view), Some(ov)) = (mirror_target, self.xr_overlay.as_ref()) {
+            let [left_v, right_v] = match self.xr.as_ref().unwrap() {
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+                XrSession::OpenXr(oxr) => oxr.resolved_views(),
+                XrSession::Mock(m) => m.resolved_views(),
+            };
+            ov.draw_mirror(&self.device, &self.queue, &mut encoder, &target_view, left_v, right_v, is_mock);
+        }
+
+        let slot = self.timer.as_mut().and_then(|t| t.resolve(&mut encoder));
+        let submitted = self.queue.submit(std::iter::once(encoder.finish()));
+        if let (Some(t), Some(k)) = (self.timer.as_mut(), slot) {
+            t.map(k);
+        }
+
+        // Release OpenXR swapchains and submit stereo projection layer to the headset.
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        if let Some(XrSession::OpenXr(oxr)) = self.xr.as_mut() {
+            oxr.end_frame(true);
+        }
+
+        if let Some(frame) = desktop_frame {
+            self.queue.present(frame);
+        }
+
+        self.in_flight.push_back(submitted);
+        if self.in_flight.len() > MAX_IN_FLIGHT {
+            let oldest = self.in_flight.pop_front();
+            let _ = self.device.poll(wgpu::PollType::Wait { submission_index: oldest, timeout: Some(std::time::Duration::from_secs(1)) });
+        } else {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        if let Some(t) = self.timer.as_mut() {
+            t.collect();
+        }
+        stats.cpu_ms = started.elapsed().as_secs_f64() * 1e3;
+        stats
+    }
+}

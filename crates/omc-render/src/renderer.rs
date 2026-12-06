@@ -20,6 +20,8 @@ use crate::visuals::RenderVisuals;
 mod renderer_particles;
 #[path = "renderer_extensions.rs"]
 mod renderer_extensions;
+#[path = "renderer_xr.rs"]
+mod renderer_xr;
 use crate::shadows::{self, Caster, CasterUniform, Cascades, ShadowUniform, CASCADES, CASTER_SLOTS, CASTER_STRIDE, MAP_SIZE, MOTION_EPSILON, SLOT_GROUND, SLOT_LOOSE, SLOT_STATIC, SLOT_TRUCKS};
 use crate::timing::{GpuTimer, GpuTimes};
 use crate::truck::{truck_matrices, TruckPose};
@@ -80,11 +82,23 @@ pub struct RenderOptions {
     /// Options' Saved shader cache: where the adapter has a pipeline cache (Vulkan), it is opened seeded from the file
     /// this reads (`pipeline_cache`); None, no cache.
     pub pipeline_cache: Option<crate::pipeline_cache::CacheLoad>,
+    /// Headset mode requested when creating the renderer (`Off`, `OpenXr`, `Mock`).
+    pub xr: crate::xr::XrMode,
+    /// VR eye render scale (0.5..=1.5), read when entering XR.
+    pub xr_render_scale: f64,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        RenderOptions { vsync: true, filtered: true, draw_when_hidden: false, first: None, pipeline_cache: None }
+        RenderOptions {
+            vsync: true,
+            filtered: true,
+            draw_when_hidden: false,
+            first: None,
+            pipeline_cache: None,
+            xr: crate::xr::XrMode::Off,
+            xr_render_scale: 1.0,
+        }
     }
 }
 
@@ -820,6 +834,13 @@ pub struct Renderer {
     extension: Option<crate::extensions::gpu::ExtensionGpu>,
     depth_read: bool,
     sun_shadows_held: bool,
+    /// OpenXR Vulkan handles when opened with `XrMode::OpenXr` (Windows, Linux, Android).
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+    xr_bridge: Option<crate::xr::openxr_backend::OpenXrVulkanBridge>,
+    /// Active stereo headset session (OpenXR or cross-platform Mock).
+    xr: Option<crate::xr::XrSession>,
+    /// 3D VR overlays (HUD boards, menus, beams, idle grid, modelled cab, desktop mirror).
+    xr_overlay: Option<crate::xr::overlay::VrOverlayPass>,
 }
 
 /// The rear-view mirror's picture (race.js `mirrorTarget`) and its depth, in the world's format and samples (the
@@ -1003,53 +1024,119 @@ impl Renderer {
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
-        let mut found = None;
-        // A software adapter is taken only when no backend has a graphics card (`pick_adapter`).
-        let mut software = None;
-        let mut why = String::new();
-        for b in backends().into_iter().filter(|b| !b.is_empty()) {
-            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
-            desc.backends = b;
-            let instance = wgpu::Instance::new(desc);
-            let surface = match instance.create_surface(window.clone()) {
-                Ok(s) => s,
-                Err(e) => {
-                    why = e.to_string();
-                    continue;
-                }
-            };
-            match pick_adapter(&instance, b, Some(&surface)) {
-                Some(a) if is_software(&a.get_info()) => {
-                    if software.is_none() {
-                        software = Some((surface, a));
-                    }
-                }
-                Some(a) => {
-                    found = Some((surface, a));
-                    break;
-                }
-                None => why = format!("no {b:?} adapter for the window"),
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        let mut xr_bridge: Option<crate::xr::openxr_backend::OpenXrVulkanBridge> = None;
+
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        let (surface, adapter, device, queue) = if options.xr == crate::xr::XrMode::OpenXr {
+            let (instance, adapter, device, queue, bridge) =
+                crate::xr::openxr_backend::create_wgpu_with_openxr("OpenMetalCrush", options.pipeline_cache.is_some())
+                    .map_err(RenderError::Device)?;
+            if let Some(load) = options.pipeline_cache.filter(|_| device.features().contains(wgpu::Features::PIPELINE_CACHE)) {
+                crate::pipeline_cache::open(&device, &adapter.get_info(), load);
             }
-        }
-        let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
-        // The pass times, and the indirect draws' first instance that Skip hidden scenery's bundles take (occlusion.rs).
-        let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
-        // The saved shader cache, where the backend has one (pipeline_cache.rs).
-        let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
-        if cached.is_some() {
-            features |= wgpu::Features::PIPELINE_CACHE;
-        }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("omc"),
-            required_features: features,
-            required_limits: adapter.limits(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            ..Default::default()
-        }))
-        .map_err(|e| RenderError::Device(e.to_string()))?;
-        if let Some(load) = cached {
-            crate::pipeline_cache::open(&device, &adapter.get_info(), load);
-        }
+            let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Surface(e.to_string()))?;
+            xr_bridge = Some(bridge);
+            (surface, adapter, device, queue)
+        } else {
+            let mut found = None;
+            // A software adapter is taken only when no backend has a graphics card (`pick_adapter`).
+            let mut software = None;
+            let mut why = String::new();
+            for b in backends().into_iter().filter(|b| !b.is_empty()) {
+                let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+                desc.backends = b;
+                let instance = wgpu::Instance::new(desc);
+                let surface = match instance.create_surface(window.clone()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        why = e.to_string();
+                        continue;
+                    }
+                };
+                match pick_adapter(&instance, b, Some(&surface)) {
+                    Some(a) if is_software(&a.get_info()) => {
+                        if software.is_none() {
+                            software = Some((surface, a));
+                        }
+                    }
+                    Some(a) => {
+                        found = Some((surface, a));
+                        break;
+                    }
+                    None => why = format!("no {b:?} adapter for the window"),
+                }
+            }
+            let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
+            // The pass times, and the indirect draws' first instance that Skip hidden scenery's bundles take (occlusion.rs).
+            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            // The saved shader cache, where the backend has one (pipeline_cache.rs).
+            let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
+            if cached.is_some() {
+                features |= wgpu::Features::PIPELINE_CACHE;
+            }
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("omc"),
+                required_features: features,
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            }))
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+            if let Some(load) = cached {
+                crate::pipeline_cache::open(&device, &adapter.get_info(), load);
+            }
+            (surface, adapter, device, queue)
+        };
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+        let (surface, adapter, device, queue) = {
+            let mut found = None;
+            let mut software = None;
+            let mut why = String::new();
+            for b in backends().into_iter().filter(|b| !b.is_empty()) {
+                let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+                desc.backends = b;
+                let instance = wgpu::Instance::new(desc);
+                let surface = match instance.create_surface(window.clone()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        why = e.to_string();
+                        continue;
+                    }
+                };
+                match pick_adapter(&instance, b, Some(&surface)) {
+                    Some(a) if is_software(&a.get_info()) => {
+                        if software.is_none() {
+                            software = Some((surface, a));
+                        }
+                    }
+                    Some(a) => {
+                        found = Some((surface, a));
+                        break;
+                    }
+                    None => why = format!("no {b:?} adapter for the window"),
+                }
+            }
+            let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
+            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
+            if cached.is_some() {
+                features |= wgpu::Features::PIPELINE_CACHE;
+            }
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("omc"),
+                required_features: features,
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            }))
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+            if let Some(load) = cached {
+                crate::pipeline_cache::open(&device, &adapter.get_info(), load);
+            }
+            (surface, adapter, device, queue)
+        };
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).or(caps.formats.first().copied()).ok_or(RenderError::Surface("no format".into()))?;
         let config = wgpu::SurfaceConfiguration {
@@ -1179,7 +1266,22 @@ impl Renderer {
             extension: None,
             depth_read: false,
             sun_shadows_held: false,
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+            xr_bridge,
+            xr: None,
+            xr_overlay: None,
         };
+        match options.xr {
+            crate::xr::XrMode::OpenXr => {
+                if let Err(e) = renderer.enter_openxr(options.xr_render_scale) {
+                    return Err(RenderError::Device(e));
+                }
+            }
+            crate::xr::XrMode::Mock => {
+                renderer.enter_mock_xr(options.xr_render_scale);
+            }
+            crate::xr::XrMode::Off => {}
+        }
         // The first race's ground and passes over the picture start building at once.
         if let Some(v) = options.first {
             renderer.prepare_visuals(&v);
@@ -1187,8 +1289,15 @@ impl Renderer {
         Ok(renderer)
     }
 
-    /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now.
+    /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now (or the XR eye size).
     fn chain_for(&self, visuals: &RenderVisuals) -> ([u32; 2], crate::post::Chain, SetKey) {
+        if let Some(xr) = &self.xr {
+            let mut vr_vis = *visuals;
+            vr_vis.on.lens = false;
+            let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
+            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, spatial: None, scaled: false };
+            return (xr.eye_size(), chain, key);
+        }
         let (chain, key) = set_key(&self.config, &self.sample_counts, visuals);
         (crate::post::scene_size([self.config.width, self.config.height], visuals.render_scale), chain, key)
     }

@@ -4,7 +4,7 @@
 //! bottom are laid over with invisible hotspots, and the screen's content goes in panels on the art's own empty areas.
 //! Modern: a plain stage that draws what the art would (the title, the labels baked into the art, the bottom bar's
 //! buttons with their names). Without the backdrop the screen falls back to the modern skin. The stage scales to the
-//! window. The headset and fullscreen buttons are the browser's and not drawn (F11 is full screen here).
+//! window. The headset button shows when OpenXR or mock VR is available; F11 toggles full screen.
 
 use super::context::{MenuContext, MenuAction};
 use super::draw::Image;
@@ -219,14 +219,27 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         ui.quit = true;
     }
     let options = ctx.tr("Options");
-    if spec.options && ui.button("frame.options", ui.utility_rect(10.0, &options), &options, ButtonStyle::Utility, true) {
-        ctx.actions.push(MenuAction::OpenOptions);
+    let mut right_edge = 10.0f32;
+    if spec.options {
+        let r = ui.utility_rect(right_edge, &options);
+        if ui.button("frame.options", r, &options, ButtonStyle::Utility, true) {
+            ctx.actions.push(MenuAction::OpenOptions);
+        }
+        right_edge += r[2] + 6.0;
+    }
+    if ctx.vr_available {
+        let vr_label = ctx.tr(if ctx.vr_active { "Leave VR" } else { "Enter VR" });
+        let r = ui.utility_rect(right_edge, &vr_label);
+        if ui.button("frame.vr", r, &vr_label, ButtonStyle::Utility, true) {
+            ctx.actions.push(MenuAction::ToggleVr);
+        }
+        right_edge += r[2] + 6.0;
     }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    // Left of Options, however long a language words it.
+    // Left of Options (and Enter VR), however long a language words them.
     let back_label = ctx.tr("Back");
-    let back_right = 96f32.max(10.0 + ui.utility_rect(10.0, &options)[2] + 8.0);
+    let back_right = 96f32.max(right_edge + 2.0);
     if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {
         back = true;
     }
