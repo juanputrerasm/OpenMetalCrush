@@ -29,6 +29,9 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --puddles              this run with Rain puddles on (not stored; a dev check)
   --rt <parts>           this run with ray tracing's parts on, where the graphics card traces rays: all, or any of
                          shadows, reflections, ao, lamps, comma separated (not stored; a dev check)
+  --realistic-sky        this run with the realistic sky in place of the painted one (not stored; a dev check)
+  --clouds <0-3>         this run with the realistic sky and its clouds at that step: 0 none, 1 Low, 2 Medium,
+                         3 High (not stored; a dev check)
   --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
   --fixture <case>       race a recorded session, fixtures/sim/<case>/init.json (TPARK-omtm2, CHICAGO-omtm2, ...),
                          drawn as the debug view (the dev path)
@@ -112,6 +115,9 @@ pub struct Args {
     pub sharpness: Option<u32>,
     /// `--rt`: ray tracing's parts for this run (sun shadows, reflections, ambient occlusion, lamp shadows).
     pub rt: [bool; 4],
+    /// `--realistic-sky`, `--clouds`: the realistic sky for this run, and its clouds' step.
+    pub realistic_sky: bool,
+    pub clouds: Option<u32>,
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
@@ -191,6 +197,8 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     }
                 }
             }
+            "--realistic-sky" => a.realistic_sky = true,
+            "--clouds" => a.clouds = Some((num(it.next(), "--clouds")? as u32).min(3)),
             "--sharpness" => a.sharpness = Some((num(it.next(), "--sharpness")? as u32).min(100)),
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
             "--vr" => a.vr = true,
@@ -228,6 +236,10 @@ impl Args {
         settings.rt_reflections |= self.rt[1];
         settings.rt_ambient_occlusion |= self.rt[2];
         settings.rt_lamp_shadows |= self.rt[3];
+        settings.realistic_sky |= self.realistic_sky || self.clouds.is_some();
+        if let Some(c) = self.clouds {
+            settings.cloud_quality = c;
+        }
         if let Some(sh) = self.sharpness {
             settings.sharpness = sh;
         }

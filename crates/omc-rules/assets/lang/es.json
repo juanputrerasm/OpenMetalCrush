@@ -8422,5 +8422,25 @@
  {
   "tag": "Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12.",
   "text": "El trazado de rayos necesita una tarjeta gráfica y un controlador que tracen rayos por hardware, mediante Vulkan o DirectX 12."
+ },
+ {
+  "tag": "Sky",
+  "text": "Cielo"
+ },
+ {
+  "tag": "Realistic sky",
+  "text": "Cielo realista"
+ },
+ {
+  "tag": "A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race",
+  "text": "Un cielo calculado a partir del sol y del aire en lugar del cielo pintado del juego: azul intenso en lo alto y pálido en el horizonte de día, cálido al Atardecer, con las estrellas y la luna de Noche. El agua, los charcos y los materiales brillantes lo reflejan. Desde la próxima carrera"
+ },
+ {
+  "tag": "Volumetric clouds",
+  "text": "Nubes volumétricas"
+ },
+ {
+  "tag": "The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race",
+  "text": "Las nubes del clima en el cielo realista, iluminadas por el sol desde donde está y arrastradas por el viento: unos pocos cúmulos en un día despejado y al Atardecer, nubes dispersas cuando está Nublado, una capa gris y baja en la niebla, la Lluvia y la Nieve. Más alto es más fino y cuesta más. Desde la próxima carrera"
  }
 ]

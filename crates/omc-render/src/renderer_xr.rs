@@ -256,8 +256,20 @@ impl Renderer {
             }
         }
 
-        let level_sun = Vec3::from(sun);
-        let light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        let mut level_sun = Vec3::from(sun);
+        let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        // The realistic sky (real_sky.rs) as the desktop's frame works it out (renderer.rs `render`), for the eyes'
+        // middle: its clouds are the round picture's, the eyes' own being marched for one picture only.
+        let sky_weather = !omc_rules::weather::weather_look(f.light.weather).no_sky || self.track.as_ref().is_some_and(|t| t.weather.atmosphere.on);
+        if let (Some(r), true) = (self.real_sky.as_mut(), draw_track) {
+            let way = omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false);
+            level_sun = Vec3::new(way[0] as f32, way[1] as f32, way[2] as f32);
+            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view: cyclops_view, proj: cyclops_proj, size: eye_size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
+            r.frame(&self.device, &self.queue, &frame, false);
+            if let (Some(ls), Some(tones)) = (light_scene.as_mut(), r.tones()) {
+                ls.tones = tones;
+            }
+        }
         let lit = match &light_scene {
             Some(ls) => crate::light_rig::frame_light(ls, self.visuals.light, level_sun, &f.light),
             None => crate::light_rig::FrameLight { to_sun: level_sun, sun_light: [f.light.sun; 3], sky: [f.light.ambient; 3], ground: [f.light.ambient; 3], shadow: 1.0 },
@@ -662,6 +674,9 @@ impl Renderer {
             if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
                 k.dispatch(&mut encoder);
             }
+            if let Some(r) = self.real_sky.as_mut() {
+                r.encode(&mut encoder, self.timer.as_ref());
+            }
         }
 
         let timer = self.timer.as_ref();
@@ -906,6 +921,7 @@ impl Renderer {
                             truck_reflections: true,
                             occlusion: None,
                             ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
+                            real_sky: self.real_sky.as_ref().map(|r| (r, false)),
                         };
                         draw_world(&w, &mut pass, &mut stats);
                         if let Some(r) = self.ruts.as_ref() {

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Where the world is drawn, in worlds: the original first, then its eight neighbours (track-scene.js `WORLD_COPIES`).
 const WORLD_COPIES: [[i32; 2]; 9] = [[0, 0], [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
 /// A copy is drawn while the camera is within the draw distance and this of it (track-scene.js `COPY_MARGIN_FT`).
@@ -845,6 +845,10 @@ pub struct Renderer {
     filtered: bool,
     /// The noises the scenery shares (ground.rs `SharedNoise`), made the first time a part asks.
     shared_noise: Option<crate::ground::SharedNoise>,
+    /// The realistic sky (real_sky.rs, docs/SKY.md): the clouds' noises, made the first time a race asks and kept, and
+    /// the loaded track's sky in the painted one's place.
+    cloud_noise: Option<crate::real_sky::CloudNoise>,
+    real_sky: Option<crate::real_sky::RealSky>,
     /// "Rich particles" (`renderer_particles`): the particles' and the ruts' pipelines, whether the depth is made
     /// readable for them, and whether a replay holds the sun's shadows back.
     particles: Option<crate::particles::Particles>,
@@ -1307,6 +1311,8 @@ impl Renderer {
             ground_spare: None,
             filtered: options.filtered,
             shared_noise: None,
+            cloud_noise: None,
+            real_sky: None,
             particles: None,
             ruts: None,
             classic: None,
@@ -1546,6 +1552,7 @@ impl Renderer {
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.track = None;
+        self.real_sky = None;
         // The race's passes and pictures go with it; the menus draw straight to the window.
         self.post = None;
         self.motion = None;
@@ -1595,8 +1602,9 @@ impl Renderer {
             (Some(_), None) => Some(sky_plane_mesh(&self.device)),
             (None, _) => None,
         };
-        // The port's water mirrors the new sky (water_surface.rs `set_sky`).
-        if let Some(w) = t.water.as_mut() {
+        // The port's water mirrors the new sky (water_surface.rs `set_sky`); the realistic sky's round picture stays in
+        // the art's place, made for the new weather each frame.
+        if let Some(w) = t.water.as_mut().filter(|_| self.real_sky.is_none()) {
             w.set_sky(&self.device, &view, cap);
         }
     }
@@ -1773,7 +1781,11 @@ impl Renderer {
     }
 
     pub fn load_track(&mut self, scene: &TrackScene, trucks: &[TruckModel], visuals: &RenderVisuals) {
-        let visuals = &self.traced(visuals);
+        let mut visuals = self.traced(visuals);
+        // The realistic sky takes the place of a dome (docs/SKY.md): a track with a flat sky (MTM1's ceiling, a level's
+        // fixed in the world) or none keeps its own, and what mirrors the sky reads the art as the game has it.
+        visuals.sky &= scene.sky.as_ref().is_some_and(|s| s.flat.is_none());
+        let visuals = &visuals;
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.post = None;
@@ -1795,6 +1807,22 @@ impl Renderer {
             self.shared_noise = Some(n);
         }
         let sky = self.upload_sky(scene, &mut bytes);
+        // The realistic sky (real_sky.rs, docs/SKY.md) in the painted one's place, where the track has a sky: what
+        // mirrors the sky (the water, the puddles, Community Patch 3's materials) reads its round picture instead.
+        self.real_sky = None;
+        if visuals.sky && sky.is_some() {
+            match self.build_real_sky(visuals, &key) {
+                Ok(r) => {
+                    bytes += r.gpu_bytes() + self.cloud_noise.as_ref().map_or(0, |n| n.bytes);
+                    self.real_sky = Some(r);
+                }
+                Err(e) => eprintln!("realistic sky: {e}"),
+            }
+        }
+        let sky = match &self.real_sky {
+            Some(r) => sky.map(|(bg, ub, _)| (bg, ub, r.round_view().clone())),
+            None => sky,
+        };
         let sky_view = sky.as_ref().map(|s| s.2.clone());
         // The weather's and the water's parts (their pipelines compiled by the driver) on threads of their own beside the
         // world's: `build_parts`.
@@ -1824,6 +1852,16 @@ impl Renderer {
             let parts = Box::new(move || parts.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
             self.load_track_with(scene, trucks, visuals, sky, bytes, parts, &parts_in);
         });
+    }
+
+    /// The realistic sky for a race drawn with `key`'s pipelines: its clouds' noises made the first time.
+    fn build_real_sky(&mut self, visuals: &RenderVisuals, key: &SetKey) -> Result<crate::real_sky::RealSky, String> {
+        if self.cloud_noise.is_none() {
+            self.cloud_noise = Some(crate::real_sky::CloudNoise::new(&self.device, &self.queue, &mut self.shaders)?);
+        }
+        let noise = self.cloud_noise.as_ref().ok_or("no cloud noise")?;
+        let build = crate::real_sky::SkyBuild { format: key.format, samples: key.samples, volumetric: key.defines.contains(&"VOLUMETRIC"), cloud_level: visuals.clouds, view_layout: &self.pipelines.view_layout };
+        crate::real_sky::RealSky::new(&self.device, &mut self.shaders, noise, &build)
     }
 
     /// The sky art's picture, which "Reflective water" mirrors (water_surface.rs), its bind group and uniform.
@@ -2427,8 +2465,12 @@ impl Renderer {
         // own picture (a switch whose shaders cannot be built) takes them again for it.
         let parts = parts();
         let parts = if self.visuals != *visuals { build_parts(&parts_in(self, self.pipelines.set.key.clone(), self.visuals)) } else { parts };
-        let Parts { atmosphere, precipitation, flare, water, truck_reflection } = parts;
+        let Parts { atmosphere, precipitation, mut flare, water, truck_reflection } = parts;
         let d = &self.device;
+        // The flare dims as the realistic sky's clouds hide the sun.
+        if let Some(fl) = flare.as_mut() {
+            fl.see_sun_through(d, self.real_sky.as_ref().map(|r| r.sun_seen_view()));
+        }
         bytes += atmosphere.bytes;
         // The rays' bindings: the race's scene, or an empty one where the device traces and the race does not.
         let rt_entries = || match (&rt, &self.rt_empty) {
@@ -2949,8 +2991,22 @@ impl Renderer {
         }
         // The lights this frame (render/light-rig.js with Natural light; race.js's white sun and ambient light
         // without), and what paint mirrors (render/gloss.js).
-        let level_sun = Vec3::from(sun);
-        let light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        let mut level_sun = Vec3::from(sun);
+        let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        // The realistic sky (real_sky.rs): the sun where the weather has it (lighting `sun_direction`, Dusk's low sun)
+        // with Natural light or without, so the sky, the shadows and the flare agree; the sky worked out for it, and
+        // its colours in the painted sky's place for the lights and the paint.
+        let sky_weather = !omc_rules::weather::weather_look(f.light.weather).no_sky || self.track.as_ref().is_some_and(|t| t.weather.atmosphere.on);
+        if let (Some(r), None) = (self.real_sky.as_mut(), f.layer) {
+            let way = omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false);
+            level_sun = Vec3::new(way[0] as f32, way[1] as f32, way[2] as f32);
+            let size = self.post.as_ref().map(|_| crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale)).unwrap_or([self.config.width, self.config.height]);
+            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
+            r.frame(&self.device, &self.queue, &frame, true);
+            if let (Some(ls), Some(tones)) = (light_scene.as_mut(), r.tones()) {
+                ls.tones = tones;
+            }
+        }
         let lit = match &light_scene {
             Some(ls) => crate::light_rig::frame_light(ls, self.visuals.light, level_sun, &f.light),
             None => crate::light_rig::FrameLight { to_sun: level_sun, sun_light: [f.light.sun; 3], sky: [f.light.ambient; 3], ground: [f.light.ambient; 3], shadow: 1.0 },
@@ -3574,6 +3630,11 @@ impl Renderer {
         let mirror_glow: Vec<crate::glow::GlowRun> = beam_runs.iter().chain(&mirror_lens_runs).copied().collect();
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        // The realistic sky's pictures (real_sky.rs), before every picture that shows or mirrors the sky: the mirrors'
+        // too.
+        if let (Some(r), None) = (self.real_sky.as_mut(), f.layer) {
+            r.encode(&mut encoder, self.timer.as_ref());
+        }
         // The keyframed models' poses into the track's vertices, before the shadows and the picture draw them.
         if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
             k.dispatch(&mut encoder);
@@ -3813,6 +3874,7 @@ impl Renderer {
                     truck_reflections: true,
                     occlusion: None,
                     ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
+                    real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
                 };
                 draw_world(&w, &mut pass, &mut stats);
                 // The ruts in the mirror too, after what is seen through (tire-tracks.js `TRACK_ORDER`).
@@ -3913,6 +3975,7 @@ impl Renderer {
                         truck_reflections: false,
                         occlusion: None,
                         ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
+                        real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
                     };
                     draw_world(&w, &mut pass, &mut stats);
                 }
@@ -4053,6 +4116,7 @@ impl Renderer {
                     truck_reflections: true,
                     occlusion: t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()).map(|(o, solid, blend)| (o, solid, blend, asking)),
                     ssr: self.ssr.as_ref().map(|s| s.read_group()),
+                    real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, true)),
                 };
                 draw_world(&w, &mut pass, &mut stats);
                 stats.triangles = stats.triangles.saturating_sub(w.occlusion.map_or(0, |o| o.0.left_triangles));
@@ -4330,6 +4394,9 @@ struct WorldDraw<'a> {
     occlusion: Option<(&'a crate::occlusion::Occlusion, &'a Bundles, &'a Bundles, Option<crate::occlusion::Asking>)>,
     /// Screen-Space Reflections bind group (group 3 for water and rain puddles; disabled group in mirrors and VR).
     ssr: Option<&'a wgpu::BindGroup>,
+    /// The realistic sky in the game's dome's place (real_sky.rs), and whether this is the eye's own picture (its own
+    /// clouds) or another's (the mirrors', the headset's: the round picture's).
+    real_sky: Option<(&'a crate::real_sky::RealSky, bool)>,
 }
 
 /// The world into `pass`: the sky and backdrops, the solid world, the trucks and the 3D cockpit, what is seen through,
@@ -4400,6 +4467,12 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     let sky_shown = !w.water.is_some_and(|x| x.eye_under()) && w.sky_weather;
     let sky = |pass: &mut wgpu::RenderPass, stats: &mut FrameStats| {
         if let (Some((bg, _)), true) = (&t.sky, sky_shown) {
+            // The realistic sky draws its own disc of the sun or the moon, and the clouds over it.
+            if let Some((r, own)) = w.real_sky {
+                stats.triangles += r.draw(pass, &t.truck_group, w.sky_mesh, own);
+                stats.draw_calls += 1;
+                return;
+            }
             pass.set_pipeline(&w.pipelines.set.sky);
             pass.set_bind_group(0, &t.truck_group, &[]);
             pass.set_bind_group(1, bg, &[]);

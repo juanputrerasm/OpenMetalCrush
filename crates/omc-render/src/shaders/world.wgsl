@@ -3,6 +3,9 @@
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
 #import omc::view::{view, fog_mix, view_depth, sun_shadow_of}
+#ifdef REALISTIC_SKY
+#import omc::view::sky_round_uv
+#endif
 #import omc::light::{lambert_foliage, tone}
 #import omc::gloss::{gloss_round, shine}
 #ifdef VOLUMETRIC
@@ -390,8 +393,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let reflectivity = f32(in.ext.y & 255u) / 255.0;
         if reflectivity > 0.0 {
             let r = reflect(normalize(in.world - view.eye.xyz), n);
+#ifdef REALISTIC_SKY
+            // The realistic sky's round picture in the race's sky's place (real_sky.rs); below the horizon, the horizon.
+            let env = textureSampleLevel(cp3_sky, cp3_sky_sampler, sky_round_uv(r, 0.0), 0, 0.0).rgb;
+#else
             let at = vec2<f32>(atan2(r.z, r.x) / (2.0 * CP3_PI) + 0.5, asin(clamp(r.y, -1.0, 1.0)) / CP3_PI + 0.5);
             let env = textureSampleLevel(cp3_sky, cp3_sky_sampler, at, 0, 0.0).rgb;
+#endif
             rgb = mix(rgb, env, cp3_strength * reflectivity * fres);
         }
 #endif

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The composable modules, each after those it imports: the curve, the view, the light, the paint, the post passes'.
-const MODULES: [(&str, &str); 12] = [
+const MODULES: [(&str, &str); 13] = [
     ("tone.wgsl", include_str!("shaders/tone.wgsl")),
     // Hardware ray tracing (rt.rs), imported under its switches by the view, the light, the water, the ground and the
     // ray-traced ambient occlusion.
@@ -28,6 +28,8 @@ const MODULES: [(&str, &str); 12] = [
     ("water_bed.wgsl", include_str!("shaders/water_bed.wgsl")),
     // Screen-Space Reflections (ssr.rs), imported by water.wgsl and ground.wgsl under SSR.
     ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
+    // The realistic sky's air and clouds (real_sky.rs), imported by its passes and its dome.
+    crate::real_sky::SKY_MODEL,
 ];
 pub const WORLD: (&str, &str) = ("world.wgsl", include_str!("shaders/world.wgsl"));
 pub const SKY: (&str, &str) = ("sky.wgsl", include_str!("shaders/sky.wgsl"));
@@ -215,6 +217,17 @@ mod tests {
             (EXTENSIONS, &[]),
             (EXTENSIONS, &["NATURAL_LIGHT", "VOLUMETRIC"]),
             (SKY, &[]),
+            // The realistic sky (real_sky.rs): its passes, its dome plain and in the fog, the clouds' noises, and what
+            // mirrors its round picture.
+            (crate::real_sky::SKY_PASSES, &[]),
+            (crate::real_sky::SKY_DOME, &[]),
+            (crate::real_sky::SKY_DOME, &["VOLUMETRIC"]),
+            (crate::real_sky::SKY_NOISE, &[]),
+            (WORLD, &["WORLD_COPIES", "CP3", "REALISTIC_SKY"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_WET", "GROUND_WEATHER", "GROUND_SNOW", "POOLS", "REALISTIC_SKY"]),
+            (WATER, &["NATURAL_LIGHT", "VOLUMETRIC", "SSR", "REALISTIC_SKY"]),
+            (WATER_ICE, &["REALISTIC_SKY"]),
+            (WATERFALLS, &["VOLUMETRIC", "REALISTIC_SKY"]),
             (LINE, &[]),
             (SHADOW, &[]),
             (SHADOW, &["VEG_SHADOW"]),

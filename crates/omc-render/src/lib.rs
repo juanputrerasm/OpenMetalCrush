@@ -36,6 +36,7 @@ pub mod scene;
 mod shader;
 pub mod shadows;
 pub mod shells;
+mod real_sky;
 mod sky;
 pub mod sprites;
 pub mod ssr;

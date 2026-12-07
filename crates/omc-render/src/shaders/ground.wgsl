@@ -9,6 +9,9 @@
 //  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover.
 // Without the three switches this is the Off preset's ground.
 #import omc::view::{view, fog_mix, view_depth, sun_shadow}
+#ifdef REALISTIC_SKY
+#import omc::view::sky_round_uv
+#endif
 #import omc::light::{lambert, tone}
 #ifdef VOLUMETRIC
 #import omc::fog::{fog_volume, fog_dissolve}
@@ -246,12 +249,17 @@ fn sky_along(way: vec3<f32>, blur: f32) -> vec3<f32> {
     if ground.gfx_sky.y < 0.5 {
         return ground.horizon.rgb;
     }
+#ifdef REALISTIC_SKY
+    // The realistic sky's round picture in the art's place (real_sky.rs), whole to straight up.
+    var shown = textureSampleLevel(sky_art, sky_sampler, sky_round_uv(way, blur), 0, blur).rgb;
+#else
     // Never the art's very last rows, which are the horizon's own line of haze: a hand above it.
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.07);
     let around = atan2(way.x, -way.z) / 6.2831853;
     // Four turns of the picture around the horizon; its rows from the bottom at the horizon to the top at 67.5 degrees.
     let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var shown = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, blur).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
+#endif
     // Toward the horizon the sky is veiled as the land is: by the fog, or in the dark weathers by their darkness.
     shown = mix(shown, ground.horizon.rgb, ground.gfx_sky.z * (1.0 - smoothstep(0.0, 0.22, way.y)));
     return mix(shown, ground.horizon.rgb, 1.0 - exp(-min(ground.gfx_sky.w / max(way.y, 1e-3), 60.0)));

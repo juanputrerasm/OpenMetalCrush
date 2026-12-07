@@ -76,6 +76,7 @@ pub mod replay_sound;
 pub mod saved_race;
 pub mod settings;
 pub mod shadow_shells;
+pub mod sky;
 pub mod snow_cover;
 pub mod snow_scour;
 pub mod sound_model;

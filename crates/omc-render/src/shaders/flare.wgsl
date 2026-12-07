@@ -2,7 +2,7 @@
 // added; MOON, blended) stands in the sky where the sun is, a quad facing the eye, behind everything the world drew (at
 // the far plane, after the sky dome). The flare's layers are drawn over the finished frame in the window's pixels, each
 // along the line from the screen's centre through the sun, added to the picture at the share of the rays that reach
-// the sun.
+// the sun, and of it the share the realistic sky's clouds let through.
 #import omc::view::view
 
 struct Flare {
@@ -17,6 +17,8 @@ struct Flare {
 @group(1) @binding(0) var art: texture_2d<f32>;
 @group(1) @binding(1) var art_sampler: sampler;
 @group(2) @binding(0) var<uniform> flare: Flare;
+// How much of the sun shows through the sky's clouds (real_sky.rs `sun_seen_view`): r, 0 to 1.
+@group(2) @binding(1) var sun_seen: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -59,7 +61,8 @@ fn vs_layer(@builtin(vertex_index) vi: u32, l: Layer) -> Out {
     out.clip = vec4<f32>(px / flare.d.xy, 0.0, 1.0);
     // PlaneGeometry's corners: the texture's rows run down the image, v = y / 256.
     out.uv = vec2<f32>(mix(l.rect.x, l.rect.z, q.x + 0.5), mix(l.rect.w, l.rect.y, q.y + 0.5));
-    out.opacity = l.opacity;
+    // Dimmed as the realistic sky's clouds hide the sun (a white texel with the game's sky).
+    out.opacity = l.opacity * textureLoad(sun_seen, vec2<i32>(0, 0), 0).r;
     return out;
 }
 

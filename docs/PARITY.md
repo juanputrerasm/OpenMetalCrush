@@ -288,6 +288,18 @@ OpenMTM2's way of drawing them; all off by default, settings `rtShadows`, `rtRef
 Code: `omc_render::rt`, `shaders/rt.wgsl`, `rt_shade.wgsl`, `rt_texels.wgsl`; Options' Ray tracing rows in
 `omc_ui::panels::options`.
 
+## OMC's own: realistic sky and volumetric clouds (desktop)
+
+Not in OpenMTM2, whose sky is the game's painted dome. Realistic sky puts a sky worked out from the sun and the air
+in the dome's place, with the sun's or the moon's disc and the stars, and Volumetric clouds the weather's clouds over
+the land; the water, the puddles, the waterfalls and Community Patch 3's shiny materials mirror it, and the lens flare
+dims as the clouds hide the sun. Off by default, settings `realisticSky` and `cloudQuality` (kept in the settings
+JSON, which OpenMTM2 leaves alone); a track with a flat sky or none keeps its own. Off, the picture is OpenMTM2's. See
+`docs/SKY.md`.
+
+Code: `omc_rules::sky`, `omc_render::real_sky`, `shaders/sky_model.wgsl`, `sky_passes.wgsl`, `sky_dome.wgsl`,
+`sky_noise.wgsl`; Options' Sky rows in `omc_ui::panels::options`.
+
 ## Gaps closed in the tracked release
 
 - **Instant replay's controls (ui/screens/replay.js):** done. The controls' bar along the bottom (`replay_bar`, egui,

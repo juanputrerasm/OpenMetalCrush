@@ -178,3 +178,13 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
     return mix(1.0, s, strength);
 }
 #endif
+
+// Where along `way` the realistic sky's round picture is (real_sky.rs `round_view`), read `blur` levels down: in the
+// painted sky's place for what mirrors it. One turn round the horizon; its 128 rows from straight up at the top to the
+// horizon at the bottom, kept to the middles of that level's first and last rows so the top never reads the bottom.
+fn sky_round_uv(way: vec3<f32>, blur: f32) -> vec2<f32> {
+    let around = atan2(way.x, -way.z) / 6.2831853;
+    let elevation = asin(clamp(way.y, 0.0, 1.0));
+    let half_row = 0.5 * exp2(max(blur, 0.0)) / 128.0;
+    return vec2<f32>(around, clamp(1.0 - elevation / 1.5707963, half_row, 1.0 - half_row));
+}

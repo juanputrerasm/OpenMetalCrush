@@ -51,6 +51,10 @@ pub struct RenderVisuals {
     pub sharpness: f32,
     /// Hardware ray tracing's parts (rt.rs, docs/RAY_TRACING.md), as the graphics card can draw them (`traced`).
     pub rt: RtSwitches,
+    /// The realistic sky in the painted one's place (real_sky.rs, docs/SKY.md), and its clouds' step (omc-rules
+    /// `sky::cloud_level`: 0 none).
+    pub sky: bool,
+    pub clouds: u32,
 }
 
 /// Hardware ray tracing's switches (Options, Advanced; an OpenMetalCrush desktop addition): the sun's shadow, the
@@ -73,7 +77,7 @@ impl RtSwitches {
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default() }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0 }
     }
 }
 
@@ -104,6 +108,8 @@ impl RenderVisuals {
                 ambient_occlusion: settings.rt_ambient_occlusion,
                 lamp_shadows: settings.rt_lamp_shadows,
             },
+            sky: settings.realistic_sky,
+            clouds: omc_rules::sky::cloud_level(settings),
         }
     }
 
@@ -165,6 +171,10 @@ impl RenderVisuals {
         if self.rt.lamp_shadows && self.pools {
             d.push("RT_LAMP_SHADOWS");
         }
+        // The realistic sky (real_sky.rs): what mirrors the sky reads its round picture in the painted one's place.
+        if self.sky {
+            d.push("REALISTIC_SKY");
+        }
         d
     }
 }
@@ -225,6 +235,18 @@ mod tests {
         assert!(!dry.rt.reflections);
         let unlit = RenderVisuals::from_settings(&Settings { rt_lamp_shadows: true, ..Default::default() }, true).traced(true);
         assert!(unlit.rt.lamp_shadows && !unlit.defines().contains(&"RT_LAMP_SHADOWS"));
+    }
+
+    /// The realistic sky is off by default; on, it has the clouds' step the settings ask for, and what mirrors the sky
+    /// takes its define.
+    #[test]
+    fn the_realistic_sky_is_off_by_default_and_carries_its_clouds() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.sky && off.clouds == 0 && !off.defines().contains(&"REALISTIC_SKY"));
+        let on = RenderVisuals::from_settings(&Settings { realistic_sky: true, cloud_quality: 3, ..Default::default() }, false);
+        assert!(on.sky && on.clouds == 3 && on.defines().contains(&"REALISTIC_SKY"));
+        let clear = RenderVisuals::from_settings(&Settings { realistic_sky: true, cloud_quality: 0, ..Default::default() }, true);
+        assert!(clear.sky && clear.clouds == 0);
     }
 
     #[test]

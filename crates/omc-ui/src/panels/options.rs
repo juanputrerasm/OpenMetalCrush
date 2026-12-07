@@ -20,6 +20,7 @@ use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_pr
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
 use omc_rules::settings::*;
+use omc_rules::sky::CLOUD_QUALITY_NAMES;
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
 use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
@@ -463,6 +464,15 @@ impl OptionsPanel {
         }
         toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
         toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
+        // The realistic sky (an OpenMetalCrush desktop addition, docs/SKY.md): in the painted sky's place, with the
+        // weather's clouds at a quality step.
+        heading(ui, &t.s("Sky"));
+        toggle(ui, &t.s("Realistic sky"), &mut s.realistic_sky, Some(&t.s("A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race")));
+        if s.realistic_sky {
+            let top = CLOUD_QUALITY_NAMES.len() as u32 - 1;
+            s.cloud_quality = s.cloud_quality.min(top);
+            slider_u32(ui, &t.s("Volumetric clouds"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
+        }
         // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
         // on a graphics card that cannot trace rays.
         heading(ui, &t.s("Ray tracing"));

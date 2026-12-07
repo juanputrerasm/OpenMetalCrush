@@ -16,20 +16,21 @@ pub struct GpuTimes {
 }
 
 /// The phases timed, in the order a frame draws them: the water's own passes before the rest ("Reflective water":
-/// `water`, the ripples' field and the land in the water, submitted first), the sun's shadow cascades, the rear-view
-/// mirror, the fog along every way from the eye ("Volumetric weather": `weather`, fog-state.js), the world, the lamps'
-/// light over it, the particles over that ("Rich particles": `particles`), the passes over the finished picture
-/// (`post`: TAA, the lens, FXAA or SMAA, the stretch), the HUD.
-pub const PASSES: [&str; 9] = ["water", "shadows", "mirror", "weather", "world", "lamps", "particles", "post", "hud"];
+/// `water`, the ripples' field and the land in the water, submitted first), the realistic sky's pictures (`sky`:
+/// real_sky.rs), the sun's shadow cascades, the rear-view mirror, the fog along every way from the eye ("Volumetric
+/// weather": `weather`, fog-state.js), the world, the lamps' light over it, the particles over that ("Rich particles":
+/// `particles`), the passes over the finished picture (`post`: TAA, the lens, FXAA or SMAA, the stretch), the HUD.
+pub const PASSES: [&str; 10] = ["water", "sky", "shadows", "mirror", "weather", "world", "lamps", "particles", "post", "hud"];
 pub const WATER: usize = 0;
-pub const SHADOWS: usize = 1;
-pub const MIRROR: usize = 2;
-pub const WEATHER: usize = 3;
-pub const WORLD: usize = 4;
-pub const LAMPS: usize = 5;
-pub const PARTICLES: usize = 6;
-pub const POST: usize = 7;
-pub const HUD: usize = 8;
+pub const SKY: usize = 1;
+pub const SHADOWS: usize = 2;
+pub const MIRROR: usize = 3;
+pub const WEATHER: usize = 4;
+pub const WORLD: usize = 5;
+pub const LAMPS: usize = 6;
+pub const PARTICLES: usize = 7;
+pub const POST: usize = 8;
+pub const HUD: usize = 9;
 const QUERIES: u32 = PASSES.len() as u32 * 2;
 const RING: usize = 3;
 

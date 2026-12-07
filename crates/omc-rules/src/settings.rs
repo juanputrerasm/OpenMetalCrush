@@ -576,6 +576,11 @@ pub struct Settings {
     pub rt_reflections: bool,
     pub rt_ambient_occlusion: bool,
     pub rt_lamp_shadows: bool,
+    /// OMC desktop graphics additions (not in OpenMTM2): the realistic sky in place of the game's painted one, and the
+    /// weather's clouds in it at a quality step (0 none to 3 High; omc-rules `sky`, docs/SKY.md). Off by default, from
+    /// the next race.
+    pub realistic_sky: bool,
+    pub cloud_quality: u32,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -775,6 +780,8 @@ impl Default for Settings {
             rt_reflections: false,
             rt_ambient_occlusion: false,
             rt_lamp_shadows: false,
+            realistic_sky: false,
+            cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,
