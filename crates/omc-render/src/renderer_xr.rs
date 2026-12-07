@@ -984,7 +984,8 @@ impl Renderer {
                     depth: et.depth,
                     keep_depth: more_after_lamps,
                 };
-                let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count));
+                // No beams' maps in the headset: every beam traces its own rays.
+                let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, 0));
                 draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, &main_glow, None, &mut stats);
             }
             let more_after_classic = rich_particles || precip_after || has_overlays;

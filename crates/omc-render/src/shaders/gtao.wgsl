@@ -1,11 +1,13 @@
 // Ground-Truth Ambient Occlusion (GTAO, Jimenez et al. 2016):
 //  - `fs_gtao`: half-resolution horizon-based ambient occlusion from the scene depth buffer, writing (visibility, linear_depth).
-//  - `fs_gtao_apply`: full-resolution depth-aware cross-bilateral filter and multi-bounce modulation over the scene picture.
+//  - `fs_gtao_apply`: full-resolution depth-aware cross-bilateral filter and multi-bounce modulation over the scene picture
+//    (post.wgsl `ao_seen`, `ao_lit`), where no TAA follows: TAA's pass lays it on itself (post.rs `Chain::ao_in_taa`).
 //  - `fs_rtao` with RTAO: the half-resolution pass's (visibility, linear_depth) by rays into the scene (rt.wgsl, its
-//    group 1 with RT_IN_POST), an OpenMetalCrush desktop addition (docs/RAY_TRACING.md), applied as GTAO's is.
+//    group 1 with RT_IN_POST), an OpenMetalCrush desktop addition (docs/RAY_TRACING.md), applied as GTAO's is. With
+//    TAA (`RTAO_KEPT`) it keeps its own frames: one ray a frame, averaged with what the frames before found there.
 // Supports both single-sample depth and MSAA depth (`DEPTH_MS`).
 enable wgpu_ray_query;
-#import omc::post::{post, Quad, quad, t0, t1, linear_sampler, scene_depth}
+#import omc::post::{post, Quad, quad, t0, t1, t2, linear_sampler, scene_depth, ao_seen, ao_lit}
 #ifdef RTAO
 #import omc::rt::{rt_nearest, rt_hemisphere, rt_noise, RT_MASK_ALL}
 #endif
@@ -16,7 +18,6 @@ const HALF_PI: f32 = 1.57079633;
 const RADIUS_FT: f32 = 6.0;
 const SLICES: u32 = 2u;
 const STEPS: u32 = 4u;
-const AO_STRENGTH: f32 = 0.72;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> Quad {
@@ -159,9 +160,16 @@ fn fs_gtao(q: Quad) -> @location(0) vec4<f32> {
 }
 
 #ifdef RTAO
-// How far a ray looks for what shuts the sky off, feet, and how many rays a point casts a frame.
+// How far a ray looks for what shuts the sky off, feet, and how many rays a point casts a frame: one where the frames
+// before are kept (`RTAO_KEPT`), two where they are not.
 const RTAO_RADIUS_FT: f32 = 8.0;
+#ifdef RTAO_KEPT
+const RTAO_RAYS: u32 = 1u;
+// At most this many frames are averaged (at 400 frames a second, 10 ms; at 60, 67 ms).
+const RTAO_KEEP: f32 = 4.0;
+#else
 const RTAO_RAYS: u32 = 2u;
+#endif
 
 // The view-space normal at full-resolution pixel `p` (`pos` its point, `view_dir` the way to the eye) from the nearer
 // of its neighbours each way, as `fs_gtao` takes it, so a silhouette's edge takes no halo.
@@ -181,9 +189,72 @@ fn normal_at(p: vec2<i32>, size: vec2<i32>, pos: vec3<f32>, view_dir: vec3<f32>)
     return normal;
 }
 
+#ifdef RTAO_KEPT
+// What the frames before found at the point `world` (`dist` from the eye now, `p` its full-resolution pixel and `uv`
+// its place in the picture, `facing` how squarely its face looks at the eye), from the kept half-resolution picture
+// (t0: visibility, distance, frames averaged): where the point was in the frame before (by the camera's move, or by
+// a truck's own, its motion vector in t2), the four kept texels about it, each counted as far as the distance it kept
+// agrees with the point's then. (visibility, frames), the frames 0 where none agrees or the frame before is dropped.
+fn rtao_kept(world: vec3<f32>, dist: f32, p: vec2<i32>, uv: vec2<f32>, facing: f32) -> vec2<f32> {
+    if post.texel.z <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    var prev_uv = uv;
+    var prev_dist = dist;
+    var moving = false;
+    if post.extra.w > 0.5 {
+        let vel = textureLoad(t2, p, 0).rg;
+        if abs(vel.x) < 100.0 && abs(vel.y) < 100.0 {
+            prev_uv = uv + vel;
+            moving = true;
+        }
+    }
+    if !moving {
+        let prev_clip = post.prev_view_proj * vec4<f32>(world, 1.0);
+        if prev_clip.w <= 1e-4 {
+            return vec2<f32>(0.0);
+        }
+        prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+        prev_dist = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+    }
+    let full = vec2<f32>(textureDimensions(scene_depth));
+    let kept = vec2<i32>(textureDimensions(t0));
+    // Kept texel `h` holds full-resolution pixel 2h.
+    let f = (prev_uv * full - 0.5) * 0.5;
+    let base = vec2<i32>(floor(f));
+    let w = f - floor(f);
+    // The give in distance: TAA's, more where the face is seen edge on (its distance changes fast from texel to texel),
+    // and a truck's own move.
+    let px = 2.0 / (abs(post.proj[1][1]) * full.y);
+    var give = max(0.5, prev_dist * (0.03 + 4.0 * px / max(facing, 0.05)));
+    if moving {
+        give = give * 2.0 + 0.5;
+    }
+    var sum = vec2<f32>(0.0);
+    var weight = 0.0;
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
+            let at = base + vec2<i32>(i, j);
+            if all(at >= vec2<i32>(0)) && all(at < kept) {
+                let k = textureLoad(t0, at, 0);
+                let near = select(1.0 - w.x, w.x, i == 1) * select(1.0 - w.y, w.y, j == 1);
+                let wt = near * clamp(1.0 - abs(k.g - prev_dist) / give, 0.0, 1.0);
+                sum += vec2<f32>(k.r, k.b) * wt;
+                weight += wt;
+            }
+        }
+    }
+    if weight < 0.05 {
+        return vec2<f32>(0.0);
+    }
+    return sum / weight;
+}
+#endif
+
 // Ray-traced ambient occlusion: from the point a pixel shows, cosine-weighted rays into the open half of the world over
 // its face; what one meets within `RTAO_RADIUS_FT` shuts that share of the sky off, the nearer the more. The rays turn
-// each frame for the temporal anti-aliasing to gather.
+// each frame; with `RTAO_KEPT` the pass averages them over the last `RTAO_KEEP` frames itself, else the temporal
+// anti-aliasing gathers them.
 @fragment
 fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
     let depth_size = vec2<i32>(textureDimensions(scene_depth));
@@ -199,7 +270,8 @@ fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
     if fade <= 0.001 {
         return vec4<f32>(1.0, dist, 0.0, 1.0);
     }
-    let normal = normal_at(p, depth_size, pos, normalize(-pos));
+    let view_dir = normalize(-pos);
+    let normal = normal_at(p, depth_size, pos, view_dir);
     let world = (post.cam_world * vec4<f32>(pos, 1.0)).xyz;
     let n = normalize((post.cam_world * vec4<f32>(normal, 0.0)).xyz);
     let origin = world + n * (0.04 + dist * 0.001);
@@ -210,18 +282,16 @@ fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
         let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL);
         open += select(1.0, smoothstep(0.0, 1.0, h.t / RTAO_RADIUS_FT), h.hit != 0u);
     }
-    let ao = open / f32(RTAO_RAYS);
-    return vec4<f32>(mix(1.0, ao, fade), dist, 0.0, 1.0);
+    var ao = mix(1.0, open / f32(RTAO_RAYS), fade);
+    var frames = 1.0;
+#ifdef RTAO_KEPT
+    let k = rtao_kept(world, dist, p, uv, dot(normal, view_dir));
+    frames = min(k.y + 1.0, RTAO_KEEP);
+    ao = mix(k.x, ao, 1.0 / frames);
+#endif
+    return vec4<f32>(ao, dist, frames, 1.0);
 }
 #endif
-
-// Multi-bounce color approximation (Jimenez et al. 2016) so dark crevices keep natural saturation.
-fn multibounce_ao(vis: f32, albedo: vec3<f32>) -> vec3<f32> {
-    let a = 2.0404 * albedo - 0.3324;
-    let b = -4.7951 * albedo + 0.6417;
-    let c = 2.7552 * albedo + 0.6903;
-    return max(vec3<f32>(vis), ((vis * a + b) * vis + c) * vis);
-}
 
 @fragment
 fn fs_gtao_apply(q: Quad) -> @location(0) vec4<f32> {
@@ -233,26 +303,5 @@ fn fs_gtao_apply(q: Quad) -> @location(0) vec4<f32> {
     if d >= 0.99999 {
         return scene;
     }
-    let z_center = max(-view_pos(q.uv, d).z, 0.1);
-    let ao_size = vec2<i32>(textureDimensions(t1));
-    let base = vec2<i32>(floor(q.uv * vec2<f32>(ao_size) - 0.5));
-    let depth_sigma = max(0.35, z_center * 0.04);
-
-    var ao_sum = 0.0;
-    var w_sum = 0.0;
-    for (var j = -1; j <= 2; j++) {
-        for (var i = -1; i <= 2; i++) {
-            let sp = clamp(base + vec2<i32>(i, j), vec2<i32>(0), ao_size - 1);
-            let sample = textureLoad(t1, sp, 0).rg;
-            let dz = abs(sample.y - z_center) / depth_sigma;
-            let spatial_d2 = f32((i - 0) * (i - 0) + (j - 0) * (j - 0));
-            let w = exp(-dz * dz * 1.5 - spatial_d2 * 0.25);
-            ao_sum += sample.x * w;
-            w_sum += w;
-        }
-    }
-    let ao = select(1.0, clamp(ao_sum / w_sum, 0.0, 1.0), w_sum > 1e-5);
-    let bounce = multibounce_ao(ao, clamp(scene.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    let mod_factor = mix(vec3<f32>(1.0), bounce, AO_STRENGTH);
-    return vec4<f32>(scene.rgb * mod_factor, scene.a);
+    return vec4<f32>(ao_lit(scene.rgb, ao_seen(t1, q.uv, d)), scene.a);
 }

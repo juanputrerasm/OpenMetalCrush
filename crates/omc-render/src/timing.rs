@@ -16,20 +16,30 @@ pub struct GpuTimes {
 }
 
 /// The phases timed, in the order a frame draws them: the water's own passes before the rest ("Reflective water":
-/// `water`, the ripples' field and the land in the water, submitted first), the sun's shadow cascades, the rear-view
-/// mirror, the fog along every way from the eye ("Volumetric weather": `weather`, fog-state.js), the world, the lamps'
-/// light over it, the particles over that ("Rich particles": `particles`), the passes over the finished picture
-/// (`post`: TAA, the lens, FXAA or SMAA, the stretch), the HUD.
-pub const PASSES: [&str; 9] = ["water", "shadows", "mirror", "weather", "world", "lamps", "particles", "post", "hud"];
+/// `water`, the ripples' field and the land in the water, submitted first), the scenes the rays see made again
+/// (`build`, rt.rs `frame`), the beams' maps by rays (`rays`, rt.rs `trace_beams`), the sun's shadow cascades, the
+/// rear-view mirror, the fog along every way from the eye ("Volumetric weather": `weather`, fog-state.js), the world,
+/// the lamps' light over it, the particles over that ("Rich particles": `particles`), the passes over the finished
+/// picture (`ao`: the ambient occlusion, `ao_apply` its filter over the picture where TAA does not lay it on; `taa`:
+/// TAA or TAAU; `glow`: the lens's glow; `final`: the lens's final pass; `post`: FXAA or SMAA, the sharpening, the
+/// stretch), the HUD. A phase runs from its first pass to the next phase's, so they are in the order the GPU runs them.
+pub const PASSES: [&str; 16] = ["water", "build", "rays", "shadows", "mirror", "weather", "world", "lamps", "particles", "ao", "ao_apply", "taa", "glow", "final", "post", "hud"];
 pub const WATER: usize = 0;
-pub const SHADOWS: usize = 1;
-pub const MIRROR: usize = 2;
-pub const WEATHER: usize = 3;
-pub const WORLD: usize = 4;
-pub const LAMPS: usize = 5;
-pub const PARTICLES: usize = 6;
-pub const POST: usize = 7;
-pub const HUD: usize = 8;
+pub const BUILD: usize = 1;
+pub const RAYS: usize = 2;
+pub const SHADOWS: usize = 3;
+pub const MIRROR: usize = 4;
+pub const WEATHER: usize = 5;
+pub const WORLD: usize = 6;
+pub const LAMPS: usize = 7;
+pub const PARTICLES: usize = 8;
+pub const AO: usize = 9;
+pub const AO_APPLY: usize = 10;
+pub const TAA: usize = 11;
+pub const GLOW: usize = 12;
+pub const FINAL: usize = 13;
+pub const POST: usize = 14;
+pub const HUD: usize = 15;
 const QUERIES: u32 = PASSES.len() as u32 * 2;
 const RING: usize = 3;
 
@@ -97,7 +107,8 @@ impl GpuTimer {
         })
     }
 
-    /// The same for a compute pass of `phase` (the fog along every way, `WEATHER`).
+    /// The same for a compute pass of `phase` (the fog along every way, `WEATHER`; an empty one marks where `BUILD`
+    /// begins, the acceleration structures' builds being no pass).
     pub fn begin_compute(&self, phase: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
         if self.stamped.get() & (1 << phase) != 0 {
             return None;

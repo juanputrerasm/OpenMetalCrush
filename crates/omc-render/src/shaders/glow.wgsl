@@ -8,7 +8,8 @@
 // added as light, as three.js's materials write into a target of their own. With "Truck lamps" (truck-object.js
 // `createRichLamps`) a lens glows past white in its colour, a soft round glow where the lamp has no bitmap, and a beam
 // is light in the air (`fs_shaft`); the fog dims them as `fogDims` does. With RT_LAMP_SHADOWS (an OpenMetalCrush
-// desktop addition, docs/RAY_TRACING.md) a beam's light in the air is cut where something stands between it and its lamp.
+// desktop addition, docs/RAY_TRACING.md) a beam's light in the air is cut where something stands between it and its lamp,
+// as its map by rays says (rt_beams.wgsl).
 enable wgpu_ray_query;
 #import omc::view::view
 #ifdef RT_LAMP_SHADOWS
@@ -160,13 +161,18 @@ struct ShaftOut {
     @location(3) @interpolate(flat) tint: vec3<f32>,
     @location(4) world: vec3<f32>,
     @location(5) @interpolate(flat) lamp: vec3<f32>,
+    // Which of the frame's beams this is (glow.rs `SHAFT_VERTS` vertices each, drawn from the first).
+    @location(6) @interpolate(flat) beam: u32,
 };
 
 const SHAFT_STEPS: i32 = 10;
+// glow.rs `SHAFT_VERTS`.
+const SHAFT_VERTS: u32 = 288u;
 
 @vertex
-fn vs_shaft(v: ShaftIn) -> ShaftOut {
+fn vs_shaft(v: ShaftIn, @builtin(vertex_index) index: u32) -> ShaftOut {
     var out: ShaftOut;
+    out.beam = index / SHAFT_VERTS;
     out.clip = view.view_proj * vec4<f32>(v.position, 1.0);
     out.local = v.local;
     out.eye = v.eye;
@@ -180,6 +186,47 @@ fn vs_shaft(v: ShaftIn) -> ShaftOut {
 #ifdef RT_LAMP_SHADOWS
 // How far short of its lamp a beam's ray stops, feet, so the lamp's own glass and housing do not cut it (light.wgsl's).
 const RT_BEAM_GAP: f32 = 1.0;
+// The beams' maps (rt.rs `BEAM_BINDING`, rt_beams.wgsl): after a head of four words, each mapped beam's `RT_BEAM_SIDE`
+// texels square: how far from the lamp its light gets along each way out of it in front of it, (x * spread, 1) in the
+// beam's frame, `spread` `RT_BEAM_SPREAD` times the beam's widest slope at its end and `x` spread evenly over the inner
+// `RT_BEAM_CORE` of the map (|x| up to 1), then ever wider out to the lamp's plane at its edge (`map_place`). With
+// RT_BEAM_MAPPED the pass draws the mapped beams, which read their maps alone; without, the beams past them (rt.rs
+// `BEAM_MAX`), which trace a ray back to the lamp from each step.
+@group(0) @binding(26) var<storage, read> rt_beam_map: array<f32>;
+const RT_BEAM_SIDE: u32 = 256u;
+const RT_BEAM_HEAD: u32 = 4u;
+// glow.rs `BEAM_SPREAD`; rt_beams.wgsl `CORE`.
+const RT_BEAM_SPREAD: f32 = 2.0;
+const RT_BEAM_CORE: f32 = 0.8;
+
+// The map's place (-1 to 1) of the way `x` along one axis (rt_beams.wgsl `way_of`, inverted).
+fn map_place(x: f32) -> f32 {
+    let a = abs(x);
+    if a <= 1.0 {
+        return x * RT_BEAM_CORE;
+    }
+    return sign(x) * (1.0 - (1.0 - RT_BEAM_CORE) / a);
+}
+
+// How much of the point `p` of the beam (its frame, the lamp at its origin, in front of it) its lamp's light reaches,
+// from the map (`spread` the core's ways): the four texels nearest its way, each lit where the point is nearer the lamp
+// than what stops that way, blended by how near each is.
+fn beam_lit(beam: u32, p: vec3<f32>, spread: f32) -> f32 {
+    let x = p.xy / (max(p.z, 1e-4) * spread);
+    let s = vec2<f32>(map_place(x.x), map_place(x.y));
+    let side = f32(RT_BEAM_SIDE);
+    let f = clamp((s * 0.5 + 0.5) * side - 0.5, vec2<f32>(0.0), vec2<f32>(side - 1.0));
+    let i0 = vec2<u32>(floor(f));
+    let i1 = min(i0 + vec2<u32>(1u), vec2<u32>(RT_BEAM_SIDE - 1u));
+    let w = f - floor(f);
+    let base = RT_BEAM_HEAD + beam * RT_BEAM_SIDE * RT_BEAM_SIDE;
+    let d = length(p);
+    let a = step(d, rt_beam_map[base + i0.y * RT_BEAM_SIDE + i0.x]);
+    let b = step(d, rt_beam_map[base + i0.y * RT_BEAM_SIDE + i1.x]);
+    let c = step(d, rt_beam_map[base + i1.y * RT_BEAM_SIDE + i0.x]);
+    let e = step(d, rt_beam_map[base + i1.y * RT_BEAM_SIDE + i1.x]);
+    return mix(mix(a, b, w.x), mix(c, e, w.x), w.y);
+}
 #endif
 
 @fragment
@@ -224,7 +271,11 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // Traced, the grain moves from frame to frame where the temporal anti-aliasing gathers the frames. The line of sight
     // in the scene: the eye's, as the beam's frame is the body's turned and moved (`glow.rs` `shaft`).
     let shift = rt_noise(in.clip.xy, view.rt.y * view.rt.x);
+#ifdef RT_BEAM_MAPPED
+    let spread = RT_BEAM_SPREAD * max(in.shape.z, in.shape.y) / in.shape.x;
+#else
     let seen_way = normalize(in.world - view.eye.xyz);
+#endif
 #else
     let shift = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
 #endif
@@ -240,12 +291,16 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // The air lit only where its lamp is in sight: a ray back to it (under the ground, inside a body, behind a truck
         // ahead: none).
         if step_lit > 1e-4 {
+#ifdef RT_BEAM_MAPPED
+            step_lit *= beam_lit(in.beam, p, spread);
+#else
             let at = view.eye.xyz + seen_way * t;
             let to = in.lamp - at;
             let d = length(to);
             if d > RT_BEAM_GAP && rt_blocked(at, to / d, d - RT_BEAM_GAP, RT_MASK_ALL) {
                 step_lit = 0.0;
             }
+#endif
         }
 #endif
         lit += step_lit;

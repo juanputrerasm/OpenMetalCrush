@@ -5,7 +5,11 @@
 //    per-object motion vector dilation (`t2`), 5-tap Catmull-Rom bicubic history sampling, and YCoCg variance clipping.
 // t0 is the scene's picture, t1 the steady picture before, t2 the dynamic motion vectors (under TAAU);
 // the depth is the scene's. TAA_OUT (no lens): the same colour also goes to the screen or RCAS input.
-#import omc::post::{post, Quad, quad, clean, t0, t1, t2, linear_sampler, scene_depth}
+// TAA_AO: the ambient occlusion (t3, gtao.wgsl's half-resolution picture) is laid on here instead of by a pass of its
+// own over the whole picture (post.rs `Chain::ao_in_taa`, an OpenMetalCrush desktop change for speed). Its filter is
+// some eight pixels wide, so over the 3x3 the pass reads it is the centre's: laid on the frame's light once it is
+// gathered, and the neighbourhood's bounds the frame before is held to scaled by its share of the light.
+#import omc::post::{post, Quad, quad, clean, t0, t1, t2, t3, linear_sampler, scene_depth, ao_seen, ao_share}
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> Quad {
@@ -27,6 +31,19 @@ fn scene_at(p: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
         return clean(c, uv);
     }
     return c;
+}
+
+// What the occlusion at the scene's point `p` (`size` the picture's) leaves of the light `c` there, each colour's
+// share: all of it without TAA_AO and on the sky.
+fn ao_left(p: vec2<i32>, size: vec2<i32>, c: vec3<f32>) -> vec3<f32> {
+#ifdef TAA_AO
+    let at = clamp(p, vec2<i32>(0), size - 1);
+    let d = textureLoad(scene_depth, at, 0);
+    if d < 0.99999 {
+        return ao_share(c, ao_seen(t3, (vec2<f32>(at) + 0.5) / vec2<f32>(size), d));
+    }
+#endif
+    return vec3<f32>(1.0);
 }
 
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
@@ -124,6 +141,14 @@ fn fs_main(q: Quad) -> Out {
         }
     }
     var current = accum / max(w_sum, 1e-4);
+    // The occlusion (TAA_AO), on the frame's light and its neighbourhood's bounds.
+    let left = ao_left(p, in_size, current);
+    current *= left;
+    let shade = dot(left, vec3<f32>(0.25, 0.5, 0.25));
+    m1 *= shade;
+    m2 *= shade * shade;
+    mn *= shade;
+    mx *= shade;
 
     let scale = clamp(post.extra.y, 0.25, 1.0);
     // Scale history retention up when upscaling so jittered low-res samples converge to native detail.
@@ -178,6 +203,9 @@ fn fs_main(q: Quad) -> Out {
 #else
     let p = vec2<i32>(q.clip.xy);
     var current = safe(scene_at(p, q.uv));
+    let left = ao_left(p, vec2<i32>(textureDimensions(t0)), current);
+    current *= left;
+    let shade = dot(left, vec3<f32>(0.25, 0.5, 0.25));
     let depth = textureLoad(scene_depth, p, 0);
     var view_h = post.inv_proj * vec4<f32>(q.uv.x * 2.0 - 1.0, 1.0 - q.uv.y * 2.0, depth, 1.0);
     view_h /= view_h.w;
@@ -199,7 +227,7 @@ fn fs_main(q: Quad) -> Out {
             var mx = vec3<f32>(-1e9);
             for (var j = -1; j <= 1; j++) {
                 for (var i = -1; i <= 1; i++) {
-                    let c = to_ycocg(safe(scene_at(p + vec2<i32>(i, j), q.uv + vec2<f32>(f32(i), f32(j)) * post.texel.xy)));
+                    let c = to_ycocg(safe(scene_at(p + vec2<i32>(i, j), q.uv + vec2<f32>(f32(i), f32(j)) * post.texel.xy)) * shade);
                     mn = min(mn, c);
                     mx = max(mx, c);
                 }
