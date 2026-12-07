@@ -277,6 +277,17 @@ Save as `pod.ini`, Save and launch, Save and exit, Fonts & Settings.
 Code: `omc_rules::kpodman_lite` (the rules, pure), `omc_assets::kpodman_lite` (discovery, what each POD holds through
 OpenPhotex), `omc_ui::panels::kpodman_lite` (the windows), `crates/openmetalcrush/src/kpodman_lite.rs` (the disk).
 
+## OMC's own: hardware ray tracing (desktop)
+
+Not in OpenMTM2 (WebGPU has no ray queries). On a card that traces rays, the sun's shadows, the reflections on the
+water and in the puddles, the ambient occlusion and the lamps' shadows and beams can each be traced in place of
+OpenMTM2's way of drawing them; all off by default, settings `rtShadows`, `rtReflections`, `rtAmbientOcclusion`,
+`rtLampShadows` (kept in the settings JSON, which OpenMTM2 leaves alone). Off, the picture is OpenMTM2's. See
+`docs/RAY_TRACING.md`.
+
+Code: `omc_render::rt`, `shaders/rt.wgsl`, `rt_shade.wgsl`, `rt_texels.wgsl`; Options' Ray tracing rows in
+`omc_ui::panels::options`.
+
 ## Gaps closed in the tracked release
 
 - **Instant replay's controls (ui/screens/replay.js):** done. The controls' bar along the bottom (`replay_bar`, egui,

@@ -67,6 +67,8 @@ pub(crate) struct DesktopHost<'a> {
     adapter: &'a str,
     vr_available: bool,
     vr_active: bool,
+    /// The renderer traces rays (`Renderer::traces_rays`).
+    ray_tracing: bool,
 }
 
 fn dialog(title: &str, filters: &[FileFilter<'_>]) -> rfd::FileDialog {
@@ -175,6 +177,9 @@ impl PanelHost for DesktopHost<'_> {
     fn vr_available(&self) -> bool {
         self.vr_available
     }
+    fn ray_tracing_available(&self) -> bool {
+        self.ray_tracing
+    }
     fn vr_active(&self) -> bool {
         self.vr_active
     }
@@ -201,6 +206,8 @@ pub struct UiPanels {
     pub jukebox: omc_ui::panels::jukebox::JukeboxPanel,
     /// Whether VR (OpenXR or mock) is available for the Options Headset tab button.
     pub vr_available: bool,
+    /// Whether the renderer traces rays, for Options' ray tracing switches.
+    ray_tracing: bool,
 }
 
 impl UiPanels {
@@ -222,6 +229,7 @@ impl UiPanels {
             race_frame: false,
             jukebox: omc_ui::panels::jukebox::JukeboxPanel::new(),
             vr_available: false,
+            ray_tracing: renderer.traces_rays(),
         }
     }
 
@@ -261,13 +269,13 @@ impl UiPanels {
     /// Open Options (`openOptionsModal`).
     #[allow(dead_code)] // for the menu screens, which open the panels
     pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, vr_available: self.vr_available, vr_active: false };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, vr_available: self.vr_available, vr_active: false, ray_tracing: self.ray_tracing };
         self.options.open(settings, &mut host, tab, extension);
     }
 
     /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
     pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, vr_available: self.vr_available, vr_active: false };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, vr_available: self.vr_available, vr_active: false, ray_tracing: self.ray_tracing };
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
@@ -308,7 +316,7 @@ impl UiPanels {
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
             let vr_available = self.vr_available;
             let vr_active = renderer.xr_active();
-            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, vr_available, vr_active };
+            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, vr_available, vr_active, ray_tracing: self.ray_tracing };
             renderer.run_ui(input, hud, |ctx| {
                 actions.extend(install.show(ctx, strings, product::NAME, &mut host));
                 actions.extend(options.show(ctx, strings, &mut host));

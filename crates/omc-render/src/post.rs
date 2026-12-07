@@ -77,6 +77,8 @@ pub struct Chain {
     pub taau: bool,
     /// Ground-Truth Ambient Occlusion.
     pub gtao: bool,
+    /// The ambient occlusion by rays (rt.rs, gtao.wgsl `fs_rtao`) in GTAO's half-resolution pass, applied as GTAO's.
+    pub rtao: bool,
     /// Screen-Space Reflections require readable scene color and depth.
     pub ssr: bool,
     /// RCAS sharpening pass after TAAU.
@@ -100,7 +102,8 @@ impl Chain {
             samples: if v.aa == AaChoice::Msaa && !taau { samples } else { 1 },
             taa: v.aa == AaChoice::Taa || taau,
             taau,
-            gtao: v.gtao,
+            gtao: v.gtao || v.rt.ambient_occlusion,
+            rtao: v.rt.ambient_occlusion,
             ssr: v.ssr,
             rcas: taau && v.sharpness > 0.0,
             spatial: if taau {
@@ -315,8 +318,11 @@ pub struct Attach<'a> {
 }
 
 impl Post {
-    /// The chain's pipelines (`createScenery`'s `aa` and `lens`), `tone` with Natural light.
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool, sharpness: f32) -> Result<Post, String> {
+    /// The chain's pipelines (`createScenery`'s `aa` and `lens`), `tone` with Natural light. `rays` is the ray-traced
+    /// ambient occlusion's group 1 (rt.rs `post_layout`), where the device traces rays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool, sharpness: f32, rays: Option<&wgpu::BindGroupLayout>) -> Result<Post, String> {
+        let chain = Chain { rtao: chain.rtao && rays.is_some(), ..chain };
         let passes = chain.passes();
         let depth_ms = chain.depth_ms();
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -346,6 +352,8 @@ impl Post {
         });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("post"), entries: &entries });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        // The ray-traced ambient occlusion's pass, its rays in group 1.
+        let rt_pl = rays.filter(|_| chain.rtao).map(|r| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post: rays"), bind_group_layouts: &[Some(&layout), Some(r)], immediate_size: 0 }));
         let gamma = surface.remove_srgb_suffix();
         let scene_fmt = chain.scene_format(surface);
         let mut modules: Vec<(&str, Vec<&str>, wgpu::ShaderModule)> = Vec::new();
@@ -361,6 +369,7 @@ impl Post {
         let mut jobs: Vec<(PostPass, wgpu::ShaderModule, &'static str, Vec<wgpu::TextureFormat>)> = Vec::new();
         for &pass in &passes {
             let (src, defs, entry, formats): (_, &[&'static str], _, Vec<wgpu::TextureFormat>) = match pass {
+                PostPass::Gtao if chain.rtao => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST"] } else { &["RTAO", "RT_IN_POST"] }, "fs_rtao", vec![RG16F]),
                 PostPass::Gtao => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao", vec![RG16F]),
                 PostPass::GtaoApply => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao_apply", vec![scene_fmt]),
                 PostPass::Taa if chain.lens && chain.taau => (TAA, &["TAAU"], "fs_main", vec![HDR]),
@@ -387,7 +396,10 @@ impl Post {
             let targets: Vec<Option<wgpu::ColorTargetState>> = formats.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })).collect();
             let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("post"),
-                layout: Some(&pl),
+                layout: Some(match (&pass, &rt_pl) {
+                    (PostPass::Gtao, Some(rt)) => rt,
+                    _ => &pl,
+                }),
                 vertex: wgpu::VertexState { module: &m, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -653,14 +665,16 @@ impl Post {
 
     /// The frame's numbers (`settle`'s, the lens's, GTAO's, TAAU/RCAS's): `proj` the current projection, `taa` TAA's
     /// matrices this frame, `motion_valid` whether the dynamic motion vector target holds this frame's velocities.
-    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, taa: Option<TaaFrame>, motion_valid: bool) {
+    /// `view` is the camera's, for the ray-traced ambient occlusion's points in the world (`cam_world`) where TAA does
+    /// not give it.
+    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool) {
         self.frame = self.frame.wrapping_add(1);
         let size = self.size();
         let out_size = self.output_size();
         let [glow_from, glow_width, corners, brightest] = lens_numbers();
         let clean = self.chain.lens && !self.chain.taa;
         let taa_clean = self.chain.lens;
-        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: Mat4::IDENTITY, prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
+        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
         let render_scale = (size[0] as f32 / out_size[0].max(1) as f32).clamp(0.25, 1.0);
         let temporal_frame = if self.chain.taa { (self.frame % 64) as f32 } else { 0.0 };
         let u = PostUniform {
@@ -681,7 +695,8 @@ impl Post {
     }
 
     /// The passes, in order, into `out` (`out_gamma` without the encoding): the window's picture. Returns the draws.
-    pub fn run(&self, encoder: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_gamma: &wgpu::TextureView, timer: Option<&crate::timing::GpuTimer>) -> u32 {
+    /// `rays` is the ray-traced ambient occlusion's group 1 (rt.rs), for a chain with it.
+    pub fn run(&self, encoder: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_gamma: &wgpu::TextureView, timer: Option<&crate::timing::GpuTimer>, rays: Option<&wgpu::BindGroup>) -> u32 {
         let Some(t) = self.targets.as_ref() else { return 0 };
         let written = self.taa.slot;
         let c = self.chain;
@@ -723,7 +738,11 @@ impl Post {
                         resolve_target: None,
                         // Every point is written (SMAA's edges where there are any: the rest must start clear), so a clear costs
                         // the least on a tiled chip.
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        // The occlusion's picture starts open (1, far), so a pass with nothing drawn shuts nothing off.
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(if matches!(pass, PostPass::Gtao) { wgpu::Color { r: 1.0, g: 1.0e4, b: 0.0, a: 1.0 } } else { wgpu::Color::TRANSPARENT }),
+                            store: wgpu::StoreOp::Store,
+                        },
                     })
                 })
                 .collect();
@@ -737,6 +756,10 @@ impl Post {
             });
             rp.set_pipeline(pipe);
             rp.set_bind_group(0, &groups[written], &[]);
+            if c.rtao && matches!(pass, PostPass::Gtao) {
+                let Some(r) = rays else { continue };
+                rp.set_bind_group(1, r, &[]);
+            }
             rp.draw(0..3, 0..1);
             draws += 1;
         }
@@ -751,6 +774,18 @@ mod tests {
 
     fn chain(s: Settings) -> Chain {
         Chain::new(&RenderVisuals::from_settings(&s, true), [1920, 1080], |_, _| true, wgpu::TextureFormat::Bgra8UnormSrgb)
+    }
+
+    /// The ambient occlusion by rays runs in GTAO's passes, in their place.
+    #[test]
+    fn ray_traced_occlusion_takes_gtaos_passes() {
+        let rt = chain(Settings { aa: AaChoice::Off, rt_ambient_occlusion: true, ..Default::default() });
+        assert!(rt.gtao && rt.rtao && !rt.direct());
+        assert_eq!(rt.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+        let both = chain(Settings { aa: AaChoice::Off, ambient_occlusion: true, rt_ambient_occlusion: true, ..Default::default() });
+        assert_eq!(both.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+        let plain = Chain::new(&RenderVisuals::from_settings(&Settings { aa: AaChoice::Off, rt_ambient_occlusion: true, ..Default::default() }, true).traced(false), [1920, 1080], |_, _| true, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(both.rtao && !plain.gtao && !plain.rtao && plain.direct());
     }
 
     #[test]

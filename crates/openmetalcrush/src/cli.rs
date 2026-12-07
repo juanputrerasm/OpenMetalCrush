@@ -27,6 +27,8 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --truck-reflections    this run with MTM2 Truck reflections on (not stored; a dev check)
   --normal-water         this run with Always On Normal-Water (not stored; a dev check)
   --puddles              this run with Rain puddles on (not stored; a dev check)
+  --rt <parts>           this run with ray tracing's parts on, where the graphics card traces rays: all, or any of
+                         shadows, reflections, ao, lamps, comma separated (not stored; a dev check)
   --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
   --fixture <case>       race a recorded session, fixtures/sim/<case>/init.json (TPARK-omtm2, CHICAGO-omtm2, ...),
                          drawn as the debug view (the dev path)
@@ -108,6 +110,8 @@ pub struct Args {
     pub ssr: bool,
     pub taau: bool,
     pub sharpness: Option<u32>,
+    /// `--rt`: ray tracing's parts for this run (sun shadows, reflections, ambient occlusion, lamp shadows).
+    pub rt: [bool; 4],
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
@@ -175,6 +179,18 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--gtao" => a.gtao = true,
             "--ssr" => a.ssr = true,
             "--taau" => a.taau = true,
+            "--rt" => {
+                for part in it.next().unwrap_or_default().split(',').map(str::trim) {
+                    match part {
+                        "all" => a.rt = [true; 4],
+                        "shadows" => a.rt[0] = true,
+                        "reflections" => a.rt[1] = true,
+                        "ao" => a.rt[2] = true,
+                        "lamps" => a.rt[3] = true,
+                        _ => return Err("--rt takes all, or shadows, reflections, ao and lamps, comma separated".into()),
+                    }
+                }
+            }
             "--sharpness" => a.sharpness = Some((num(it.next(), "--sharpness")? as u32).min(100)),
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
             "--vr" => a.vr = true,
@@ -208,6 +224,10 @@ impl Args {
         settings.ambient_occlusion |= self.gtao;
         settings.screen_space_reflections |= self.ssr;
         settings.taau |= self.taau;
+        settings.rt_shadows |= self.rt[0];
+        settings.rt_reflections |= self.rt[1];
+        settings.rt_ambient_occlusion |= self.rt[2];
+        settings.rt_lamp_shadows |= self.rt[3];
         if let Some(sh) = self.sharpness {
             settings.sharpness = sh;
         }

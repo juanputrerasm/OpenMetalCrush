@@ -7,8 +7,13 @@
 // through the target's view without the sRGB encoding. LINEAR_OUT (the lens's half float picture, TAA's): the colour is
 // added as light, as three.js's materials write into a target of their own. With "Truck lamps" (truck-object.js
 // `createRichLamps`) a lens glows past white in its colour, a soft round glow where the lamp has no bitmap, and a beam
-// is light in the air (`fs_shaft`); the fog dims them as `fogDims` does.
+// is light in the air (`fs_shaft`); the fog dims them as `fogDims` does. With RT_LAMP_SHADOWS (an OpenMetalCrush
+// desktop addition, docs/RAY_TRACING.md) a beam's light in the air is cut where something stands between it and its lamp.
+enable wgpu_ray_query;
 #import omc::view::view
+#ifdef RT_LAMP_SHADOWS
+#import omc::rt::{rt_blocked, rt_noise, RT_MASK_ALL}
+#endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog between the eye and a lamp dims it (render/atmosphere.js `fogDims`, `setLightsInFog`).
 #import omc::view::view_depth
@@ -144,6 +149,7 @@ struct ShaftIn {
     @location(2) eye: vec3<f32>,
     @location(3) shape: vec4<f32>,
     @location(4) tint: vec3<f32>,
+    @location(5) lamp: vec3<f32>,
 };
 
 struct ShaftOut {
@@ -153,6 +159,7 @@ struct ShaftOut {
     @location(2) @interpolate(flat) shape: vec4<f32>,
     @location(3) @interpolate(flat) tint: vec3<f32>,
     @location(4) world: vec3<f32>,
+    @location(5) @interpolate(flat) lamp: vec3<f32>,
 };
 
 const SHAFT_STEPS: i32 = 10;
@@ -166,8 +173,14 @@ fn vs_shaft(v: ShaftIn) -> ShaftOut {
     out.shape = v.shape;
     out.tint = v.tint;
     out.world = v.position;
+    out.lamp = v.lamp;
     return out;
 }
+
+#ifdef RT_LAMP_SHADOWS
+// How far short of its lamp a beam's ray stops, feet, so the lamp's own glass and housing do not cut it (light.wgsl's).
+const RT_BEAM_GAP: f32 = 1.0;
+#endif
 
 @fragment
 fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -207,14 +220,35 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
         discard;
     }
     // The places summed are shifted from point to point of the picture, which trades their steps for a fine grain.
+#ifdef RT_LAMP_SHADOWS
+    // Traced, the grain moves from frame to frame where the temporal anti-aliasing gathers the frames. The line of sight
+    // in the scene: the eye's, as the beam's frame is the body's turned and moved (`glow.rs` `shaft`).
+    let shift = rt_noise(in.clip.xy, view.rt.y * view.rt.x);
+    let seen_way = normalize(in.world - view.eye.xyz);
+#else
     let shift = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+#endif
     var lit = 0.0;
     for (var i = 0; i < SHAFT_STEPS; i++) {
-        let p = eye + way * (t0 + (t1 - t0) * (f32(i) + shift) / f32(SHAFT_STEPS));
+        let t = t0 + (t1 - t0) * (f32(i) + shift) / f32(SHAFT_STEPS);
+        let p = eye + way * t;
         let radius = near + widen * p.z;
         let across = max(1.0 - dot(p.xy, p.xy) / (radius * radius), 0.0);
         // Thinner as the beam spreads, and gone by its end.
-        lit += across * across * pow(near / radius, 1.25) * (1.0 - smoothstep(0.25, 0.95, p.z / len)) * step(0.0, p.z);
+        var step_lit = across * across * pow(near / radius, 1.25) * (1.0 - smoothstep(0.25, 0.95, p.z / len)) * step(0.0, p.z);
+#ifdef RT_LAMP_SHADOWS
+        // The air lit only where its lamp is in sight: a ray back to it (under the ground, inside a body, behind a truck
+        // ahead: none).
+        if step_lit > 1e-4 {
+            let at = view.eye.xyz + seen_way * t;
+            let to = in.lamp - at;
+            let d = length(to);
+            if d > RT_BEAM_GAP && rt_blocked(at, to / d, d - RT_BEAM_GAP, RT_MASK_ALL) {
+                step_lit = 0.0;
+            }
+        }
+#endif
+        lit += step_lit;
     }
     lit *= (t1 - t0) / f32(SHAFT_STEPS);
     return vec4<f32>(srgb(in.tint * (rich_seen(in.world, in.clip.xy) * (1.0 - exp(-lit)))), 1.0);

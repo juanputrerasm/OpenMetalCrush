@@ -30,6 +30,11 @@ var<private> puddle_ripple_slope: vec2<f32>;
 #ifdef SSR
 #import omc::ssr::ssr_trace
 #endif
+#ifdef RT_REFLECTIONS
+// Hardware ray tracing's reflections in the puddles (rt_shade.wgsl, docs/RAY_TRACING.md), an OpenMetalCrush desktop
+// addition.
+#import omc::rt_shade::rt_seen
+#endif
 
 struct Ground {
     // The atlas's width and height in texels, a slot's pitch, the padding round a tile (`atlasUniforms` `layout`).
@@ -306,6 +311,11 @@ fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f3
         let puddle_rough = 0.02 + 0.06 * ground.gfx_has.x;
         let ssr_hit = ssr_trace(world, puddle_ray, puddle_rough, frag_xy);
         sky = mix(sky, ssr_hit.rgb, ssr_hit.a);
+#endif
+#ifdef RT_REFLECTIONS
+        let rt_ray = normalize(vec3<f32>(back.x, max(back.y, 0.02), back.z));
+        let rt_hit = rt_seen(world + vec3<f32>(0.0, 0.05, 0.0), rt_ray, 4000.0, 0.02 + 0.06 * ground.gfx_has.x, frag_xy);
+        sky = mix(sky, rt_hit.rgb, rt_hit.a);
 #endif
     }
     // Wet ground that holds no pool has a film of water on it, which mirrors the sky a very little from above and

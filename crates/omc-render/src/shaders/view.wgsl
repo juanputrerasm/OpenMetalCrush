@@ -1,5 +1,11 @@
 // The frame's view, fog and start lamps, shared by every world shader (omc::view).
+// With RT_SHADOWS the sun's shadow is a ray to the sun (rt.wgsl) instead of the cascades. The directive is here as the
+// ray tracing's import needs it; a shader without ray queries is not changed by it.
+enable wgpu_ray_query;
 #define_import_path omc::view
+#ifdef RT_SHADOWS
+#import omc::rt::{rt_blocked, rt_cone, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
+#endif
 
 struct View {
     view_proj: mat4x4<f32>,
@@ -55,6 +61,14 @@ struct View {
     // min.xyz and its lamps, max.xyz and its colour (1 red, 2 green); how many in `gantry_bar_count.x`.
     gantry_bars: array<vec4<f32>, 16>,
     gantry_bar_count: vec4<f32>,
+    // Hardware ray tracing (rt.wgsl, renderer.rs `ViewUniform::rt`): x 1 where the temporal anti-aliasing gathers the
+    // frames, so a ray may go a little aside each frame (0: each to its middle), y the frame (the rays' noise), z and w
+    // the picture's width and height, pixels.
+    rt: vec4<f32>,
+    // The truck each light on the ground belongs to (renderer.rs `pool_owners`): its centre (scene) and reach, feet, 0
+    // for none. Its rays leave it out (light.wgsl `pools_light` with RT_LAMP_SHADOWS): the game's own pool stands
+    // inside its truck.
+    pool_owner: array<vec4<f32>, 16>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -81,10 +95,51 @@ fn shadow_read(uv: vec2<f32>, i: u32, z: f32) -> f32 {
     return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, i, z);
 }
 
-// How much of the sun reaches `world` (normal `n`, view depth `depth`): 1 in the open (sun-shadows.js COMPARED_PARS).
-// The cascade is the one whose band of view depth the point lies in; past the last, none. Cascade 0 is read as
-// three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`), the others in one.
+// How much of the sun reaches `world` (normal `n`, view depth `depth`): 1 in the open.
 fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    return sun_shadow_of(world, n, depth, false);
+}
+
+// The pixel `world` is drawn at, for the rays' noise.
+fn view_pixel(world: vec3<f32>) -> vec2<f32> {
+    let c = view.view_proj * vec4<f32>(world, 1.0);
+    let ndc = c.xy / max(abs(c.w), 1e-6);
+    return floor(vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * view.rt.zw);
+}
+
+#ifdef RT_SHADOWS
+// The ray-traced sun (docs/RAY_TRACING.md): a ray from just off the surface to the sun, through the cut-outs'
+// see-through texels, the sun's disc spread over the frames where the temporal anti-aliasing gathers them. A
+// camera-facing card (`card`) is not shadowed by the cards, which stand turned to the sun in the scene the rays see.
+fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+    let strength = view.shadow.x;
+    if strength <= 0.0 || depth < 0.0 {
+        return 1.0;
+    }
+    // Off the face on the sun's side, whichever way its normal was made.
+    let lift = select(-n, n, dot(n, view.sun.xyz) >= 0.0);
+    let origin = world + lift * (RT_SHADOW_LIFT + depth * RT_SHADOW_LIFT_FAR);
+    var dir = view.sun.xyz;
+    if view.rt.x > 0.0 {
+        let px = view_pixel(world);
+        dir = rt_cone(dir, RT_SUN_SPREAD, vec2<f32>(rt_noise(px, view.rt.y), rt_noise(px + vec2<f32>(37.0, 11.0), view.rt.y)));
+    }
+    let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
+    return select(1.0, 1.0 - strength, rt_blocked(origin, dir, RT_SUN_REACH, mask));
+}
+
+// How far off its surface a shadow ray starts, feet, and more by the view depth.
+const RT_SHADOW_LIFT: f32 = 0.04;
+const RT_SHADOW_LIFT_FAR: f32 = 0.0006;
+// How far a ray to the sun looks, feet, and the sun's disc's half width, radians, a little over its own 0.27 degrees
+// for the soft edge three.js's soft shadow has.
+const RT_SUN_REACH: f32 = 20000.0;
+const RT_SUN_SPREAD: f32 = 0.008;
+#else
+// The cascade is the one whose band of view depth the point lies in (sun-shadows.js COMPARED_PARS); past the last,
+// none. Cascade 0 is read as three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`),
+// the others in one. `card` is the ray-traced shadow's alone.
+fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
     let strength = view.shadow.x;
     if strength <= 0.0 || depth < 0.0 || depth >= view.shadow_ends.w {
         return 1.0;
@@ -122,3 +177,4 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
     }
     return mix(1.0, s, strength);
 }
+#endif

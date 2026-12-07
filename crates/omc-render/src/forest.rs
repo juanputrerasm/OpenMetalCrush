@@ -284,6 +284,11 @@ impl Forest {
         moved
     }
 
+    /// Run `k`'s shift now (scene x, z), as `frame` left it (the rays' scene, rt.rs).
+    pub fn run_shift(&self, k: usize) -> Option<[f32; 2]> {
+        self.now.get(k).map(|n| n.0)
+    }
+
     /// The chunks drawn this frame, after the ground. `vertices` and `indices` the track's, `arrays` its texture groups.
     pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> (u32, u64) {
         let (mut calls, mut tris) = (0u32, 0u64);

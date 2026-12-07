@@ -360,6 +360,11 @@ struct ViewUniform {
     // Each bar's own box (start_lamps.rs `GantryFrame::bars`) and how many.
     gantry_bars: [[f32; 4]; crate::start_lamps::GANTRY_BARS * 2],
     gantry_bar_count: [f32; 4],
+    // Hardware ray tracing (view.wgsl `rt`): x 1 where the temporal anti-aliasing gathers the frames, y the frame for the
+    // rays' noise, z and w the picture's size in pixels.
+    rt: [f32; 4],
+    // The truck each light on the ground belongs to: centre (scene) and reach (`pool_owners`).
+    pool_owner: [[f32; 4]; POOL_LIGHTS],
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
@@ -433,6 +438,14 @@ struct Draw {
 
 /// Instances a truck takes: the body, four wheels, two axles, two driveshafts.
 const TRUCK_SLOTS: usize = 9;
+
+/// The least air the ray-traced lamps' beams are seen in on the darkest night (truck_lights.rs `BEAM_AIR`, a clear
+/// night's 0.04): a slight haze, less as the weather's light grows, none in full daylight.
+const RT_AIR_FLOOR: f64 = 0.25;
+
+/// The frames the rays' noise steps through before it starts again (rt.wgsl `rt_noise`), as the temporal anti-aliasing
+/// gathers some 16 and a float keeps the steps exact.
+const RT_NOISE_FRAMES: u32 = 64;
 
 /// An instance's flag (`Instance::info.x`, world.wgsl `inst_flags`): its colour times `info.w`'s float (a 4x4 Evolution
 /// lens group's glow, `LampGlow::brightness`).
@@ -601,6 +614,12 @@ struct Track {
     shells: Option<crate::shells::Shells>,
     /// MTM2's truck reflections (truck_reflection.rs), where Options asks for them.
     truck_reflection: Option<crate::truck_reflection::TruckReflection>,
+    /// The scene the rays see (rt.rs), where the race traces any; the ray-traced ambient occlusion's group (post.rs);
+    /// whether the sun's shadows are traced (no cascades are drawn then). The scene is made again each frame while the
+    /// frame's draws hold the track (`render`).
+    rt: Option<std::cell::RefCell<crate::rt::RtScene>>,
+    rt_post: Option<wgpu::BindGroup>,
+    rt_shadows: bool,
     /// The weather (Volumetric weather): the fog's state, the rain and snow, the sun's disc and flare.
     weather: TrackWeather,
     /// The ground and its boxes (ground.rs); None where the world's pipelines draw them.
@@ -838,6 +857,12 @@ pub struct Renderer {
     extension: Option<crate::extensions::gpu::ExtensionGpu>,
     depth_read: bool,
     sun_shadows_held: bool,
+    /// Hardware ray tracing (rt.rs), where the device has it: the empty scene the view group binds where a race traces
+    /// none, and the ray-traced ambient occlusion's group 1's layout. None on a card without it (and in the headset).
+    rt_empty: Option<crate::rt::RtEmpty>,
+    /// The rays' noise's frame (view.wgsl `rt.y`), counted to `RT_NOISE_FRAMES`.
+    rt_frame: u32,
+    rt_post_layout: Option<wgpu::BindGroupLayout>,
     /// OpenXR Vulkan handles when opened with `XrMode::OpenXr` (Windows, Linux, Android).
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
     xr_bridge: Option<crate::xr::openxr_backend::OpenXrVulkanBridge>,
@@ -1079,10 +1104,17 @@ impl Renderer {
             if cached.is_some() {
                 features |= wgpu::Features::PIPELINE_CACHE;
             }
+            // Hardware ray tracing, where the card has it (rt.rs): asked for always, used by a race that switches it on.
+            if crate::rt::adapter_traces(&adapter) {
+                features |= crate::rt::features();
+            }
             let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("omc"),
                 required_features: features,
                 required_limits: adapter.limits(),
+                // SAFETY: the ray queries are wgpu's experimental feature; only a race that switches ray tracing on
+                // uses them, through rt.rs.
+                experimental_features: if features.contains(crate::rt::features()) { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { Default::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 ..Default::default()
             }))
@@ -1128,10 +1160,15 @@ impl Renderer {
             if cached.is_some() {
                 features |= wgpu::Features::PIPELINE_CACHE;
             }
+            if crate::rt::adapter_traces(&adapter) {
+                features |= crate::rt::features();
+            }
             let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("omc"),
                 required_features: features,
                 required_limits: adapter.limits(),
+                // SAFETY: as above.
+                experimental_features: if features.contains(crate::rt::features()) { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { Default::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 ..Default::default()
             }))
@@ -1159,8 +1196,13 @@ impl Renderer {
         let depth = depth_view(&device, config.width, config.height);
         let mut shaders = Shaders::new().map_err(RenderError::Shader)?;
         let sample_counts = [format, crate::post::HDR].map(|f| (f, adapter.get_texture_format_features(f).flags));
-        let first = options.first.map(|v| set_key(&config, &sample_counts, &v).1);
-        let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }))?;
+        // Whether the device traces rays (rt.rs): its view group then has the rays' bindings, empty where a race traces
+        // none; the headset's never does.
+        let traces = options.xr == crate::xr::XrMode::Off && crate::rt::can_trace(device.features(), &device.limits());
+        let rt_empty = traces.then(|| crate::rt::RtEmpty::new(&device, &queue));
+        let rt_post_layout = traces.then(|| crate::rt::post_layout(&device));
+        let first = options.first.map(|v| set_key(&config, &sample_counts, &v.traced(traces)).1);
+        let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }), traces)?;
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -1236,7 +1278,7 @@ impl Renderer {
             shadow_sampler,
             shadow_frames: ShadowFrames::default(),
             came_loose: Vec::new(),
-            truck_parts: Default::default(),
+            truck_parts: crate::truck_parts::TruckParts { blas_input: traces, ..Default::default() },
             sky_mesh,
             track: None,
             hud,
@@ -1272,6 +1314,9 @@ impl Renderer {
             extension: None,
             depth_read: false,
             sun_shadows_held: false,
+            rt_empty,
+            rt_frame: 0,
+            rt_post_layout,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
             xr_bridge,
             xr: None,
@@ -1295,16 +1340,50 @@ impl Renderer {
         Ok(renderer)
     }
 
+    /// `visuals` as this device draws them: ray tracing only where it traces rays (`RenderVisuals::traced`).
+    fn traced(&self, visuals: &RenderVisuals) -> RenderVisuals {
+        visuals.traced(self.rt_empty.is_some() && self.xr.is_none())
+    }
+
+    /// Whether the device traces rays (rt.rs): Options greys ray tracing out where it does not.
+    pub fn traces_rays(&self) -> bool {
+        self.rt_empty.is_some()
+    }
+
+    /// The truck each light on the ground stands in (view.wgsl `pool_owner`): the one whose reach about its body holds
+    /// the light's place, nearest first; none for the gantry's and the track lights'. The game's own pool stands inside
+    /// its truck (truck_lights.rs `place_headlight_pools`), so its rays leave that truck out (light.wgsl `pools_light`).
+    fn pool_owners(&self, f: &FrameInput, pools: &[PoolLight]) -> [[f32; 4]; POOL_LIGHTS] {
+        let mut out = [[0.0; 4]; POOL_LIGHTS];
+        let Some(t) = &self.track else { return out };
+        let spheres: Vec<(Vec3, f32)> = f
+            .trucks
+            .iter()
+            .filter_map(|d| {
+                let m = t.trucks.get(d.model)?;
+                let (body, _, _) = truck_matrices(&d.pose, &m.hubs, &m.tire_lift);
+                Some((body.w_axis.truncate(), m.radius))
+            })
+            .collect();
+        for (k, p) in pools.iter().take(POOL_LIGHTS).enumerate() {
+            let at = Vec3::from(p.position);
+            if let Some((c, r)) = spheres.iter().filter(|(c, r)| c.distance(at) < *r).min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at))) {
+                out[k] = [c.x, c.y, c.z, *r];
+            }
+        }
+        out
+    }
+
     /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now (or the XR eye size).
     fn chain_for(&self, visuals: &RenderVisuals) -> ([u32; 2], crate::post::Chain, SetKey) {
         if let Some(xr) = &self.xr {
-            let mut vr_vis = *visuals;
+            let mut vr_vis = visuals.traced(false);
             vr_vis.on.lens = false;
             vr_vis.gtao = false;
             vr_vis.ssr = false;
             vr_vis.taau = false;
             let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
-            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, ssr: false, rcas: false, spatial: None, scaled: false };
+            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, ssr: false, rcas: false, spatial: None, scaled: false };
             return (xr.eye_size(), chain, key);
         }
         let (chain, key) = set_key(&self.config, &self.sample_counts, visuals);
@@ -1315,6 +1394,7 @@ impl Renderer {
     /// (OpenMTM2 compiles its materials while the track is built: render/scenery.js `compile`), so `load_track` finds
     /// them made. Pipelines already built are not built again.
     pub fn prepare_visuals(&mut self, visuals: &RenderVisuals) {
+        let visuals = &self.traced(visuals);
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
         let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none() };
@@ -1334,10 +1414,11 @@ impl Renderer {
         let layouts = (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone());
         let light = visuals.light;
         let sharpness = visuals.sharpness;
+        let rays = self.rt_post_layout.clone();
         let handle = std::thread::spawn(move || {
             let mut shaders = Shaders::new()?;
             let set = if have_set { None } else { Some(build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2), key).map_err(|e| e.to_string())?) };
-            let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light, sharpness)?) };
+            let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light, sharpness, rays.as_ref())?) };
             Ok((set, post))
         });
         self.pending = Some(Pending { visuals: *visuals, size, handle });
@@ -1692,6 +1773,7 @@ impl Renderer {
     }
 
     pub fn load_track(&mut self, scene: &TrackScene, trucks: &[TruckModel], visuals: &RenderVisuals) {
+        let visuals = &self.traced(visuals);
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.post = None;
@@ -1804,7 +1886,7 @@ impl Renderer {
                 if chain.direct() {
                     Ok(None)
                 } else {
-                    crate::post::Post::new(&self.device, &self.queue, &mut self.shaders, chain, self.config.format, visuals.light, visuals.sharpness).map(Some)
+                    crate::post::Post::new(&self.device, &self.queue, &mut self.shaders, chain, self.config.format, visuals.light, visuals.sharpness, self.rt_post_layout.as_ref()).map(Some)
                 }
             }),
         };
@@ -1885,7 +1967,14 @@ impl Renderer {
         };
         let ground_stack = ground_pipelines.as_ref().and(own_stacks.or(atlas_stack.as_ref())).filter(|s| crate::ground::stacks_fit(s, &limits));
         let atlas_alone = scene.ground_art.filter(|art| art.layer == 0 && scene.textures.arrays.get(art.array as usize).is_some_and(|a| a.layers.len() == 1));
-        let skip_atlas = if ground_stack.is_some() { atlas_alone.map(|a| a.array as usize + 1) } else { None };
+        // Hardware ray tracing (rt.rs): the race's scenes as the rays see them, where a part of it is on. Its reflections
+        // read the ground's colour from the atlas, which is then kept on the card.
+        // The scene the rays see is made only where a part traces in this race: the sun's shadows where the look casts
+        // them, the lamps' where their pools are summed.
+        let switches = self.visuals.rt;
+        let rt_shadows = self.rt_empty.is_some() && switches.shadows && scene.sun_shadows;
+        let rt_on = self.rt_empty.is_some() && (rt_shadows || switches.reflections || switches.ambient_occlusion || (switches.lamp_shadows && self.visuals.pools));
+        let skip_atlas = if ground_stack.is_some() && !(rt_on && self.visuals.rt.reflections) { atlas_alone.map(|a| a.array as usize + 1) } else { None };
         let d = &self.device;
         // Texture arrays: an internal white one first, for parts with no texture.
         let white = TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] };
@@ -1989,6 +2078,10 @@ impl Renderer {
         // The ground and its boxes, drawn by ground.rs where its pipelines are built.
         let mut ground_runs = crate::ground::GroundRuns::default();
         let run_of = |dr: &Draw| crate::ground::IndexRun { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
+        // What the rays see of it (rt.rs): the solid ground and boxes, the drawn ground's own draws marked.
+        let rt_draw = |dr: &Draw, ground: bool| (!dr.key.blended && !dr.key.additive).then_some(crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground });
+        let rt_draws = |draws: &[Draw]| -> Vec<crate::rt::RtDraw> { draws.iter().filter_map(|dr| rt_draw(dr, false)).collect() };
+        let mut rt_terrain: Vec<crate::rt::RtDraw> = Vec::new();
         for (k, m) in scene.terrain.iter().enumerate() {
             let casts = scene.casting_terrain.contains(&k);
             let ground = self.visuals.light && scene.ground == Some(k);
@@ -1998,6 +2091,7 @@ impl Renderer {
             let chunked = (own && scene.ground == Some(k) && scene.ground_levels.is_none()).then(|| crate::ground::chunk_plain(m)).flatten();
             let m = chunked.as_ref().map_or(m, |(c, _)| c);
             for dr in geo.add(m) {
+                rt_terrain.extend(rt_draw(&dr, scene.ground == Some(k)));
                 if own && !dr.key.blended && !dr.key.double_sided {
                     if scene.ground == Some(k) {
                         match &chunked {
@@ -2022,6 +2116,11 @@ impl Renderer {
         // ground's mesh itself, chunk by chunk.
         if let (Some(levels), Some(coarse)) = (scene.ground_levels.as_ref().filter(|_| ground_pipelines.is_some()), ground_runs.plain) {
             let fine_draws = geo.add(&levels.fine.mesh);
+            // The rays see the fine level, which the ground near the eye is drawn with, in the coarse one's place.
+            if !fine_draws.is_empty() {
+                rt_terrain.retain(|r| !r.ground);
+                rt_terrain.extend(fine_draws.iter().filter_map(|dr| rt_draw(dr, true)));
+            }
             if let Some(fine) = fine_draws.first().map(run_of) {
                 // Cast by the fine level only where it covers every chunk of the ground.
                 let whole = levels.coarse.chunks.iter().all(|c| levels.fine.chunks.iter().any(|f| f.row == c.row && f.col == c.col));
@@ -2046,6 +2145,11 @@ impl Renderer {
         // instances, which cast with what moves (sun-shadows.js: a mesh with `frameCount` is a dynamic caster).
         let mut keyframed_meshes: Vec<crate::keyframed::KeyframedMesh> = Vec::new();
         let mut keyframed_loose: Vec<(u32, Mat4, usize, f32)> = Vec::new();
+        // Each placed model as the rays see it: its draws, its placements (slot, matrix), facing, keyframed; and the
+        // slots the simulation may move.
+        type RtObject = (Vec<crate::rt::RtDraw>, Vec<(u32, Mat4)>, bool, bool);
+        let mut rt_objects: Vec<RtObject> = Vec::new();
+        let mut rt_movable: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for obj in &scene.objects {
             object_bases.push(instances.len() as u32);
             if obj.placements.is_empty() {
@@ -2058,6 +2162,7 @@ impl Renderer {
                 let placed = Mat4::from_cols_array(&p.matrix);
                 let m = instance_matrix(placed, p.local_scale, obj.facing);
                 if let Some(s) = p.sit_index {
+                    rt_movable.insert(instances.len() as u32);
                     let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m };
                     moving.slots.entry(s).or_default().push(ms);
                 }
@@ -2083,6 +2188,10 @@ impl Renderer {
             for &dr in &draws {
                 statics.push((dr, base, obj.placements.len() as u32));
                 casters.push((dr, base, obj.placements.len() as u32));
+            }
+            if rt_on {
+                let placed = instances[base as usize..].iter().enumerate().map(|(k, i)| (base + k as u32, Mat4::from_cols_array(&i.model))).collect();
+                rt_objects.push((rt_draws(&draws), placed, obj.facing, animated.is_some()));
             }
             let scale = obj.placements.iter().map(|p| p.local_scale.iter().fold(0f32, |a, b| a.max(b.abs()))).fold(1f32, f32::max);
             object_draws.push((draws, reach * scale));
@@ -2190,15 +2299,17 @@ impl Renderer {
             Vec::new()
         };
         let drag_beams: Vec<Draw> = scene.drag_beams.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-        // The keyframed models' poses are written into the vertices (keyframed.rs).
+        // The keyframed models' poses are written into the vertices (keyframed.rs); the rays read the vertices and the
+        // indices as their models' and for their texels (rt.rs).
+        let rays_read = if rt_on { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_usage = if keyframed_meshes.is_empty() { wgpu::BufferUsages::VERTEX } else { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE };
-        let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage, &mut bytes);
+        let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage | rays_read, &mut bytes);
         let keyframed = crate::keyframed::Keyframed::new(d, &mut self.shaders, &vertices, &keyframed_meshes).unwrap_or_else(|e| {
             eprintln!("keyframed models: {e}");
             None
         });
         bytes += keyframed.as_ref().map(|k| k.bytes).unwrap_or(0);
-        let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX, &mut bytes);
+        let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX | rays_read, &mut bytes);
         let instance_buf = buffer(d, "instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, &mut bytes);
         // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
         // glows.
@@ -2212,6 +2323,73 @@ impl Renderer {
             mapped_at_creation: false,
         });
         bytes += truck_instances.size();
+        // The race's scenes as the rays see them (rt.rs), each model built now.
+        let rt = match (&self.rt_empty, rt_on) {
+            (Some(_), true) => {
+                let mut b = crate::rt::RtBuilder::new(&geo.vertices, &geo.indices);
+                b.terrain(&rt_terrain);
+                for (draws, placed, facing, keyframed) in &rt_objects {
+                    b.object(draws, placed, *facing, *keyframed, &|slot| rt_movable.contains(&slot));
+                }
+                let at = |slot: u32| instances.get(slot as usize).map(|i| Mat4::from_cols_array(&i.model)).unwrap_or(Mat4::IDENTITY);
+                // Community Patch 4's plants that cast (vegetation.rs `casts`), chunk by chunk.
+                if let Some((vs, draws, chunks)) = &veg_parts {
+                    let models: Vec<Option<usize>> = vs
+                        .layers
+                        .iter()
+                        .zip(draws)
+                        .map(|(l, ds)| {
+                            let rd: Vec<crate::rt::RtDraw> = ds.iter().filter(|dr| !dr.blended && !dr.additive).map(|dr| crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground: false }).collect();
+                            if l.casts { b.model(&rd, false) } else { None }
+                        })
+                        .collect();
+                    for (k, c) in chunks.iter().enumerate() {
+                        b.veg_chunk(models.get(c.layer).copied().flatten(), k, (c.first_instance..c.first_instance + c.count).map(at).collect());
+                    }
+                }
+                // 4x4 Evolution's trees as their models (the cards' runs left out: forest.rs `ForestLod`).
+                if let Some((fs, draws, runs)) = &forest_parts {
+                    let models: Vec<Option<usize>> = draws
+                        .iter()
+                        .map(|ds| {
+                            let rd: Vec<crate::rt::RtDraw> = ds.iter().filter(|dr| !dr.blended && !dr.additive).map(|dr| crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground: false }).collect();
+                            b.model(&rd, false)
+                        })
+                        .collect();
+                    for (k, r) in runs.iter().enumerate().filter(|(_, r)| r.lod != crate::forest::ForestLod::Card) {
+                        let card = fs.models.get(r.model).is_some_and(|m| m.card);
+                        b.forest_run(models.get(r.model).copied().flatten(), k, card, (r.first_instance..r.first_instance + r.count).map(at).collect());
+                    }
+                }
+                for t in &loaded {
+                    let models = crate::rt::TruckModels {
+                        body: b.model(&rt_draws(&t.body), false),
+                        wheels: std::array::from_fn(|k| b.model(&rt_draws(&t.wheels[k]), false)),
+                        axles: std::array::from_fn(|k| b.model(&rt_draws(&t.axles[k]), false)),
+                        body_first_vertex: t.body.first().map_or(0, |dr| dr.base_vertex.max(0) as u32),
+                    };
+                    b.truck(models);
+                }
+                if let Some((airframe, _, _)) = &heli_parts {
+                    b.heli(&rt_draws(airframe));
+                }
+                b.moving_room(truck_capacity);
+                // The art as the rays read it (rt.rs `Texels`).
+                match crate::rt::Texels::new(d, &self.queue, &mut self.shaders, &array_textures) {
+                    Ok(texels) => {
+                        let r = b.finish(d, &self.queue, &vertices, &indices, texels);
+                        bytes += r.bytes;
+                        eprintln!("ray tracing: {}, {} MB", r.summary, r.bytes >> 20);
+                        Some(r)
+                    }
+                    Err(e) => {
+                        eprintln!("ray tracing: {e}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         let shadow_tex = |label: &str, size: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
             *bytes += (size * size * 4) as u64 * CASCADES as u64;
             d.create_texture(&wgpu::TextureDescriptor {
@@ -2225,7 +2403,8 @@ impl Renderer {
                 view_formats: &[],
             })
         };
-        let shadows_on = scene.sun_shadows;
+        // The cascades are drawn only where the sun's shadows are not traced (rt.rs).
+        let shadows_on = scene.sun_shadows && !rt_shadows;
         let map_size = if shadows_on { MAP_SIZE } else { 1 };
         let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
         let shadow_map = shadow_tex("sun shadow cascades", map_size, copy | wgpu::TextureUsages::RENDER_ATTACHMENT, &mut bytes);
@@ -2251,6 +2430,17 @@ impl Renderer {
         let Parts { atmosphere, precipitation, flare, water, truck_reflection } = parts;
         let d = &self.device;
         bytes += atmosphere.bytes;
+        // The rays' bindings: the race's scene, or an empty one where the device traces and the race does not.
+        let rt_entries = || match (&rt, &self.rt_empty) {
+            (Some(r), _) => r.entries(),
+            (None, Some(e)) => e.entries(),
+            _ => Vec::new(),
+        };
+        // The ray-traced ambient occlusion's group (post.rs), where the race traces it.
+        let rt_post = match (&rt, &self.rt_post_layout) {
+            (Some(r), Some(layout)) if self.visuals.rt.ambient_occlusion => Some(d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rays: ambient occlusion"), layout, entries: &r.entries() })),
+            _ => None,
+        };
         let view_group = |inst: &wgpu::Buffer| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("view"),
@@ -2263,6 +2453,7 @@ impl Renderer {
                 ]
                 .into_iter()
                 .chain(atmosphere.entries())
+                .chain(rt_entries())
                 .collect::<Vec<_>>(),
             })
         };
@@ -2527,6 +2718,9 @@ impl Renderer {
                 .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, obj.facing as u32)).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
                 .flatten(),
             truck_reflection,
+            rt_post,
+            rt: rt.map(std::cell::RefCell::new),
+            rt_shadows,
             weather: TrackWeather { atmosphere, precipitation, flare, last_time: None, cab_covers },
         });
         let cascades = if self.visuals.light { Cascades::new(scene.world_ft).natural() } else { Cascades::new(scene.world_ft) };
@@ -2692,9 +2886,11 @@ impl Renderer {
             fv.frame(&self.queue, f.camera.position, f.time_s, f.light.weather, f.draw_distance_ft as f64);
         }
         // 4x4 Evolution's forest chunks at the copy nearest the eye, as models or cards (track-scene.js `placeForest`).
+        // A chunk that moved or turned on or off is in the rays' scene anew (rt.rs).
+        let mut chunks_moved = false;
         if let Some(fo) = self.track.as_mut().and_then(|t| t.forest.as_mut()) {
             let e = f.camera.position;
-            fo.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]);
+            chunks_moved |= fo.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]);
         }
         // The vegetation's chunks at the copy of the world nearest the eye (vegetation.js `update`).
         if let Some(v) = self.track.as_mut().and_then(|t| t.vegetation.as_mut()) {
@@ -2702,6 +2898,7 @@ impl Renderer {
             // A chunk that moved or turned on or off casts anew: the kept copies again (track-scene.js `bumpShadowStatic`).
             if v.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]) && v.casts() {
                 self.shadow_frames.cascades.bump_static(None);
+                chunks_moved = true;
             }
         }
         // The shadow shells holding the camera (sun-shadows.js `_updateShells`): their models stop casting.
@@ -2842,6 +3039,13 @@ impl Renderer {
             gantry_lit: gantry.lit,
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
+            rt: {
+                let gathers = self.post.as_ref().is_some_and(|p| p.chain.taa || p.chain.taau) && f.layer.is_none();
+                let [w, h] = size_now.unwrap_or([self.config.width, self.config.height]);
+                self.rt_frame = (self.rt_frame + 1) % RT_NOISE_FRAMES;
+                [gathers as u32 as f32, self.rt_frame as f32, w as f32, h as f32]
+            },
+            pool_owner: if self.visuals.rt.lamp_shadows && self.visuals.pools { self.pool_owners(f, &pools) } else { [[0.0; 4]; POOL_LIGHTS] },
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2963,6 +3167,9 @@ impl Renderer {
         let mut truck_slots: Vec<u32> = Vec::new();
         let mut loose_now: Vec<(u32, usize)> = Vec::new();
         let mut cast_moved = keyframes_moved;
+        // What moves as the rays see it (rt.rs): the trucks' parts and the helicopters, each with its matrix.
+        let tracing = self.track.as_ref().is_some_and(|t| t.rt.is_some()) && f.layer.is_none();
+        let mut rt_parts: Vec<(crate::rt::RtPart, Mat4)> = Vec::new();
         // Each truck's body matrix, drawn or not (the 3D cockpit hangs from the one the view sits in), and the 3D
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
@@ -3076,6 +3283,13 @@ impl Renderer {
                 if self.truck_parts.dented.contains_key(&k_truck) {
                     dented_bodies.push((base, k_truck, d.model));
                 }
+                if tracing {
+                    use crate::rt::RtPart;
+                    let body_part = if self.truck_parts.dented.contains_key(&k_truck) { RtPart::Dented { truck: k_truck, model: d.model } } else { RtPart::Body { model: d.model } };
+                    rt_parts.push((body_part, body));
+                    rt_parts.extend((0..4).filter(|&k| !look.hidden_tires.get(k).copied().unwrap_or(false)).map(|k| (RtPart::Wheel { model: d.model, wheel: k }, wheels[k])));
+                    rt_parts.extend((0..2).filter(|&k| !look.hidden_axles.get(k).copied().unwrap_or(false)).map(|k| (RtPart::Axle { model: d.model, axle: k }, axles[k])));
+                }
                 if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
                     let body_slot = mp.push_instance(crate::motion::truck_part_key(k_truck, 0), body);
                     if self.truck_parts.dented.contains_key(&k_truck) {
@@ -3129,6 +3343,9 @@ impl Renderer {
                 }
                 truck_draws.extend(wd.iter().map(|dr| (dr, inst.len() as u32)));
                 inst.push(Instance { model: lt.model.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_TIRE.to_bits(), 0] });
+                if tracing {
+                    rt_parts.push((crate::rt::RtPart::Wheel { model: f.trucks[lt.truck].model, wheel: lt.wheel }, lt.model));
+                }
             }
             // Time Attack's ghost (race.js `ghostTruck`): the player's truck at the ghost's pose, see-through, casting no
             // shadow; its body, wheels and axles.
@@ -3200,6 +3417,9 @@ impl Renderer {
                         break;
                     }
                     let root = crate::heli::root_matrix(h);
+                    if tracing {
+                        rt_parts.push((crate::rt::RtPart::Heli, root));
+                    }
                     let mut parts = vec![(root, &lh.airframe)];
                     for r in &crate::heli::ROTORS {
                         let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
@@ -3261,6 +3481,11 @@ impl Renderer {
         let (mut beam_runs, mut lens_runs, mut mirror_lens_runs) = (Vec::new(), Vec::new(), Vec::new());
         // "Truck lamps"' beams as light in the air (light-beam.js `shaftMaterial`), drawn before the lenses.
         let mut shaft_verts: Vec<crate::glow::ShaftVertex> = Vec::new();
+        // The ray-traced lamps (docs/RAY_TRACING.md): every beam is light in the air that what stands in it cuts (glow.wgsl
+        // `fs_shaft`), the base look's too, in air that shows a little of it however clear the night (`rt_air`).
+        let traced_lamps = self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some());
+        let air = omc_rules::truck_lights::beam_air(f.light.weather);
+        let rt_air = air.max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
         if let Some(t) = &self.track {
             let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
             let (right, up_axis) = axes(&view);
@@ -3273,7 +3498,13 @@ impl Renderer {
                 let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
                 let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
                 if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
-                    if l.rich {
+                    if traced_lamps {
+                        // A "Truck lamps" beam's strength is its level times the air (race_looks.rs); a base look's its
+                        // level times its cone's opacity: either as the level's shaft in the traced air.
+                        let level = if l.rich { intensity as f64 / (omc_rules::truck_lights::SHAFT_INTENSITY * air) } else { intensity as f64 / omc_rules::truck_lights::BEAM_INTENSITY };
+                        let strength = (omc_rules::truck_lights::SHAFT_INTENSITY * level * rt_air) as f32;
+                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * strength)));
+                    } else if l.rich {
                         // The eye the shaft is aimed at is the frame's camera's, the mirror's too (`aimShaft`).
                         shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)));
                     } else if let Some(fuzz) = beam.fuzz {
@@ -3347,10 +3578,35 @@ impl Renderer {
         if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
             k.dispatch(&mut encoder);
         }
+        // The scenes the rays see this frame (rt.rs), after the poses and before every pass that traces.
+        if let Some(t) = self.track.as_ref().filter(|_| tracing) {
+            if let Some(rt) = &t.rt {
+                rt.borrow_mut().frame(
+                    &self.device,
+                    &mut encoder,
+                    &crate::rt::RtFrame {
+                        copies: &copies,
+                        sun: Vec3::from(sun),
+                        loose: &frames.loose,
+                        parts: &rt_parts,
+                        dented: &self.truck_parts.dented,
+                        dent_gens: &self.truck_parts.dent_gens,
+                        keyframes_moved,
+                        chunks_moved,
+                        veg: t.vegetation.as_ref(),
+                        forest: t.forest.as_ref(),
+                    },
+                );
+            }
+        }
         let timer = self.timer.as_ref();
         // The sun's shadows (`SunShadows.update` and the shadow pass), before the picture that reads them.
         // A sun under the horizon casts nothing, nor a shadow of no strength (Pitch Black with Natural light).
         let sun_up = Vec3::from(sun).y > 0.0 && lit.shadow > 0.0;
+        // Traced, the sun's shadow is a ray (view.wgsl `sun_shadow_of`): only its strength.
+        if self.track.as_ref().is_some_and(|t| t.rt_shadows) && sun_up && !self.sun_shadows_held {
+            u.shadow.params = [lit.shadow, 1.0, 0.0, 0.0];
+        }
         if let Some(t) = self.track.as_ref().filter(|t| t.shadows.enabled && sun_up && !self.sun_shadows_held) {
             let fov = (c.fov_deg as f32).to_radians();
             let to_sun = Vec3::from(sun);
@@ -3887,8 +4143,9 @@ impl Renderer {
         }
         // The passes over the finished picture, in order (`post`), into the window.
         if let Some(p) = self.post.as_mut().filter(|_| post_on) {
-            p.write(&self.queue, drawn_proj, taa_frame, motion_valid);
-            stats.draw_calls += p.run(&mut encoder, &target, &hud_target, timer);
+            p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid);
+            let rays = self.track.as_ref().and_then(|t| t.rt_post.as_ref());
+            stats.draw_calls += p.run(&mut encoder, &target, &hud_target, timer, rays);
         }
         // The sun's lens flare over the finished frame (sun-flare.js `render`), under the HUD.
         if let (Some(t), None) = (&self.track, f.layer) {
@@ -4719,7 +4976,8 @@ fn set_key(config: &wgpu::SurfaceConfiguration, counts: &[(wgpu::TextureFormat, 
     (chain, key)
 }
 
-fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey) -> Result<Pipelines, RenderError> {
+/// `traces`: the view's group has the rays' bindings (rt.rs `layout_entries`), as a device that traces rays binds them.
+fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces: bool) -> Result<Pipelines, RenderError> {
     let shadow = shaders.module(d, SHADOW, &[]).map_err(RenderError::Shader)?;
     let shadow_restore = shaders.module(d, SHADOW_RESTORE, &[]).map_err(RenderError::Shader)?;
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
@@ -4750,6 +5008,8 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey) -> Resu
         .into_iter()
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
+        // The scene the rays see (rt.rs), on a device that traces them.
+        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::FRAGMENT) } else { Vec::new() })
         .collect::<Vec<_>>(),
     });
     let caster_uniform = wgpu::BindingType::Buffer {
@@ -5237,7 +5497,9 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     let line = shaders.module(d, LINE, &volumetric).map_err(RenderError::Shader)?;
     // A half float picture takes the lamps' light as light; an encoded one in gamma space.
     let hdr = !key.format.is_srgb();
-    let glow_defs: Vec<&'static str> = (if hdr { vec!["LINEAR_OUT"] } else { vec![] }).into_iter().chain(volumetric.iter().copied()).collect();
+    // The ray-traced lamps cut the beams where something stands in their light (glow.wgsl `fs_shaft`).
+    let traced_lamps = key.defines.iter().copied().filter(|d| *d == "RT_LAMP_SHADOWS");
+    let glow_defs: Vec<&'static str> = (if hdr { vec!["LINEAR_OUT"] } else { vec![] }).into_iter().chain(volumetric.iter().copied()).chain(traced_lamps).collect();
     let glow = shaders.module(d, GLOW, &glow_defs).map_err(RenderError::Shader)?;
     let format = key.format;
     let multisample = wgpu::MultisampleState { count: key.samples, ..Default::default() };
@@ -5327,7 +5589,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     });
     // The beams as light in the air: the same additive light, both sides of the frustum drawn (the shader keeps the side
     // a line of sight enters by from outside, leaves by from inside).
-    let shaft_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x3];
+    let shaft_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x3, 5 => Float32x3];
     let shaft_vb = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<crate::glow::ShaftVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &shaft_attrs })];
     let shaft_pipe = || d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("lamp shafts"),

@@ -1,8 +1,14 @@
 // Ground-Truth Ambient Occlusion (GTAO, Jimenez et al. 2016):
 //  - `fs_gtao`: half-resolution horizon-based ambient occlusion from the scene depth buffer, writing (visibility, linear_depth).
 //  - `fs_gtao_apply`: full-resolution depth-aware cross-bilateral filter and multi-bounce modulation over the scene picture.
+//  - `fs_rtao` with RTAO: the half-resolution pass's (visibility, linear_depth) by rays into the scene (rt.wgsl, its
+//    group 1 with RT_IN_POST), an OpenMetalCrush desktop addition (docs/RAY_TRACING.md), applied as GTAO's is.
 // Supports both single-sample depth and MSAA depth (`DEPTH_MS`).
+enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, linear_sampler, scene_depth}
+#ifdef RTAO
+#import omc::rt::{rt_nearest, rt_hemisphere, rt_noise, RT_MASK_ALL}
+#endif
 
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
@@ -151,6 +157,63 @@ fn fs_gtao(q: Quad) -> @location(0) vec4<f32> {
     let ao = clamp(vis_sum / f32(SLICES), 0.0, 1.0);
     return vec4<f32>(mix(1.0, ao, fade), dist, 0.0, 1.0);
 }
+
+#ifdef RTAO
+// How far a ray looks for what shuts the sky off, feet, and how many rays a point casts a frame.
+const RTAO_RADIUS_FT: f32 = 8.0;
+const RTAO_RAYS: u32 = 2u;
+
+// The view-space normal at full-resolution pixel `p` (`pos` its point, `view_dir` the way to the eye) from the nearer
+// of its neighbours each way, as `fs_gtao` takes it, so a silhouette's edge takes no halo.
+fn normal_at(p: vec2<i32>, size: vec2<i32>, pos: vec3<f32>, view_dir: vec3<f32>) -> vec3<f32> {
+    let p_l = view_pos_px(p + vec2<i32>(-1, 0), size);
+    let p_r = view_pos_px(p + vec2<i32>(1, 0), size);
+    let p_u = view_pos_px(p + vec2<i32>(0, -1), size);
+    let p_d = view_pos_px(p + vec2<i32>(0, 1), size);
+    let dx = select(pos - p_l, p_r - pos, abs(p_r.z - pos.z) < abs(pos.z - p_l.z));
+    let dy = select(pos - p_u, p_d - pos, abs(p_d.z - pos.z) < abs(pos.z - p_u.z));
+    var normal = cross(dy, dx);
+    let n_len = length(normal);
+    normal = select(vec3<f32>(0.0, 0.0, 1.0), normal / n_len, n_len > 1e-6);
+    if dot(normal, view_dir) < 0.0 {
+        normal = -normal;
+    }
+    return normal;
+}
+
+// Ray-traced ambient occlusion: from the point a pixel shows, cosine-weighted rays into the open half of the world over
+// its face; what one meets within `RTAO_RADIUS_FT` shuts that share of the sky off, the nearer the more. The rays turn
+// each frame for the temporal anti-aliasing to gather.
+@fragment
+fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
+    let depth_size = vec2<i32>(textureDimensions(scene_depth));
+    let p = clamp(vec2<i32>(q.clip.xy) * 2, vec2<i32>(0), depth_size - 1);
+    let d = load_depth(p, depth_size);
+    if d >= 0.99999 {
+        return vec4<f32>(1.0, 1.0e5, 0.0, 1.0);
+    }
+    let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(depth_size);
+    let pos = view_pos(uv, d);
+    let dist = max(-pos.z, 0.1);
+    let fade = 1.0 - smoothstep(350.0, 700.0, dist);
+    if fade <= 0.001 {
+        return vec4<f32>(1.0, dist, 0.0, 1.0);
+    }
+    let normal = normal_at(p, depth_size, pos, normalize(-pos));
+    let world = (post.cam_world * vec4<f32>(pos, 1.0)).xyz;
+    let n = normalize((post.cam_world * vec4<f32>(normal, 0.0)).xyz);
+    let origin = world + n * (0.04 + dist * 0.001);
+    var open = 0.0;
+    for (var i = 0u; i < RTAO_RAYS; i++) {
+        let k = vec2<f32>(f32(i) * 17.0, f32(i) * 31.0);
+        let u = vec2<f32>(rt_noise(q.clip.xy + k, post.extra.z), rt_noise(q.clip.xy + k + vec2<f32>(43.0, 7.0), post.extra.z));
+        let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL);
+        open += select(1.0, smoothstep(0.0, 1.0, h.t / RTAO_RADIUS_FT), h.hit != 0u);
+    }
+    let ao = open / f32(RTAO_RAYS);
+    return vec4<f32>(mix(1.0, ao, fade), dist, 0.0, 1.0);
+}
+#endif
 
 // Multi-bounce color approximation (Jimenez et al. 2016) so dark crevices keep natural saturation.
 fn multibounce_ao(vis: f32, albedo: vec3<f32>) -> vec3<f32> {

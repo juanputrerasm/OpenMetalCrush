@@ -66,6 +66,8 @@ pub struct OptionsPanel {
     rumble_said: Option<String>,
     hardware: Hardware,
     detected: GraphicsChoice,
+    /// The graphics card traces rays (`PanelHost::ray_tracing_available`).
+    ray_tracing: bool,
     loc_files: Vec<String>,
     exe_version: Option<String>,
     has_videos: bool,
@@ -95,6 +97,7 @@ impl Default for OptionsPanel {
             rumble_said: None,
             hardware: Hardware::default(),
             detected: GraphicsChoice::High,
+            ray_tracing: false,
             loc_files: Vec::new(),
             exe_version: None,
             has_videos: false,
@@ -140,6 +143,7 @@ impl OptionsPanel {
         self.rumble_said = None;
         self.hardware = host.hardware();
         self.detected = detect_graphics(&self.hardware);
+        self.ray_tracing = host.ray_tracing_available();
         self.loc_files = host.loc_files();
         self.exe_version = host.exe_version();
         self.has_videos = host.has_videos();
@@ -459,6 +463,17 @@ impl OptionsPanel {
         }
         toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
         toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
+        // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
+        // on a graphics card that cannot trace rays.
+        heading(ui, &t.s("Ray tracing"));
+        let rt = self.ray_tracing;
+        toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water and Rain puddles show the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. Needs Reflective water or Rain puddles. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        if !rt {
+            muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
+        }
     }
 
     fn headset(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {

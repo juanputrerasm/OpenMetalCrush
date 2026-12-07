@@ -104,8 +104,9 @@ pub(crate) fn beam_cone(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, intensity
 }
 
 /// A vertex of a beam as light in the air (glow.wgsl `vs_shaft`): where it is (scene), where in the beam's own frame,
-/// the eye in that frame, the beam's shape (length, radius at the lamp and at its end, 1 with the eye inside) and its
-/// colour times its intensity.
+/// the eye in that frame, the beam's shape (length, radius at the lamp and at its end, 1 with the eye inside), its
+/// colour times its intensity, and the lamp (scene), which the ray-traced lamps trace back to (glow.wgsl
+/// `RT_LAMP_SHADOWS`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
 pub(crate) struct ShaftVertex {
@@ -114,6 +115,7 @@ pub(crate) struct ShaftVertex {
     pub eye: [f32; 3],
     pub shape: [f32; 4],
     pub tint: [f32; 3],
+    pub lamp: [f32; 3],
 }
 
 /// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
@@ -127,7 +129,8 @@ pub(crate) fn shaft(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, eye: Vec3, ti
     let radius = base + (rim - base) / len * e.z;
     let inside = e.z > 0.0 && e.z < len && e.x.hypot(e.y) < radius;
     let shape = [len, base, rim, inside as u32 as f32];
-    let vertex = |local: Vec3| ShaftVertex { pos: place.transform_point3(local).to_array(), local: local.to_array(), eye: e.to_array(), shape, tint };
+    let lamp = place.transform_point3(Vec3::ZERO).to_array();
+    let vertex = |local: Vec3| ShaftVertex { pos: place.transform_point3(local).to_array(), local: local.to_array(), eye: e.to_array(), shape, tint, lamp };
     let ring = |i: usize, top: bool| {
         let (s, c) = (i as f32 / BEAM_SIDES as f32 * std::f32::consts::TAU).sin_cos();
         let r = if top { rim } else { base };

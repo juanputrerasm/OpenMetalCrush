@@ -319,6 +319,9 @@ impl Renderer {
             gantry_lit: gantry.lit,
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
+            // The headset traces no rays (renderer.rs `traces`).
+            rt: [0.0; 4],
+            pool_owner: [[0.0; 4]; POOL_LIGHTS],
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").

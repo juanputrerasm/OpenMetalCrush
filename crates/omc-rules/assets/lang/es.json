@@ -8382,5 +8382,45 @@
  {
   "tag": "Save and close",
   "text": "Guardar y cerrar"
+ },
+ {
+  "tag": "Ray tracing",
+  "text": "Trazado de rayos"
+ },
+ {
+  "tag": "Ray-traced sun shadows",
+  "text": "Sombras del sol con trazado de rayos"
+ },
+ {
+  "tag": "The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race",
+  "text": "Las sombras del sol trazadas como rayos por toda la escena en lugar de mapas de sombras: nítidas a cualquier distancia, proyectadas por todo en cada copia del mundo y a través de las partes transparentes de árboles y vallas. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced reflections",
+  "text": "Reflejos con trazado de rayos"
+ },
+ {
+  "tag": "Reflective water and Rain puddles show the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. Needs Reflective water or Rain puddles. From the next race",
+  "text": "El agua reflectante y los charcos de lluvia muestran los camiones, el escenario y el suelo tal como son, también lo que queda fuera de la pantalla, en lugar de los reflejos en espacio de pantalla. Necesita Agua reflectante o Charcos de lluvia. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced ambient occlusion",
+  "text": "Oclusión ambiental con trazado de rayos"
+ },
+ {
+  "tag": "Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race",
+  "text": "Sombras de contacto con rayos cortos desde cada punto en lugar de la estimación de GTAO a partir de la pantalla: bajo camiones, puentes y salientes, también donde quedan fuera de la pantalla. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced lamp shadows",
+  "text": "Sombras de las luces con trazado de rayos"
+ },
+ {
+  "tag": "The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race",
+  "text": "Los faros, el pórtico de salida y las luces de la pista proyectan sombras: su luz sobre lo que iluminan y los haces de los camiones en el aire se cortan donde algo se interpone, y los haces se ven en una ligera bruma incluso en una noche despejada. Necesita Luces de los camiones, o un clima que encienda las luces. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12.",
+  "text": "El trazado de rayos necesita una tarjeta gráfica y un controlador que tracen rayos por hardware, mediante Vulkan o DirectX 12."
  }
 ]

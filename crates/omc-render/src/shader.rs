@@ -8,13 +8,18 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The composable modules, each after those it imports: the curve, the view, the light, the paint, the post passes'.
-const MODULES: [(&str, &str); 10] = [
+const MODULES: [(&str, &str); 12] = [
     ("tone.wgsl", include_str!("shaders/tone.wgsl")),
+    // Hardware ray tracing (rt.rs), imported under its switches by the view, the light, the water, the ground and the
+    // ray-traced ambient occlusion.
+    ("rt.wgsl", include_str!("shaders/rt.wgsl")),
     ("view.wgsl", include_str!("shaders/view.wgsl")),
     // The fog as a volume (atmosphere.rs) and how it reaches the materials.
     ("atmosphere.wgsl", include_str!("shaders/atmosphere.wgsl")),
     ("fog.wgsl", include_str!("shaders/fog.wgsl")),
     ("light.wgsl", include_str!("shaders/light.wgsl")),
+    // What a ray sees, lit (rt_shade.wgsl): the reflections by rays.
+    ("rt_shade.wgsl", include_str!("shaders/rt_shade.wgsl")),
     ("gloss.wgsl", include_str!("shaders/gloss.wgsl")),
     ("post.wgsl", include_str!("shaders/post.wgsl")),
     // What the water and its ice share (water_surface.rs).
@@ -68,6 +73,8 @@ pub const EVO_GRASS: (&str, &str) = ("evo_grass.wgsl", include_str!("shaders/evo
 pub const EVO_LIFE: (&str, &str) = ("evo_life.wgsl", include_str!("shaders/evo_life.wgsl"));
 /// The keyframed placed models' poses (keyframed.rs).
 pub const KEYFRAMED: (&str, &str) = ("keyframed.wgsl", include_str!("shaders/keyframed.wgsl"));
+/// The rays' texels (rt.rs `Texels`): the track's art resampled for the rays.
+pub const RT_TEXELS: (&str, &str) = ("rt_texels.wgsl", include_str!("shaders/rt_texels.wgsl"));
 /// Skip hidden scenery's boxes (occlusion.rs).
 pub const OCCLUSION: (&str, &str) = ("occlusion.wgsl", include_str!("shaders/occlusion.wgsl"));
 /// What the extension modes draw (extensions/gpu.rs).
@@ -90,7 +97,10 @@ fn salted(source: &str) -> Cow<'_, str> {
 
 impl Shaders {
     pub fn new() -> Result<Shaders, String> {
-        let mut composer = Composer::default();
+        // What naga checks the composed shaders against: its own defaults, and the ray queries and the texture arrays the
+        // rays read by a hit's index (rt.rs). The device checks them again against what it has, and only a ray-traced
+        // variant uses them.
+        let mut composer = Composer::default().with_capabilities(crate::rt::shader_capabilities());
         for (file_path, source) in MODULES {
             let source = salted(source);
             let added = composer
@@ -221,6 +231,9 @@ mod tests {
             (BLIT, &[]),
             (GTAO, &[]),
             (GTAO, &["DEPTH_MS"]),
+            // Ray-traced ambient occlusion (rt.rs), its rays in the pass's group 1.
+            (GTAO, &["RTAO", "RT_IN_POST"]),
+            (GTAO, &["DEPTH_MS", "RTAO", "RT_IN_POST"]),
             (RCAS, &[]),
             (MOTION, &[]),
             (SSR_CAPTURE, &[]),
@@ -244,6 +257,7 @@ mod tests {
             (EVO_LIFE, &[]),
             (EVO_LIFE, &["NATURAL_LIGHT", "VOLUMETRIC"]),
             (KEYFRAMED, &[]),
+            (RT_TEXELS, &[]),
             (OCCLUSION, &[]),
             (TIRE_DEBRIS, &[]),
             (TIRE_DEBRIS, &["NATURAL_LIGHT", "VOLUMETRIC"]),
@@ -296,11 +310,60 @@ mod tests {
             (crate::ground::GROUND, &["GROUND_SNOW", "GROUND_WEATHER", "BOXES"]),
             (crate::ground::CONTACT, &[]),
             (crate::ground::CONTACT, &["VOLUMETRIC"]),
+            // Hardware ray tracing (rt.rs): the sun's shadow by rays everywhere the cascades are read.
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS"]),
+            (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT", "GLOSS", "POOLS", "VOLUMETRIC", "RT_SHADOWS"]),
+            (WORLD, &["CP3", "GLOSS", "POOLS", "RT_SHADOWS"]),
+            (WORLD, &["BACKDROP", "RT_SHADOWS"]),
+            (crate::ground::GROUND, &["GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "NATURAL_LIGHT", "VOLUMETRIC", "RT_SHADOWS"]),
+            (WATER, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (EVO_GRASS, &["GRASS_LIT", "NATURAL_LIGHT", "RT_SHADOWS"]),
+            (EXTENSIONS, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            // The reflections and the lamps' shadows by rays.
+            (WATER, &["NATURAL_LIGHT", "VOLUMETRIC", "RT_SHADOWS", "RT_REFLECTIONS"]),
+            (WATER, &["RT_REFLECTIONS"]),
+            (crate::ground::GROUND, &["GROUND_WET", "GROUND_WEATHER", "RT_REFLECTIONS"]),
+            (crate::ground::GROUND, &["GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "NATURAL_LIGHT", "VOLUMETRIC", "POOLS", "RT_SHADOWS", "RT_REFLECTIONS", "RT_LAMP_SHADOWS"]),
+            (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT", "POOLS", "RT_LAMP_SHADOWS"]),
+            (WORLD, &["NATURAL_LIGHT", "GLOSS", "POOLS", "RT_SHADOWS", "RT_LAMP_SHADOWS"]),
+            (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS"]),
+            (GLOW, &["RT_LAMP_SHADOWS"]),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             s.composer
                 .make_naga_module(NagaModuleDescriptor { source: file.1, file_path: file.0, shader_type: ShaderType::Wgsl, shader_defs, ..Default::default() })
                 .unwrap_or_else(|e| panic!("{} {defs:?}: {}", file.0, e.emit_to_string(&s.composer)));
+        }
+    }
+
+    /// The ray-traced variants read the scene the rays see (rt.wgsl) and the others do not, so a card without ray
+    /// queries never meets them.
+    #[test]
+    fn only_the_ray_traced_variants_take_ray_queries() {
+        use wgpu::naga::TypeInner;
+        let mut s = Shaders::new().unwrap();
+        for (file, defs, rays) in [
+            (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT"][..], false),
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS"], true),
+            (WORLD, &["POOLS", "RT_LAMP_SHADOWS"], true),
+            (WATER, &["RT_REFLECTIONS"], true),
+            (WATER, &["SSR"], false),
+            (GLOW, &["LINEAR_OUT"], false),
+            (GLOW, &["RT_LAMP_SHADOWS"], true),
+            (GTAO, &[], false),
+            (GTAO, &["RTAO", "RT_IN_POST"], true),
+        ] {
+            let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
+            let module = s
+                .composer
+                .make_naga_module(NagaModuleDescriptor { source: file.1, file_path: file.0, shader_type: ShaderType::Wgsl, shader_defs, ..Default::default() })
+                .unwrap();
+            let has = module.global_variables.iter().any(|(_, g)| matches!(module.types[g.ty].inner, TypeInner::AccelerationStructure { .. }));
+            assert_eq!(has, rays, "{} {defs:?}", file.0);
+            if file.0 == GTAO.0 && rays {
+                let group = module.global_variables.iter().find(|(_, g)| matches!(module.types[g.ty].inner, TypeInner::AccelerationStructure { .. })).and_then(|(_, g)| g.binding.clone()).map(|b| b.group);
+                assert_eq!(group, Some(1), "the post pass's rays are its group 1");
+            }
         }
     }
 

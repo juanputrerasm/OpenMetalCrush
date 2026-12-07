@@ -289,6 +289,11 @@ impl Vegetation {
         moved
     }
 
+    /// Chunk `k`'s shift now (scene x, z) and whether it is drawn, as `frame` left it (the rays' scene, rt.rs).
+    pub fn chunk_now(&self, k: usize) -> Option<([f32; 2], bool)> {
+        self.now.get(k).copied()
+    }
+
     /// The chunks drawn this frame, after the ground. `vertices` and `indices` the track's, `arrays` its texture groups.
     pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> (u32, u64) {
         let (mut calls, mut tris) = (0u32, 0u64);

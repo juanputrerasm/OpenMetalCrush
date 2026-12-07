@@ -61,6 +61,10 @@ pub(crate) struct TruckParts {
     pub ribbons: Option<(wgpu::Buffer, u64)>,
     /// A dented truck's body: its model and its vertices on the GPU.
     pub dented: HashMap<usize, (usize, wgpu::Buffer)>,
+    /// Each dented body's generation, counted up as it is dented again (the rays' structure of it, rt.rs).
+    pub dent_gens: HashMap<usize, u64>,
+    /// The dented bodies' vertices are read by the rays' structures (rt.rs): with `BLAS_INPUT`.
+    pub blas_input: bool,
 }
 
 impl TruckParts {
@@ -98,10 +102,12 @@ impl TruckParts {
             }
         }
         let bytes: &[u8] = bytemuck::cast_slice(&verts);
+        *self.dent_gens.entry(index).or_default() += 1;
         match self.dented.get(&index) {
             Some((m, b)) if *m == model && b.size() == bytes.len() as u64 => queue.write_buffer(b, 0, bytes),
             _ => {
-                let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dented body"), size: bytes.len().max(4) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | if self.blas_input { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+                let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dented body"), size: bytes.len().max(4) as u64, usage, mapped_at_creation: false });
                 queue.write_buffer(&b, 0, bytes);
                 self.dented.insert(index, (model, b));
             }

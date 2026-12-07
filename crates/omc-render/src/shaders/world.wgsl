@@ -2,7 +2,7 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_of}
 #import omc::light::{lambert_foliage, tone}
 #import omc::gloss::{gloss_round, shine}
 #ifdef VOLUMETRIC
@@ -330,7 +330,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var shadow = 1.0;
 #ifndef BACKDROP
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & 2u) == 0u {
-            shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
+            // A camera-facing card is not shadowed by the cards (view.wgsl `sun_shadow_of`, with RT_SHADOWS).
+            shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
         }
 #endif
         let albedo = rgb;

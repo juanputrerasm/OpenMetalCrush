@@ -109,6 +109,11 @@ pub trait PanelHost {
     fn vr_active(&self) -> bool {
         false
     }
+    /// Whether the graphics card traces rays (OpenMetalCrush's ray tracing, docs/RAY_TRACING.md): its switches are greyed
+    /// out without.
+    fn ray_tracing_available(&self) -> bool {
+        false
+    }
 }
 
 /// A screen the Options footer leaves for (after asking about unsaved changes).

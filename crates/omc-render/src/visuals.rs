@@ -49,12 +49,31 @@ pub struct RenderVisuals {
     pub taau: bool,
     /// RCAS sharpening strength (0.0 to 1.0) when `taau` is active.
     pub sharpness: f32,
+    /// Hardware ray tracing's parts (rt.rs, docs/RAY_TRACING.md), as the graphics card can draw them (`traced`).
+    pub rt: RtSwitches,
+}
+
+/// Hardware ray tracing's switches (Options, Advanced; an OpenMetalCrush desktop addition): the sun's shadow, the
+/// reflections on the water and in the puddles, the ambient occlusion and the lamps' shadows, each by rays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RtSwitches {
+    pub shadows: bool,
+    pub reflections: bool,
+    pub ambient_occlusion: bool,
+    pub lamp_shadows: bool,
+}
+
+impl RtSwitches {
+    /// Whether any part traces rays.
+    pub fn any(&self) -> bool {
+        self.shadows || self.reflections || self.ambient_occlusion || self.lamp_shadows
+    }
 }
 
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0 }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default() }
     }
 }
 
@@ -79,7 +98,25 @@ impl RenderVisuals {
             ssr: settings.screen_space_reflections && (on.water || on.puddles),
             taau,
             sharpness: if taau { omc_rules::options_lists::sharpness_amount(settings.sharpness) } else { 0.0 },
+            rt: RtSwitches {
+                shadows: settings.rt_shadows,
+                reflections: settings.rt_reflections && (on.water || on.puddles),
+                ambient_occlusion: settings.rt_ambient_occlusion,
+                lamp_shadows: settings.rt_lamp_shadows,
+            },
         }
+    }
+
+    /// These switches as a graphics card draws them that can trace rays (`can`) or not (rt.rs `can_trace`): without, no
+    /// part of ray tracing; with, the traced reflections take the screen-space ones' place.
+    pub fn traced(mut self, can: bool) -> RenderVisuals {
+        if !can {
+            self.rt = RtSwitches::default();
+        }
+        if self.rt.reflections {
+            self.ssr = false;
+        }
+        self
     }
 
     /// These switches for a race begun in `weather` (game/weather.js): the pools are summed too where the weather lights
@@ -118,6 +155,16 @@ impl RenderVisuals {
         if self.on.lamps {
             d.push("START_LAMPS");
         }
+        // Hardware ray tracing (rt.wgsl): the sun's shadow, the reflections, the lamps' shadows by rays.
+        if self.rt.shadows {
+            d.push("RT_SHADOWS");
+        }
+        if self.rt.reflections {
+            d.push("RT_REFLECTIONS");
+        }
+        if self.rt.lamp_shadows && self.pools {
+            d.push("RT_LAMP_SHADOWS");
+        }
         d
     }
 }
@@ -154,6 +201,30 @@ mod tests {
         assert_eq!(off.in_weather(7).defines(), ["POOLS"]);
         let lamps = RenderVisuals::from_settings(&Settings { truck_lamps: true, ..Default::default() }, true);
         assert_eq!(lamps.in_weather(0).defines(), ["POOLS", "START_LAMPS"]);
+    }
+
+    /// Ray tracing is off by default, each part its own switch, nothing of it on a card that cannot trace, and the
+    /// traced reflections take the screen-space ones' place.
+    #[test]
+    fn ray_tracing_is_off_by_default_and_only_where_the_card_traces() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.rt.any());
+        let all = Settings { rt_shadows: true, rt_reflections: true, rt_ambient_occlusion: true, rt_lamp_shadows: true, enhanced_water: true, screen_space_reflections: true, truck_lamps: true, ..Default::default() };
+        let v = RenderVisuals::from_settings(&all, true);
+        assert!(v.rt.shadows && v.rt.reflections && v.rt.ambient_occlusion && v.rt.lamp_shadows && v.ssr);
+        let traced = v.traced(true);
+        assert!(!traced.ssr && traced.rt == v.rt);
+        for d in ["RT_SHADOWS", "RT_REFLECTIONS", "RT_LAMP_SHADOWS"] {
+            assert!(traced.defines().contains(&d), "{d}");
+        }
+        let plain = v.traced(false);
+        assert!(!plain.rt.any() && plain.ssr);
+        assert!(!plain.defines().iter().any(|d| d.starts_with("RT_")));
+        // Reflections need something to mirror in; the lamps' shadows need the lamps' light.
+        let dry = RenderVisuals::from_settings(&Settings { rt_reflections: true, ..Default::default() }, true);
+        assert!(!dry.rt.reflections);
+        let unlit = RenderVisuals::from_settings(&Settings { rt_lamp_shadows: true, ..Default::default() }, true).traced(true);
+        assert!(unlit.rt.lamp_shadows && !unlit.defines().contains(&"RT_LAMP_SHADOWS"));
     }
 
     #[test]
