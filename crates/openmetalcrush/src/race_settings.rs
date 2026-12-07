@@ -28,6 +28,7 @@ pub fn rig_settings(s: &Settings, camera_system: Option<&str>) -> RigSettings {
         z_mode_cameras: s.z_mode_cameras,
         short_view_cycle: s.short_view_cycle.then(|| s.short_views.clone()),
         camera_clearance: s.camera_clearance,
+        follow_slope: s.camera_follow_slope,
         chase_fov: Some(s.chase_fov),
         tilt_swap: s.camera_tilt_swap,
         inertia_lens: s.inertia_lens,

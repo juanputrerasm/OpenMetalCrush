@@ -199,6 +199,11 @@ Silent updates to v0.7.5, ported under the same version:
   change), so the race never saw it and only M worked. The panels now keep Tab only while an egui text field has the
   keys (the chat box, where Tab turns it to the team as in ui/race-chat.js) or a panel blocks the game
   (`panels::egui_takes`). The menus' own Tab (`screens::menu_key`) now arrives too.
+- **MTM2's blimp (game/blimp.js, race.js):** ported (`omc-rules` `blimp`): GOODY.BIN flies the course over each
+  straight's start on Circuit and Rally tracks at detail level 2 or more, drawn with the trucks at the world copy
+  nearest the camera, hidden in the BlimpCam, with blimp2.wav's hum; not in a fly-by or a replay, as in OpenMTM2.
+  OMC's own switch (not in OpenMTM2): Options, Advanced, MTM2, "MTM2 Blimp" (`Settings::mtm2_blimp`, on by default).
+  Unlike OpenMTM2 it also clears the drivable surface models of a version 6 track (docs/OPENMTM2_BUGS.md).
 - **HUD text size (OMC's own, not in OpenMTM2):** Options, Advanced, 50% to 150% (`Settings::hud_text_size`); the
   version mark keeps its size (docs/OPENMTM2_BUGS.md).
 - **The language everywhere, at once (strings-store.js, options-panel.js `use`):** the user's report: Spanish

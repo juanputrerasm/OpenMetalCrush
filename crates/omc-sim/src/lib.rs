@@ -38,6 +38,7 @@ pub mod extensions;
 pub mod heli_flight;
 pub mod init;
 pub mod loading_bar;
+pub mod miss_hold;
 pub mod mesh_ground;
 pub mod obstacle_avoid;
 pub mod racer_recovery;

@@ -5,7 +5,147 @@ are listed here, then fixed in both builds (OpenMTM2 first, then OMC) after the 
 
 Each entry names the OpenMTM2 source, what goes wrong, and where OMC copies it.
 
+The fixes OMC already made ahead of OpenMTM2 are the entries under Open marked "OMC: fixed". The features OMC added
+at the user's request, which OpenMTM2 does not have yet, are listed under New features: port them to OpenMTM2 when its
+fixes are done.
+
+## New features
+
+### "Follow the slope": a chase camera that keeps its angle to the truck
+
+- **OpenMTM2:** none; `src/ui/screens/race.js` (`placeCamera`) and `src/game/cameras.js` (`createChaseCamera`) pitch
+  the chase views from the horizon, as MTM2 does.
+- **What players see:** up a hill the chase camera looks down on the truck's roof, down a hill at its rear bumper; only
+  on the flat it has the angle they want (a forum request, 2026-12-06: "similar to Wreckfest").
+- **OMC (2026-12-07):** Options, Cameras, "Follow the slope", on by default and in the OpenMTM2 preset, off in the
+  MTM1 and MTM2 classic presets (`settings.camera_follow_slope`, `cameraFollowSlope`). `cameras.rs` `truck_slope`: the truck body's slope along the way the camera looks (its forward
+  and right axes, so a camera turned to the side follows the side slope), 0 under 2 degrees (bumps), held to 35, and 0
+  while the truck's up axis is under 0.5 (on its side, upside down). `ChaseCamera::update` eases it in at 3 a second
+  and takes it off the view's pitch, the floor of the pitch lowered by an uphill slope; the player's tilt, the
+  clearance lift and the ground and box rules work on top unchanged. The body's slope, not the terrain's: on a bridge or
+  a deck the terrain under the truck is the gorge's. Tests: `the_trucks_slope_along_the_view`,
+  `following_the_slope_keeps_the_angle_to_the_truck`, `the_slope_is_eased_in`.
+
+### Auto picks Vulkan under Wine and Proton (OMC only)
+
+- **OpenMTM2:** none; the browser picks its own graphics API.
+- **What happened in OMC:** on a Steam Deck (Proton) Auto took Direct3D 12, whose shaders Wine's d3dcompiler compiles;
+  it has no shader model 5.1 resource arrays, so the "shadow casters" pipeline failed (E5017). The fallback to Vulkan
+  only covers an adapter that cannot open, not a shader that cannot compile.
+- **OMC (2026-12-07):** `renderer.rs` `under_wine` (ntdll exports `wine_get_version`): Auto tries Vulkan first there.
+  `--graphics-api vulkan` (or Options, Graphics API) forces it anywhere.
+
+### Default race lengths for each race type
+
+- **OpenMTM2:** none; the Races screen's box starts at the track's own length (`src/ui/screens/race-select.js`
+  `lengthFor`, the catalogue's `defaultLaps`).
+- **OMC (2026-12-05):** Options, Advanced, MTM2: "Circuit laps", "Rally laps" and "Summit Rumble minutes", each a
+  toggle and a number 1..99 (`settings.default_circuit_laps_on` / `default_circuit_laps` and so on;
+  `Settings::race_length`). While a toggle is on, the Races screen and the demo races start with that number; an
+  extension's own length setting still wins.
+
+### Each view's turn round the truck kept
+
+- See the Open entry "The chase camera's turn round the truck starts from behind each race" (2026-12-07).
+
 ## Open
+
+### A checkpoint passed one tick late counts as missed
+
+- **OpenMTM2:** `src/vendor/openphotex/sim/mtm2/race/race.js` (`testCheckpoint`: the detector, then the gate) as
+  the session acts on it (`src/worker/sim-worker.js`: the helicopter, the player's warning).
+- **What happens:** the race rules (MTM2_PHYSICS.md 14.24, `0x485af0`) decide on the first tick a hull point
+  crosses the detector: a miss unless the gate is crossed that same tick. When the leading point is one the gate
+  does not cover, the next tick is a pass, but the miss has already been acted on: a computer truck is lifted, the
+  player reads "Missed checkpoint! Turn around." over a checkpoint that counted. Low cars hit it at every raised gate:
+  4x4 Evolution 1 rally cars on Sidewinder Canyon's checkpoint 1 (gate floor 6 ft over the road, only the roof
+  inside) all did, one lifted. Stock trucks hit it rarely, a nose corner just outside a gate's side (Aztec
+  checkpoint 0, twice in 5 minutes). The original game does the same by that rule.
+- **OMC:** fixed (2026-12-07), user's choice: Community Patch 4 2.0.52.4's held miss for split checkpoints
+  (CP4_ENGINE_UPDATES.md 8.2) for every checkpoint, vehicle and physics. `omc-sim` `miss_hold.rs`, applied in
+  `session.rs` `race_step`: a miss stands only once the truck leaves the checkpoint's reach (the rules' sphere
+  pretest) without passing it; a pass meanwhile clears it. The helicopter, the drive back, the pace learning and
+  the warning (`miss_stands`) read the standing miss. The race rules themselves (vendored) are unchanged. Cost: a real
+  miss is acted on 3 to 7 s later than in retail (measured on SNAKE, TPARK, BAJA and CRAZY98).
+
+### Low-slung 4x4 Evolution vehicles fall through bridges
+
+- **OpenMTM2:** `src/worker/sim-worker.js` (`meshGround.below(() => state.pos[1] - 1)`): on a 4x4 Evolution track a
+  rock or deck counts as a truck's ground only while it lies at least a foot under the truck's origin.
+- **What happens:** a vehicle whose wheels sit high on its body rests with its origin under a foot over the deck, so
+  the deck it stands on stops counting and it drops through. The 4x4 Evolution 1 rally cars (RallyCars.POD: hubs
+  0.5 ft over the origin, tires 1.23 ft) rest 0.39 ft over TERRAMAR's ROADBRG3 deck and fall 100 ft to the gorge;
+  the stock trucks (hubs 0.7 to 1.0 ft under) rest 1.34 to 1.82 ft over it, so they hold, with a third of a foot to
+  spare at worst, which a hard landing or a bump can take (the player's Hummer falling on one bridge and not another).
+- **OMC:** fixed (2026-12-07): `session.rs` `mesh_limit_drop`: the meshes count down to a foot under the origin or
+  to the lowest wheel centre, whichever is higher. A truck with its hubs a foot or more under its origin keeps the
+  foot, so MTM2's trucks and the monster trucks are unchanged.
+
+### A wide checkpoint's bar on the OpenMTM2 map sits off the course line
+
+- **OpenMTM2:** `src/render/open-map.js` (the gates: `across = min(half, 60 * u / k)` either side of the gate's
+  centre).
+- **What happens:** a gate wider than the bar's 60 px limit is drawn as a short bar round its centre. When the course
+  passes near one end of the gate (Cape Hatteras, per a Windows tester), the bar floats far off the line.
+- **OMC:** fixed (2026-12-07): `course_map.rs` `gate_crossing` finds, once a race, where the drawn course (course 0)
+  crosses each gate, and `gate_bar_span` centres the shortened bar there, kept inside the gate (`race_hud.rs`). The
+  classic map already draws each bar its gate's full width and is unchanged.
+
+### The chase camera's turn round the truck starts from behind each race
+
+- **OpenMTM2:** `src/ui/screens/race.js` (`placeCamera`: `headingBy` back to 0 for each view
+  and race); the tilt and the wheel's zoom are kept (`cameraTilt`, `cameraZoom`), the turn is not.
+- **What happens:** players turn the chase view round the truck with View Left / View Right, and the next race (or a
+  restart) puts it back behind the truck.
+- **OMC:** fixed (2026-12-07), user's rule that every camera adjustment is kept: `camera_rig.rs` `kept_turn` a view,
+  stored as `settings.camera_turn` (`{ [view]: radians }`) beside `camera_tilt`.
+
+### The terrain fights a ground box's top for the same depth
+
+- **OpenMTM2:** `src/worker/terrain-mesh.js` (`buildTerrainMesh`), `src/worker/relief-mesh.js`: every terrain cell is
+  drawn, also one a ground box holds.
+- **What happens:** where a box's top lies on the terrain (Sidewinder Canyon's wooden bridge, cells 206,168 and
+  207,168: box 195..200, terrain 200 at all four corners), the two flicker through each other. MONSTER.EXE leaves such
+  a cell out (0x4fc370): a cell with a box whose four terrain corners all lie from the box's lower height to its upper
+  one, both included, is not drawn.
+- **OMC:** fixed (2026-12-06): `ground_box_mesh.rs` `terrain_cells_in_boxes`, honoured by the plain, fine and smoothed
+  ground meshes (`hidden`). Only the drawing changes; the simulation's ground is as before.
+
+### The course map draws the course raced, not course 0
+
+- **OpenMTM2:** `src/ui/screens/race.js` (`createCourseMap(build.sim.course, ...)` with the race's course).
+- **What happens:** on a track with more courses (Sidewinder Canyon) the map follows the Professional course.
+- **OMC:** fixed (2026-12-06), user's rule: both maps always draw the SIT's course 0 (`race_hud.rs` `map_course`);
+  a race with no course to show still has none.
+
+### Ground detail's grain changes at a cell's edge between kinds of ground
+
+- **OpenMTM2:** `src/render/ground-detail.js` (`uDetShare`, a share a slot from `src/game/ground-detail.js`
+  `grainShare`).
+- **What happens:** each 32 ft cell takes its texture's share of the grain whole (snow 0.3, dirt 0.85, rocks 1), so
+  where snow meets dirt the grain's strength jumps along the cells' edges in a hard staircase. Fix: blend the share
+  across the cells.
+- **OMC:** fixed already, at the user's request (2026-12-05): `ground.rs` `share_map` (a texel a cell, the mean share
+  of the ground's triangles in it), read filtered in `ground.wgsl`; the slot's own share is `place`'s alpha.
+
+### The smoothed ground's sun shadow (OMC only)
+
+- **OpenMTM2:** none; `src/render/sun-shadows.js` casts each chunk by the level it shows.
+- **What happened in OMC:** with Natural light only the ground's plain level (the game's facets) cast, so smoothed hills
+  threw faceted shadows with hard edges over their rounded shape.
+- **OMC:** fixed (2026-12-05): `renderer.rs` casts the copy the camera is in by the fine level where it covers every
+  chunk (the static cascades are recorded once, so not chunk by chunk), the other copies by the facets.
+
+### The blimp flies through raised drivable surfaces
+
+- **OpenMTM2:** `src/ui/screens/race.js` (`createBlimp(straights, ground)`, `ground = scenery.surfaceAt`) with
+  `src/game/blimp.js`.
+- **What happens:** the blimp keeps 100 ft over the terrain only. On a version 6 (`.SI3`) track whose roads are
+  drivable surface models (CP4 `.SRF` meshes) raised over the terrain, as the converted cities are, it flies through
+  them and the buildings they carry. Fix: give it the highest drivable face under each point too (the race's
+  `surfaceModelsFromBuild` mesh).
+- **OMC:** fixed already, at the user's request (2026-12-04): `app.rs` gives `omc_rules::blimp` the higher of the
+  drawn ground and `MeshGround::surface_below` from far over the world.
 
 ### Time Attack's ghost is never kept
 

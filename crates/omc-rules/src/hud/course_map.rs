@@ -179,6 +179,66 @@ pub fn course_loop(course: &[CourseEntry], world: f64) -> Vec<P2> {
     unwrap_path(&points, world)
 }
 
+/// Where along a checkpoint gate the course passes (OMC; the Windows tester's report, 2026-12-07): the offset in
+/// feet from the gate's centre along its width (the way `(cos psi, -sin psi)`, as the maps draw the bar), within
+/// `-half..=half`, of the gate's point nearest the course line `points` (closed unless `open`). 0 with no course or
+/// no width. A map that shortens a wide gate's bar centres it here, so the bar sits on the line, not off it.
+pub fn gate_crossing(pos: [f64; 3], psi: f64, half: f64, points: &[P2], open: bool, world: f64) -> f64 {
+    if points.len() < 2 || half.is_nan() || half <= 0.0 {
+        return 0.0;
+    }
+    let (ax, az) = (psi.cos(), -psi.sin());
+    let edges = if open { points.len() - 1 } else { points.len() };
+    // A point's squared distance to the course, each edge at the copy nearest the gate.
+    let dist = |x: f64, z: f64| -> f64 {
+        let mut best = f64::INFINITY;
+        for i in 0..edges {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            let (sx, sz) = (map_wrap(a[0] - x, world), map_wrap(a[1] - z, world));
+            let (ex, ez) = (sx + map_wrap(b[0] - a[0], world), sz + map_wrap(b[1] - a[1], world));
+            let (dx, dz) = (ex - sx, ez - sz);
+            let l = dx * dx + dz * dz;
+            let t = if l > 0.0 { (-(sx * dx + sz * dz) / l).clamp(0.0, 1.0) } else { 0.0 };
+            let (px, pz) = (sx + dx * t, sz + dz * t);
+            best = best.min(px * px + pz * pz);
+        }
+        best
+    };
+    // The gate sampled every 2 ft or so (at most 257 points), then the best sample refined between its neighbours.
+    let n = ((half / 1.0).ceil() as usize).clamp(8, 256);
+    let at = |k: f64| -half + 2.0 * half * k / n as f64;
+    let mut best = (f64::INFINITY, 0.0);
+    for k in 0..=n {
+        let t = at(k as f64);
+        let d = dist(pos[0] + ax * t, pos[2] + az * t);
+        if d < best.0 {
+            best = (d, t);
+        }
+    }
+    let step = 2.0 * half / n as f64;
+    let (mut lo, mut hi) = ((best.1 - step).max(-half), (best.1 + step).min(half));
+    for _ in 0..24 {
+        let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if dist(pos[0] + ax * m1, pos[2] + az * m1) <= dist(pos[0] + ax * m2, pos[2] + az * m2) {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// The span of a gate's bar on a map that draws at most `limit` feet either side: `(from, to)` offsets from the
+/// gate's centre, `limit` either side of `crossing` and kept inside the gate (the whole gate when it is shorter).
+pub fn gate_bar_span(half: f64, crossing: f64, limit: f64) -> (f64, f64) {
+    if limit >= half {
+        return (-half, half);
+    }
+    let mid = crossing.clamp(-half + limit, half - limit);
+    (mid - limit, mid + limit)
+}
+
 pub fn nearest_to_player(x: f64, z: f64, px: f64, pz: f64, world: f64) -> P2 {
     [px + map_wrap(x - px, world), pz + map_wrap(z - pz, world)]
 }
@@ -630,5 +690,22 @@ mod tests {
         let t5 = MapTruck { place: Some(5), ..t.clone() };
         assert_eq!([MAP_PLACES, MAP_OFF, MAP_DRIVERS, MAP_TRUCKS].map(|m| open_map_label(m, &t5)), ["", "", "Sam (5)", "Bigfoot (5)"]);
         assert_eq!(open_map_label(MAP_TRUCKS, &MapTruck { summit: true, ..t5 }), "Bigfoot");
+    }
+
+    #[test]
+    fn a_wide_gates_bar_is_centred_where_the_course_crosses_it() {
+        // A course along x at z = 100; a gate 400 ft wide (half 200) centred at (500, 0), its width along -z
+        // (psi = pi/2: the bar's way is (0, -1)), so the line crosses it 100 ft to the +z side: offset -100.
+        let points = vec![[0.0, 100.0], [1000.0, 100.0], [1000.0, 300.0], [0.0, 300.0]];
+        let t = gate_crossing([500.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2, 200.0, &points, false, 8192.0);
+        assert!((t + 100.0).abs() < 0.05, "{t}");
+        // A 60 ft bar each way sits on that crossing, inside the gate.
+        assert_eq!(gate_bar_span(200.0, t, 60.0).0.round(), -160.0);
+        assert_eq!(gate_bar_span(200.0, -190.0, 60.0), (-200.0, -80.0));
+        // A narrow gate is drawn whole.
+        assert_eq!(gate_bar_span(40.0, 30.0, 60.0), (-40.0, 40.0));
+        // Across the world's edge the course's copy nearest the gate counts.
+        let t = gate_crossing([8180.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2, 200.0, &[[0.0, -50.0], [100.0, -50.0]], true, 8192.0);
+        assert!((t - 50.0).abs() < 0.05, "{t}");
     }
 }

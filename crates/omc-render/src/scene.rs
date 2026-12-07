@@ -443,6 +443,8 @@ pub struct TrackScene {
     pub evo_life: Option<crate::evo_life::EvoLifeScene>,
     /// The recovery helicopter and the pterodactyl (heli.rs), on every track that has them.
     pub heli: Option<crate::heli::HeliScene>,
+    /// MTM2's blimp (GOODY.BIN), where the race has it (OpenMTM2 race.js: drawn with the look's model library).
+    pub blimp: Option<SceneMesh>,
     /// Community Patch 4 beta 0.53's shadow shells (render/sun-shadows.js `setShadowShells`), each with the index of
     /// its model's entry in `objects`: left out of the sun's shadows while the camera is inside one (shells.rs).
     pub shadow_shells: Vec<(usize, omc_rules::shadow_shells::Shell)>,

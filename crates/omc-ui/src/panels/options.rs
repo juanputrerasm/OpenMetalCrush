@@ -7,7 +7,7 @@
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
-use super::widgets::{button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, Tr};
+use super::widgets::{button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
@@ -366,7 +366,7 @@ impl OptionsPanel {
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
         // First on Display, where players look for it (a Windows player's report, 2026-12-01); it was under Advanced.
-        if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
+        if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12, or Vulkan under Wine or Proton (a Steam Deck). Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
             // OMC's own (user 2026-12-03): the renderer is chosen as the game starts, so a change says a restart is
             // needed.
             self.alert = Some(t.s("Restart the game to use the new graphics API"));
@@ -674,11 +674,15 @@ impl OptionsPanel {
                 toggle(ui, &t.s("MTM2 Water reflections"), &mut s.water_reflections, h("MTM2's: the world mirrored in the game's water (\"Reflective water\" has its own). From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 Truck reflections"), &mut s.truck_reflections, h("MTM2's: the clouds mirrored on the trucks' bodies, or the sky in Rain, Dusk and Night; none in fog or Pitch Black. From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 classic dust"), &mut s.grey_dust, h("Wheels' dust and collisions' smoke in the game's own grey puff colour, as MTM2 draws them, in place of the port's earth-coloured dust and dark smoke. From the next race").as_deref());
+                toggle(ui, &t.s("MTM2 Blimp"), &mut s.mtm2_blimp, h("MTM2's blimp flying the course on Circuit and Rally tracks at High detail, with its engine's hum. Off, it is not there. From the next race").as_deref());
                 toggle(ui, &t.s("Commentary truck names"), &mut s.commentary_truck_names, h("The text commentary names the trucks, as the game's does, in place of their drivers. From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 Caption bar"), &mut s.caption_bar, h("The race's messages and the text commentary in the game's caption bar at the bottom of the screen, as MTM2 shows them. Turns off the chat box in single-player races. From the next race").as_deref());
                 toggle(ui, &t.s("Full Autopilot"), &mut s.full_autopilot, h("The truck drives itself").as_deref());
                 toggle(ui, &t.s("Show hidden tracks"), &mut s.show_hidden_tracks, None);
                 toggle(ui, &t.s("Kooky horn"), &mut s.kooky_horn, h("Three horns instead of one").as_deref());
+                toggle_number(ui, &t.s("Circuit laps"), &mut s.default_circuit_laps_on, &mut s.default_circuit_laps, 1, 99, h("On: every Circuit starts with this many laps on the Races screen, in place of the track's own count. Off: the track's own").as_deref());
+                toggle_number(ui, &t.s("Rally laps"), &mut s.default_rally_laps_on, &mut s.default_rally_laps, 1, 99, h("On: every Rally starts with this many laps on the Races screen, in place of one. Off: one lap, as the game has it").as_deref());
+                toggle_number(ui, &t.s("Summit Rumble minutes"), &mut s.default_summit_minutes_on, &mut s.default_summit_minutes, 1, 99, h("On: every Summit Rumble starts with this many minutes on the Races screen, in place of five. Off: five minutes, as the game has it").as_deref());
             }
             2 => {
                 toggle(ui, &t.s("CP3 voice commentary"), &mut s.cp3_commentary, h("Community Patch 3's announcer: many more lines, calls for the final lap, the weather, road signs, trains, the Summit Rumble and drag passes, and shorter pauses between lines. The drag calls need Community Patch 3's Sound.POD. From the next race").as_deref());
@@ -840,6 +844,7 @@ impl OptionsPanel {
         }
         let s = &mut self.draft;
         toggle(ui, &t.s("Camera clearance"), &mut s.camera_clearance, Some(&t.s("The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game")));
+        toggle(ui, &t.s("Follow the slope"), &mut s.camera_follow_slope, Some(&t.s("The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2")));
         toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Zoom with Shift and - or + (hold them to zoom on smoothly; a gamepad's D-pad left and right), orbit with Insert and Delete, and the Inertia view, in any race without GOLD mode. The zoom is kept for the next races")));
         toggle(ui, &t.s("Reverse camera tilt"), &mut s.camera_tilt_swap, Some(&t.s("Keypad plus raises the chase camera and keypad minus lowers it; the game's keys do the opposite. A gamepad's right stick tilts it either way")));
         toggle(ui, &t.s("Free look"), &mut s.free_look, Some(&t.s("On the external cameras the mouse looks round, easing back after two seconds; the wheel zooms either way")));

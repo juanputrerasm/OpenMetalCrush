@@ -1286,6 +1286,8 @@ pub struct Session {
     kf_tick_end: f64,
     crossings: CrossingLog,
     laps_led: Vec<u32>,
+    /// Each truck's missed checkpoint as the session holds it (`miss_hold`): acted on only once it stands.
+    miss_holds: Vec<crate::miss_hold::MissHold>,
     // The frame's box list.
     listed: Vec<usize>,
     list_grid: Vec<Vec<usize>>,
@@ -2176,6 +2178,7 @@ impl Session {
             kf_tick_end: 0.0,
             crossings,
             laps_led,
+            miss_holds: Vec::new(),
             listed: Vec::new(),
             list_grid: vec![Vec::new(); list_count],
             chain: Chain::default(),
@@ -3481,7 +3484,6 @@ impl Session {
         let laps_before: Vec<u32> = race.trucks.iter().map(|rt| rt.laps).collect();
         // The missed-checkpoint helicopter is decided here, not in the race rules, so a racer can drive back through
         // the gate; the segment each truck was on is the one the rules would lift it toward.
-        let missed_before: Vec<bool> = race.trucks.iter().map(|rt| rt.state == 3).collect();
         let segment_before: Vec<usize> = self.trucks.iter().map(|t| t.state.ap.segment).collect();
         // Each truck's recovery context follows its segment, as the rules' own call kept it.
         if race_started(race) && race.summit.is_none() {
@@ -3499,9 +3501,22 @@ impl Session {
         }
         let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: None };
         let race = self.race.as_ref().expect("a race");
+        // A miss stands only once the truck has left the checkpoint's reach without passing it (`miss_hold`, an OMC
+        // departure): then a computer truck is lifted or drives back, and the player is warned.
+        self.miss_holds.resize(race.trucks.len(), crate::miss_hold::MissHold::Clear);
         for (i, rt) in race.trucks.iter().enumerate() {
-            if !rt.player && !missed_before[i] && rt.state == 3 {
-                missed_checkpoint(&env, &mut self.trucks[i], segment_before[i]);
+            let near = race.checkpoints.get(rt.checkpoint).is_some_and(|cp| {
+                let r = truck_radius(&self.trucks[i].params);
+                let pos = &self.trucks[i].state.pos;
+                match cp.copies.as_deref() {
+                    Some(copies) if cp.split != 0 => copies.iter().any(|c| crate::miss_hold::near_checkpoint(pos, &c.detector.pos, c.detector.radius, r)),
+                    _ => crate::miss_hold::near_checkpoint(pos, &cp.detector.pos, cp.detector.radius, r),
+                }
+            });
+            let (hold, report) = crate::miss_hold::update_miss_hold(self.miss_holds[i], rt.state == 3, rt.checkpoint, near, segment_before[i]);
+            self.miss_holds[i] = hold;
+            if let (Some(segment), false) = (report, rt.player) {
+                missed_checkpoint(&env, &mut self.trucks[i], segment);
             }
         }
         // The game's `bonusLaps` (0x485afc): a lap closed in first place is a lap led, for the points.
@@ -3599,7 +3614,7 @@ impl Session {
                     cpu_control_before(m, &mut t.state.controls);
                 }
             }
-            let missed = self.race.as_ref().is_some_and(|r| r.trucks[i].state == 3 && !r.trucks[i].finished);
+            let missed = self.race.as_ref().is_some_and(|r| self.miss_stands(i) && !r.trucks[i].finished);
             {
                 let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
                 learn_pace(&env, &mut self.trucks[i], missed);
@@ -3610,9 +3625,10 @@ impl Session {
             } else {
                 self.apply_autopilot_of(i);
             }
+            let stands = self.miss_stands(i);
             let missed_gate = self.race.as_ref().and_then(|r| {
                 let rt = &r.trucks[i];
-                if rt.state == 3 && !rt.finished {
+                if stands && !rt.finished {
                     r.checkpoints.get(rt.checkpoint).map(|cp| MissedGate { pos: cp.gate.pos, psi: cp.psi, half: cp.gate.half })
                 } else {
                     None
@@ -4163,7 +4179,8 @@ impl Session {
             t.on_heli_ground = t.state.heli_timer > 0.0;
         }
         let reference = heli_reference(t);
-        let limit = std::cell::Cell::new(t.state.pos[1] - 1.0);
+        let drop = mesh_limit_drop(&t.params.hubs);
+        let limit = std::cell::Cell::new(t.state.pos[1] - drop);
         let below = || limit.get();
         let (heli, view);
         let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
@@ -4227,7 +4244,7 @@ impl Session {
                 t.state = s.base;
                 p.state = s.evo;
                 if !flying && w.ground.evo_mesh().is_some() {
-                    limit.set(t.state.pos[1] - 1.0);
+                    limit.set(t.state.pos[1] - drop);
                     probe_contacts(&mut t.state, &t.params, ground);
                 }
             }
@@ -4367,6 +4384,21 @@ impl Mtm2Ground for ScheduledMesh<'_> {
     }
 }
 
+/// How far under a truck's origin 4x4 Evolution's meshes still count as its ground: the JS's foot
+/// (`meshGround.below(() => state.pos[1] - 1)`), but no deeper than the truck's lowest wheel centre. A vehicle whose
+/// wheels sit high on its body (a 4x4 Evolution 1 rally car's hubs are 0.5 ft over its origin) rests with its origin
+/// under a foot over the deck, so under the JS's rule the deck it stands on stops counting and it falls through the
+/// bridge (OMC, user 2026-12-07; docs/OPENMTM2_BUGS.md). A surface at or under the wheel centres is one the tires
+/// can be standing on; a truck with its hubs a foot or more under its origin keeps the JS's foot.
+fn mesh_limit_drop(hubs: &[[f64; 3]; 4]) -> f64 {
+    let lowest = hubs.iter().map(|h| h[1]).fold(f64::INFINITY, f64::min);
+    if lowest.is_finite() {
+        (-lowest).min(1.0)
+    } else {
+        1.0
+    }
+}
+
 /// The post-step on 4x4 Evolution's mesh ground, where a truck's ground is the meshes at or below a foot under its
 /// origin, read at every query (`meshGround.below(() => state.pos[1] - 1)`): the JS's push-out moves the truck between
 /// its probes, so each probe reads the height the pushes before it left. Rust cannot read the state the post-step is
@@ -4392,14 +4424,15 @@ fn post_step_below(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, mesh: &RoadGroun
     };
     let start = s.clone();
     let y0 = start.pos[1];
-    let lo = y0 - 1.0;
+    let drop = mesh_limit_drop(&p.hubs);
+    let lo = y0 - drop;
     let constant = |_: usize| lo;
     post(s, &ScheduledMesh::new(mesh, &constant, None));
     let y_end = s.pos[1];
     if y_end == y0 || start.heli_timer > 0.0 {
         return;
     }
-    let hi = y_end - 1.0;
+    let hi = y_end - drop;
     let push_out = PUSH_OUT_PROBES * PROBE_READS;
     let wheels_at_end = |k: usize| if k < push_out { lo } else { hi };
     let check = |k: usize| if k < push_out { Some(hi) } else { None };
@@ -6025,6 +6058,13 @@ impl Session {
         out
     }
 
+    /// Whether truck `i`'s missed checkpoint stands: the race rules report a miss and the truck has left the
+    /// checkpoint's reach without passing it (`miss_hold`).
+    pub fn miss_stands(&self, i: usize) -> bool {
+        self.race.as_ref().is_some_and(|r| r.trucks.get(i).is_some_and(|rt| rt.state == 3))
+            && self.miss_holds.get(i).is_some_and(|h| h.reported())
+    }
+
     /// What the race HUD and the results show (MONSTER_EXE_ANALYSIS.md 6, 11) (`raceView`).
     pub fn race_view(&self) -> Option<RaceView> {
         let race = self.race.as_ref()?;
@@ -6106,7 +6146,7 @@ impl Session {
                     led: self.laps_led[i],
                     race_time: rt.race_time,
                     finished: rt.finished,
-                    missed: rt.state == 3 && !self.out_of_race(i),
+                    missed: self.miss_stands(i) && !self.out_of_race(i),
                     checkpoint: if self.out_of_race(i) { 0 } else { rt.checkpoint },
                     out_of_race: self.out_of_race(i),
                 })
@@ -6561,5 +6601,26 @@ impl Session {
         let figures = t.cpr_figures?;
         let ctx = CprDriveContext { car: &figures, dt, mu: cpr::cpr_mu, others: &others, player, dry_run: player };
         t.cpr_driver.as_mut()?.step(&mut t.state, draft, &ctx)
+    }
+}
+
+#[cfg(test)]
+mod mesh_limit_tests {
+    use super::mesh_limit_drop;
+
+    #[test]
+    fn the_meshes_count_down_to_a_foot_under_the_origin_or_the_lowest_wheel_centre_if_that_is_higher() {
+        let at = |y: f64| [[2.5, y, 4.0], [-2.5, y, 4.0], [2.5, y, -4.0], [-2.5, y, -4.0]];
+        // A 4x4 Evolution 1 rally car (SAXO.TRK): hubs 0.5 ft over its origin, so the limit is over the origin.
+        assert_eq!(mesh_limit_drop(&at(0.5)), -0.5);
+        // A stock Evolution truck (CBLS24.TRK): 0.7 ft under.
+        assert_eq!(mesh_limit_drop(&at(-0.7)), 0.7);
+        // Hubs a foot or more under the origin keep the JS's foot (Evolution 2's AMT.TRK, a monster truck).
+        assert_eq!(mesh_limit_drop(&at(-1.1)), 1.0);
+        assert_eq!(mesh_limit_drop(&at(-3.8)), 1.0);
+        // The lowest of the four decides.
+        let mut mixed = at(0.5);
+        mixed[2][1] = -0.4;
+        assert_eq!(mesh_limit_drop(&mixed), 0.4);
     }
 }

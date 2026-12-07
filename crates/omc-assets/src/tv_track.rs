@@ -380,6 +380,7 @@ pub(crate) fn build_tv_track(vfs: &PodSet, lvl_path: &str, opts: &BuildOptions, 
         lte: None,
         atlas: &atlas,
         footprint: None,
+        hidden: None,
         tile_inset,
         grid: GRID,
     });

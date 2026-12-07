@@ -1,6 +1,6 @@
 name: Release
 
-# A version tag (v0.7.5) builds the macOS arm64 app and the Windows x64 zip with tools/release/package-*.sh and keeps
+# A version tag (v0.7.5) builds the macOS arm64 app, the Windows x64 zip and the Linux x64 tarball with tools/release/package-*.sh and keeps
 # them as the run's artifacts. Nothing is published.
 #
 # Signing and notarisation run only when their secrets are set:
@@ -90,4 +90,32 @@ jobs:
         with:
           name: OpenMetalCrush-windows-x64
           path: OpenMetalCrush/dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenMetalCrush
+      - uses: actions/checkout@v4
+        with:
+          repository: juanputrerasm/OpenMTM2
+          path: OpenMTM2
+          sparse-checkout: icons
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      # zig as the linker for the glibc 2.17 build (cargo-zigbuild finds pip's ziglang).
+      - name: Cross tools
+        run: |
+          pip install ziglang
+          cargo install cargo-zigbuild --locked
+      - name: Package
+        working-directory: OpenMetalCrush
+        run: tools/release/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-linux-x64
+          path: OpenMetalCrush/dist/*.tar.gz
           if-no-files-found: error

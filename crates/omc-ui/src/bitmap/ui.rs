@@ -994,6 +994,37 @@ impl<'a> Ui<'a> {
         kept
     }
 
+    /// Up and down arrows stacked in `r` (a number box's spinner, as the browser's `<input type=number>` shows): +1
+    /// for a press of the top one, -1 for the bottom one, else 0. The wheel over the arrows steps too.
+    pub fn spin_buttons(&mut self, r: Rect) -> i32 {
+        let half = (r[3] / 2.0).floor();
+        let up = [r[0], r[1], r[2], half];
+        let down = [r[0], r[1] + half, r[2], r[3] - half];
+        let mut step = 0;
+        for (k, (b, dir)) in [(up, 1), (down, -1)].into_iter().enumerate() {
+            let hover = self.hovered(b);
+            if self.click_in(b) {
+                step = dir;
+                self.state.sounds.push((PRESS_SOUND, 0.6));
+            }
+            let edge = if hover { [0xf2, 0xa5, 0x16, 255] } else { [0x2a, 0x32, 0x3a, 255] };
+            self.fill(b, [0x17, 0x1c, 0x21, 255]);
+            self.frame_rect(b, edge);
+            // A small triangle, 1 px rows: 7 wide at its base, 4 rows high, centred.
+            let cx = (b[0] + b[2] / 2.0).floor();
+            let top = (b[1] + (b[3] - 4.0) / 2.0).round();
+            for row in 0..4 {
+                let w = if k == 0 { row } else { 3 - row } as f32;
+                self.fill([cx - w, top + row as f32, w * 2.0 + 1.0, 1.0], if hover { GOLD } else { TEXT });
+            }
+        }
+        let wheel = self.wheel_over(r);
+        if step == 0 && wheel != 0.0 {
+            step = if wheel < 0.0 { 1 } else { -1 };
+        }
+        step
+    }
+
     /// The text being typed in `key`'s box, while it is open.
     pub fn editing_text(&self, key: &str) -> Option<&str> {
         match &self.state.edit {
@@ -1265,6 +1296,24 @@ impl<'a> Ui<'a> {
             }
         }
         let p = self.pointer;
+        // The scroll bar, with more rows than are shown: pressed (a little wider than drawn), its thumb follows the
+        // pointer while held, and a press on the bar off the thumb jumps it there (a browser's scroll bar).
+        let bar_hit = [r[0] + r[2] - 10.0, r[1], 10.0, r[3]];
+        let thumb_h = (r[3] * visible as f32 / n.max(1) as f32).max(8.0);
+        if enabled && n > visible && self.click_in(bar_hit) {
+            self.state.focus = Some(id);
+            self.state.drag = Some(id);
+        }
+        let bar_held = self.state.drag == Some(id);
+        if bar_held {
+            match p.filter(|_| self.input.down && !self.blocked && n > visible) {
+                Some(p) => {
+                    let share = ((p[1] - r[1] - thumb_h / 2.0) / (r[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
+                    top = (share * max_top).round();
+                }
+                None => self.state.drag = None,
+            }
+        }
         if enabled && self.click_in(r) {
             self.state.focus = Some(id);
             if let Some(p) = p {
@@ -1306,9 +1355,12 @@ impl<'a> Ui<'a> {
         if n > visible {
             let bar = [r[0] + r[2] - 5.0, r[1], 4.0, r[3]];
             self.fill(bar, [255, 255, 255, 30]);
-            let h = (r[3] * visible as f32 / n as f32).max(8.0);
-            let y = r[1] + (r[3] - h) * if max_top > 0.0 { top / max_top } else { 0.0 };
-            self.fill([bar[0], y, bar[2], h], [0xf2, 0xc1, 0x4e, 170]);
+            let lit = bar_held || self.hovered(bar_hit);
+            if lit {
+                self.fill(bar, [255, 255, 255, 30]);
+            }
+            let y = r[1] + (r[3] - thumb_h) * if max_top > 0.0 { top / max_top } else { 0.0 };
+            self.fill([bar[0], y, bar[2], thumb_h], [0xf2, 0xc1, 0x4e, if lit { 240 } else { 170 }]);
         }
         if focused {
             self.focus_ring(r);

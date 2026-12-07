@@ -119,7 +119,7 @@ first frame.
 
 Each part's cost is measured with GPU timers.
 
-**Left:** drawing deep snow ploughed by ruts, and MTM2's blimp. The smaller gaps are listed in PARITY.md.
+**Left:** drawing deep snow ploughed by ruts. The smaller gaps are listed in PARITY.md.
 
 ### Phase 6: Multiplayer (in progress)
 
@@ -187,7 +187,11 @@ levels, the archives' detection, the level's flat sky fixed in the world: docs/P
 - `tools/release/package-windows.sh` cross builds the exe with `cargo xwin` (the C runtime linked in, with an icon
   and version information from `build.rs`), checks that it imports no C runtime DLL, and writes
   `dist/OpenMetalCrush-<version>-windows-x64.zip` with LICENSE, NOTICE and README.txt.
-- `.github/workflows/release.yml` runs both on a version tag and keeps the zips as artifacts; it signs and
+- `tools/release/package-linux.sh` cross builds a Linux x64 binary with `cargo zigbuild` against glibc 2.17 (ALSA and
+  udev linked against Debian 10's libraries, fetched and hash checked; Vulkan, Wayland and X11 loaded at run time),
+  checks its shared libraries and newest glibc symbol, and writes `dist/OpenMetalCrush-<version>-linux-x64.tar.gz`
+  with the icon, a desktop entry installer (SteamOS: then "Add to Steam"), LICENSE, NOTICE and README.txt.
+- `.github/workflows/release.yml` runs all three on a version tag and keeps the zips as artifacts; it signs and
   notarises only when the signing secrets are set.
 - An app bundle looks for `POD.INI` beside the `.app` as the bare executable does beside itself.
 

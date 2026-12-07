@@ -173,6 +173,9 @@ struct GroundUniform {
     horizon: [f32; 4],
     mud: [f32; 4],
     stack_sides: [f32; 4],
+    /// The grain's share map over the ground (`share_map`): its corner (scene x, z), and 1 over its width and depth in
+    /// feet; all 0 where there is none.
+    share_map: [f32; 4],
 }
 
 /// The ground's bind group layout (ground.wgsl group 1).
@@ -548,6 +551,77 @@ pub struct Ground {
     pub bytes: u64,
 }
 
+/// The grain's share map's texel, feet: a cell of the game's ground (`share_map`).
+const SHARE_CELL_FT: f32 = 32.0;
+/// The share map's widest side, texels; a wider world takes wider texels.
+const SHARE_MAP_MAX: f32 = 1024.0;
+
+/// OMC only (user, 2026-12-05; OpenMTM2 takes each tile's share as it is, docs/OPENMTM2_BUGS.md): the grain's share
+/// over the ground `mesh`, a texel a 32 ft cell, so that ground.wgsl blends it across a cell between two kinds of
+/// ground (snow beside dirt) instead of changing it at the cell's edge. Each texel holds the mean share of the
+/// triangles whose middle falls in it, red the share times green, green 1 where any does (0 round the edge and in the
+/// holes, which the blend leaves out). `slot_share` is each atlas slot's share, 0 to 255. Returns the texels' width,
+/// depth, bytes, and the uniform's `share_map`.
+fn share_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[u8]) -> Option<(u32, u32, Vec<u8>, [f32; 4])> {
+    let (pos, uv) = (&mesh.positions, &mesh.uvs);
+    let n = pos.len() / 3;
+    if n == 0 || uv.len() < n * 2 || slot_share.is_empty() || tiles.width == 0 || tiles.height == 0 {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for v in 0..n {
+        let (x, z) = (pos[v * 3], pos[v * 3 + 2]);
+        if x.is_finite() && z.is_finite() {
+            lo = [lo[0].min(x), lo[1].min(z)];
+            hi = [hi[0].max(x), hi[1].max(z)];
+        }
+    }
+    if !(lo[0] < hi[0] && lo[1] < hi[1]) {
+        return None;
+    }
+    let mut cell = SHARE_CELL_FT;
+    while ((hi[0] - lo[0]).max(hi[1] - lo[1]) / cell) + 2.0 > SHARE_MAP_MAX {
+        cell *= 2.0;
+    }
+    // A texel of nothing round the edge, so the map's repeat brings in nothing from the far side.
+    let origin = [(lo[0] / cell).floor() * cell - cell, (lo[1] / cell).floor() * cell - cell];
+    let (w, h) = (((hi[0] - origin[0]) / cell).ceil() as usize + 1, ((hi[1] - origin[1]) / cell).ceil() as usize + 1);
+    let (atlas_u, tile_u) = atlas_uniforms(tiles);
+    let cols = tile_u[1].max(1.0) as usize;
+    let mut sum = vec![0u32; w * h];
+    let mut count = vec![0u32; w * h];
+    let tri = |i: usize| -> usize { mesh.indices.get(i).map_or(i, |&k| k as usize) };
+    let tris = if mesh.indices.is_empty() { n / 3 } else { mesh.indices.len() / 3 };
+    for t in 0..tris {
+        let (a, b, c) = (tri(t * 3), tri(t * 3 + 1), tri(t * 3 + 2));
+        if a.max(b).max(c) >= n {
+            continue;
+        }
+        let mid = |o: usize, stride: usize, data: &[f32]| (data[a * stride + o] + data[b * stride + o] + data[c * stride + o]) / 3.0;
+        let (x, z) = (mid(0, 3, pos), mid(2, 3, pos));
+        let (u, v) = (mid(0, 2, uv), mid(1, 2, uv));
+        let (px, py) = (u * atlas_u[0], v * atlas_u[1]);
+        if !(px >= 0.0 && py >= 0.0 && x.is_finite() && z.is_finite()) {
+            continue;
+        }
+        let slot = (py / atlas_u[2]).floor() as usize * cols + (px / atlas_u[2]).floor() as usize;
+        let Some(&share) = slot_share.get(slot) else { continue };
+        let (i, j) = (((x - origin[0]) / cell) as usize, ((z - origin[1]) / cell) as usize);
+        if i < w && j < h {
+            sum[j * w + i] += share as u32;
+            count[j * w + i] += 1;
+        }
+    }
+    let mut texels = vec![0u8; w * h * 2];
+    for k in 0..w * h {
+        if count[k] > 0 {
+            texels[k * 2] = ((sum[k] as f32 / count[k] as f32).round()).min(255.0) as u8;
+            texels[k * 2 + 1] = 255;
+        }
+    }
+    Some((w as u32, h as u32, texels, [origin[0], origin[1], 1.0 / (cell * w as f32), 1.0 / (cell * h as f32)]))
+}
+
 /// The most stacks the ground reads (ground-detail.js `MAX_STACKS`).
 pub const MAX_STACKS: usize = 4;
 
@@ -683,6 +757,23 @@ impl Ground {
         // The stacks (`stackTextures`), else the atlas.
         let stacks = input.stacks;
         let mut stack_sides = [1.0f32; 4];
+        // Each slot's share of the grain (`grainShare`), 0 to 255.
+        let shares: Vec<u8> = if key.detail {
+            (0..tiles.slots.max(1)).map(|s| (omc_rules::ground_detail::grain_share(tiles.slot_values.get(s as usize).copied().unwrap_or(0) as f64) * 255.0).round() as u8).collect()
+        } else {
+            vec![0]
+        };
+        // The table of where each slot's tile is (red its stack, green and blue its layer), its share in alpha
+        // (ground.wgsl `tile_read`, `det_share`), a texel a slot.
+        let places = |d: &wgpu::Device, q: &wgpu::Queue, place: &[u8]| {
+            let slots = (place.len() / 4).max(shares.len());
+            let mut texels = vec![0u8; slots * 4];
+            texels[..place.len() / 4 * 4].copy_from_slice(&place[..place.len() / 4 * 4]);
+            for (k, &v) in shares.iter().enumerate() {
+                texels[k * 4 + 3] = v;
+            }
+            texture_2d(d, q, "ground tile places", slots as u32, 1, wgpu::TextureFormat::Rgba8Unorm, &texels)
+        };
         let (tile_views, place, tile_sampler) = match (stacks, input.atlas_texture) {
             (Some(s), _) => {
                 let mut views = Vec::new();
@@ -692,7 +783,7 @@ impl Ground {
                     views.push(view);
                     stack_sides[k] = st.side as f32;
                 }
-                let place = texture_2d(d, q, "ground tile places", (s.place.len() / 4).max(1) as u32, 1, wgpu::TextureFormat::Rgba8Unorm, if s.place.len() >= 4 { &s.place } else { &[0; 4] });
+                let place = places(d, q, &s.place);
                 // The classic look keeps its square texels close up (ground.wgsl `tile_read`); either look is
                 // filtered down for the distance, across a slant by sixteen samples (`anisotropy`).
                 let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -723,7 +814,7 @@ impl Ground {
                     min_filter: filter,
                     ..Default::default()
                 });
-                (vec![view], texture_2d(d, q, "ground tile places", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]), sampler)
+                (vec![view], places(d, q, &[]), sampler)
             }
         };
         let spare_tiles = if tile_views.len() < MAX_STACKS { Some(crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0) } else { None };
@@ -752,13 +843,15 @@ impl Ground {
         };
         let noise_sampler = repeat("ground noise", 1);
         let detail_sampler = repeat("ground detail noise", 8);
-        // Each slot's share of the grain (`grainShare`).
-        let shares: Vec<u8> = if key.detail {
-            (0..tiles.slots.max(1)).map(|s| (omc_rules::ground_detail::grain_share(tiles.slot_values.get(s as usize).copied().unwrap_or(0) as f64) * 255.0).round() as u8).collect()
-        } else {
-            vec![0]
+        // The grain's share over the ground, blended across the cells (`share_map`).
+        let map_of_shares = scene.ground.and_then(|g| scene.terrain.get(g)).filter(|_| key.detail).and_then(|m| share_map(m, tiles, &shares));
+        let (shares_view, share_map_u) = match &map_of_shares {
+            Some((w, h, texels, u)) => {
+                bytes += texels.len() as u64;
+                (texture_2d(d, q, "ground grain share map", *w, *h, wgpu::TextureFormat::Rg8Unorm, texels), *u)
+            }
+            None => (texture_2d(d, q, "ground grain share map", 1, 1, wgpu::TextureFormat::Rg8Unorm, &[0, 0]), [0.0; 4]),
         };
-        let shares_view = texture_2d(d, q, "ground grain shares", shares.len() as u32, 1, wgpu::TextureFormat::R8Unorm, &shares);
         let gw = &scene.ground_weather;
         let map = |label: &str, m: Option<&(u32, Vec<u8>)>| match m.filter(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize) {
             Some((s, v)) => texture_2d(d, q, label, *s, *s, wgpu::TextureFormat::R8Unorm, v),
@@ -804,6 +897,7 @@ impl Ground {
             stack_sides,
             gfx_has: [0.0, gw.snow_depth as u32 as f32, (gw.puddles.is_some() && key.puddles) as u32 as f32, gw.shelter.is_some() as u32 as f32],
             mud: [gw.ground_tone[0], gw.ground_tone[1], gw.ground_tone[2], 0.0],
+            share_map: share_map_u,
             ..Default::default()
         };
         let uniform_buf = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1074,6 +1168,33 @@ impl Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_grain_share_map_holds_each_cells_share_and_none_round_it() {
+        // Two cells side by side, x 0 to 32 on slot 0 (share 255), 32 to 64 on slot 1 (share 51); a 2 by 1 atlas of
+        // 64-texel tiles without padding.
+        let tiles = GroundTiles { width: 128, height: 64, tile_side: 64, padding: 0, slots: 2, ..Default::default() };
+        let quad = |x: f32, u: f32| -> (Vec<f32>, Vec<f32>) {
+            (vec![x, 0.0, 0.0, x + 32.0, 0.0, 0.0, x, 0.0, -32.0, x + 32.0, 0.0, -32.0], vec![u + 0.05, 0.1, u + 0.45, 0.1, u + 0.05, 0.9, u + 0.45, 0.9])
+        };
+        let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, (x, u)) in [(0.0, 0.0), (32.0, 0.5)].into_iter().enumerate() {
+            let (p, t) = quad(x, u);
+            positions.extend(p);
+            uvs.extend(t);
+            let b = k as u32 * 4;
+            indices.extend([b, b + 1, b + 2, b + 1, b + 3, b + 2]);
+        }
+        let mesh = crate::scene::SceneMesh { positions, uvs, indices, ..Default::default() };
+        let (w, h, texels, u) = share_map(&mesh, &tiles, &[255, 51]).expect("a map");
+        assert_eq!((w, h), (4, 3), "the two cells and a texel of nothing round them");
+        assert_eq!((u[0], u[1]), (-32.0, -64.0));
+        let at = |i: usize, j: usize| [texels[(j * w as usize + i) * 2], texels[(j * w as usize + i) * 2 + 1]];
+        assert_eq!(at(1, 1), [255, 255]);
+        assert_eq!(at(2, 1), [51, 255]);
+        assert_eq!(at(0, 1), [0, 0]);
+        assert_eq!(at(1, 0), [0, 0]);
+    }
 
     #[test]
     fn the_plain_ground_is_cut_into_chunks_by_each_triangles_middle() {

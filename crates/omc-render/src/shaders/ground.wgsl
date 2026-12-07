@@ -53,6 +53,8 @@ struct Ground {
     mud: vec4<f32>,
     // Each stack's tile side in texels (`buildTileStacks`).
     stack_sides: vec4<f32>,
+    // The grain's share map (ground.rs `share_map`): its corner (x, z), 1 over its width and depth in feet; z 0: none.
+    share_map: vec4<f32>,
 };
 
 @group(1) @binding(0) var tiles: texture_2d_array<f32>;
@@ -63,7 +65,8 @@ struct Ground {
 @group(1) @binding(4) var detail_noise: texture_2d<f32>;
 @group(1) @binding(5) var noise_sampler: sampler;
 @group(1) @binding(6) var detail_sampler: sampler;
-// Each slot's share of the grain (game/ground-detail.js `grainShare`), a texel a slot (`uDetShare`).
+// OMC only: the grain's share over the ground, a texel a 32 ft cell, blended between them (ground.rs `share_map`: red
+// the share times green, green 1 where the ground is). Each slot's own share (`uDetShare`) is the alpha of `place`.
 @group(1) @binding(7) var shares: texture_2d<f32>;
 // Where rain stands (`uGfxPuddles`) and where the ground is under cover (`uGfxShelter`), over the world, repeating.
 @group(1) @binding(8) var puddles: texture_2d<f32>;
@@ -103,6 +106,8 @@ struct VertexOut {
     @location(6) normal: vec3<f32>,
     // The snow's depth (feet) or share, as `color.a` says.
     @location(7) snow: f32,
+    // Where the point is in its own copy of the world (x, z), for the grain's share map.
+    @location(8) local_xz: vec2<f32>,
 };
 
 @vertex
@@ -128,6 +133,7 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     out.flags = v.flags;
     out.depth = view_depth(world);
     out.world = world;
+    out.local_xz = local.xz;
     out.normal = normalize(v.normal + vec3<f32>(0.0, 1e-6, 0.0));
     return out;
 }
@@ -348,7 +354,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var albedo = tex.rgb;
 #ifdef GROUND_DETAIL
     // "Ground detail" (ground-detail.js `MAP`): the grain, the cliffs, the patches.
-    let det_share = textureLoad(shares, vec2<i32>(i32(slot + 0.5), 0), 0).r;
+    var det_share = textureLoad(place, vec2<i32>(i32(slot + 0.5), 0), 0).a;
+#ifndef BOXES
+    // OMC only (user, 2026-12-05): blended across the cells, so snow beside dirt changes its grain over a cell, not at
+    // its edge. Where the map has no ground, the tile's own.
+    if ground.share_map.z > 0.0 {
+        let m = textureSampleLevel(shares, map_sampler, (in.local_xz - ground.share_map.xy) * ground.share_map.zw, 0.0).rg;
+        if m.g > 0.02 {
+            det_share = clamp(m.r / m.g, 0.0, 1.0);
+        }
+    }
+#endif
     let det_n = normalize(in.normal);
     let det_cliff = 1.0 - smoothstep(0.50000, 0.82000, det_n.y);
     let det_dist = distance(view.eye.xyz, in.world);

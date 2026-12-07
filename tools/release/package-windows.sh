@@ -104,6 +104,12 @@ Starting
 Needs Windows 10 or 11 (64-bit) and a graphics card with Direct3D 12 or
 Vulkan. No installer and no Visual C++ runtime are needed.
 
+Graphics API
+- Options, Graphics API picks Direct3D 12 or Vulkan; Auto is Direct3D 12,
+  and Vulkan under Wine or Proton (Linux, Steam Deck).
+- To force one for a single start: openmetalcrush.exe --graphics-api vulkan
+  (or dx12). In Steam's launch options: %command% --graphics-api vulkan
+
 Settings and saves are kept in %APPDATA%\\$NAME.
 
 It plays in online rooms together with the browser version of OpenMTM2.

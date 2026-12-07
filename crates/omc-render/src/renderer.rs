@@ -572,6 +572,9 @@ struct Track {
     evo_life: Option<crate::evo_life::EvoLife>,
     /// The recovery helicopters (heli.rs).
     heli: Option<LoadedHeli>,
+    /// MTM2's blimp: its draws (with the trucks) and where it is drawn this frame (`update_blimp`).
+    blimp: Vec<Draw>,
+    blimp_at: Option<Mat4>,
     /// The keyframed placed models' poses (keyframed.rs).
     keyframed: Option<crate::keyframed::Keyframed>,
     /// GOLD's collision boxes (collision_overlay.rs), made when first asked for.
@@ -896,6 +899,32 @@ pub fn choose_backend(choice: BackendChoice) {
     let _ = BACKEND_CHOICE.set(choice);
 }
 
+/// Whether this Windows build runs under Wine (Proton on Linux and the Steam Deck, CrossOver): its ntdll exports
+/// `wine_get_version`, Windows' does not.
+pub fn under_wine() -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleA(name: *const std::ffi::c_char) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+        }
+        static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *WINE.get_or_init(|| {
+            // SAFETY: both names are C strings; a null module is checked before it is used.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr());
+                !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr()).is_null()
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// The backends tried in order: the chosen one first, the other as the fallback.
 fn backends() -> [wgpu::Backends; 2] {
     if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
@@ -903,6 +932,10 @@ fn backends() -> [wgpu::Backends; 2] {
     } else if cfg!(windows) {
         match BACKEND_CHOICE.get().copied().unwrap_or_default() {
             BackendChoice::Vulkan => [wgpu::Backends::VULKAN, wgpu::Backends::DX12],
+            // Under Wine or Proton (a Steam Deck) Direct3D 12 compiles its shaders with Wine's own d3dcompiler, which
+            // cannot build ours (no shader model 5.1 resource arrays: "shadow casters" fails); Vulkan is the system's
+            // own there, so Auto takes it first.
+            BackendChoice::Auto if under_wine() => [wgpu::Backends::VULKAN, wgpu::Backends::DX12],
             BackendChoice::Auto | BackendChoice::Dx12 => [wgpu::Backends::DX12, wgpu::Backends::VULKAN],
         }
     } else {
@@ -1471,6 +1504,13 @@ impl Renderer {
         }
     }
 
+    /// MTM2's blimp this frame (race.js): where it flies (game feet, at the world copy nearest the camera) and its
+    /// heading, or None where it is not drawn (none this race, or the BlimpCam's own view).
+    pub fn update_blimp(&mut self, at: Option<([f64; 3], f64)>) {
+        let Some(t) = self.track.as_mut() else { return };
+        t.blimp_at = at.filter(|_| !t.blimp.is_empty()).map(|(p, heading)| Mat4::from_translation(Vec3::new(p[0] as f32, p[1] as f32, -p[2] as f32)) * Mat4::from_rotation_y(-heading as f32));
+    }
+
     /// The keyframed placed models' clock (track-scene.js `updateTrackWorld`): the world's time moves on by `dt`;
     /// `clock` the session's race clock under the CommPatch4 physics with keyframed collision (race.js
     /// `keyframeClock`), `None` without it; `crush` each top-crush car's share when the frame has them.
@@ -1784,6 +1824,11 @@ impl Renderer {
         // With Natural light the ground casts too, from behind, in every copy of the world (`enableSunShadows`
         // `natural`).
         let mut ground_casters: Vec<Draw> = Vec::new();
+        // OMC only (a Windows player's report, 2026-12-05): the drawn ground's fine level casts in the copy the camera is
+        // in, so a smoothed hill throws the shadow of its rounded shape; the other copies, always far, cast the
+        // game's facets. OpenMTM2 casts each chunk by the level it shows (docs/OPENMTM2_BUGS.md); the static cascades
+        // here are recorded once, so the near copy takes the fine level whole.
+        let mut ground_fine_casters: Vec<Draw> = Vec::new();
         // The ground and its boxes, drawn by ground.rs where its pipelines are built.
         let mut ground_runs = crate::ground::GroundRuns::default();
         let run_of = |dr: &Draw| crate::ground::IndexRun { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
@@ -1819,7 +1864,13 @@ impl Renderer {
         // The drawn ground's two levels (Smooth terrain, snow with depth): the fine level's own mesh, the coarse level the
         // ground's mesh itself, chunk by chunk.
         if let (Some(levels), Some(coarse)) = (scene.ground_levels.as_ref().filter(|_| ground_pipelines.is_some()), ground_runs.plain) {
-            if let Some(fine) = geo.add(&levels.fine.mesh).first().map(run_of) {
+            let fine_draws = geo.add(&levels.fine.mesh);
+            if let Some(fine) = fine_draws.first().map(run_of) {
+                // Cast by the fine level only where it covers every chunk of the ground.
+                let whole = levels.coarse.chunks.iter().all(|c| levels.fine.chunks.iter().any(|f| f.row == c.row && f.col == c.col));
+                if self.visuals.light && whole && !ground_casters.is_empty() {
+                    ground_fine_casters = fine_draws.iter().filter(|dr| !dr.key.blended).cloned().collect();
+                }
                 ground_runs.chunks = levels
                     .fine
                     .chunks
@@ -1923,6 +1974,8 @@ impl Renderer {
             .map(|l| geo.add(&l.mesh).into_iter().map(|dr| crate::evo_life::LifeDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex }).collect())
             .unwrap_or_default();
         // The recovery helicopter, its rotors and the pterodactyl (heli.rs), their meshes with the world's.
+        // MTM2's blimp, its mesh with the world's.
+        let blimp = scene.blimp.as_ref().map(|m| geo.add(m)).unwrap_or_default();
         let heli_parts = scene.heli.as_ref().map(|h| {
             let life = |dr: Draw| crate::evo_life::LifeDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
             let airframe = h.airframe.as_ref().map(|m| geo.add(m)).unwrap_or_default();
@@ -1993,7 +2046,8 @@ impl Renderer {
         // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
         // glows.
         let glows = trucks.iter().map(|t| t.glows.len()).max().unwrap_or(0);
-        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows);
+        // One more for MTM2's blimp.
+        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows) + 1;
         let truck_instances = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truck instances"),
             size: (truck_capacity * std::mem::size_of::<Instance>()) as u64,
@@ -2114,12 +2168,18 @@ impl Renderer {
                         enc.set_bind_group(0, &shadow_static_group, &[((SLOT_GROUND + i) as u64 * CASTER_STRIDE) as u32]);
                         enc.set_pipeline(&self.pipelines.ground_caster);
                         let n_copies = if scene.single_copy { 1 } else { 9 };
-                        for dr in &ground_casters {
+                        // The camera's copy (instance 0) by the fine level where there is one, the rest by the facets.
+                        let first_coarse = if ground_fine_casters.is_empty() { 0 } else { 1 };
+                        for dr in &ground_fine_casters {
                             enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, 0..n_copies);
+                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, 0..1);
+                        }
+                        for dr in ground_casters.iter().filter(|_| first_coarse < n_copies) {
+                            enc.set_bind_group(1, &arrays[dr.array], &[]);
+                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, first_coarse..n_copies);
                         }
                     }
-                    (enc.finish(&wgpu::RenderBundleDescriptor { label: None }), (casters.len() + ground_casters.len()) as u32)
+                    (enc.finish(&wgpu::RenderBundleDescriptor { label: None }), (casters.len() + ground_casters.len() + ground_fine_casters.len()) as u32)
                 })
                 .collect()
         };
@@ -2299,6 +2359,8 @@ impl Renderer {
             evo_grass,
             evo_life,
             heli,
+            blimp,
+            blimp_at: None,
             keyframed,
             collision: None,
             object_boxes,
@@ -2933,6 +2995,11 @@ impl Renderer {
                         inst.push(Instance { model: m.to_cols_array(), info: [0; 4] });
                     }
                 }
+            }
+            // MTM2's blimp with the trucks (race.js: `blimpObject` at its pose).
+            if let Some(m) = t.blimp_at.filter(|_| inst.len() < t.truck_capacity) {
+                truck_draws.extend(t.blimp.iter().map(|dr| (dr, inst.len() as u32)));
+                inst.push(Instance { model: m.to_cols_array(), info: [0; 4] });
             }
             if !inst.is_empty() {
                 self.queue.write_buffer(&t.truck_instances, 0, bytemuck::cast_slice(&inst[..inst.len().min(t.truck_capacity)]));

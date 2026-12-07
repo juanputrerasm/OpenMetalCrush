@@ -813,6 +813,8 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
     // The recovery helicopter and the pterodactyl (render/heli-object.js), one of each a truck.
     let airframe = r.heli.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
     let teryl = r.teryl.and_then(|id| r.models.get(id)).map(|m| (morph_scene(&mut p, r, m, look, r.trucks.len().max(1)), m.frame_seconds.unwrap_or(0.0)));
+    // MTM2's blimp (race.js `createModelLibrary` of `build.blimp`); the race leaves it out where it has none.
+    scene.blimp = r.blimp.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
     if airframe.is_some() || teryl.is_some() {
         let (teryl, teryl_frame_seconds) = teryl.map_or((None, 0.0), |(t, s)| (Some(t), s));
         scene.heli = Some(omc_render::heli::HeliScene { airframe, teryl, teryl_frame_seconds });

@@ -403,6 +403,8 @@ pub struct TerrainInput<'a> {
     pub lte: Option<&'a [u8]>,
     pub atlas: &'a BuiltAtlas,
     pub footprint: FootprintCells,
+    /// Cells a ground box holds, not drawn (`terrain_cells_in_boxes`).
+    pub hidden: Option<&'a [bool]>,
     pub tile_inset: f64,
     pub grid: usize,
 }
@@ -463,7 +465,7 @@ pub fn build_terrain_mesh(input: &TerrainInput) -> Terrain {
                 let v = v as u32;
                 let outside = input.footprint.is_some_and(|f| {
                     (col as i32) < f.col0 || col as i32 >= f.col1 || (row as i32) < f.row0 || row as i32 >= f.row1
-                });
+                }) || input.hidden.is_some_and(|h| h[cell]);
                 if outside {
                     idx[i..i + 6].fill(v);
                 } else if cell_splits_main_diagonal(row as i32, col as i32) {
@@ -493,6 +495,8 @@ pub struct FineTerrainInput<'a> {
     /// Community Patch 4's own light a fine point (game/cp4-fine-shade.js), 0..255.
     pub fine_shade: Option<&'a [f32]>,
     pub atlas: &'a BuiltAtlas,
+    /// Cells a ground box holds, not drawn (`terrain_cells_in_boxes`).
+    pub hidden: Option<&'a [bool]>,
     pub tile_inset: f64,
     pub grid: usize,
 }
@@ -559,6 +563,10 @@ pub fn build_fine_terrain_mesh(input: &FineTerrainInput) -> Terrain {
                     }
                 }
                 let mut ii = col * per_idx;
+                if input.hidden.is_some_and(|h| h[cell]) {
+                    idx[ii..ii + per_idx].fill(base as u32);
+                    continue;
+                }
                 for j in 0..sub {
                     for i in 0..sub {
                         let v00 = (base + j * n + i) as u32;

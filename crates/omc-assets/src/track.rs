@@ -732,6 +732,25 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             },
         );
     }
+    // The terrain cells the drawn boxes hold, which the game leaves out (MONSTER.EXE 0x4fc370).
+    let box_held: Option<Vec<bool>> = if cpr || render.ground_boxes.is_none() {
+        None
+    } else {
+        let heights_ft = if level.heights.is_some() { None } else { level.heights_ft.as_deref() };
+        crate::ground_box_mesh::terrain_cells_in_boxes(&level.ground_boxes, level.heights.as_deref(), heights_ft, level.cells).map(|mut held| {
+            // An MTM1 track's edge boxes are never drawn, so the terrain under them stays.
+            if mtm1_track && footprint.is_none() {
+                let n = level.cells;
+                for (i, h) in held.iter_mut().enumerate() {
+                    let (x, y) = (i % n, i / n);
+                    if x <= 1 || y <= 1 || x >= 254 || y >= 254 {
+                        *h = false;
+                    }
+                }
+            }
+            held
+        })
+    };
     clock.lap("ground boxes");
     let road = if cpr { crate::cpr_road::build_cpr_road_layer(vfs, &level) } else { None };
     if let Some(r) = &road {
@@ -1152,6 +1171,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             lte: if cpr { None } else { level.lte.as_deref() },
             atlas: &atlas,
             footprint,
+            hidden: box_held.as_deref(),
             relief: drawn_ground.as_ref().expect("the drawn ground"),
             snow,
             sun_vector: level.lvl.sun_vector,
@@ -1188,6 +1208,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             lte: level.lte.as_deref(),
             fine_shade: fine_shade.as_deref(),
             atlas: &atlas,
+            hidden: box_held.as_deref(),
             tile_inset,
             grid: level.cells,
         })
@@ -1199,6 +1220,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             lte: if cpr { None } else { level.lte.as_deref() },
             atlas: &atlas,
             footprint,
+            hidden: box_held.as_deref(),
             tile_inset,
             grid: level.cells,
         })

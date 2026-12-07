@@ -242,7 +242,7 @@ pub fn build_with(
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
     let terrain = crate::debug_scene::terrain_of(&init);
     lap(&mut times, "session init", &mut clock);
-    let hud_course = init.course.clone().unwrap_or_default();
+    let hud_course = crate::race_hud::map_course(&build.sim.course, init.course.as_deref());
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
     let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
     // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
@@ -255,6 +255,12 @@ pub fn build_with(
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
     // weather" draws it veiled in every weather (weather-scene.js `skyShown`).
     let mut adapted = adapt_with(&build.render, look, true, settings.reflections, settings.cp4_normal_map_strength);
+    // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp` by the track's type and the stored
+    // detail level), unless Options leave it out.
+    let blimp = adapted.scene.blimp.is_some() && settings.mtm2_blimp && omc_rules::blimp::has_blimp(settings.detail_level, &track.race_type);
+    if !blimp {
+        adapted.scene.blimp = None;
+    }
     // Options' "Roofed arenas lit as outdoors" (`cp4ShadowShells`, render/sun-shadows.js `enableSunShadows`).
     if !settings.cp4_shadow_shells {
         adapted.scene.shadow_shells.clear();
@@ -348,6 +354,7 @@ pub fn build_with(
         track_notices: crate::load::track_notices(&build),
         surface_boxes,
         surface_models,
+        blimp,
     };
     let sit_text = vfs.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;

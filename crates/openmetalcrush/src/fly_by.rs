@@ -34,6 +34,8 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         truck: None,
         replay: None,
         surface_boxes: None,
+        // OpenMTM2's fly-by has no blimp.
+        blimp: None,
         rules: "omtm2".into(),
         difficulty: 2,
         look,

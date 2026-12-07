@@ -85,6 +85,9 @@ pub struct Race {
     /// loop of them, and the racing line lies on them.
     pub surface_boxes: Vec<usize>,
     pub surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
+    /// MTM2's blimp flies this race (race.js `hasBlimp`, and OMC's Options, Advanced, MTM2 "Blimp"): its model is in
+    /// `scene.blimp`.
+    pub blimp: bool,
 }
 
 /// How a race the menus started is left besides its end (race.js `leave`, `restart`, `router.go`).
@@ -169,6 +172,10 @@ pub struct App {
     offscreen_frames: u64,
     pub exit_code: i32,
     straights: Vec<Straight>,
+    /// MTM2's blimp (omc-rules `blimp`, race.js `createBlimp`): wanted this race, and its flight once the first frame
+    /// has the drawn ground to fly over.
+    blimp_wanted: bool,
+    blimp: Option<omc_rules::blimp::Blimp>,
     /// The race's surface models (`Race::surface_boxes`, `Race::surface_models`; CP4 beta 0.54 hotfix 4).
     surface_boxes: Vec<usize>,
     surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
@@ -340,6 +347,8 @@ impl App {
             offscreen_frames: 0,
             exit_code: 0,
             straights: race.straights.clone(),
+            blimp_wanted: race.blimp && !race.straights.is_empty(),
+            blimp: None,
             surface_boxes: race.surface_boxes.clone(),
             surface_models: race.surface_models.clone(),
             terrain: race.terrain.clone(),
@@ -525,6 +534,8 @@ impl App {
         self.rig = CameraRig::new(crate::race_settings::rig_settings(s, camera), saved_view);
         // Each view's tilt and wheel zoom from the last races (race.js `keptTilt`, `createCameraLook`'s `saved`).
         self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
+        // And each view's turn round the truck (View Left, View Right; OMC, docs/OPENMTM2_BUGS.md).
+        self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
         self.rig.target = target;
         if self.args.view.is_none() && view != self.rig.view && self.menu_flow.as_ref().is_some_and(|f| f.demo) {
             self.rig.view = view;
@@ -1566,6 +1577,20 @@ impl App {
             let down = self.ground_clock.down;
             let drawn_height = |x: f64, z: f64| ground.map_or_else(|| height(x, z), |g| g.surface_at(x, z, down));
             let centroid = course_centroid(&self.straights);
+            // The blimp flies the course over what is drawn (race.js `createBlimp(straights, ground)`, `update(dt)`
+            // while not paused), and in OMC over the drivable surface models too (the highest face under a point, CP4
+            // .SRF meshes of a version 6 track; OpenMTM2 flies over the ground alone, docs/OPENMTM2_BUGS.md).
+            let surfaces = self.surface_models.as_deref();
+            let blimp_ground = |x: f64, z: f64| {
+                let g = drawn_height(x, z);
+                surfaces.and_then(|m| m.surface_below(x, omc_rules::blimp::SURFACE_PROBE_FT, z, 2.0 * omc_rules::blimp::SURFACE_PROBE_FT, None, |_, _| g)).unwrap_or(g)
+            };
+            if self.blimp_wanted && self.blimp.is_none() {
+                self.blimp = Some(omc_rules::blimp::Blimp::new(&self.straights, &blimp_ground));
+            }
+            if let Some(b) = self.blimp.as_mut().filter(|_| !self.paused) {
+                b.update(dt, &blimp_ground);
+            }
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
             let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
             let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
@@ -1632,7 +1657,7 @@ impl App {
         }
         // The sound of the frame, the camera the ear (race.js), and the result video once the results are in.
         self.audio.set_volumes(&self.shell.settings);
-        let line = self.audio.frame(&crate::race_audio::RaceFrame { sim: frame, shown: &shown, camera: &camera, dt, view: self.rig.view, target, paused: self.paused, finishing: self.finish_sent });
+        let line = self.audio.frame(&crate::race_audio::RaceFrame { sim: frame, shown: &shown, camera: &camera, dt, view: self.rig.view, target, paused: self.paused, finishing: self.finish_sent, blimp: self.blimp.as_ref().map(|b| b.pos) });
         self.audio.results(frame.results.as_ref(), &self.shell.settings, self.args.hidden() || self.args.bench.is_some());
         // The announcer's text: a line of the chat box's log when a single-player race has it (race.js `sayPhrase`).
         if let Some(l) = line {
@@ -2025,6 +2050,8 @@ impl App {
             .map(|t| t.heli.map(|h| omc_render::heli::HeliDraw { pos: watched.map_or(h.pos, |at| nearest_copy(h.pos, at, w)), heading: h.heading, teryl: h.teryl }))
             .collect();
         run.renderer.update_helis(&flights, if self.paused { 0.0 } else { dt });
+        // The blimp at the copy nearest the camera, not drawn from its own BlimpCam (race.js `blimpObject`).
+        run.renderer.update_blimp(self.blimp.as_ref().filter(|_| self.rig.view != 3).map(|b| (nearest_copy(b.pos, input.camera.position, w), b.heading)));
         // The keyframed placed models (track-scene.js `updateTrackWorld`): the world's clock runs on in a race, paused
         // or not (race.js passes the frame's step), and stops with a paused fly-by (fly-by.js). In a race they stand on
         // the session's race clock when it has one (race.js `keyframeClock`) and the top-crush cabs at their crush.
@@ -2234,6 +2261,14 @@ pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: b
     let hidden = args.hidden();
     if args.fullscreen && !hidden {
         attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
+    // Linux: the Wayland app id and X11 class "openmetalcrush", the desktop entry's name (tools/release/package-linux.sh),
+    // so the desktop shows its icon for the window.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+        attrs = WindowAttributesExtWayland::with_name(attrs, "openmetalcrush", "openmetalcrush");
+        attrs = WindowAttributesExtX11::with_name(attrs, "openmetalcrush", "openmetalcrush");
     }
     let window = Arc::new(event_loop.create_window(attrs.with_visible(!hidden).with_active(!hidden)).map_err(|e| e.to_string())?);
     // A window behind the others is occluded and draws nothing (macOS): it comes to the front.
@@ -3041,6 +3076,7 @@ impl App {
         if let Some((tilts, zooms)) = self.rig.take_kept() {
             self.shell.settings.camera_tilt = crate::race_settings::stored_by_view(&tilts);
             self.shell.settings.camera_zoom = crate::race_settings::stored_by_view(&zooms);
+            self.shell.settings.camera_turn = crate::race_settings::stored_by_view(self.rig.kept_turns());
             self.camera_save_at = Some(Instant::now() + std::time::Duration::from_secs_f64(KEEP_CAMERA_S));
         }
         if !self.camera_save_at.is_some_and(|at| now || Instant::now() >= at) {

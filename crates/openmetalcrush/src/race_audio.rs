@@ -485,6 +485,8 @@ pub struct RaceFrame<'a> {
     pub paused: bool,
     /// The race is over and the results are being made.
     pub finishing: bool,
+    /// MTM2's blimp's place (game feet, its own world), where the race has one: its engine's hum comes from there.
+    pub blimp: Option<[f64; 3]>,
 }
 
 /// The race's own sound (race.js between `createWorldAudio` and the cleanups).
@@ -495,6 +497,8 @@ struct RaceAudio {
     commentary_setup: Option<RaceCommentaryOptions>,
     summit: SummitSounds,
     summit_voice: Option<VoiceId>,
+    /// The blimp's hum (race.js `blimpHum`).
+    blimp_voice: Option<VoiceId>,
     seen: Vec<Knocks>,
     last_laps: Option<u32>,
     last_checkpoint: Option<usize>,
@@ -538,6 +542,7 @@ impl RaceAudio {
             commentary_setup,
             summit: SummitSounds::default(),
             summit_voice: None,
+            blimp_voice: None,
             seen: Vec::new(),
             last_laps: None,
             last_checkpoint: None,
@@ -649,6 +654,22 @@ impl RaceAudio {
         if !f.finishing {
             let moved: HashMap<i64, [f64; 3]> = f.sim.moved.iter().map(|o| (o.sit_index, o.pos)).collect();
             self.world.update(m, f.dt, heard, &moved);
+        }
+        // The blimp's engine (race.js: blimp2.wav looped, gain 1.4, rate 1.5, from where it flies), heard from the copy
+        // of it nearest the listener, the one drawn.
+        match f.blimp {
+            Some(p) => {
+                let at = omc_render::frame::nearest_copy(p, listener, w);
+                match self.blimp_voice {
+                    Some(v) => m.set_position(v, at),
+                    None => self.blimp_voice = m.play("BLIMP2", &PlayOptions::looped(1.4).rate(1.5).at(Some(at)).tag(TAG_RACE)),
+                }
+            }
+            None => {
+                if let Some(v) = self.blimp_voice.take() {
+                    m.stop(v);
+                }
+            }
         }
         // The checkpoint and lap cues, and the Summit Rumble's, from the watched truck's race (race.js).
         let mut line = None;

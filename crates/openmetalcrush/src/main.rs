@@ -114,6 +114,7 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         track_notices: Vec::new(),
         surface_boxes: Vec::new(),
         surface_models: None,
+        blimp: false,
     };
     Ok((race, load::LoadTimes { stages: vec![("fixture", t.elapsed().as_secs_f64() * 1e3)] }))
 }

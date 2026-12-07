@@ -32,6 +32,49 @@ pub fn ground_box_slots(layers: &GroundBoxLayers, grid: usize) -> Vec<i32> {
     slots
 }
 
+/// The terrain cells the game does not draw because a ground box holds them (MONSTER.EXE 0x4fc370): a cell with a
+/// box (lower and upper differ) whose four terrain corners all lie from the box's lower height to its upper one,
+/// both included. The box's own top then is the ground there, and the terrain does not fight it for the same depth.
+/// `None` without boxes or heights.
+pub fn terrain_cells_in_boxes(layers: &GroundBoxLayers, heights: Option<&[u8]>, heights_ft: Option<&[f32]>, grid: usize) -> Option<Vec<bool>> {
+    let (ra0, ra1) = (layers.ra0.as_deref()?, layers.ra1.as_deref()?);
+    if heights.is_none() && heights_ft.is_none() {
+        return None;
+    }
+    let cells = grid * grid;
+    let wide = layers.depth == 16;
+    if ra0.len() < cells * if wide { 2 } else { 1 } || ra1.len() < ra0.len() {
+        return None;
+    }
+    let mask = grid as i64 - 1;
+    let at = |x: i64, y: i64| ((y & mask) * grid as i64 + (x & mask)) as usize;
+    let ground = |x: i64, y: i64| -> f64 {
+        match (heights_ft, heights) {
+            (Some(ft), _) => ft[at(x, y)] as f64,
+            (None, Some(h)) => h[at(x, y)] as f64 * 2.0,
+            _ => 0.0,
+        }
+    };
+    let layer = |g: &[u8], i: usize| -> f64 { if wide { (g[2 * i] as u32 | (g[2 * i + 1] as u32) << 8) as f64 } else { g[i] as f64 } };
+    let mut out = vec![false; cells];
+    let mut any = false;
+    for y in 0..grid as i64 {
+        for x in 0..grid as i64 {
+            let i = at(x, y);
+            let (lower, upper) = (layer(ra0, i), layer(ra1, i));
+            if upper < 1.0 || lower == upper {
+                continue;
+            }
+            let (lo, hi) = (layers.base_ft + lower * layers.step_ft - 1e-3, layers.base_ft + upper * layers.step_ft + 1e-3);
+            if [(0, 0), (1, 0), (1, 1), (0, 1)].iter().all(|&(dx, dy)| (lo..=hi).contains(&ground(x + dx, y + dy))) {
+                out[i] = true;
+                any = true;
+            }
+        }
+    }
+    any.then_some(out)
+}
+
 /// How the boxes are drawn.
 pub struct GroundBoxOptions<'a> {
     pub lte: Option<&'a [u8]>,
@@ -155,4 +198,28 @@ pub fn build_ground_box_mesh(layers: &GroundBoxLayers, atlas: &BuiltAtlas, o: &G
         }
     }
     Some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_whose_corners_lie_within_its_box_is_held_and_one_poking_out_is_not() {
+        const G: usize = 8;
+        let mut heights = vec![100u8; G * G];
+        let (mut ra0, mut ra1) = (vec![0u8; G * G], vec![0u8; G * G]);
+        // Cell (2,2): box 95..100, terrain 100 at its corners (a bridge's deck on the ground): held.
+        ra0[2 * G + 2] = 95;
+        ra1[2 * G + 2] = 100;
+        // Cell (5,5): the same box, one corner at 101 (above the top): drawn.
+        ra0[5 * G + 5] = 95;
+        ra1[5 * G + 5] = 100;
+        heights[6 * G + 6] = 101;
+        let layers = GroundBoxLayers { ra0: Some(ra0), ra1: Some(ra1), cl0: None, depth: 8, step_ft: 2.0, base_ft: 0.0 };
+        let held = terrain_cells_in_boxes(&layers, Some(&heights), None, G).expect("a held cell");
+        assert!(held[2 * G + 2]);
+        assert!(!held[5 * G + 5]);
+        assert_eq!(held.iter().filter(|&&h| h).count(), 1);
+    }
 }

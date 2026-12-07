@@ -6,6 +6,7 @@ pub mod aa;
 pub mod about;
 pub mod air_calls;
 pub mod atmosphere;
+pub mod blimp;
 pub mod camera_look;
 pub mod camera_rig;
 pub mod cameras;

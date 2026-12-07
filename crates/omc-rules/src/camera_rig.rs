@@ -31,6 +31,8 @@ pub struct RigSettings {
     pub tilt_swap: bool,
     pub inertia_lens: bool,
     pub look: LookOptions,
+    /// "Follow the slope" (OMC's own): the chase views keep their angle to the truck up and down hills.
+    pub follow_slope: bool,
 }
 
 impl Default for RigSettings {
@@ -44,6 +46,7 @@ impl Default for RigSettings {
             tilt_swap: false,
             inertia_lens: false,
             look: LookOptions::default(),
+            follow_slope: false,
         }
     }
 }
@@ -111,7 +114,10 @@ pub struct CameraRig {
     pub replay_zoom: f64,
     /// The tilt kept for each view from the last races (race.js `keptTilt`, `settings.cameraTilt`), game units.
     kept_tilt: BTreeMap<u32, f64>,
-    /// A view's tilt or the wheel's zoom changed since `take_kept`.
+    /// The turn round the truck kept for each view from the last races (View Left, View Right), radians (OMC: OpenMTM2
+    /// starts each race from behind; docs/OPENMTM2_BUGS.md).
+    kept_turn: BTreeMap<u32, f64>,
+    /// A view's tilt, turn or the wheel's zoom changed since `take_kept`.
     kept_changed: bool,
 }
 
@@ -134,7 +140,7 @@ impl CameraRig {
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_changed: false }
+        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false }
     }
 
     /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
@@ -143,6 +149,17 @@ impl CameraRig {
         self.kept_tilt = tilts.into_iter().filter(|(_, v)| v.is_finite()).collect();
         self.look = CameraLook::new(self.settings.look, Some(zooms));
         self.last_view = None;
+    }
+
+    /// Each view's turn round the truck kept from the last races (`settings.camera_turn`).
+    pub fn keep_turns(&mut self, turns: BTreeMap<u32, f64>) {
+        self.kept_turn = turns.into_iter().filter(|(_, v)| v.is_finite()).collect();
+        self.last_view = None;
+    }
+
+    /// Each view's turn round the truck, to keep for the next races.
+    pub fn kept_turns(&self) -> &BTreeMap<u32, f64> {
+        &self.kept_turn
     }
 
     /// The tilts and zooms to keep for the next races, when either changed since the last ask (race.js: saved once
@@ -233,6 +250,8 @@ impl CameraRig {
         let way = (keys.view_left as i32 - keys.view_right as i32) as f64;
         if way != 0.0 {
             self.heading_by = (self.heading_by + way * angle(CAMERA_PITCH_RATE) * dt.min(0.1)) % (PI * 2.0);
+            self.kept_turn.insert(self.view, self.heading_by);
+            self.kept_changed = true;
         }
     }
 
@@ -273,7 +292,7 @@ impl CameraRig {
         if self.last_view != Some(self.view) {
             self.last_view = Some(self.view);
             self.pitch_by = self.kept_tilt_of(self.view);
-            self.heading_by = 0.0;
+            self.heading_by = if camera_mode(self.view).is_some_and(|m| m.dist > 0.0) { self.kept_turn.get(&self.view).copied().unwrap_or(0.0) } else { 0.0 };
             self.look.reset();
             if !camera_mode(self.view).is_some_and(|m| m.dist > 0.0) {
                 self.chase.reset();
@@ -325,6 +344,7 @@ impl CameraRig {
                     inertia_lens: self.settings.inertia_lens,
                     surfaces: world.surfaces,
                     matrix: Some(p.matrix),
+                    follow_slope: self.settings.follow_slope,
                 };
                 match self.chase.update(mode, p.pos, p.yaw, world.height, dt, &o) {
                     Some(c) => (c.position, c.target, c.zoom),
@@ -372,6 +392,26 @@ mod tests {
         assert_eq!(CameraRig::new(short.clone(), Some(1)).view, 1, "MTM2's Chase Near under OMTM2's cameras");
         assert_eq!(CameraRig::new(RigSettings::default(), Some(1)).view, 14, "not a view the Camera key reaches");
         assert_eq!(CameraRig::new(short, Some(5)).view, 14);
+    }
+
+    /// Each view's turn round the truck (View Left, View Right) is kept for the next races (OMC, user 2026-12-07).
+    #[test]
+    fn each_views_turn_round_the_truck_is_kept() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let mut rig = CameraRig::new(RigSettings::default(), Some(14));
+        rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        for _ in 0..30 {
+            rig.frame(&truck(), ViewKeys { view_left: true, ..Default::default() }, 0.0, 0.05, &world);
+        }
+        assert!(rig.take_kept().is_some(), "a turn is something to keep");
+        let turned = rig.kept_turns().get(&14).copied().expect("Chase Far's turn");
+        assert!(turned.abs() > 0.5);
+        // The next race: a new rig given the kept turns starts Chase Far turned as it was left.
+        let mut next = CameraRig::new(RigSettings::default(), Some(14));
+        next.keep_turns(rig.kept_turns().clone());
+        next.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert_eq!(next.heading_by, turned);
     }
 
     /// Each view's tilt and wheel zoom are kept for the next races (race.js `keptTilt`, `cameraZoom`).

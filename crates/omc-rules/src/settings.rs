@@ -487,6 +487,10 @@ pub struct Settings {
     pub short_view_cycle: bool,
     pub short_views: Vec<u32>,
     pub camera_clearance: bool,
+    /// "Follow the slope" (OMC's own, user 2026-12-07): the chase camera keeps its angle to the truck up and down
+    /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. On by default and in the OpenMTM2 preset,
+    /// off in the classic ones (user 2026-12-07).
+    pub camera_follow_slope: bool,
     pub drag_roster: Vec<DragEntry>,
     pub drag_roster_size: u32,
     pub ai_names: Vec<String>,
@@ -525,6 +529,9 @@ pub struct Settings {
     pub camera_tilt: Map<String, Value>,
     pub z_mode_zoom: f64,
     pub camera_zoom: Map<String, Value>,
+    /// Each view's turn round the truck (View Left, View Right), radians, kept for the next races (OMC; user
+    /// 2026-12-07): `{ [view]: number }` as `camera_tilt`.
+    pub camera_turn: Map<String, Value>,
     pub auto_stage: bool,
     pub dust_effects: bool,
     pub tire_tracks: bool,
@@ -534,9 +541,20 @@ pub struct Settings {
     pub sparks: bool,
     pub dust_amount: u32,
     pub grey_dust: bool,
+    /// OMC only (user, 2026-12-04; not in OpenMTM2, which always has it): MTM2's blimp flies the course on Circuit and
+    /// Rally tracks at detail level 2 or more (`blimp`). Off, it is not there and its hum is not heard.
+    pub mtm2_blimp: bool,
     pub spark_amount: u32,
     pub sonic_trucks: bool,
     pub default_opponents: u32,
+    /// OMC only (user, 2026-12-05): Options, Advanced, MTM2's own length for a Circuit (laps), a Rally (laps) and a
+    /// Summit Rumble (minutes), each used in place of the track's (`catalog::default_laps`) while its switch is on.
+    pub default_circuit_laps_on: bool,
+    pub default_circuit_laps: u32,
+    pub default_rally_laps_on: bool,
+    pub default_rally_laps: u32,
+    pub default_summit_minutes_on: bool,
+    pub default_summit_minutes: u32,
     pub start_place: u32,
     pub render_scale: f64,
     pub occlusion_culling: bool,
@@ -669,6 +687,7 @@ impl Default for Settings {
             short_view_cycle: false,
             short_views: vec![0, 1, 2],
             camera_clearance: true,
+            camera_follow_slope: true,
             drag_roster: Vec::new(),
             drag_roster_size: 8,
             ai_names: Vec::new(),
@@ -707,6 +726,7 @@ impl Default for Settings {
             camera_tilt: Map::new(),
             z_mode_zoom: 65536.0,
             camera_zoom: Map::new(),
+            camera_turn: Map::new(),
             auto_stage: true,
             dust_effects: true,
             tire_tracks: true,
@@ -716,9 +736,16 @@ impl Default for Settings {
             sparks: true,
             dust_amount: 1,
             grey_dust: false,
+            mtm2_blimp: true,
             spark_amount: 2,
             sonic_trucks: false,
             default_opponents: 3,
+            default_circuit_laps_on: false,
+            default_circuit_laps: 3,
+            default_rally_laps_on: false,
+            default_rally_laps: 1,
+            default_summit_minutes_on: false,
+            default_summit_minutes: 5,
             start_place: 0,
             render_scale: 1.0,
             occlusion_culling: true,
@@ -891,6 +918,18 @@ fn truthy(v: &Value) -> bool {
 }
 
 impl Settings {
+    /// A race's length on a track of `race_type` whose own is `track_default` (laps, or a Summit Rumble's minutes):
+    /// the one Options, Advanced, MTM2 sets for that kind of race while its switch is on (1 to 99), else the track's.
+    pub fn race_length(&self, race_type: &str, track_default: u32) -> u32 {
+        let own = match race_type {
+            "circuit" => self.default_circuit_laps_on.then_some(self.default_circuit_laps),
+            "rally" => self.default_rally_laps_on.then_some(self.default_rally_laps),
+            "summit" => self.default_summit_minutes_on.then_some(self.default_summit_minutes),
+            _ => None,
+        };
+        own.map_or(track_default, |n| n.clamp(1, 99))
+    }
+
     /// Settings as stored by any version (or imported), brought up to this one (`migrateSettings`): the steps for what
     /// was saved before them, then the defaults for whatever is missing or not of its kind.
     pub fn migrate(stored: Value) -> Settings {
@@ -993,6 +1032,7 @@ pub fn apply_mtm1_classic(s: &mut Settings) {
     s.look = Look::Enhanced;
     s.hd_weather = false;
     s.camera_clearance = true;
+    s.camera_follow_slope = false;
     s.camera_system = "mtm1".into();
     s.ai_behaviour = AiBehaviour::Mtm1;
     s.shift_in_auto = false;
@@ -1031,6 +1071,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.backdrops = true;
     s.graphics = GraphicsChoice::Off;
     s.camera_clearance = true;
+    s.camera_follow_slope = false;
     s.camera_system = "mtm2".into();
     s.ai_behaviour = AiBehaviour::Mtm2;
     s.shift_in_auto = false;
@@ -1065,6 +1106,7 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.hd_weather = true;
     s.reflections = true;
     s.camera_clearance = true;
+    s.camera_follow_slope = true;
     s.ground_box_grain = false;
     s.camera_system = "omtm2".into();
     s.ai_behaviour = AiBehaviour::Omtm2;

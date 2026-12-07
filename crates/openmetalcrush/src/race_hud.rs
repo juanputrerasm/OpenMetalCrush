@@ -51,6 +51,8 @@ pub struct MapGate {
     pub pos: [f64; 3],
     pub psi: f64,
     pub half: f64,
+    /// Where the drawn course crosses it, feet from `pos` along its width (`course_map::gate_crossing`).
+    pub crossing: f64,
 }
 
 /// What a race gives the HUD once: the art, the course, the gates.
@@ -69,15 +71,47 @@ pub struct HudRace {
 
 impl HudRace {
     pub fn new(art: HudArt, course: &[openphotex_sim::mtm2::SitStraightInput], checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint], open: bool, truck_names: Vec<String>, world_ft: f64) -> HudRace {
+        let course: Vec<CourseEntry> = course.iter().map(|s| CourseEntry { ctype: (s.ctype != 0).then_some(s.ctype), start: s.start_ft, end: s.end_ft }).collect();
+        let line = cm::course_loop(&course, world_ft);
+        let gates = checkpoints
+            .iter()
+            .map(|c| {
+                let (pos, psi, half) = (c.gate.position, c.gate.angles[2], c.gate.size[0] / 2.0);
+                Some(MapGate { pos, psi, half, crossing: cm::gate_crossing(pos, psi, half, &line, open, world_ft) })
+            })
+            .collect();
         HudRace {
             art,
-            course: course.iter().map(|s| CourseEntry { ctype: (s.ctype != 0).then_some(s.ctype), start: s.start_ft, end: s.end_ft }).collect(),
-            gates: checkpoints.iter().map(|c| Some(MapGate { pos: c.gate.position, psi: c.gate.angles[2], half: c.gate.size[0] / 2.0 })).collect(),
+            course,
+            gates,
             open,
             truck_names,
             world_ft,
         }
     }
+}
+
+/// The course the maps draw: the SIT's course 0 (`build.sim.course`), whichever course the trucks race (the
+/// Professional one on a track that has it; user 2026-12-06). A race with no course to show (`raced` empty, as a mode
+/// that clears it) keeps none, and a track without a course 0 shows the raced one.
+pub fn map_course(course0: &[omc_assets::sim_data::Straight], raced: Option<&[openphotex_sim::mtm2::SitStraightInput]>) -> Vec<openphotex_sim::mtm2::SitStraightInput> {
+    let raced = raced.unwrap_or_default();
+    if raced.is_empty() || course0.is_empty() {
+        return raced.to_vec();
+    }
+    course0
+        .iter()
+        .map(|s| openphotex_sim::mtm2::SitStraightInput {
+            start_ft: s.start_ft,
+            end_ft: s.end_ft,
+            ctype: s.ctype as i32,
+            cspeed_type: s.cspeed_type as i32,
+            cdec_point: s.cdec_point,
+            cspeed: s.cspeed,
+            speed_limit: 0.0,
+            track_width_ft: 0.0,
+        })
+        .collect()
 }
 
 /// A truck as the HUD sees it this frame.
@@ -597,11 +631,13 @@ impl RaceHud {
                 }
                 for (i, g) in gates.iter().enumerate() {
                     let Some(g) = g else { continue };
-                    let across = (if g.half > 0.0 { g.half } else { cm::MAP_HALF_WIDTH_FT }).min(60.0 * u / k);
-                    let (dx, dz) = (g.psi.cos() * across, -g.psi.sin() * across);
+                    // A gate wider than the map's longest bar is shortened round where the course crosses it, not
+                    // round its centre, which on a very wide gate lies far off the line (OMC; Windows tester 2026-12-07).
+                    let (from, to) = if g.half > 0.0 { cm::gate_bar_span(g.half, g.crossing, 60.0 * u / k) } else { (-cm::MAP_HALF_WIDTH_FT, cm::MAP_HALF_WIDTH_FT) };
+                    let (ax, az) = (g.psi.cos(), -g.psi.sin());
                     let [gx, gz] = cm::nearest_to_player(g.pos[0], g.pos[2], me.pos[0], me.pos[2], world);
                     let col = if Some(i) == current { cm::NEXT_CHECKPOINT_COLOR } else { cm::CHECKPOINT_COLOR };
-                    stroke(c, &[[gx - dx, gz - dz], [gx + dx, gz + dz]], 2.5 * u * line_k, [col[0], col[1], col[2]], col[3] as f64 / 255.0);
+                    stroke(c, &[[gx + ax * from, gz + az * from], [gx + ax * to, gz + az * to]], 2.5 * u * line_k, [col[0], col[1], col[2]], col[3] as f64 / 255.0);
                 }
                 // What an extension marks (a ball): small dots in their colour.
                 for (p, colour) in points {

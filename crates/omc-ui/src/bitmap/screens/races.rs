@@ -133,7 +133,7 @@ impl Races {
 
     /// The length box's value in the mode: an extension's declared setting, else the track's laps (`lengthFor`).
     fn length_for(&self, ctx: &MenuContext, t: &CatalogTrack) -> u32 {
-        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or(t.default_laps)
+        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or_else(|| ctx.data.settings.race_length(&t.race_type, t.default_laps))
     }
 
     fn opponents_now(&mut self, ctx: &mut MenuContext, t: &CatalogTrack) -> Vec<String> {
@@ -363,9 +363,20 @@ impl Screen for Races {
         if off {
             ui.fill(length_r, [0x0d, 0x10, 0x13, 160]);
             ui.text_in(FontKind::Body, length_r, &self.laps, colors::MUTED, Align::Centre);
-        } else if ui.text_field("races.laps", length_r, &mut self.laps, 2) {
-            self.laps.retain(|c| c.is_ascii_digit());
-            self.remember(ctx);
+        } else {
+            // The box and, at its right, the up and down arrows (user 2026-12-06).
+            let box_r = [length_r[0], length_r[1], length_r[2] - 13.0, length_r[3]];
+            let spin_r = [length_r[0] + length_r[2] - 13.0, length_r[1], 13.0, length_r[3]];
+            if ui.text_field("races.laps", box_r, &mut self.laps, 2) {
+                self.laps.retain(|c| c.is_ascii_digit());
+                self.remember(ctx);
+            }
+            let step = ui.spin_buttons(spin_r);
+            if step != 0 && ui.editing_text("races.laps").is_none() {
+                let now = self.laps.trim().parse::<i32>().ok().filter(|&v| v >= 1).unwrap_or_else(|| self.length_for(ctx, &track) as i32);
+                self.laps = (now + step).clamp(1, 99).to_string();
+                self.remember(ctx);
+            }
         }
         ui.text_in_shadowed(FontKind::Bold, mode_label, &ctx.tr("Mode"), colors::WHITE, Align::Right, SOFT_SHADOW);
         let list = modes(ctx);

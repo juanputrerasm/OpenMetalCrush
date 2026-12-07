@@ -87,6 +87,8 @@ pub struct ReliefMeshInput<'a> {
     pub lte: Option<&'a [u8]>,
     pub atlas: &'a BuiltAtlas,
     pub footprint: Option<Footprint>,
+    /// Cells a ground box holds, not drawn (`terrain_cells_in_boxes`).
+    pub hidden: Option<&'a [bool]>,
     pub relief: &'a Relief,
     pub snow: Option<&'a dyn ReliefSnow>,
     /// The LVL's sun vector (the way the light travels, game frame).
@@ -591,7 +593,9 @@ impl Builder<'_> {
                 let mut out = ChunkOut { low: f64::INFINITY, high: f64::NEG_INFINITY, ..Default::default() };
                 for row in chunk_row * CHUNK_CELLS..(chunk_row + 1) * CHUNK_CELLS {
                     for col in chunk_col * CHUNK_CELLS..(chunk_col + 1) * CHUNK_CELLS {
-                        if input.footprint.is_some_and(|f| (col as i32) < f.col0 || col as i32 >= f.col1 || (row as i32) < f.row0 || row as i32 >= f.row1) {
+                        if input.footprint.is_some_and(|f| (col as i32) < f.col0 || col as i32 >= f.col1 || (row as i32) < f.row0 || row as i32 >= f.row1)
+                            || input.hidden.is_some_and(|h| h[row * GRID + col])
+                        {
                             continue;
                         }
                         self.cut_cell(&mut out, row, col, shape(row, col));
@@ -745,6 +749,7 @@ mod tests {
             lte: None,
             atlas: &atlas,
             footprint: None,
+            hidden: None,
             relief: &relief,
             snow: None,
             sun_vector: sun,
@@ -923,6 +928,7 @@ mod tests {
             lte: Some(&lte),
             atlas: &atlas,
             footprint: None,
+            hidden: None,
             relief: &relief,
             snow: None,
             sun_vector: None,
@@ -930,7 +936,7 @@ mod tests {
             vertex_budget: DEFAULT_VERTEX_BUDGET,
             tile_inset: 2.0,
         });
-        let plain = build_terrain_mesh(&TerrainInput { heights: Some(&heights), heights_ft: None, clr: &clr, lte: Some(&lte), atlas: &atlas, footprint: None, tile_inset: 2.0, grid: GRID });
+        let plain = build_terrain_mesh(&TerrainInput { heights: Some(&heights), heights_ft: None, clr: &clr, lte: Some(&lte), atlas: &atlas, footprint: None, hidden: None, tile_inset: 2.0, grid: GRID });
         assert!(mesh.has_lte);
         let cell = 40 * GRID + 40;
         let want: Vec<[f32; 2]> = (0..4).map(|k| [plain.mesh.uvs[(cell * 4 + k) * 2], plain.mesh.uvs[(cell * 4 + k) * 2 + 1]]).collect();
@@ -989,6 +995,7 @@ mod tests {
             lte: None,
             atlas: &atlas,
             footprint: Some(footprint),
+            hidden: None,
             relief: &relief,
             snow: None,
             sun_vector: None,
@@ -1104,6 +1111,7 @@ mod js_mesh {
             lte: None,
             atlas: &atlas,
             footprint: None,
+            hidden: None,
             relief: &relief,
             snow: None,
             sun_vector: Some([46333.0, -46333.0, 0.0]),
@@ -1158,6 +1166,7 @@ mod snow_tests {
             lte: None,
             atlas: &atlas,
             footprint: None,
+            hidden: None,
             relief,
             snow,
             sun_vector: None,

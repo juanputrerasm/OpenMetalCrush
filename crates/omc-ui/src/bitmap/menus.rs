@@ -314,7 +314,7 @@ impl Menus {
         ctx.actions.push(MenuAction::StartRace(RaceRequest {
             track: p.track.file.clone(),
             mode: p.track.race_type.clone(),
-            laps: p.track.default_laps,
+            laps: s.race_length(&p.track.race_type, p.track.default_laps),
             difficulty: 1,
             opponents: p.opponents.clone(),
             weather: Some(0),

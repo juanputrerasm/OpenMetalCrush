@@ -289,6 +289,32 @@ pub const CAMERA_CLEAR_FT: f64 = 6.0;
 pub const CAMERA_SETTLE_PER_S: f64 = 2.0;
 /// The steepest the clearance tilts the camera, game angle units (67.5 degrees).
 pub const CAMERA_CLEAR_MAX_PITCH: f64 = 0x3000 as f64;
+
+/// "Follow the slope" (OMC's own, a Wreckfest-like chase camera; user 2026-12-07): how fast the camera takes up the
+/// truck's slope (a share a second), the slope below which it stays level (radians, 2 degrees: bumps), the most it
+/// follows (35 degrees), and how upright the truck must be for its slope to count (its up axis' height, 0.5: 60
+/// degrees of roll or pitch; past that it eases back to level).
+pub const SLOPE_FOLLOW_PER_S: f64 = 3.0;
+pub const SLOPE_DEAD: f64 = 2.0 * PI / 180.0;
+pub const SLOPE_MOST: f64 = 35.0 * PI / 180.0;
+pub const SLOPE_UPRIGHT: f64 = 0.5;
+
+/// The slope of the truck along the way the camera looks (`facing`, radians), from its body (`matrix` row-major, body
+/// to world, z forward and x right), uphill positive; 0 while it is on its side or upside down. Below `SLOPE_DEAD`, 0.
+pub fn truck_slope(matrix: &[f64; 9], yaw: f64, facing: f64) -> f64 {
+    if matrix[4] < SLOPE_UPRIGHT {
+        return 0.0;
+    }
+    let rel = facing - yaw;
+    let (c, s) = (rel.cos(), rel.sin());
+    let d = [c * matrix[2] + s * matrix[0], c * matrix[5] + s * matrix[3], c * matrix[8] + s * matrix[6]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len <= 1e-9 {
+        return 0.0;
+    }
+    let slope = (d[1] / len).clamp(-1.0, 1.0).asin();
+    if slope.abs() < SLOPE_DEAD { 0.0 } else { slope.clamp(-SLOPE_MOST, SLOPE_MOST) }
+}
 /// How far short of something solid the camera stops (game/mesh-ground.js `VIEW_MARGIN_FT`).
 pub const VIEW_MARGIN_FT: f64 = 1.5;
 
@@ -340,6 +366,8 @@ pub struct ChaseOptions<'a> {
     /// (CP4_EXE_ANALYSIS.md 21.3, 21.4; crate::surface_models).
     pub surfaces: Option<BlockedFn<'a>>,
     pub matrix: Option<[f64; 9]>,
+    /// "Follow the slope": the camera keeps its angle to the truck up and down hills (needs `matrix`).
+    pub follow_slope: bool,
 }
 
 impl Default for ChaseOptions<'_> {
@@ -356,6 +384,7 @@ impl Default for ChaseOptions<'_> {
             inertia_lens: false,
             surfaces: None,
             matrix: None,
+            follow_slope: false,
         }
     }
 }
@@ -371,6 +400,8 @@ pub struct ChaseCamera {
     last_pitch: Option<f64>,
     evo_share: Option<f64>,
     loop_view: LoopView,
+    /// "Follow the slope": the truck's slope as the camera has taken it up so far, radians.
+    slope: Option<f64>,
 }
 
 impl ChaseCamera {
@@ -392,6 +423,7 @@ impl ChaseCamera {
             self.last_mode = Some(mode);
             self.settle = 2.0;
             self.lifted = None;
+            self.slope = None;
         }
         let wanted = yaw + angle(m.offset) + o.turn;
         let heading = match self.heading {
@@ -447,8 +479,26 @@ impl ChaseCamera {
         }
         let look = o.look.unwrap_or_default();
         let base_pitch = angle(if o.pitch_by != 0.0 { turned_pitch(mode, o.pitch_by) } else { m.pitch });
-        let pitch = (base_pitch + evo_pitch + look.pitch).clamp(angle(CAMERA_PITCH_MIN), angle(CAMERA_PITCH_MAX));
+        let player_pitch = (base_pitch + evo_pitch + look.pitch).clamp(angle(CAMERA_PITCH_MIN), angle(CAMERA_PITCH_MAX));
         let facing = heading + look.yaw;
+        // "Follow the slope": the camera keeps its angle to the truck, not to the horizon. Uphill it drops (below the
+        // horizon as far as the slope), downhill it rises; eased, so bumps and landings do not shake it.
+        let slope = match (o.follow_slope, o.matrix.as_ref()) {
+            (true, Some(matrix)) => {
+                let want = truck_slope(matrix, yaw, facing);
+                let s = match self.slope {
+                    None => want,
+                    Some(s) => s + (want - s) * (SLOPE_FOLLOW_PER_S * dt).min(1.0),
+                };
+                self.slope = Some(s);
+                s
+            }
+            _ => {
+                self.slope = None;
+                0.0
+            }
+        };
+        let pitch = (player_pitch - slope).clamp(angle(CAMERA_PITCH_MIN) - slope.max(0.0), angle(CAMERA_PITCH_MAX));
         let at = |t: f64, p: f64| [pos[0] - facing.sin() * p.cos() * t, pos[1] + p.sin() * t, pos[2] - facing.cos() * p.cos() * t];
         // Tilt up in 0x200 steps (at most 0x3fff) until the camera at full distance is over the ground, or `clear` feet
         // over it; `most` caps the pitch. Returns the tilt and whether it got there.
@@ -480,7 +530,7 @@ impl ChaseCamera {
                 tilt = lift;
             }
             // A pitch the player changed (a tilt, a look) is followed at once, down as fast as up.
-            if self.last_pitch.is_some_and(|lp| (pitch - lp).abs() > 1e-6) {
+            if self.last_pitch.is_some_and(|lp| (player_pitch - lp).abs() > 1e-6) {
                 self.lifted = None;
             }
             let lifted = match self.lifted {
@@ -490,7 +540,7 @@ impl ChaseCamera {
             self.lifted = Some(lifted);
             tilt = lifted;
         }
-        self.last_pitch = Some(pitch);
+        self.last_pitch = Some(player_pitch);
         // Then the largest of 32 steps along the ray that is still over the ground (the game's rule). A ground box
         // counts once the line has been out of every box.
         let mut t = dist;
@@ -685,6 +735,63 @@ mod tests {
     }
     fn plain() -> ChaseOptions<'static> {
         ChaseOptions::default()
+    }
+
+    /// A truck pitched nose up by `deg` degrees, heading +z (row-major, body to world).
+    fn pitched(deg: f64) -> [f64; 9] {
+        let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+        [1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c]
+    }
+
+    #[test]
+    fn the_trucks_slope_along_the_view() {
+        assert_eq!(truck_slope(&pitched(0.0), 0.0, 0.0), 0.0);
+        assert!((truck_slope(&pitched(20.0), 0.0, 0.0) - 20f64.to_radians()).abs() < 1e-9);
+        assert!((truck_slope(&pitched(-15.0), 0.0, 0.0) + 15f64.to_radians()).abs() < 1e-9);
+        assert_eq!(truck_slope(&pitched(1.0), 0.0, 0.0), 0.0, "a bump under the dead band");
+        assert!((truck_slope(&pitched(60.0), 0.0, 0.0) - SLOPE_MOST).abs() < 1e-9, "held to the most it follows");
+        assert_eq!(truck_slope(&pitched(180.0), 0.0, 0.0), 0.0, "upside down: level");
+        assert!(truck_slope(&pitched(20.0), 0.0, PI / 2.0).abs() < 1e-9, "looking across a slope: level");
+    }
+
+    /// Up a 20 degree hill the settled camera sits 20 degrees lower than MTM2's, at the same angle to the truck as on
+    /// the flat; on the flat, following the slope changes nothing.
+    #[test]
+    fn following_the_slope_keeps_the_angle_to_the_truck() {
+        let deep = |_: f64, _: f64| -1000.0;
+        let pos = [0.0, 0.0, 0.0];
+        let settle = |m: [f64; 9], follow: bool| {
+            let mut cam = ChaseCamera::new();
+            let o = ChaseOptions { matrix: Some(m), follow_slope: follow, ..plain() };
+            let mut last = [0.0; 3];
+            for _ in 0..300 {
+                last = cam.update(2, pos, 0.0, &deep, 1.0 / 60.0, &o).unwrap().position;
+            }
+            last
+        };
+        let elevation = |c: [f64; 3]| (c[1] - pos[1]).atan2((c[0] - pos[0]).hypot(c[2] - pos[2]));
+        let flat_off = settle(pitched(0.0), false);
+        let flat_on = settle(pitched(0.0), true);
+        assert_eq!(flat_off, flat_on);
+        let hill_off = settle(pitched(20.0), false);
+        let hill_on = settle(pitched(20.0), true);
+        assert!((elevation(hill_off) - elevation(flat_off)).abs() < 1e-9, "MTM2's camera ignores the hill");
+        assert!((elevation(hill_on) - (elevation(flat_off) - 20f64.to_radians())).abs() < 1e-3);
+        let down_on = settle(pitched(-20.0), true);
+        assert!((elevation(down_on) - (elevation(flat_off) + 20f64.to_radians())).abs() < 1e-3);
+    }
+
+    /// The slope is taken up over a few tenths of a second, not at once.
+    #[test]
+    fn the_slope_is_eased_in() {
+        let deep = |_: f64, _: f64| -1000.0;
+        let mut cam = ChaseCamera::new();
+        let flat = ChaseOptions { matrix: Some(pitched(0.0)), follow_slope: true, ..plain() };
+        let level = cam.update(2, [0.0; 3], 0.0, &deep, 1.0 / 60.0, &flat).unwrap().position;
+        let hill = ChaseOptions { matrix: Some(pitched(20.0)), follow_slope: true, ..plain() };
+        let next = cam.update(2, [0.0; 3], 0.0, &deep, 1.0 / 60.0, &hill).unwrap().position;
+        let settled = (0..300).map(|_| cam.update(2, [0.0; 3], 0.0, &deep, 1.0 / 60.0, &hill).unwrap().position).last().unwrap();
+        assert!(next[1] < level[1] && next[1] > settled[1], "one frame moves it a little way only");
     }
 
     // tests/cameras.test.mjs

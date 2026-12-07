@@ -3,7 +3,7 @@
 A desktop port of [OpenMTM2](https://github.com/juanputrerasm/OpenMTM2), the open reimplementation of Monster
 Truck Madness 2, written in Rust. It reads the player's own install through its `POD.INI`.
 
-- **Platforms:** Windows x64 and Apple silicon macOS. Linux and a WebAssembly build come later.
+- **Platforms:** Windows x64, Apple silicon macOS and Linux x64 (SteamOS included). A WebAssembly build comes later.
 - **Stack:** Rust, wgpu (Direct3D 12 / Metal / Vulkan), WGSL, winit, egui. No game engine.
 - **Formats and simulation:** the Rust port of [OpenPhotex](https://github.com/juanputrerasm/OpenPhotex), kept in
   step with the TypeScript library by its fixtures, vendored in `vendor/openphotex`.
@@ -30,6 +30,7 @@ OpenMTM2's icon art when `../OpenMTM2` is checked out next to this repository.
 ```sh
 tools/release/package-macos.sh     # OpenMetalCrush.app for Apple silicon, macOS 11 or later
 tools/release/package-windows.sh   # openmetalcrush.exe for Windows x64, cross built with cargo xwin
+tools/release/package-linux.sh     # openmetalcrush for Linux x64 (glibc 2.17+, SteamOS), cross built with cargo zigbuild
 ```
 
 - **macOS:** ad-hoc signed by default. `OMC_SIGN_ID="Developer ID Application: ..."` signs with the hardened

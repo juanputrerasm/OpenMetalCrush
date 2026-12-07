@@ -1656,6 +1656,38 @@
   "text": "Los de MTM2: las nubes reflejadas en la carrocería de los camiones, o el cielo con Lluvia, Atardecer y Noche; ninguno con niebla u Oscuridad total. Desde la próxima carrera"
  },
  {
+  "tag": "MTM2 Blimp",
+  "text": "Dirigible de MTM2"
+ },
+ {
+  "tag": "MTM2's blimp flying the course on Circuit and Rally tracks at High detail, with its engine's hum. Off, it is not there. From the next race",
+  "text": "El dirigible de MTM2 sobrevolando el recorrido en las pistas de Circuito y Rally con detalle Alto, con el zumbido de su motor. Desactivado, no aparece. Desde la próxima carrera"
+ },
+ {
+  "tag": "Circuit laps",
+  "text": "Vueltas de Circuito"
+ },
+ {
+  "tag": "On: every Circuit starts with this many laps on the Races screen, in place of the track's own count. Off: the track's own",
+  "text": "Activado: todo Circuito empieza con estas vueltas en la pantalla de Carreras, en lugar de las de la pista. Desactivado: las de la pista"
+ },
+ {
+  "tag": "Rally laps",
+  "text": "Vueltas de Rally"
+ },
+ {
+  "tag": "On: every Rally starts with this many laps on the Races screen, in place of one. Off: one lap, as the game has it",
+  "text": "Activado: todo Rally empieza con estas vueltas en la pantalla de Carreras, en lugar de una. Desactivado: una vuelta, como en el juego"
+ },
+ {
+  "tag": "Summit Rumble minutes",
+  "text": "Minutos de Summit Rumble"
+ },
+ {
+  "tag": "On: every Summit Rumble starts with this many minutes on the Races screen, in place of five. Off: five minutes, as the game has it",
+  "text": "Activado: todo Summit Rumble empieza con estos minutos en la pantalla de Carreras, en lugar de cinco. Desactivado: cinco minutos, como en el juego"
+ },
+ {
   "tag": "MTM2 classic dust",
   "text": "Polvo clásico de MTM2"
  },
@@ -1778,6 +1810,14 @@
  {
   "tag": "The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game",
   "text": "La cámara de persecución se mantiene unos pies sobre el suelo y baja suavemente después de una cima. Desactivado, puede tocar el suelo, como en el juego"
+ },
+ {
+  "tag": "Follow the slope",
+  "text": "Seguir la pendiente"
+ },
+ {
+  "tag": "The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2",
+  "text": "La cámara de persecución mantiene su ángulo respecto al camión en subidas y bajadas, así ves la parte trasera del camión, no su techo ni su parachoques. Desactivado, se mantiene nivelada con el horizonte, como en el juego. No está en OpenMTM2"
  },
  {
   "tag": "Z-mode cameras",
@@ -8016,8 +8056,8 @@
   "text": "Bienvenido a <<1>>"
  },
  {
-  "tag": "Which graphics API draws the game. Auto is Direct3D 12. Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start",
-  "text": "Qué API gráfica dibuja el juego. Automático es Direct3D 12. Prueba Vulkan si un controlador dibuja mal, se traba o no arranca con Direct3D 12. Si la elegida no puede abrirse, se usa la otra. No está en OpenMTM2. Desde el próximo inicio"
+  "tag": "Which graphics API draws the game. Auto is Direct3D 12, or Vulkan under Wine or Proton (a Steam Deck). Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start",
+  "text": "Qué API gráfica dibuja el juego. Automático es Direct3D 12, o Vulkan con Wine o Proton (una Steam Deck). Prueba Vulkan si un controlador dibuja mal, se traba o no arranca con Direct3D 12. Si la elegida no puede abrirse, se usa la otra. No está en OpenMTM2. Desde el próximo inicio"
  },
  {
   "tag": "Saved player.pro and MTM2 High Scores in <<1>>.",

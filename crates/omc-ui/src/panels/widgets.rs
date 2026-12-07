@@ -146,6 +146,22 @@ pub fn toggle_enabled(ui: &mut Ui, label: &str, value: &mut bool, enabled: bool,
     })
 }
 
+/// A switch with a number beside it (`min..=max`), the number greyed out while the switch is off. True when either
+/// changed.
+pub fn toggle_number(ui: &mut Ui, label: &str, on: &mut bool, value: &mut u32, min: u32, max: u32, hint: Option<&str>) -> bool {
+    row(ui, label, hint, |ui| {
+        // A row's control is laid right to left: the number on the right, the switch before it.
+        let mut add_number = |ui: &mut Ui, on: bool| ui.add_enabled(on, egui::DragValue::new(value).range(min..=max).speed(0.1)).changed();
+        if ui.layout().prefer_right_to_left() {
+            let number = add_number(ui, *on);
+            ui.checkbox(on, "").changed() | number
+        } else {
+            let switch = ui.checkbox(on, "").changed();
+            add_number(ui, *on) | switch
+        }
+    })
+}
+
 /// A list of choices. True when it changed.
 pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, id: &str, label: &str, value: &mut T, choices: &[(T, String)], hint: Option<&str>) -> bool {
     row(ui, label, hint, |ui| combo(ui, id, value, choices))
