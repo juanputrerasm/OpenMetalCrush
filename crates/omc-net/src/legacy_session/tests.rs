@@ -436,6 +436,39 @@ fn results_are_exchanged_by_the_rslt_barrier() {
 }
 
 #[test]
+fn the_race_release_tells_everyone_we_are_racing() {
+    // reply_to_kmaster_online_rooms_7.md 1d: 0x11 9 to everyone at the race release.
+    let mut l = started(&["Host", "Ann"]);
+    l.s[0].race_link().unwrap().sync();
+    l.s[1].race_link().unwrap().sync();
+    l.flush();
+    l.clock.add(1000.0);
+    l.flush();
+    let (host, ann) = (l.s[0].self_id(), l.s[1].self_id());
+    assert_eq!(player(&l.s[0].state(), ann).location, location::RACING);
+    assert_eq!(player(&l.s[1].state(), host).location, location::RACING);
+}
+
+#[test]
+fn the_rslt_barrier_sends_ours_even_when_every_other_result_came_first() {
+    // reply_to_kmaster_online_rooms_7.md 1b: the host finished first and waits on Ann; Ann has the host's result before
+    // her own wait, and still sends hers, so the host is not left to its 30 s.
+    let mut l = started(&["Host", "Ann"]);
+    l.s[0].race_link().unwrap().exchange_results(MyResult { laps: 3, total: 181.5, best: 58.25, laps_led: 0 });
+    l.flush();
+    l.clock.add(1000.0);
+    l.flush();
+    l.s[1].race_link().unwrap().exchange_results(MyResult { laps: 3, total: 190.0, best: 61.0, laps_led: 0 });
+    l.flush();
+    let ann: Vec<usize> = l.take(1).iter().filter_map(|e| if let LegacyEvent::Results { by_vehicle, .. } = e { Some(by_vehicle.len()) } else { None }).collect();
+    assert_eq!(ann, [1]);
+    l.clock.add(1000.0);
+    l.flush();
+    let host: Vec<f32> = l.take(0).iter().filter_map(|e| if let LegacyEvent::Results { by_vehicle, .. } = e { Some(by_vehicle[0].1.total) } else { None }).collect();
+    assert_eq!(host, [190.0]);
+}
+
+#[test]
 fn the_host_leaving_the_next_one_takes_over_and_cancels_the_lobby() {
     let mut l = Lobby::new(&["Host", "Ann", "Ben"], false, |_, _| {});
     l.s[1].set_ready(true);
@@ -807,7 +840,7 @@ fn cp4_every_truck_number_on_the_wire_is_the_hosts_0x87_slot_less_one() {
     {
         let mut link = s.ann.race_link().unwrap();
         link.outgoing(RaceOut::State(TruckState { vehicle: 1, tick: Some(30), ..cp_state() }));
-        link.outgoing(RaceOut::Split { vehicle: 1, next: 3, split: 12.5 });
+        link.outgoing(RaceOut::Split { vehicle: 1, crossed: 3, split: 12.5 });
         link.outgoing(RaceOut::Damage { vehicle: 1, code: 5 });
         link.outgoing(RaceOut::Lights { vehicle: 1, lamps: 2 });
         link.outgoing(RaceOut::Horn { vehicle: 1 });
@@ -854,7 +887,7 @@ fn retail_and_cp3_keep_the_1_based_slot_in_0x02_and_0x0b() {
         {
             let mut link = s.ann.race_link().unwrap();
             link.outgoing(RaceOut::State(TruckState { vehicle: 2, ..cp_state() }));
-            link.outgoing(RaceOut::Split { vehicle: 2, next: 1, split: 9.0 });
+            link.outgoing(RaceOut::Split { vehicle: 2, crossed: 1, split: 9.0 });
         }
         s.host_send(Packet::Split { truck: 1, next: 1, split: 8.0 }, true);
         s.flush();
@@ -1013,4 +1046,28 @@ fn a_cp4_room_the_hosts_cancel_ends_the_results_barrier_without_results() {
     l.flush();
     let got: Vec<bool> = l.take(1).iter().filter_map(|e| if let LegacyEvent::Results { cancelled, .. } = e { Some(*cancelled) } else { None }).collect();
     assert_eq!(got, [true]);
+}
+
+#[test]
+fn a_cp4_room_the_hosts_end_race_during_the_race_leaves_no_results_and_sends_none() {
+    // reply_to_kmaster_online_rooms_7.md 1c: the host's 0x0e 9 before our results wait: cancelled at once, no 0x18.
+    let mut l = Lobby::new(&["Host", "Ann"], false, |_, o| o.profile = Some(Profile::Cp4));
+    l.s[0].set_track("TPARK.SIT", "Farm Road 29").unwrap();
+    l.flush();
+    l.s[1].set_ready(true);
+    l.flush();
+    l.s[0].start(None, || 0).unwrap();
+    l.flush();
+    l.take(0);
+    l.take(1);
+    l.s[0].race_link().unwrap().finish(EXIT_CANCELLED);
+    l.flush();
+    let ended: Vec<u32> = l.take(1).iter().filter_map(|e| if let LegacyEvent::HostEnded { code } = e { Some(*code) } else { None }).collect();
+    assert_eq!(ended, [EXIT_CANCELLED]);
+    l.s[1].race_link().unwrap().exchange_results(MyResult { laps: 1, total: 60.0, best: 60.0, laps_led: 0 });
+    l.flush();
+    let got: Vec<bool> = l.take(1).iter().filter_map(|e| if let LegacyEvent::Results { cancelled, .. } = e { Some(*cancelled) } else { None }).collect();
+    assert_eq!(got, [true]);
+    let ann = l.s[1].self_id();
+    assert_ne!(player(&l.s[0].state(), ann).barrier, BARRIER_RESULTS);
 }

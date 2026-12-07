@@ -289,7 +289,8 @@ pub enum RaceEvent {
     Progress { vehicle: u32, segments: u32, total: f64 },
     /// CP3 and CP4: a hit on one of our trucks, with the sender's latency in seconds.
     Collision { vehicle: u32, target: u32, linear: [f64; 3], angular: [f64; 3], rtt: f64 },
-    Split { vehicle: u32, next: u32, split: f64 },
+    /// A truck's checkpoint pass (0x0b): `crossed`, the checkpoint just crossed (the packet's field is still `next`).
+    Split { vehicle: u32, crossed: u32, split: f64 },
     Damage { vehicle: u32, code: u32 },
     Lights { vehicle: u32, lamps: u32 },
     /// The truck went to the autopilot (its machine left, or sent 0x1c).
@@ -393,9 +394,9 @@ struct RaceLink {
     released: Option<u32>,
     loaded_from: HashSet<u32>,
     barrier: Option<Barrier>,
-    /// CP4 beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.6): the host's 0x0e 9 while the results barrier runs ends it, and
-    /// the race is cancelled: no results. Set by the 0x0e, read by the results barrier.
-    results_waiting: bool,
+    /// CP4 beta 0.54 hotfix 4 (CP4_EXE_ANALYSIS.md 21.6): the host's 0x0e 9 cancels the race, during it or while the
+    /// results barrier runs: no results (reply_to_kmaster_online_rooms_7.md 1c). Set by the 0x0e, read by the results
+    /// barrier.
     results_cancelled: bool,
 }
 
@@ -417,7 +418,8 @@ impl RaceLink {
 pub enum RaceOut {
     /// Our truck's state; `tick` is the simulation's own in a CP4 room, else the session counts it.
     State(TruckState),
-    Split { vehicle: u32, next: u32, split: f32 },
+    /// Our truck's checkpoint pass: `crossed`, the checkpoint just crossed, as MONSTER.EXE's 0x0b names it.
+    Split { vehicle: u32, crossed: u32, split: f32 },
     Damage { vehicle: u32, code: u32 },
     Lights { vehicle: u32, lamps: u32 },
     Horn { vehicle: i32 },
@@ -886,7 +888,7 @@ impl LegacySession {
             Packet::Exit { code } => {
                 if self.race.is_some() {
                     let cp4 = self.cp4();
-                    if let Some(r) = self.race.as_mut().filter(|r| r.results_waiting && cp4 && code == EXIT_CANCELLED) {
+                    if let Some(r) = self.race.as_mut().filter(|_| cp4 && code == EXIT_CANCELLED) {
                         r.results_cancelled = true;
                     }
                     self.emit(LegacyEvent::HostEnded { code });
@@ -1157,7 +1159,6 @@ impl LegacySession {
             released: None,
             loaded_from: HashSet::new(),
             barrier: None,
-            results_waiting: false,
             results_cancelled: false,
         });
         let start = StartInfo { sit: sit.to_string(), track: self.game.track.clone(), laps, weather, entrants, host: self.is_host() };
@@ -1227,9 +1228,10 @@ impl LegacySession {
                     self.send(Some(from), Packet::RaceRelease { race_id });
                 }
             }
+            // The checkpoint just crossed (the packet's field keeps its old name, `next`).
             Packet::Split { truck, next, split } => {
                 let vehicle = self.wire_to_vehicle(truck);
-                self.emit(LegacyEvent::Race(RaceEvent::Split { vehicle, next, split: f64::from(split) }));
+                self.emit(LegacyEvent::Race(RaceEvent::Split { vehicle, crossed: next, split: f64::from(split) }));
             }
             Packet::Damage { vehicle, code } => {
                 let vehicle = self.wire_to_vehicle(vehicle);
@@ -1320,7 +1322,7 @@ impl LegacySession {
                 self.emit(LegacyEvent::Waiting { code: WaitCode::Barrier(code), left: waiting.clone() });
                 if waiting.is_empty() || now >= deadline || self.closed {
                     self.set_barrier(None);
-                    self.emit(LegacyEvent::Synced(BarrierOutcome { complete: waiting.is_empty(), missing: waiting }));
+                    self.released(BarrierOutcome { complete: waiting.is_empty(), missing: waiting });
                     return;
                 }
                 self.send(None, Packet::Barrier { code });
@@ -1356,14 +1358,22 @@ impl LegacySession {
             Some(Barrier::Results { result, deadline, .. }) => {
                 let have: HashSet<u32> = r.results.iter().map(|(d, _)| *d).collect();
                 let cancelled = r.results_cancelled;
-                let missing: Vec<String> = self.racing_humans().into_iter().filter(|(d, _)| !have.contains(d)).map(|(_, n)| n).collect();
-                let done = missing.is_empty() || now >= deadline || self.closed || cancelled;
-                self.emit(LegacyEvent::Waiting { code: WaitCode::Barrier(BARRIER_RESULTS), left: missing });
+                // Cancelled (the host's 0x0e 9) or closed: done, and nothing more is sent.
+                let mut done = self.closed || cancelled;
+                if !done {
+                    let missing: Vec<String> =
+                        self.racing_humans().into_iter().filter(|(d, _)| !have.contains(d)).map(|(_, n)| n).collect();
+                    done = missing.is_empty() || now >= deadline;
+                    self.emit(LegacyEvent::Waiting { code: WaitCode::Barrier(BARRIER_RESULTS), left: missing });
+                    // Sent on every tick, the first at once, even when every other result came before the wait: the
+                    // tick on which the last one is in is the last copy (reply_to_kmaster_online_rooms_7.md 1b).
+                    self.send(
+                        None,
+                        Packet::RaceResult { code: result.code, laps_led: result.laps_led, laps: result.laps, total: result.total, best: result.best },
+                    );
+                }
                 if done {
                     self.set_barrier(None);
-                    if let Some(r) = self.race.as_mut() {
-                        r.results_waiting = false;
-                    }
                     let r = self.race.as_ref();
                     let by_vehicle: Vec<(u32, RaceResult)> = r
                         .map(|r| r.results.iter().filter_map(|(d, res)| r.vehicle_of(*d).map(|v| (v, *res))).collect())
@@ -1371,10 +1381,6 @@ impl LegacySession {
                     self.emit(LegacyEvent::Results { by_vehicle, cancelled });
                     return;
                 }
-                self.send(
-                    None,
-                    Packet::RaceResult { code: result.code, laps_led: result.laps_led, laps: result.laps, total: result.total, best: result.best },
-                );
                 self.set_next(now + BARRIER_EVERY_MS);
             }
             None => {}
@@ -1406,6 +1412,14 @@ impl LegacySession {
     fn after_load(&mut self, r: BarrierOutcome) {
         self.local_mut().barrier = BARRIER_SYNC;
         self.send(None, Packet::Barrier { code: BARRIER_SYNC });
+        self.released(r);
+    }
+    /// The race released: everyone hears we are racing (0x11 9). A CP4 machine sends it at its race start and waits at
+    /// the first finish for every truck racing (reply_to_kmaster_online_rooms_7.md 1d); the location goes again after
+    /// the race (`finish`).
+    fn released(&mut self, r: BarrierOutcome) {
+        self.local_mut().location = location::RACING;
+        self.send(None, Packet::Location { location: location::RACING });
         self.emit(LegacyEvent::Synced(r));
     }
 
@@ -1547,7 +1561,10 @@ impl RaceLinkMut<'_> {
                 f.vehicle = s.vehicle_to_wire(u32::from(st.vehicle)) as u8;
                 Packet::State(f)
             }
-            RaceOut::Split { vehicle, next, split } => Packet::Split { truck: s.vehicle_to_wire(vehicle), next, split },
+            // 0x0b's checkpoint is the one just crossed, sent before the index advances (MONSTER.EXE's checkpoint pass,
+            // 0x485af0, sends `nextcheckpoint` +0xfa8 before advancing it, MONSTER_EXE_ANALYSIS.md 14.2; CP4's developers,
+            // reply_to_kmaster_online_rooms_7.md 1a).
+            RaceOut::Split { vehicle, crossed, split } => Packet::Split { truck: s.vehicle_to_wire(vehicle), next: crossed, split },
             RaceOut::Damage { vehicle, code } => Packet::Damage { vehicle: s.vehicle_to_wire(vehicle), code },
             RaceOut::Lights { vehicle, lamps } => Packet::Lights { vehicle: s.vehicle_to_wire(vehicle), lamps },
             RaceOut::Horn { vehicle } => Packet::Horn { truck: s.vehicle_to_wire(vehicle as u32) as i32 },
@@ -1567,16 +1584,15 @@ impl RaceLinkMut<'_> {
     pub fn incoming(&mut self, e: RaceEvent) {
         self.s.emit(LegacyEvent::Race(e));
     }
-    /// `exchangeResults(mine)`: the results barrier, ours (0x18) sent until every machine sent its own, up to 30 s.
-    /// Ends with [`LegacyEvent::Results`].
+    /// `exchangeResults(mine)`: the results barrier, ours (0x18 'rslt') sent once a second until every machine's own
+    /// came, then one last copy; up to 30 s. A 0x18 that came before the wait counts, and ours goes at least once, so a
+    /// machine that finished first and waits on us hears from us. Cancelled by the host's 0x0e 9 (CP4), nothing more is
+    /// sent. Ends with [`LegacyEvent::Results`].
     pub fn exchange_results(&mut self, mine: MyResult) {
         let s = &mut *self.s;
         let result = RaceResult { code: BARRIER_RESULTS, laps_led: mine.laps_led, laps: mine.laps, total: mine.total, best: mine.best };
         s.local_mut().barrier = BARRIER_RESULTS;
         let now = s.now();
-        if let Some(r) = s.race.as_mut() {
-            r.results_waiting = true;
-        }
         s.set_barrier(Some(Barrier::Results { result, deadline: now + RESULTS_WAIT_S * 1000.0, next: now }));
         s.barrier_tick();
     }

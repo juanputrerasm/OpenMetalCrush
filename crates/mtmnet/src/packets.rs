@@ -1,6 +1,6 @@
 //! Monster Truck Madness 2's own network packets, as retail 2.00.42 sends them inside DirectPlay player messages
 //! (OpenMTM2 docs/MONSTER_EXE_ANALYSIS.md 14.2), and the Community Patch 3 and 4 layouts (docs/CP4_EXE_ANALYSIS.md 9).
-//! Ports OpenMTM2 `src/net/vendor/mtmnet/mtm2-packets.js`, generated from OpenMTM2 Server 0.4.3
+//! Ports OpenMTM2 `src/net/vendor/mtmnet/mtm2-packets.js`, generated from OpenMTM2 Server 0.4.4
 //! `protocol/mtm2-packets.js` (the same code; only the vendored copy's first line, the generated-from note, differs).
 //!
 //! Every packet starts with a 12-byte header: u8 type, 3 bytes of padding (sent as zero), u32 0, u32 the sender's DPID.

@@ -2482,14 +2482,16 @@ impl App {
     /// race keeps them.
     pub(crate) fn attach_net(&mut self, net: std::rc::Rc<std::cell::RefCell<crate::net::Net>>, params: omc_ui::bitmap::context::NetRaceParams, entrants: Vec<omc_ui::bitmap::context::NetEntrant>) {
         let Some(run) = self.run.as_ref() else { return };
-        let rooms = params.rooms;
         let mode = self.request().and_then(|r| omc_rules::extensions::extension_by_id(&r.game_mode)).map(|e| e.id);
         let rn = crate::race_net::RaceNet::new(net.clone(), params, entrants, &run.sim, mode);
         let summit = self.request().is_some_and(|r| r.mode == "summit") || self.own_race_mode();
         self.race_end = RaceEnd::new(summit, false, rn.remote_humans());
         self.gold = crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE);
         let chat_entrants = rn.entrants.iter().map(|e| crate::race_chat::ChatEntrant { member: (!e.computer).then_some(e.dpid) }).collect();
-        self.chat = Some(crate::race_chat::RaceChat::new(chat_entrants, rooms, &net.borrow()));
+        // The session's own limit, not the game's kind: a CP4 relay room runs the classic session, which cuts a line to
+        // 81 (chat.js `chatMaxFor`).
+        let room_session = net.borrow().game.as_ref().is_some_and(|g| g.session.state().rooms);
+        self.chat = Some(crate::race_chat::RaceChat::new(chat_entrants, room_session, &net.borrow()));
         // A network race keeps only what acts at once, and adds the players' commands (ui/net-console.js).
         let all = self.shell.console.registered();
         let kept = crate::net_console::kept(&all);
@@ -2517,6 +2519,15 @@ impl App {
             rn.net.borrow_mut().update(&mut env);
         }
         let f = rn.frame(&run.sim, finishing);
+        // A CP4 host's End Race (0x0e 9): no results and no waiting, straight back to the lobby (race.js `cancelled`).
+        if f.cancel {
+            self.finish_sent = true;
+            rn.finish();
+            if let Some(fl) = self.menu_flow.as_mut().filter(|fl| fl.exit.is_none()) {
+                fl.exit = Some(RaceExit::Leave);
+            }
+            return;
+        }
         let finish = f.finish;
         for e in f.effects {
             use omc_net::net_race::Effect;

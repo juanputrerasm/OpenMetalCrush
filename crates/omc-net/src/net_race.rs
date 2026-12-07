@@ -66,8 +66,9 @@ pub struct Wheels {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     State(TruckState),
-    /// A truck's checkpoint pass.
-    Split { vehicle: u32, next: i64, split: f64 },
+    /// A truck's checkpoint pass: the room protocol's `next` (the checkpoint it heads for now), the classic 0x0b's
+    /// `crossed` (the one just crossed). An outgoing one carries both, a received one either.
+    Split { vehicle: u32, next: Option<i64>, crossed: Option<i64>, split: f64 },
     /// Start positions by vehicle number (index 0 unused).
     Positions(Vec<Option<[f64; 3]>>),
     /// The race starts now.
@@ -140,7 +141,7 @@ impl NetEvent {
         Some(match e.get("kind")?.as_str()? {
             "positions" => NetEvent::Positions(e.get("positions")?.as_array()?.iter().map(v3).collect()),
             "go" => NetEvent::Go,
-            "split" => NetEvent::Split { vehicle: vehicle?, next: e.get("next")?.as_i64()?, split: f("split")? },
+            "split" => NetEvent::Split { vehicle: vehicle?, next: Some(e.get("next")?.as_i64()?), crossed: None, split: f("split")? },
             "damage" => NetEvent::Damage { vehicle: vehicle?, code: u("code")? },
             "lights" => NetEvent::Lights { vehicle: vehicle?, lamps: u("lamps")? },
             "horn" => NetEvent::Horn { vehicle: vehicle? },
@@ -179,7 +180,7 @@ impl NetEvent {
         }
         match self {
             NetEvent::Split { next, split, .. } => {
-                m.insert("next".into(), json!(next));
+                m.insert("next".into(), json!(next.unwrap_or(0)));
                 m.insert("split".into(), json!(split));
             }
             NetEvent::Damage { code, .. } => {
@@ -369,6 +370,8 @@ pub struct NetRace {
     started: bool,
     sent_damage: Vec<u32>,
     sent_next: Vec<Option<(u32, usize)>>,
+    /// Each owned truck's checkpoint index as last seen: the one a pass has just crossed (`heading`).
+    heading: Vec<usize>,
     last_pass: Vec<f64>,
     gone: HashSet<usize>,
     next_mode: f64,
@@ -407,6 +410,7 @@ impl NetRace {
             started: false,
             sent_damage: vec![0; n],
             sent_next: vec![None; n],
+            heading: vec![0; n],
             last_pass: vec![0.0; n],
             gone: HashSet::new(),
             next_mode: f64::NEG_INFINITY,
@@ -508,11 +512,11 @@ impl NetRace {
                 self.command(Command::Collision(hit));
                 true
             }
-            NetEvent::Split { next, split, .. } => {
+            NetEvent::Split { next, crossed, split, .. } => {
                 if self.host_drives && local.is_some_and(|l| self.gone.contains(&l)) {
                     return false;
                 }
-                self.command(Command::Split { truck: local.expect("a vehicle"), next: *next, split: *split });
+                self.command(Command::Split { truck: local.expect("a vehicle"), next: *next, crossed: *crossed, split: *split });
                 true
             }
             NetEvent::Positions(positions) => {
@@ -674,10 +678,16 @@ impl NetRace {
                             // The split: race time since the truck's last pass (to the frame).
                             let split = (r.clock - self.last_pass[i]).max(0.0);
                             self.last_pass[i] = r.clock;
-                            out.push(NetEvent::Split { vehicle: self.vehicle_of[i], next: rt.checkpoint as i64, split });
+                            out.push(NetEvent::Split {
+                                vehicle: self.vehicle_of[i],
+                                next: Some(rt.checkpoint as i64),
+                                crossed: Some(self.heading[i] as i64),
+                                split,
+                            });
                         }
                         Some(_) => {}
                     }
+                    self.heading[i] = rt.checkpoint;
                 }
             }
             let code = damage_code(i);
@@ -841,7 +851,7 @@ mod tests {
         r.race.as_mut().unwrap().clock = 25.0;
         r.race.as_mut().unwrap().trucks[0] = TruckProgress { laps: 0, checkpoint: 1 };
         let out: Vec<NetEvent> = net.collect(&r, 10.0, |_| 0b1001).into_iter().filter(|e| e.kind() != "state").collect();
-        assert_eq!(out, vec![NetEvent::Split { vehicle: 2, next: 1, split: 25.0 }, NetEvent::Damage { vehicle: 2, code: 9 }]);
+        assert_eq!(out, vec![NetEvent::Split { vehicle: 2, next: Some(1), crossed: Some(0), split: 25.0 }, NetEvent::Damage { vehicle: 2, code: 9 }]);
         assert!(net.collect(&r, 20.0, |_| 0b1001).into_iter().all(|e| e.kind() == "state"));
     }
 
@@ -912,8 +922,8 @@ mod tests {
         let e = json!({ "kind": "wheels", "vehicle": 3, "lost": 1, "axles": 0, "wear": [0, 1, 1, 1] });
         let w = NetEvent::from_room(&e).unwrap();
         assert_eq!(w.to_room(), json!({ "kind": "wheels", "vehicle": 3, "lost": 1, "axles": 0, "wear": [0.0, 1.0, 1.0, 1.0] }));
-        assert_eq!(NetEvent::from_room(&json!({ "kind": "split", "vehicle": 3, "next": 1, "split": 12.5 })), Some(NetEvent::Split { vehicle: 3, next: 1, split: 12.5 }));
-        assert_eq!(NetEvent::Split { vehicle: 3, next: 1, split: 12.5 }.to_room(), json!({ "kind": "split", "vehicle": 3, "next": 1, "split": 12.5 }));
+        assert_eq!(NetEvent::from_room(&json!({ "kind": "split", "vehicle": 3, "next": 1, "split": 12.5 })), Some(NetEvent::Split { vehicle: 3, next: Some(1), crossed: None, split: 12.5 }));
+        assert_eq!(NetEvent::Split { vehicle: 3, next: Some(1), crossed: None, split: 12.5 }.to_room(), json!({ "kind": "split", "vehicle": 3, "next": 1, "split": 12.5 }));
         assert_eq!(NetEvent::Go.to_room(), json!({ "kind": "go" }));
         assert_eq!(NetEvent::from_room(&json!({ "kind": "positions", "positions": [null, [1, 2, 3]] })), Some(NetEvent::Positions(vec![None, Some([1.0, 2.0, 3.0])])));
         assert_eq!(NetEvent::from_room(&json!({ "kind": "whatever" })), None);
@@ -927,7 +937,7 @@ mod tests {
         assert_eq!(net.effects(), vec![Effect::Gone { truck: 1 }]);
         assert!(net.receive(&NetEvent::State(TruckState { vehicle: 1, sender: Some(5), ..TruckState::default() })), "the host's 0x02 for it");
         assert!(!net.receive(&NetEvent::Progress { vehicle: 1, segments: 4, total: 9.0 }));
-        assert!(!net.receive(&NetEvent::Split { vehicle: 1, next: 2, split: 9.0 }));
+        assert!(!net.receive(&NetEvent::Split { vehicle: 1, next: Some(2), crossed: None, split: 9.0 }));
         let cmds = net.commands();
         assert_eq!(cmds.len(), 1, "no hand-over: the host drives it");
         assert!(matches!(cmds[0], NetCommand::Sim(Command::Remote(_))));

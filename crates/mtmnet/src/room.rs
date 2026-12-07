@@ -1,6 +1,6 @@
 //! The online room protocol, version 1 (OpenMTM2 Server docs/PROTOCOL.md): what a client and the room server
 //! (openmtm2d) say to each other over one WebSocket. Ports OpenMTM2 `src/net/vendor/mtmnet/room-messages.js`,
-//! generated from OpenMTM2 Server 0.4.3 `protocol/room-messages.js` (the same code; only the vendored copy's first
+//! generated from OpenMTM2 Server 0.4.4 `protocol/room-messages.js` (the same code; only the vendored copy's first
 //! line, the generated-from note, differs).
 //!
 //! - Text frames hold one JSON object each, with a `type`. A request may carry an `id`; its answer is
@@ -559,9 +559,10 @@ fn bad(message: impl Into<String>) -> Refusal {
 pub fn check_client(m: &Value) -> Result<Value, Refusal> {
     let o = m.as_object().ok_or_else(|| bad("A message is a JSON object."))?;
     let ty = o.get("type");
-    // The type is looked up as a property name, as `String(type)`.
+    // The type must be text (server protocol 0.4.4): a list such as ["race"] would read as "race" as a property name
+    // and skip the race check. The message names it as `String(type)`.
     let key = js_string(ty);
-    let fields = fields_of(CLIENT_MESSAGES, &key).ok_or_else(|| bad(format!("Unknown message type {}.", utf16_prefix(&key, 20))))?;
+    let fields = ty.and_then(Value::as_str).and_then(|_| fields_of(CLIENT_MESSAGES, &key)).ok_or_else(|| bad(format!("Unknown message type {}.", utf16_prefix(&key, 20))))?;
     let id = o.get("id");
     if let Some(id) = id {
         if !as_integer(id).is_some_and(|x| (0.0..=0x7fff_ffff as f64).contains(&x)) {

@@ -1,7 +1,7 @@
 //! The game's track checksum (OpenMTM2 docs/MONSTER_EXE_ANALYSIS.md 14.2, 0x569e50): CRC-32/MPEG-2 over the whole POD
 //! that holds the track's SIT. Polynomial 0x04C11DB7, most significant bit first, initial value 0xFFFFFFFF, no final
 //! XOR. Sent in packet 0x25 and used by rooms to tell two copies of a track apart. Ports OpenMTM2
-//! `src/net/vendor/mtmnet/track-crc.js`, generated from OpenMTM2 Server 0.4.3 `protocol/track-crc.js`.
+//! `src/net/vendor/mtmnet/track-crc.js`, generated from OpenMTM2 Server 0.4.4 `protocol/track-crc.js`.
 
 /// The byte table (`TABLE`).
 const TABLE: [u32; 256] = {

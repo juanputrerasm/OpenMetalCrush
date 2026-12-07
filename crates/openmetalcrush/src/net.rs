@@ -339,6 +339,9 @@ pub struct GameCtx {
     pub last_private: Option<(u32, String)>,
     /// A CP4 relay room: its races play the trucks back as CP4 does.
     pub cp4: bool,
+    /// A CP4 relay room as it was entered (`net.room`): the classic session it runs knows no room, so the Multiplayer
+    /// screen shows its code and invite from here.
+    pub relay_room: Option<omc_net::game::GameRoom>,
     /// The race link's news, kept for the race (its "event", "waiting", "hostEnded", the barriers' answers), and a
     /// Parallel race's penalties (`"penalty"`).
     pub race_news: Vec<RaceNews>,
@@ -346,6 +349,12 @@ pub struct GameCtx {
 }
 
 impl GameCtx {
+    /// The room this game is in, or `None` for a classic game (`netRoom`): the room session's own, or a CP4 relay
+    /// room's as it was entered.
+    pub fn net_room(&self) -> Option<omc_net::game::GameRoom> {
+        self.session.state().room.or_else(|| self.relay_room.clone())
+    }
+
     fn say(&mut self, line: ChatLine) {
         self.log.push(line);
         self.lines_added += 1;
@@ -599,7 +608,7 @@ impl Net {
                 }
             }
             NetRequest::CopyInvite => {
-                let code = self.game.as_ref().and_then(|g| g.session.state().room.map(|r| r.code));
+                let code = self.game.as_ref().and_then(|g| g.net_room().map(|r| r.code));
                 if let Some(code) = code {
                     let typed = self.rooms.as_ref().map(|r| r.typed.clone());
                     self.out.push(NetOut::Copy(invite_link(&code, typed.as_deref())));
@@ -708,6 +717,7 @@ impl Net {
             self.attach(true, NetGame::Classic(Box::new(session)), room.name.clone());
             if let Some(g) = self.game.as_mut() {
                 g.cp4 = true;
+                g.relay_room = Some(omc_net::game::GameRoom { code: room.code.clone(), name: room.name.clone(), locked: false, classic: false });
             }
             return;
         }
@@ -728,7 +738,7 @@ impl Net {
 
     /// `attach(context, kind, session, transport, me)`.
     fn attach(&mut self, rooms: bool, session: NetGame, name: String) {
-        self.game = Some(GameCtx { rooms, session, log: Vec::new(), lines_added: 0, name, last_private: None, cp4: false, race_news: Vec::new(), penalties: Vec::new() });
+        self.game = Some(GameCtx { rooms, session, log: Vec::new(), lines_added: 0, name, last_private: None, cp4: false, relay_room: None, race_news: Vec::new(), penalties: Vec::new() });
         self.say("", false);
         self.out.push(NetOut::Go(Route::Multiplayer));
     }
@@ -1173,7 +1183,8 @@ fn lobby_view(g: &GameCtx, env: &Env) -> LobbyView {
         weather: st.game.weather,
         mode,
         computers: st.game.computers,
-        room: st.room.as_ref().map(|r| RoomInfo { code: r.code.clone(), locked: r.locked, classic: r.classic }),
+        // In a room of any kind, CP4 relay rooms included (multiplayer.js `netRoom`).
+        room: g.net_room().map(|r| RoomInfo { code: r.code, locked: r.locked, classic: r.classic }),
         log: g.log.clone(),
         go_problem,
         ready: st.players.iter().find(|p| p.local).is_some_and(|p| p.ready),

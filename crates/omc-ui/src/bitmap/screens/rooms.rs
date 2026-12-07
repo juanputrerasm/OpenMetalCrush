@@ -41,6 +41,8 @@ pub struct Rooms {
     listed: bool,
     classic: bool,
     relay: bool,
+    /// Whether the "A CP4 room" box was shown last frame, so it is ticked each time it appears.
+    relay_shown: bool,
     code: String,
     code_password: String,
     /// A locked room's code and the password being typed (`showPrompt`).
@@ -67,6 +69,7 @@ impl Rooms {
             listed: true,
             classic: false,
             relay: false,
+            relay_shown: false,
             code: invite.map(|i| i.0).unwrap_or_default(),
             code_password: String::new(),
             prompt: None,
@@ -136,7 +139,16 @@ impl Rooms {
         if rooms.classic {
             y += 24.0;
         }
-        // A CP4 relay room, when CP4 cross-play is on and the server has relay rooms.
+        // A CP4 relay room, when CP4 cross-play is on and the server has relay rooms. With cross-play on a new room is a
+        // CP4 room unless unticked, so CP4 players can join it (rooms.js; CP4 races only in relay rooms,
+        // reply_to_kmaster_online_rooms_7.md 1e).
+        if rooms.relay != self.relay_shown {
+            self.relay_shown = rooms.relay;
+            self.relay = rooms.relay;
+            if self.relay {
+                self.classic = false;
+            }
+        }
         if rooms.relay && ui.checkbox("rooms.relay", [x, y, w, 20.0], &ctx.tr("A CP4 room (Community Patch 4 players, experimental)"), &mut self.relay, true) && self.relay {
             self.classic = false;
         }

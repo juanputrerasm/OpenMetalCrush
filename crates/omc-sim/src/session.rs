@@ -5252,8 +5252,8 @@ pub enum Command {
     /// A Parallel race's penalty total for a truck another machine owns (packet 0x2b).
     Penalty { truck: usize, total_ms: f64 },
     Remote(Vec<RemoteUpdate>),
-    /// A remote truck's checkpoint report (0x0b).
-    Split { truck: usize, next: i64, split: f64 },
+    /// A remote truck's checkpoint report: the room protocol's `next` or the classic 0x0b's `crossed`.
+    Split { truck: usize, next: Option<i64>, crossed: Option<i64>, split: f64 },
     Collision(ReceivedHit),
     Progress { truck: usize, segments: f64, total: f64 },
     StartPositions(Vec<Option<[f64; 3]>>),
@@ -5695,9 +5695,10 @@ impl Session {
         }
     }
 
-    /// A remote truck's checkpoint report (packet 0x0b): `next`, its next checkpoint after the pass, and the split
-    /// (`remoteSplit`).
-    fn remote_split(&mut self, truck: usize, next: i64, split: f64) -> bool {
+    /// A remote truck's checkpoint report and its split (`remoteSplit`): the classic 0x0b's `crossed`, the checkpoint
+    /// just crossed (MONSTER.EXE and CP4, reply_to_kmaster_online_rooms_7.md 1a), or the room protocol's `next`, the
+    /// one the truck heads for now; either way it must be this truck's next pass.
+    fn remote_split(&mut self, truck: usize, next: Option<i64>, crossed: Option<i64>, split: f64) -> bool {
         let Some(race) = self.race.as_mut() else { return false };
         if race.summit.is_some() || !self.trucks.get(truck).is_some_and(|t| t.remote) {
             return false;
@@ -5709,14 +5710,16 @@ impl Session {
         }
         // CP4's bounds (1e7a2579, reply_to_kmaster_online_rooms_5.md): a checkpoint below 100 and the truck's lap
         // below 20.
-        if !(0..100).contains(&next) || rt.laps >= 20 {
+        let Some(number) = crossed.or(next) else { return false };
+        if !(0..100).contains(&number) || rt.laps >= 20 {
             return false;
         }
         if n == 0 {
             return false;
         }
         let nn = n as i64;
-        if ((rt.checkpoint as i64 + 1) % nn) != ((next % nn) + nn) % nn {
+        let ours = if crossed.is_some() { rt.checkpoint as i64 == number } else { ((rt.checkpoint as i64 + 1) % nn) == ((number % nn) + nn) % nn };
+        if !ours {
             return false;
         }
         rt.splits.push(if split.is_finite() { split } else { 0.0 });
@@ -5880,7 +5883,7 @@ impl Session {
             },
             Command::RestoreRace(saved) => CommandResult::Bool(self.restore_race(&saved)),
             Command::Remote(updates) => CommandResult::Bools(updates.iter().map(|u| self.apply_remote(u)).collect()),
-            Command::Split { truck, next, split } => CommandResult::Bool(self.remote_split(truck, next, split)),
+            Command::Split { truck, next, crossed, split } => CommandResult::Bool(self.remote_split(truck, next, crossed, split)),
             Command::Collision(hit) => CommandResult::Bool(self.take_hit(&hit)),
             Command::Progress { truck, segments, total } => CommandResult::Bool(self.take_progress(truck, segments, total)),
             Command::StartPositions(list) => {

@@ -1942,14 +1942,9 @@
     "name": "Ann"
    },
    "out": {
-    "ok": true,
-    "message": {
-     "type": [
-      "hello"
-     ],
-     "protocol": 1,
-     "name": "Ann"
-    }
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type hello."
    }
   },
   {
@@ -1962,15 +1957,9 @@
     }
    },
    "out": {
-    "ok": true,
-    "message": {
-     "type": [
-      "race"
-     ],
-     "e": {
-      "kind": "bogus"
-     }
-    }
+    "ok": false,
+    "code": "bad-request",
+    "message": "Unknown message type race."
    }
   },
   {

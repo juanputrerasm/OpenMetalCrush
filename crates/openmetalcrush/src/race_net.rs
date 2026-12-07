@@ -35,6 +35,9 @@ pub struct NetFrame {
     pub effects: Vec<Effect>,
     /// The race must end now: the host ended it (0x0e).
     pub finish: bool,
+    /// A CP4 host's End Race (0x0e 9, `MODE_RACECANCELLED`): no results, straight back to the lobby (race.js
+    /// `netCancelled`, reply_to_kmaster_online_rooms_7.md 1c).
+    pub cancel: bool,
     /// A barrier waits for these players (`"waiting"`).
     pub waiting: Option<Vec<String>>,
 }
@@ -65,8 +68,9 @@ pub struct RaceNet {
     pub entrants: Vec<NetEntrant>,
     race: NetRace,
     replies: Receiver<NetReply>,
-    /// The host ended the race (`netHostEnded`).
+    /// The host ended the race (`netHostEnded`), and a CP4 host cancelled it (`netCancelled`).
     host_ended: bool,
+    cancelled: bool,
     /// Each truck's Parallel penalty total last sent (`sentPenalty`).
     sent_penalty: Vec<Option<u32>>,
     /// The results barrier: asked, and its answer once it came.
@@ -107,7 +111,7 @@ impl RaceNet {
         sim.send(SimCommand::CrashDamage(crate::truck_damage::CrashCommand::Remote(entrants.iter().map(|e| !e.owned).collect())));
         let n = entrants.len();
         net.borrow_mut().stats.races += 1;
-        let mut me = RaceNet { net, params, entrants, race, replies, host_ended: false, sent_penalty: vec![None; n], results_asked: false, reported: None, results_cancelled: false, clock, mode, decides, host_now };
+        let mut me = RaceNet { net, params, entrants, race, replies, host_ended: false, cancelled: false, sent_penalty: vec![None; n], results_asked: false, reported: None, results_cancelled: false, clock, mode, decides, host_now };
         // The penalties heard before the race (`net.penalties.known()`).
         let known: Vec<(i32, u32)> = me.net.borrow().game.as_ref().map(|g| g.session.penalties().into_iter().collect()).unwrap_or_default();
         for (truck, total) in known {
@@ -165,7 +169,12 @@ impl RaceNet {
                     drop(n);
                     self.race.receive(&e);
                 }
-                RaceNews::HostEnded => self.host_ended = true,
+                RaceNews::HostEnded { code } => {
+                    self.host_ended = true;
+                    if self.params.policy == "cp4" && code == mtmnet::packets::EXIT_CANCELLED {
+                        self.cancelled = true;
+                    }
+                }
                 // A CP4 room: this machine now drives every departed truck (race.js `link.on("becameHost")`).
                 RaceNews::BecameHost => self.race.became_host(),
                 RaceNews::Waiting { left } => out.waiting = Some(left),
@@ -229,6 +238,7 @@ impl RaceNet {
         if self.host_ended && !finishing {
             out.finish = true;
         }
+        out.cancel = self.cancelled && !finishing;
         out.effects = self.race.effects();
         out
     }

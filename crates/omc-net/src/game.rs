@@ -140,8 +140,8 @@ pub enum RaceNews {
     Waiting { left: Vec<String> },
     /// `sync()` resolved.
     Synced,
-    /// The host ended the race (0x0e).
-    HostEnded,
+    /// The host ended the race (0x0e), with its code ([`mtmnet::packets::EXIT_CANCELLED`] for a CP4 host's End Race).
+    HostEnded { code: u32 },
     /// This machine became the host mid-race (the legacy link's `"becameHost"`).
     BecameHost,
     /// `exchangeResults()` resolved: the results by vehicle number, empty when none came, and in a CP4 session whether
@@ -548,7 +548,7 @@ fn classic_event(e: LegacyEvent) -> Option<GameEvent> {
         LegacyEvent::Left { reason } => GameEvent::Left { reason },
         LegacyEvent::Race(r) => GameEvent::Race(RaceNews::Event(net_event(r))),
         LegacyEvent::Waiting { left, .. } => GameEvent::Race(RaceNews::Waiting { left }),
-        LegacyEvent::HostEnded { .. } => GameEvent::Race(RaceNews::HostEnded),
+        LegacyEvent::HostEnded { code } => GameEvent::Race(RaceNews::HostEnded { code }),
         LegacyEvent::BecameHost => GameEvent::Race(RaceNews::BecameHost),
         LegacyEvent::Synced(_) => GameEvent::Race(RaceNews::Synced),
         LegacyEvent::Results { by_vehicle, cancelled } => GameEvent::Race(RaceNews::Results {
@@ -587,7 +587,7 @@ pub fn net_event(e: RaceEvent) -> NetEvent {
         }),
         RaceEvent::Progress { vehicle, segments, total } => NetEvent::Progress { vehicle, segments, total },
         RaceEvent::Collision { vehicle, target, linear, angular, rtt } => NetEvent::Collision { vehicle, target, linear, angular, rtt: Some(rtt) },
-        RaceEvent::Split { vehicle, next, split } => NetEvent::Split { vehicle, next: i64::from(next), split },
+        RaceEvent::Split { vehicle, crossed, split } => NetEvent::Split { vehicle, next: None, crossed: Some(i64::from(crossed)), split },
         RaceEvent::Damage { vehicle, code } => NetEvent::Damage { vehicle, code },
         RaceEvent::Lights { vehicle, lamps } => NetEvent::Lights { vehicle, lamps },
         RaceEvent::Gone { vehicle } => NetEvent::Gone { vehicle },
@@ -616,7 +616,7 @@ pub fn race_out(e: &NetEvent) -> Option<RaceOut> {
             tick: (s.tick > 0).then_some(s.tick as u32),
             poses: None,
         }),
-        NetEvent::Split { vehicle, next, split } => RaceOut::Split { vehicle: *vehicle, next: (*next).max(0) as u32, split: *split as f32 },
+        NetEvent::Split { vehicle, crossed, split, .. } => RaceOut::Split { vehicle: *vehicle, crossed: crossed.unwrap_or(0).max(0) as u32, split: *split as f32 },
         NetEvent::Damage { vehicle, code } => RaceOut::Damage { vehicle: *vehicle, code: *code },
         NetEvent::Lights { vehicle, lamps } => RaceOut::Lights { vehicle: *vehicle, lamps: *lamps },
         NetEvent::Horn { vehicle } => RaceOut::Horn { vehicle: *vehicle as i32 },

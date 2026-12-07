@@ -223,6 +223,7 @@ mod tests {
             name: "Room".into(),
             last_private: None,
             cp4: false,
+            relay_room: None,
             race_news: Vec::new(),
             penalties: Vec::new(),
         });

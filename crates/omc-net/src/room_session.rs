@@ -1114,7 +1114,7 @@ mod tests {
         let frames = fake.states();
         assert_eq!(frames[0].vehicle, 3);
         assert_eq!(u32::from(frames[0].seq), 70000 & 0xffff);
-        link.outgoing(&NetEvent::Split { vehicle: 3, next: 1, split: 12.5 }, 1000.0);
+        link.outgoing(&NetEvent::Split { vehicle: 3, next: Some(1), crossed: Some(0), split: 12.5 }, 1000.0);
         assert_eq!(fake.last_text().unwrap(), json!({ "type": "race", "e": { "kind": "split", "vehicle": 3, "next": 1, "split": 12.5 } }));
         link.send_positions(&[None, Some([1.0, 2.0, 3.0])]);
         assert_eq!(fake.last_text().unwrap()["e"]["kind"], "positions");
