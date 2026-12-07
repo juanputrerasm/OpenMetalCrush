@@ -562,6 +562,9 @@ pub struct Settings {
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
     pub graphics_api: GraphicsApi,
+    /// OMC only (user, 2026-12-07; not in OpenMTM2): the sun's shadows of solid things by ray queries where the graphics
+    /// card has them (omc-render rt_shadows.rs); the cut-outs keep the shadow maps. Off by default; from the next start.
+    pub rt_shadows: bool,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -751,6 +754,7 @@ impl Default for Settings {
             occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
+            rt_shadows: false,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,

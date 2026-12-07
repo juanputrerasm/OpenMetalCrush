@@ -358,7 +358,7 @@ impl Game {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let panels = self.panels.as_mut().expect("the panels");
         let filtered = panels.settings.look.as_str() != "classic";
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None)?;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, panels.settings.rt_shadows, None)?;
         panels.attach(&window, &renderer);
         self.window = Some(window);
         self.renderer = Some(renderer);

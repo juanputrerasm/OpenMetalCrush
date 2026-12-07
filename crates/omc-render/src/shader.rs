@@ -84,7 +84,10 @@ fn salted(source: &str) -> Cow<'_, str> {
 
 impl Shaders {
     pub fn new() -> Result<Shaders, String> {
-        let mut composer = Composer::default();
+        // Ray queries validate here (view.wgsl's `RT_SHADOWS`); wgpu checks them again against the device as a shader is
+        // made, and the renderer asks for them only where the device has them (`Renderer::usable`).
+        let caps = wgpu::naga::valid::Capabilities::default() | wgpu::naga::valid::Capabilities::RAY_QUERY;
+        let mut composer = Composer::default().with_capabilities(caps);
         for (file_path, source) in MODULES {
             let source = salted(source);
             let added = composer
@@ -278,6 +281,19 @@ mod tests {
             (crate::ground::GROUND, &["GROUND_SNOW", "GROUND_WEATHER", "BOXES"]),
             (crate::ground::CONTACT, &[]),
             (crate::ground::CONTACT, &["VOLUMETRIC"]),
+            // OMC's ray-traced shadows (view.wgsl `RT_SHADOWS`), in every shader that reads the sun's shadow.
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS"]),
+            (WORLD, &["NATURAL_LIGHT", "GLOSS", "POOLS", "VOLUMETRIC", "CP3", "RT_SHADOWS"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_DETAIL", "RT_SHADOWS"]),
+            (EXTENSIONS, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (EVO_GRASS, &["GRASS_LIT", "NATURAL_LIGHT", "RT_SHADOWS"]),
+            (EVO_LIFE, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (WATER_GAME, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (WATER, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (WATER_ICE, &["RT_SHADOWS"]),
+            (TRACKS, &["NATURAL_LIGHT", "RT_SHADOWS"]),
+            (PARTICLES, &["LINEAR_OUT", "SOFT", "NATURAL_LIGHT", "RT_SHADOWS"]),
+            (SKY, &["RT_SHADOWS"]),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             s.composer

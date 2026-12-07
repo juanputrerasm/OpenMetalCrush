@@ -79,6 +79,11 @@ pub trait PanelHost {
     fn tournament_ai_speed(&self) -> Option<f64> {
         None
     }
+    /// Ray-traced shadows (OMC only): whether the graphics card has ray queries, and whether this run's renderer was
+    /// started with them.
+    fn ray_query(&self) -> (bool, bool) {
+        (false, false)
+    }
     /// A native open dialog; empty when cancelled.
     fn pick_open(&mut self, title: &str, filters: &[FileFilter<'_>], many: bool) -> Vec<PathBuf>;
     /// A native save dialog.

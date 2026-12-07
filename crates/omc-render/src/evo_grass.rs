@@ -81,7 +81,7 @@ impl EvoGrass {
     /// Its pipeline (evo_grass.wgsl, `GRASS_LIT` in the enhanced look), its texture and the tufts' buffer, made with the
     /// track.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut crate::shader::Shaders, view_layout: &wgpu::BindGroupLayout, target: crate::water::Target, defines: &[&'static str], scene: &EvoGrassScene) -> Result<EvoGrass, String> {
-        let defs: Vec<&'static str> = defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC")).chain(scene.lit.then_some("GRASS_LIT")).collect();
+        let defs: Vec<&'static str> = defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "RT_SHADOWS")).chain(scene.lit.then_some("GRASS_LIT")).collect();
         let module = shaders.module(d, crate::shader::EVO_GRASS, &defs)?;
         if scene.width == 0 || scene.height == 0 || scene.rgba.len() < (scene.width * scene.height * 4) as usize {
             return Err("the grass texture is empty".into());

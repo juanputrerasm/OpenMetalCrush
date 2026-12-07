@@ -65,6 +65,8 @@ pub(crate) struct DesktopHost<'a> {
     storage: &'a Storage,
     info: &'a InstallInfo,
     adapter: &'a str,
+    /// The renderer's ray queries (`Renderer::ray_query`).
+    rt: (bool, bool),
 }
 
 fn dialog(title: &str, filters: &[FileFilter<'_>]) -> rfd::FileDialog {
@@ -102,6 +104,9 @@ impl PanelHost for DesktopHost<'_> {
     }
     fn has_videos(&self) -> bool {
         self.info.has_videos
+    }
+    fn ray_query(&self) -> (bool, bool) {
+        self.rt
     }
     fn hardware(&self) -> Hardware {
         graphics_hardware(self.window, self.adapter)
@@ -191,6 +196,8 @@ pub struct UiPanels {
     pub race_frame: bool,
     /// The jukebox dialog; the app sets its `view` while it is open (`crate::menu_sound`).
     pub jukebox: omc_ui::panels::jukebox::JukeboxPanel,
+    /// The renderer's ray queries, for Options' Ray-traced shadows (`Renderer::ray_query`).
+    rt: (bool, bool),
 }
 
 impl UiPanels {
@@ -211,6 +218,7 @@ impl UiPanels {
             fps: FpsCounter::new(settings.fps_counter),
             race_frame: false,
             jukebox: omc_ui::panels::jukebox::JukeboxPanel::new(),
+            rt: renderer.ray_query(),
         }
     }
 
@@ -250,13 +258,13 @@ impl UiPanels {
     /// Open Options (`openOptionsModal`).
     #[allow(dead_code)] // for the menu screens, which open the panels
     pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt };
         self.options.open(settings, &mut host, tab, extension);
     }
 
     /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
     pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt };
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
@@ -295,7 +303,7 @@ impl UiPanels {
             let exe = self.info.exe_version.clone();
             let kpodman = &mut self.kpodman;
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
-            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter };
+            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt: self.rt };
             renderer.run_ui(input, hud, |ctx| {
                 actions.extend(install.show(ctx, strings, product::NAME, &mut host));
                 actions.extend(options.show(ctx, strings, &mut host));

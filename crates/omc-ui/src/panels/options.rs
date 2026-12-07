@@ -68,6 +68,8 @@ pub struct OptionsPanel {
     loc_files: Vec<String>,
     exe_version: Option<String>,
     has_videos: bool,
+    /// The graphics card has ray queries, and this run's renderer was started with them (`PanelHost::ray_query`).
+    rt: (bool, bool),
     tournament_ai_speed: Option<f64>,
     confirm: Option<Confirm>,
     alert: Option<String>,
@@ -97,6 +99,7 @@ impl Default for OptionsPanel {
             loc_files: Vec::new(),
             exe_version: None,
             has_videos: false,
+            rt: (false, false),
             tournament_ai_speed: None,
             confirm: None,
             alert: None,
@@ -142,6 +145,7 @@ impl OptionsPanel {
         self.loc_files = host.loc_files();
         self.exe_version = host.exe_version();
         self.has_videos = host.has_videos();
+        self.rt = host.ray_query();
         self.tournament_ai_speed = host.tournament_ai_speed();
         self.confirm = None;
         self.alert = None;
@@ -370,6 +374,18 @@ impl OptionsPanel {
             // OMC's own (user 2026-12-03): the renderer is chosen as the game starts, so a change says a restart is
             // needed.
             self.alert = Some(t.s("Restart the game to use the new graphics API"));
+        }
+        // OMC's own (user 2026-12-07): the sun's shadows of solid things by ray queries, where the graphics card has them.
+        // The renderer asks the device for them as the game starts, so switching them on in a run without them says a
+        // restart is needed.
+        let (rt_card, rt_now) = self.rt;
+        let rt_hint = if rt_card {
+            t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
+        } else {
+            t.s("This graphics card or its driver cannot ray trace for the game")
+        };
+        if toggle_enabled(ui, &t.s("Ray-traced shadows"), &mut self.draft.rt_shadows, rt_card, Some(&rt_hint)) && self.draft.rt_shadows && !rt_now {
+            self.alert = Some(t.s("Restart the game to use ray-traced shadows"));
         }
         let s = &mut self.draft;
         let mut smooth = s.look == Look::Enhanced;

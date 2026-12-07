@@ -952,7 +952,7 @@ impl App {
         // The race's own pipelines in place of the game's picture's (`RenderOptions::first`): nothing else in this run
         // draws with those.
         let first = |window: &Window, adapter: &str| self.race_visuals(self.shell.settings.clone(), window, adapter, filtered).1;
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, Some(&first))?;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, self.shell.settings.rt_shadows, Some(&first))?;
         self.load_times.stages.push(("window and GPU", clock.elapsed().as_secs_f64() * 1e3));
         self.attach(window, renderer)
     }
@@ -2241,8 +2241,9 @@ fn start_size(screen: Option<(f64, f64)>) -> (f64, f64) {
     (w.round(), (w * 9.0 / 16.0).round())
 }
 
-/// `shader_cache`: Options' Saved shader cache (`RenderOptions::pipeline_cache`).
-pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: bool, shader_cache: bool, first: Option<FirstVisuals>) -> Result<(Arc<Window>, Renderer), String> {
+/// `shader_cache`: Options' Saved shader cache (`RenderOptions::pipeline_cache`); `ray_query`: Options' Ray-traced
+/// shadows (`RenderOptions::ray_query`).
+pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: bool, shader_cache: bool, ray_query: bool, first: Option<FirstVisuals>) -> Result<(Arc<Window>, Renderer), String> {
     let mut attrs = Window::default_attributes().with_title(crate::product::watermark());
     match args.size {
         // `--size`: exactly that many pixels, fixed (the test runs and the benchmarks).
@@ -2278,7 +2279,7 @@ pub(crate) fn open_window(args: &Args, event_loop: &ActiveEventLoop, filtered: b
     let inner = window.inner_size();
     // The first frames' V-sync until the Options are read (`wanted_vsync`, every frame).
     let vsync = args.vsync.unwrap_or(args.bench.is_none());
-    let renderer = Renderer::new(window.clone(), (inner.width, inner.height), window.scale_factor(), RenderOptions { vsync, filtered, draw_when_hidden: args.bench.is_some() || hidden, first: first.map(|f| f(&window, &omc_render::gpu_name().unwrap_or_default())), pipeline_cache: shader_cache.then_some(crate::storage::load_pipeline_cache as omc_render::pipeline_cache::CacheLoad) })
+    let renderer = Renderer::new(window.clone(), (inner.width, inner.height), window.scale_factor(), RenderOptions { vsync, filtered, draw_when_hidden: args.bench.is_some() || hidden, first: first.map(|f| f(&window, &omc_render::gpu_name().unwrap_or_default())), pipeline_cache: shader_cache.then_some(crate::storage::load_pipeline_cache as omc_render::pipeline_cache::CacheLoad), ray_query: ray_query || args.rt_shadows })
         .map_err(|e| e.to_string())?;
     eprintln!("{}: graphics {}", crate::product::NAME, renderer.adapter());
     if renderer.software() {

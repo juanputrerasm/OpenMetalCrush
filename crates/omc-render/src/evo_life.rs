@@ -93,7 +93,7 @@ impl EvoLife {
         if n == 0 || scene.frames.is_empty() {
             return Err("the bird has no frames".into());
         }
-        let defs: Vec<&'static str> = defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC")).collect();
+        let defs: Vec<&'static str> = defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "RT_SHADOWS")).collect();
         let module = shaders.module(d, crate::shader::EVO_LIFE, &defs)?;
         // Every frame's positions, then every frame's normals, a vec4 a vertex; a frame short of the mesh's vertices
         // takes the mesh's own there.

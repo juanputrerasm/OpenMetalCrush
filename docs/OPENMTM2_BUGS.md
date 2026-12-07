@@ -26,6 +26,22 @@ fixes are done.
   a deck the terrain under the truck is the gorge's. Tests: `the_trucks_slope_along_the_view`,
   `following_the_slope_keeps_the_angle_to_the_truck`, `the_slope_is_eased_in`.
 
+### Ray-traced shadows (OMC only)
+
+- **OpenMTM2:** none; the browser's WebGPU has no ray queries. `src/render/sun-shadows.js` draws the sun's shadows
+  into the cascades alone.
+- **OMC (2026-12-07, the user's request):** Options, Display, "Ray-traced shadows", off by default
+  (`settings.rt_shadows`, `rtShadows`; `--rt-shadows` for one run). Greyed out where the graphics card has no ray
+  queries (wgpu `EXPERIMENTAL_RAY_QUERY`; Vulkan, Direct3D 12 and Metal through the same code). The device is asked
+  for them as the game starts, so switching it on asks for a restart. `rt_shadows.rs` builds a bottom level structure
+  for each solid placed model, the ground boxes, the ground (Natural light, the fine level in the camera's copy) and
+  each truck part, once, and the top level every frame; view.wgsl's `sun_shadow` (`RT_SHADOWS`) casts one ray toward
+  the sun and multiplies it into the cascades. Cut-outs, camera-facing and keyframed models, Community Patch 4's
+  vegetation and 4x4 Evolution's forest still cast into the cascades, which then hold only those. Not traced: dented
+  bodies (the undented shape casts), the bars, shocks and driveshafts, loose wheels, the helicopters and the blimp.
+  Tests: `rt_shadows_need_the_enhanced_look`, `a_run_reaches_its_largest_index`, `rows_put_the_translation_last`, the
+  `RT_SHADOWS` variants in `the_shaders_compose`.
+
 ### Auto picks Vulkan under Wine and Proton (OMC only)
 
 - **OpenMTM2:** none; the browser picks its own graphics API.

@@ -30,6 +30,7 @@ pub mod post;
 pub mod precipitation;
 pub mod hud;
 pub mod renderer;
+pub mod rt_shadows;
 pub mod scene;
 mod shader;
 pub mod shadows;

@@ -41,12 +41,16 @@ pub struct RenderVisuals {
     /// The weather the race begins in (`in_weather`): the rain's and snow's fields are built at the start in rain or
     /// snow, else as a weather first needs them (precipitation.rs `FieldRecipe`).
     pub weather: i32,
+    /// OMC only (settings `rtShadows`): the sun's shadows of solid things by ray queries (rt_shadows.rs, view.wgsl's
+    /// `RT_SHADOWS`). The renderer clears it where the device has no ray queries (`Renderer::usable`), so a set never
+    /// asks for shaders the device cannot run.
+    pub rt_shadows: bool,
 }
 
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0 }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false }
     }
 }
 
@@ -66,6 +70,8 @@ impl RenderVisuals {
             pools: on.lamps,
             backdrops: settings.backdrops,
             weather: 0,
+            // Drawn only in the enhanced look, where the sun casts at all.
+            rt_shadows: settings.rt_shadows && enhanced,
         }
     }
 
@@ -105,6 +111,9 @@ impl RenderVisuals {
         if self.on.lamps {
             d.push("START_LAMPS");
         }
+        if self.rt_shadows {
+            d.push("RT_SHADOWS");
+        }
         d
     }
 }
@@ -125,6 +134,15 @@ mod tests {
         assert_eq!(RenderVisuals::from_settings(&lit, false).defines(), ["GLOSS"]);
         assert_eq!(RenderVisuals::from_settings(&lit, true).aa, AaChoice::Fxaa);
         assert_eq!(RenderVisuals::from_settings(&Settings { render_scale: 0.75, ..Default::default() }, true).render_scale, 0.75);
+    }
+
+    /// Ray-traced shadows are asked only in the enhanced look, and add their define.
+    #[test]
+    fn rt_shadows_need_the_enhanced_look() {
+        let s = Settings { rt_shadows: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&s, true).defines(), ["RT_SHADOWS"]);
+        assert!(RenderVisuals::from_settings(&s, false).defines().is_empty());
+        assert!(!RenderVisuals::from_settings(&Settings::default(), true).rt_shadows, "off by default");
     }
 
     #[test]

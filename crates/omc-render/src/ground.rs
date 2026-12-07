@@ -131,7 +131,7 @@ pub struct GroundKey {
 impl GroundKey {
     /// The shader's defines for the ground (`boxes` false) or the ground boxes.
     pub fn shader_defines(&self, boxes: bool) -> Vec<&'static str> {
-        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS")).collect();
+        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "RT_SHADOWS")).collect();
         if self.detail && (!boxes || self.box_grain) {
             d.push("GROUND_DETAIL");
         }

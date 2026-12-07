@@ -1,6 +1,10 @@
 // The frame's view, fog and start lamps, shared by every world shader (omc::view).
 #define_import_path omc::view
 
+#ifdef RT_SHADOWS
+enable wgpu_ray_query;
+#endif
+
 struct View {
     view_proj: mat4x4<f32>,
     // The eye, scene feet; w unused.
@@ -62,6 +66,11 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(2) var shadow_maps: texture_depth_2d_array;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
+#ifdef RT_SHADOWS
+// OMC only: what casts the sun's shadow by ray queries (rt_shadows.rs): the solid placed models, the ground with Natural
+// light, the trucks and what the simulation moved.
+@group(0) @binding(4) var rt_scene: acceleration_structure;
+#endif
 
 // three.js's linear Fog, by the view depth.
 fn fog_mix(color: vec3<f32>, depth: f32) -> vec3<f32> {
@@ -81,12 +90,12 @@ fn shadow_read(uv: vec2<f32>, i: u32, z: f32) -> f32 {
     return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, i, z);
 }
 
-// How much of the sun reaches `world` (normal `n`, view depth `depth`): 1 in the open (sun-shadows.js COMPARED_PARS).
-// The cascade is the one whose band of view depth the point lies in; past the last, none. Cascade 0 is read as
-// three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`), the others in one.
-fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
-    let strength = view.shadow.x;
-    if strength <= 0.0 || depth < 0.0 || depth >= view.shadow_ends.w {
+// The cascades' share of the sun at `world` (normal `n`, view depth `depth`), before the strength: 1 in the open
+// (sun-shadows.js COMPARED_PARS). The cascade is the one whose band of view depth the point lies in; past the last, none.
+// Cascade 0 is read as three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`), the
+// others in one.
+fn cascade_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    if depth >= view.shadow_ends.w {
         return 1.0;
     }
     var i = 3u;
@@ -120,5 +129,40 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
     } else {
         s = shadow_read(uv, i, z);
     }
+    return s;
+}
+
+#ifdef RT_SHADOWS
+// How far a shadow ray reaches toward the sun, feet: the cascades' reach without Natural light (shadows.rs MAX_FAR_FT).
+const RT_REACH_FT: f32 = 10240.0;
+
+// 0 where something solid stands between `world` and the sun, 1 in the open: one ray query, the first hit ends it.
+// The ray leaves from a little off the surface along `n`, further with the distance from the eye as the depth's
+// precision falls, so a face never shades itself.
+fn rt_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    let to_sun = normalize(view.sun.xyz);
+    let lift = 0.15 + depth * 0.0004;
+    // Ray flags: 0x1 force opaque, 0x4 accept the first hit and end the search.
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_scene, RayDesc(0x5u, 0xffu, lift * 0.5, RT_REACH_FT, world + n * lift, to_sun));
+    rayQueryProceed(&rq);
+    let hit = rayQueryGetCommittedIntersection(&rq);
+    return select(1.0, 0.0, hit.kind != 0u);
+}
+#endif
+
+// How much of the sun reaches `world` (normal `n`, view depth `depth`): 1 in the open. OMC's ray-traced shadows
+// (`RT_SHADOWS`) multiply in a ray toward the sun for what is solid; the cascades still hold the cut-outs.
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    let strength = view.shadow.x;
+    if strength <= 0.0 || depth < 0.0 {
+        return 1.0;
+    }
+    var s = cascade_shadow(world, n, depth);
+#ifdef RT_SHADOWS
+    if s > 0.0 {
+        s = s * rt_shadow(world, n, depth);
+    }
+#endif
     return mix(1.0, s, strength);
 }

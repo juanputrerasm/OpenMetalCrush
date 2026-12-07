@@ -80,11 +80,14 @@ pub struct RenderOptions {
     /// Options' Saved shader cache: where the adapter has a pipeline cache (Vulkan), it is opened seeded from the file
     /// this reads (`pipeline_cache`); None, no cache.
     pub pipeline_cache: Option<crate::pipeline_cache::CacheLoad>,
+    /// Options' Ray-traced shadows (OMC only, rt_shadows.rs): the device is asked for ray queries where the adapter has
+    /// them. Off, it is opened as before, and a race asking for them draws the cascades alone (`Renderer::usable`).
+    pub ray_query: bool,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        RenderOptions { vsync: true, filtered: true, draw_when_hidden: false, first: None, pipeline_cache: None }
+        RenderOptions { vsync: true, filtered: true, draw_when_hidden: false, first: None, pipeline_cache: None, ray_query: false }
     }
 }
 
@@ -798,6 +801,12 @@ pub struct Renderer {
     sample_counts: [(wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags); 2],
     /// The next race's pipelines, being built (`prepare_visuals`).
     pending: Option<Pending>,
+    /// Ray-traced shadows (rt_shadows.rs): the adapter has ray queries, the device was opened with them, the view's
+    /// group's top level while a race draws without them, and the loaded track's structures while it draws with them.
+    rt_supported: bool,
+    ray_query: bool,
+    rt_empty: Option<wgpu::Tlas>,
+    rt_scene: Option<crate::rt_shadows::RtScene>,
     /// The ground's pipelines (ground.rs), built with them, and the last built.
     ground_pending: Option<crate::ground::PendingGround>,
     /// The race's world and ground pipelines with the pools, built on a thread once its weather may change to one that
@@ -1039,11 +1048,21 @@ impl Renderer {
         if cached.is_some() {
             features |= wgpu::Features::PIPELINE_CACHE;
         }
+        // Ray-traced shadows (rt_shadows.rs): ray queries are one of wgpu's experimental features, which it gives only
+        // to a device that says it accepts them.
+        let rt_supported = crate::rt_shadows::supported(&adapter);
+        let ray_query = options.ray_query && rt_supported;
+        if ray_query {
+            features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("omc"),
             required_features: features,
             required_limits: adapter.limits(),
             memory_hints: wgpu::MemoryHints::Performance,
+            // SAFETY: wgpu's token for its experimental features; the one asked for is ray queries, used only as
+            // rt_shadows.rs does (acceleration structures built before the passes that read them).
+            experimental_features: if ray_query { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             ..Default::default()
         }))
         .map_err(|e| RenderError::Device(e.to_string()))?;
@@ -1068,8 +1087,11 @@ impl Renderer {
         let depth = depth_view(&device, config.width, config.height);
         let mut shaders = Shaders::new().map_err(RenderError::Shader)?;
         let sample_counts = [format, crate::post::HDR].map(|f| (f, adapter.get_texture_format_features(f).flags));
+        let usable = |v: RenderVisuals| RenderVisuals { rt_shadows: v.rt_shadows && ray_query, ..v };
+        let options = RenderOptions { first: options.first.map(usable), ..options };
         let first = options.first.map(|v| set_key(&config, &sample_counts, &v).1);
-        let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }))?;
+        let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }), ray_query)?;
+        let rt_empty = ray_query.then(|| crate::rt_shadows::empty_tlas(&device, &queue));
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -1179,12 +1201,27 @@ impl Renderer {
             extension: None,
             depth_read: false,
             sun_shadows_held: false,
+            rt_supported,
+            ray_query,
+            rt_empty,
+            rt_scene: None,
         };
         // The first race's ground and passes over the picture start building at once.
         if let Some(v) = options.first {
             renderer.prepare_visuals(&v);
         }
         Ok(renderer)
+    }
+
+    /// Ray-traced shadows (Options, Display): whether the graphics card has ray queries, and whether this run's device
+    /// was opened with them (`RenderOptions::ray_query`; a change shows from the next start).
+    pub fn ray_query(&self) -> (bool, bool) {
+        (self.rt_supported, self.ray_query)
+    }
+
+    /// `visuals` as this device can draw them: no ray-traced shadows without ray queries.
+    fn usable(&self, visuals: &RenderVisuals) -> RenderVisuals {
+        RenderVisuals { rt_shadows: visuals.rt_shadows && self.ray_query, ..*visuals }
     }
 
     /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now.
@@ -1197,6 +1234,7 @@ impl Renderer {
     /// (OpenMTM2 compiles its materials while the track is built: render/scenery.js `compile`), so `load_track` finds
     /// them made. Pipelines already built are not built again.
     pub fn prepare_visuals(&mut self, visuals: &RenderVisuals) {
+        let visuals = &self.usable(visuals);
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
         let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops };
@@ -1571,6 +1609,8 @@ impl Renderer {
     }
 
     pub fn load_track(&mut self, scene: &TrackScene, trucks: &[TruckModel], visuals: &RenderVisuals) {
+        let visuals = &self.usable(visuals);
+        self.rt_scene = None;
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.post = None;
@@ -1818,6 +1858,11 @@ impl Renderer {
         // What casts the sun's shadow into the kept copies (`enableSunShadows`): the ground boxes but not the ground,
         // water or road, and nothing blended; every placed object.
         let mut casters: Vec<(Draw, u32, u32)> = Vec::new();
+        // Ray-traced shadows (rt_shadows.rs): what is solid casts by rays, not into the kept copies; the ground boxes'
+        // draws and each placed model's, with their instances.
+        let rt_on = self.visuals.rt_shadows && scene.sun_shadows;
+        let mut rt = crate::rt_shadows::RtInput::default();
+        let mut rt_boxes: Vec<Draw> = Vec::new();
         let identity = Instance { model: Mat4::IDENTITY.to_cols_array(), info: [0; 4] };
         let identity_slot = instances.len() as u32;
         instances.push(identity);
@@ -1854,7 +1899,11 @@ impl Renderer {
                     statics.push((dr, identity_slot, 1));
                 }
                 if casts && !dr.key.blended {
-                    casters.push((dr, identity_slot, 1));
+                    if rt_on && geo.solid(&dr) {
+                        rt_boxes.push(dr);
+                    } else {
+                        casters.push((dr, identity_slot, 1));
+                    }
                 }
                 if ground && !dr.key.blended {
                     ground_casters.push(dr);
@@ -1923,12 +1972,26 @@ impl Renderer {
             if let Some(k) = animated {
                 keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
             }
+            // A placed model that keeps its shape casts by rays (rt_shadows.rs); its cut-outs into the kept copies.
+            let traced = rt_on && !obj.facing && animated.is_none();
             for &dr in &draws {
                 statics.push((dr, base, obj.placements.len() as u32));
-                casters.push((dr, base, obj.placements.len() as u32));
+                if !(traced && geo.solid(&dr)) {
+                    casters.push((dr, base, obj.placements.len() as u32));
+                }
+            }
+            if traced {
+                let runs = geo.rt_runs(&draws);
+                if !runs.is_empty() {
+                    let mesh = rt.meshes.len() as u32;
+                    rt.meshes.push(runs);
+                    rt.statics.extend((base..instances.len() as u32).map(|slot| (mesh, slot, Mat4::from_cols_array(&instances[slot as usize].model))));
+                }
             }
             let scale = obj.placements.iter().map(|p| p.local_scale.iter().fold(0f32, |a, b| a.max(b.abs()))).fold(1f32, f32::max);
-            object_draws.push((draws, reach * scale));
+            // Moved, it casts with what moves: by rays where it is traced, its cut-outs alone into the cascades.
+            let cast: Vec<Draw> = if traced { draws.iter().filter(|dr| !geo.solid(dr)).copied().collect() } else { draws };
+            object_draws.push((cast, reach * scale));
         }
         // Community Patch 4's trees and grass (vegetation.rs): each layer's mesh with the world's, its instances by chunk
         // after the placed objects' (`info.y` the chunk, `info.w` the band).
@@ -2033,15 +2096,37 @@ impl Renderer {
             Vec::new()
         };
         let drag_beams: Vec<Draw> = scene.drag_beams.as_ref().map(|m| geo.add(m)).unwrap_or_default();
+        // The rest of what casts by rays: the ground boxes, the ground with Natural light, the trucks' parts.
+        if rt_on {
+            let mut mesh_of = |runs: crate::rt_shadows::MeshRuns| {
+                (!runs.is_empty()).then(|| {
+                    rt.meshes.push(runs);
+                    rt.meshes.len() as u32 - 1
+                })
+            };
+            if let Some(mesh) = mesh_of(geo.rt_runs(&rt_boxes)) {
+                rt.statics.push((mesh, identity_slot, Mat4::IDENTITY));
+            }
+            if let Some(coarse) = mesh_of(geo.rt_runs(&ground_casters)) {
+                rt.ground = Some((mesh_of(geo.rt_runs(&ground_fine_casters)), coarse));
+            }
+            for t in &loaded {
+                let parts: Vec<&Vec<Draw>> = std::iter::once(&t.body).chain(&t.wheels).chain(&t.axles).collect();
+                rt.trucks.push(std::array::from_fn(|k| mesh_of(geo.rt_runs(parts[k].iter()))));
+            }
+        }
         // The keyframed models' poses are written into the vertices (keyframed.rs).
         let vertex_usage = if keyframed_meshes.is_empty() { wgpu::BufferUsages::VERTEX } else { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE };
+        // The acceleration structures are built from the track's own vertices and indices.
+        let rt_input = if rt_on { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        let vertex_usage = vertex_usage | rt_input;
         let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage, &mut bytes);
         let keyframed = crate::keyframed::Keyframed::new(d, &mut self.shaders, &vertices, &keyframed_meshes).unwrap_or_else(|e| {
             eprintln!("keyframed models: {e}");
             None
         });
         bytes += keyframed.as_ref().map(|k| k.bytes).unwrap_or(0);
-        let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX, &mut bytes);
+        let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX | rt_input, &mut bytes);
         let instance_buf = buffer(d, "instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, &mut bytes);
         // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
         // glows.
@@ -2055,6 +2140,12 @@ impl Renderer {
             mapped_at_creation: false,
         });
         bytes += truck_instances.size();
+        let rt_scene = rt_on.then(|| {
+            rt.truck_capacity = truck_capacity / TRUCK_SLOTS;
+            let r = crate::rt_shadows::RtScene::new(d, rt);
+            bytes += r.bytes;
+            r
+        });
         let shadow_tex = |label: &str, size: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
             *bytes += (size * size * 4) as u64 * CASCADES as u64;
             d.create_texture(&wgpu::TextureDescriptor {
@@ -2105,6 +2196,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
                 ]
                 .into_iter()
+                .chain(rt_scene.as_ref().map(|r| &r.tlas).or(self.rt_empty.as_ref()).map(|t| wgpu::BindGroupEntry { binding: 4, resource: t.as_binding() }))
                 .chain(atmosphere.entries())
                 .collect::<Vec<_>>(),
             })
@@ -2163,8 +2255,9 @@ impl Renderer {
                         }
                         enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *base..*base + count);
                     }
-                    // The ground in each copy of the world (instance k its copy k), from behind.
-                    if !ground_casters.is_empty() {
+                    // The ground in each copy of the world (instance k its copy k), from behind; by rays with the
+                    // ray-traced shadows.
+                    if !ground_casters.is_empty() && rt_scene.is_none() {
                         enc.set_bind_group(0, &shadow_static_group, &[((SLOT_GROUND + i) as u64 * CASTER_STRIDE) as u32]);
                         enc.set_pipeline(&self.pipelines.ground_caster);
                         let n_copies = if scene.single_copy { 1 } else { 9 };
@@ -2372,6 +2465,7 @@ impl Renderer {
             truck_reflection,
             weather: TrackWeather { atmosphere, precipitation, flare, last_time: None, cab_covers },
         });
+        self.rt_scene = rt_scene;
         let cascades = if self.visuals.light { Cascades::new(scene.world_ft).natural() } else { Cascades::new(scene.world_ft) };
         self.shadow_frames = ShadowFrames { cascades, ..Default::default() };
         // The keyframed placements cast with what moves from the start (their instances' `info.y` 1).
@@ -2804,6 +2898,9 @@ impl Renderer {
         let mut truck_slots: Vec<u32> = Vec::new();
         let mut loose_now: Vec<(u32, usize)> = Vec::new();
         let mut cast_moved = keyframes_moved;
+        // The trucks' parts as the ray-traced shadows place them (rt_shadows.rs).
+        let rt_live = self.rt_scene.is_some();
+        let mut rt_trucks: Vec<crate::rt_shadows::PlacedPart> = Vec::new();
         // Each truck's body matrix, drawn or not (the 3D cockpit hangs from the one the view sits in), and the 3D
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
@@ -2864,6 +2961,11 @@ impl Renderer {
                 let base = inst.len() as u32;
                 movers.push(Caster { center: body.w_axis.truncate(), radius: model.radius });
                 truck_slots.push(base);
+                if rt_live {
+                    rt_trucks.push((d.model, 0, body));
+                    rt_trucks.extend(wheels.iter().enumerate().filter(|(k, _)| !look.hidden_tires.get(*k).copied().unwrap_or(false)).map(|(k, m)| (d.model, 1 + k, *m)));
+                    rt_trucks.extend(axles.iter().enumerate().filter(|(k, _)| !look.hidden_axles.get(*k).copied().unwrap_or(false)).map(|(k, m)| (d.model, 5 + k, *m)));
+                }
                 // The bars, shocks and driveshafts, near the eye only (`FINE_PARTS_FT`).
                 let near = (body.w_axis.truncate() - eye).length() < crate::truck_parts::FINE_PARTS_FT;
                 let fine = model.ribbons.filter(|_| near);
@@ -3126,6 +3228,14 @@ impl Renderer {
         if let Some(k) = self.track.as_ref().and_then(|t| t.keyframed.as_ref()) {
             k.dispatch(&mut encoder);
         }
+        // The ray-traced shadows' top level (rt_shadows.rs), every frame (the first builds the meshes too), before any pass
+        // that reads the view's group.
+        if let (Some(rt), Some(t)) = (self.rt_scene.as_mut(), self.track.as_ref()) {
+            let held = &frames.loose;
+            let loose = |slot: u32| held.get(&slot).map(|l| l.0);
+            let layout = crate::rt_shadows::VertexLayout { stride: std::mem::size_of::<Vertex>() as u64 };
+            rt.build(&mut encoder, (&t.vertices, &t.indices, &layout), frames.offset, &copies, t.ground_casts, &loose, &rt_trucks);
+        }
         let timer = self.timer.as_ref();
         // The sun's shadows (`SunShadows.update` and the shadow pass), before the picture that reads them.
         // A sun under the horizon casts nothing, nor a shadow of no strength (Pitch Black with Natural light).
@@ -3206,7 +3316,11 @@ impl Renderer {
                     }
                 }
                 // What moves, over it, where its shadow can fall in this cascade's band.
-                let (shown, patches) = frames.cascades.overlay(i, &movers, eye, fwd, far);
+                let (mut shown, patches) = frames.cascades.overlay(i, &movers, eye, fwd, far);
+                // The trucks cast by rays with the ray-traced shadows (rt_shadows.rs).
+                if rt_live {
+                    shown.retain(|&k| k >= truck_slots.len());
+                }
                 frames.cascades.cascades[i].drawn = if shown.is_empty() { Some(Vec::new()) } else { shadows::patches_to_restore(patches) };
                 if shown.is_empty() {
                     continue;
@@ -4360,6 +4474,9 @@ struct Geometry {
     coverage: bool,
     /// The rare keys the parts added take (`PipeKey::rare`).
     rare: std::collections::BTreeSet<PipeKey>,
+    /// The runs of indices whose material cuts out (`Material::cutout`), in order: they stay in the cascades with the
+    /// ray-traced shadows (rt_shadows.rs), a ray seeing no texture.
+    cutouts: Vec<(u32, u32)>,
 }
 
 /// Community Patch 3's shading packed for world.wgsl's `CP3` variant. The first word: the normal map's layer (bits 0
@@ -4434,6 +4551,11 @@ impl Geometry {
         // Neighbouring parts with one texture array and one pipeline are one draw: each vertex carries its own layer,
         // lamp and cut-out, so nothing else tells them apart.
         let mut out: Vec<Draw> = Vec::new();
+        let from = self.cutouts.len();
+        for p in m.parts.iter().filter(|p| p.index_count > 0 && p.material.cutout) {
+            self.cutouts.push((first + p.first_index, first + p.first_index + p.index_count));
+        }
+        self.cutouts[from..].sort_unstable();
         for p in m.parts.iter().filter(|p| p.index_count > 0) {
             let d = Draw {
                 array: p.material.texture.map(|t| t.array as usize + 1).unwrap_or(0),
@@ -4460,6 +4582,19 @@ impl Geometry {
         }
         out
     }
+
+    /// Whether a ray can stand for the draw's shadow (rt_shadows.rs): nothing in it cuts out, and it is not added light.
+    fn solid(&self, dr: &Draw) -> bool {
+        let (from, to) = (dr.first_index, dr.first_index + dr.index_count);
+        // The first cut-out run that ends past the draw's start, if it begins before the draw's end.
+        let k = self.cutouts.partition_point(|&(_, end)| end <= from);
+        !dr.key.additive && self.cutouts.get(k).is_none_or(|&(start, _)| start >= to)
+    }
+
+    /// The draws' runs as the acceleration structures take them (rt_shadows.rs).
+    fn rt_runs<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>) -> crate::rt_shadows::MeshRuns {
+        draws.into_iter().filter(|dr| self.solid(dr)).filter_map(|dr| crate::rt_shadows::run_of(&self.indices, dr.first_index, dr.index_count, dr.base_vertex)).collect()
+    }
 }
 
 /// The chain of passes and the world's pipelines `visuals` ask for in a window configured so.
@@ -4471,7 +4606,9 @@ fn set_key(config: &wgpu::SurfaceConfiguration, counts: &[(wgpu::TextureFormat, 
     (chain, key)
 }
 
-fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey) -> Result<Pipelines, RenderError> {
+/// `ray_query`: the device has ray queries, and the view's group holds the top level the lit materials trace (binding 4,
+/// view.wgsl `rt_scene`) whether a race draws with them or not.
+fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, ray_query: bool) -> Result<Pipelines, RenderError> {
     let shadow = shaders.module(d, SHADOW, &[]).map_err(RenderError::Shader)?;
     let shadow_restore = shaders.module(d, SHADOW_RESTORE, &[]).map_err(RenderError::Shader)?;
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
@@ -4500,6 +4637,7 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey) -> Resu
             wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
         ]
         .into_iter()
+        .chain(ray_query.then_some(wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None }))
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
         .collect::<Vec<_>>(),

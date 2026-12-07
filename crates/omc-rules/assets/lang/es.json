@@ -8382,5 +8382,21 @@
  {
   "tag": "Save and close",
   "text": "Guardar y cerrar"
+ },
+ {
+  "tag": "Ray-traced shadows",
+  "text": "Sombras con trazado de rayos"
+ },
+ {
+  "tag": "Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start",
+  "text": "Sombras del sol nítidas de los camiones, los modelos y el suelo, trazadas con rayos en la tarjeta gráfica; los árboles, las vallas y otros recortes conservan los mapas de sombras. Requiere Texturas suavizadas. No está en OpenMTM2. Desde el próximo inicio"
+ },
+ {
+  "tag": "This graphics card or its driver cannot ray trace for the game",
+  "text": "Esta tarjeta gráfica o su controlador no puede trazar rayos para el juego"
+ },
+ {
+  "tag": "Restart the game to use ray-traced shadows",
+  "text": "Reinicia el juego para usar las sombras con trazado de rayos"
  }
 ]
