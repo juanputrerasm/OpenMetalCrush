@@ -10,7 +10,7 @@ next race. On a card that cannot trace, the switches are greyed out and the stor
 | Ray-traced sun shadows (`rtShadows`) | the sun's shadow, a ray to the sun from each point drawn | the shadow cascades (render/sun-shadows.js) |
 | Ray-traced reflections (`rtReflections`) | Reflective water and Rain puddles reflect what a ray meets | screen-space reflections (they are not drawn while this is on) |
 | Ray-traced ambient occlusion (`rtAmbientOcclusion`) | short rays from each point, at half size, kept from frame to frame with TAA, through GTAO's blur | GTAO's estimate from the depth buffer |
-| Ray-traced lamp shadows (`rtLampShadows`) | the lights on the ground and the trucks' beams are cut by what stands in their light | three.js's spot lights, which cast nothing |
+| Ray-traced lamp shadows (`rtLampShadows`) | the trucks' lamps are lights, their beams the light the air scatters and what they light their own light, cut by what stands in it | the trucks' pools and the stylised beams, which cast nothing |
 
 For a run only: `--rt all`, or any of `shadows`, `reflections`, `ao`, `lamps` comma separated (not stored).
 
@@ -41,7 +41,8 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   track with very many layers) in a storage buffer (`Texels`, `shaders/rt_texels.wgsl`). wgpu does not allow an array
   of textures in a bind group beside a uniform buffer, and the view's group holds the view's uniform.
 - The rays' bindings are the view's group 0, bindings 20 to 25, on every device that traces (an empty scene where the
-  race traces nothing), and group 1 of the ambient occlusion's pass. Binding 26 is the beams' maps (`BEAM_BINDING`).
+  race traces nothing), and group 1 of the ambient occlusion's pass. Bindings 26 and 27 are the beams' maps and the
+  frame's beams (`BEAM_BINDING`).
 
 ## The parts
 
@@ -60,19 +61,38 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   (post.wgsl `ao_seen`). With TAA, GTAO's estimate too, it is laid on inside TAA's pass (taa.wgsl `TAA_AO`, post.rs
   `Chain::ao_in_taa`) instead of by a pass of its own over the whole picture: on the frame's light once it is gathered,
   and on the bounds the frame before is held to.
-- **Lamps** (light.wgsl `pools_light`, glow.wgsl `fs_shaft`): a light on the ground reaches a point only along a clear
-  ray. The game's own headlight pool stands inside its truck (truck_lights.rs `place_headlight_pools`), so a pool's ray
-  leaves out the truck it stands in (renderer.rs `pool_owners`). Every beam, the base look's too, is drawn as "Truck
-  lamps"' light in the air, each of its ten steps lit only where nothing stands between it and the lamp: a truck
-  ahead, the ground or a wall cuts it. The beams are seen in a slight haze however clear the night: the weather's air
-  (`BEAM_AIR`) is at least 0.25 times how dark the weather is.
-- **Beams' maps** (rt_beams.wgsl, rt.rs `trace_beams`, glow.wgsl `RT_BEAM_MAPPED`): instead of a ray back to the lamp
-  from each step of each point of a beam, a compute pass traces each beam's map once a frame, from its lamp: 256 by 256
-  ways out of the lamp across the beam, each keeping how far the light gets along it before something stops it. The
-  map's inner part holds the beam's own ways evenly, out to twice its widest slope at its end; its rim holds every
-  wider way out to the lamp's own plane, so the air beside the lamp is in it too. A step is lit where it is nearer the
-  lamp than what stops its way, blended over the four nearest ways (glow.wgsl `beam_lit`). Up to 64 beams a frame are
-  mapped (`BEAM_MAX`); any past them trace their own rays as before, as the headset's beams do. The map does not
+- **Lamps** (lamps.wgsl, glow.wgsl `lamp_air`, light.wgsl `pools_light`): each lamp with a beam, the base look's too,
+  is a light, as a real lamp is. A spot light at the lamp (glow.rs `lamp_shaft`): its light falls off as the square of
+  the distance (the lamp a disc of its own radius, so it stays finite just before it), across its beam as a bell that
+  is an eighth of its middle's at the drawn cone's edge and ends at 1.3 times that angle, out to twice the cone's length
+  as its pool reached (`POOL_REACH`), thinned by the air it crosses. A pair of headlights 0.6 of the cone's length ahead
+  light the ground as their truck's pool did (glow.rs `lamp_strength`, the pool's strength by daylight with "Truck
+  lamps"); nearer they light it more, farther less. The track lights' beams with "Truck lamps" are lights the same way,
+  as strong as their pools.
+  - In the air (glow.wgsl `lamp_air`): a beam is the light the air scatters toward the eye. It is summed along the line
+    of sight inside the light's own cone, six points a pixel spread evenly in the angle they make at the lamp
+    (equi-angular sampling, Kulla and Fajardo 2012), moved from frame to frame for the temporal anti-aliasing to
+    gather, each lit where its beam's map says, out to 1.5 times the cone's length, where the air's light is let down to
+    nothing (glow.rs `AIR_REACH`). The air sends most of the light on and some back (two Henyey-Greenstein
+    lobes), so a lamp facing the eye glows and a beam seen from behind is fainter. The line of sight stops where the
+    scene's depth says something stands, so a beam behind a truck or a wall is not seen through it. The air thins the
+    light by 0.012 a foot for each unit of the weather's air (`BEAM_AIR`, at least 0.25 times how dark the weather is:
+    a night's 0.006 a foot), and shows four times what that thinning scatters (lamps.wgsl `AIR_GLOW`, as engines give
+    each light a volumetric scattering intensity): the haze and dust lit about a race's trucks, without dimming the
+    light on the ground as that much air would.
+  - On what it falls on (lamps.wgsl `lamps_light`): the trucks' lamps light each face with their own light, cut where
+    their beams' maps say something stands between, in place of the trucks' headlight pools (but the cockpit's own
+    truck's, whose lamps are not drawn from inside it). The gantry's light and the track lights' pools stay three.js's
+    spot lights, each reaching a point only along a clear ray; the game's own headlight pool stands inside its truck
+    (truck_lights.rs `place_headlight_pools`), so a pool's ray leaves out the truck it stands in (renderer.rs
+    `pool_owners`).
+- **Beams' maps** (rt_beams.wgsl, rt.rs `trace_beams`): instead of a ray back to the lamp from each point its light
+  reaches, a compute pass traces each beam's map once a frame, from its lamp: 256 by 256 ways out of the lamp spread
+  evenly over its light's cone, each keeping how far the light gets along it before something stops it. A point of the
+  air is lit where it is nearer the lamp than what stops the way nearest its own (lamps.wgsl `lamp_seen_near`); a face
+  is blended over the four nearest ways, its own distance let by as far as a way spans across it at its slant, so it
+  does not shadow itself (`lamp_seen`). Up to 64 beams a frame are mapped (`BEAM_MAX`), the trucks' first; any past
+  them trace their own rays for their light in the air, as the headset's beams do, and light nothing. The map does not
   depend on the eye, so the mirror's beams read the same maps.
 
 ## Cost
@@ -82,14 +102,15 @@ GPU time a frame on a Radeon RX 9070 XT (Mesa RADV), 1280x720, Max preset, froze
 
 | Scene | Not traced | All four traced | Of it, the scenes made again |
 |---|---|---|---|
-| TPARK, clear | 0.22 ms | 0.38 ms | 0.09 ms |
-| SNAKE, clear | 0.25 ms | 0.37 ms | 0.09 ms |
-| ROCKQRY, dusk (beams) | 0.25 ms | 0.61 ms | 0.09 ms |
-| CRAZY98, night (beams) | 0.29 ms | 0.84 ms | 0.27 ms |
+| TPARK, clear | 0.22 ms | 0.37 ms | 0.09 ms |
+| SNAKE, clear | 0.25 ms | 0.39 ms | 0.09 ms |
+| ROCKQRY, dusk (beams) | 0.24 ms | 0.71 ms | 0.09 ms |
+| CRAZY98, night (beams) | 0.27 ms | 0.96 ms | 0.27 ms |
 
 The moving scene is made again whole each frame (wgpu has no refit), and CRAZY98's keyframed models are built again as
-their poses change. The beams' maps (`rays`) take about 0.2 ms at night whatever the picture's size; the beams' light
-reading them, about 0.05 ms at this size. `--bench` gives each phase's time (`omc_render::timing::PASSES`).
+their poses change. The beams' maps (`rays`) take about 0.25 ms at night whatever the picture's size; the beams' light
+in the air reading them, about 0.05 ms at this size, 0.55 to 0.9 ms at 3840x2160; the lamps' light on the world,
+about 0.1 ms there. `--bench` gives each phase's time (`omc_render::timing::PASSES`).
 
 At 3840x2160 with every Enhanced part on (TAA with TAAU, GTAO, screen-space reflections, all four traced), an autopilot
 race, frames a second:
@@ -98,8 +119,8 @@ race, frames a second:
 |---|---|---|
 | TPARK, clear | 518 | 473 |
 | SNAKE, clear | 489 | 455 |
-| ROCKQRY, dusk (beams) | 385 | 274 |
-| CRAZY98, night (beams) | 328 | 263 |
+| ROCKQRY, dusk (beams) | 339 | 253 |
+| CRAZY98, night (beams) | 308 | 249 |
 | BAJA, rain | 473 | 379 |
 | ALASKA, snow | 431 | 379 |
 | AZTEC, fog | 512 | 453 |
@@ -107,9 +128,12 @@ race, frames a second:
 
 ## Known limits
 
-- The track lights' beams in the base look (Community Patch 3) are not traced; with "Truck lamps" they are.
-- A truck's own headlight pool is never shadowed by that truck.
-- The mirror's beams past the 64 mapped take the race camera's line of sight for their rays.
-- A beam's map is 256 ways across, some 0.2 ft apart at the end of a beam 20 ft wide: the shadow in the air of a thin
-  thing far down a beam is a little soft.
+- The track lights' beams in the base look (Community Patch 3) are not traced; with "Truck lamps" they are, as lights
+  in the air, while their pools stay the game's.
+- With more than 64 trucks' beams in a frame the trucks' pools come back in place of their lamps' light on the world,
+  and a truck's own pool is never shadowed by that truck.
+- The mirror's beams are worked out along the race camera's lines of sight, as their frusta are aimed at its eye, and do
+  not stop at what stands in the mirror's view.
+- A beam's map is 256 ways across, some 0.07 ft apart 50 ft down a headlight's light: the shadow of a thin thing far
+  down a beam is a little soft.
 - The reflected art has no mipmaps: far off it is a little grainy where the temporal anti-aliasing is off.

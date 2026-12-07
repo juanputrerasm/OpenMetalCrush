@@ -2,7 +2,8 @@
 //! sprites and beams, `lensTexture`) and `src/render/light-beam.js` (`beamGeometry`, `beamMaterial`, and with "Truck
 //! lamps" `shaftGeometry`, `shaftMaterial`, `aimShaft`): the frame's lenses and beams as world-space triangles, drawn by
 //! `shaders/glow.wgsl` added to the picture. Which lamp is lit, how bright and where it aims are the app's
-//! (`omc_rules::truck_lights`); this only draws them.
+//! (`omc_rules::truck_lights`); this only draws them. With ray-traced lamp shadows (an OpenMetalCrush desktop addition,
+//! docs/RAY_TRACING.md) a beam is its lamp's light in the air instead (`lamp_shaft`, `lamp_strength`, lamps.wgsl).
 
 use crate::scene::Beam;
 use bytemuck::{Pod, Zeroable};
@@ -120,22 +121,55 @@ pub(crate) struct ShaftVertex {
 
 /// The vertices of one beam as light in the air (`shaft`): twelve a side (glow.wgsl `SHAFT_VERTS`).
 pub(crate) const SHAFT_VERTS: usize = BEAM_SIDES * 12;
-/// The ways out of a lamp its beam's map holds (rt_beams.wgsl, glow.wgsl `RT_BEAM_SPREAD`): this many times the beam's
-/// widest slope at its end each way. A point of the air whose way is wider (beside the lamp, within a few feet of it)
-/// traces its own ray.
-pub(crate) const BEAM_SPREAD: f32 = 2.0;
 
 /// A beam's lamp, frame and shape in the scene, read back from its `SHAFT_VERTS` vertices (`shaft`): its first side's
-/// ring point (0, -radius at the lamp, 0), the lamp (0, 0, 0) and the end (0, 0, length) are its vertices 0, 6 and 9;
-/// and the spread of the ways its map holds (`BEAM_SPREAD`). For the beams' maps the rays trace (rt.rs `trace_beams`).
-pub(crate) fn shaft_frame(v: &[ShaftVertex]) -> crate::rt::BeamFrame {
+/// ring point (0, -radius at the lamp, 0), the lamp (0, 0, 0) and the end (0, 0, length) are its vertices 0, 6 and 9.
+/// The beam is a lamp's light in the air (`lamp_shaft`), whose light reaches on past it (`LAMP_REACH` against
+/// `AIR_REACH`). The ways its map holds (rt_beams.wgsl) are those its lamp's light goes along (lamps.wgsl), the cone
+/// from the lamp out to its end's radius less the lamp's. With `lights` its light lights what it falls on (lamps.wgsl
+/// `lamps_light`). For the beams' maps the rays trace (rt.rs `trace_beams`).
+pub(crate) fn shaft_frame(v: &[ShaftVertex], lights: bool) -> crate::rt::BeamFrame {
     let lamp = Vec3::from(v[6].pos);
     let z = (Vec3::from(v[9].pos) - lamp).normalize_or(Vec3::Z);
     let y = (lamp - Vec3::from(v[0].pos)).normalize_or(Vec3::Y);
     let x = y.cross(z);
     let w = |a: Vec3| [a.x, a.y, a.z, 0.0];
     let [len, base, rim, _] = v[0].shape;
-    crate::rt::BeamFrame { lamp: w(lamp), x: w(x), y: w(y), z: w(z), shape: [len, base, rim, BEAM_SPREAD * rim.max(base) / len] }
+    let [r, g, b] = v[0].tint;
+    let slope = (rim - base).max(0.01) / len;
+    let reach = len * (LAMP_REACH / AIR_REACH);
+    crate::rt::BeamFrame { lamp: w(lamp), x: w(x), y: w(y), z: w(z), shape: [reach, base, base + slope * reach, slope], light: [r, g, b, lights as u32 as f32] }
+}
+
+/// A lamp's light across its beam goes out this many times as wide as its drawn cone (lamps.wgsl `lamp_profile`).
+pub(crate) const LAMP_OUTER: f32 = 1.3;
+/// How far a lamp's light reaches, as a share of its drawn cone's length: as far as its pool did (`POOL_REACH`).
+const LAMP_REACH: f32 = omc_rules::truck_lights::POOL_REACH as f32;
+/// How far its light in the air is drawn, as a share of the cone's length, let down to nothing there (glow.wgsl
+/// `lamp_air`): past it the air it lights shows little, and the beams' frusta would cover much more of the picture.
+const AIR_REACH: f32 = 1.5;
+/// Where along its drawn cone a lamp lights the ground as strongly as its truck's pool did, as a share of the cone's
+/// length (`lamp_strength`): nearer, more strongly, as a lamp does; farther, less.
+const LAMP_AT: f32 = 0.6;
+/// The share of its truck's pool a headlight's light is: a pair of them light as one pool did.
+pub(crate) const LAMP_SHARE: f32 = 0.5;
+
+/// The strength of a lamp's light (lamps.wgsl, its light falling off as the square of the distance), its drawn cone
+/// `length` feet long, so that `LAMP_AT` along it, straight ahead, it gives `share` of what a pool of `strength`
+/// (renderer.rs `PoolLight`, which does not fall off) gave there.
+pub(crate) fn lamp_strength(length: f32, strength: f32, share: f32) -> f32 {
+    let at = LAMP_AT * length;
+    share * strength * at * at
+}
+
+/// A beam as its lamp's light in the air (`shaft`, lamps.wgsl): the frustum its light fills, out to `AIR_REACH` times the
+/// drawn cone's length and as wide as it goes (`LAMP_OUTER` times the cone's slope), in `light` (its colour times
+/// `lamp_strength`).
+pub(crate) fn lamp_shaft(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, eye: Vec3, light: [f32; 3]) -> Vec<ShaftVertex> {
+    let (len, base) = (beam.length.max(1e-3), beam.base.max(0.01));
+    let reach = len * AIR_REACH;
+    let slope = (beam.rim.max(0.01) - base).max(0.01) / len * LAMP_OUTER;
+    shaft(body, at, dir, &Beam { length: reach, base, rim: base + reach * slope, fuzz: None }, eye, light)
 }
 
 /// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
@@ -219,13 +253,32 @@ mod tests {
         let body = Mat4::from_rotation_translation(Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.2), Vec3::new(30.0, 4.0, -12.0));
         let v = shaft(&body, Vec3::new(1.0, 3.0, -8.0), Vec3::new(0.2, -0.1, -1.0), &beam, Vec3::new(0.0, 3.0, 20.0), [1.0; 3]);
         assert_eq!(v.len(), SHAFT_VERTS);
-        let f = shaft_frame(&v);
+        let f = shaft_frame(&v, true);
         let axis = |a: [f32; 4]| Vec3::new(a[0], a[1], a[2]);
         for p in &v {
             let l = Vec3::from(p.local);
             let at = axis(f.lamp) + axis(f.x) * l.x + axis(f.y) * l.y + axis(f.z) * l.z;
             assert!((at - Vec3::from(p.pos)).length() < 1e-3, "{at} against {:?}", p.pos);
         }
-        assert_eq!(f.shape, [75.0, 0.5, 10.0, BEAM_SPREAD * 10.0 / 75.0]);
+        // Its light reaches on past the beam drawn (`LAMP_REACH` against `AIR_REACH`), as wide.
+        let k = LAMP_REACH / AIR_REACH;
+        assert!((f.shape[0] - 75.0 * k).abs() < 1e-3 && f.shape[1] == 0.5 && (f.shape[2] - (0.5 + 9.5 * k)).abs() < 1e-3);
+        assert!((f.shape[3] - 9.5 / 75.0).abs() < 1e-6);
+        assert_eq!(f.light, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(shaft_frame(&v, false).light[3], 0.0);
+    }
+
+    /// A lamp's light in the air is drawn half again its drawn cone's length and `LAMP_OUTER` as wide, from the same lamp;
+    /// a pair of them, 0.6 of the cone along, light as its truck's pool did.
+    #[test]
+    fn a_lamps_light_reaches_past_its_drawn_cone() {
+        let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
+        let v = lamp_shaft(&Mat4::IDENTITY, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 0.0, -1.0), &beam, Vec3::new(0.0, 3.0, 20.0), [2.0; 3]);
+        let [len, base, rim, _] = v[0].shape;
+        assert_eq!((len, base), (112.5, 0.5));
+        assert!(((rim - base) / len - LAMP_OUTER * 9.5 / 75.0).abs() < 1e-6);
+        assert_eq!(v[0].tint, [2.0; 3]);
+        let s = lamp_strength(75.0, 2.4, LAMP_SHARE);
+        assert!((2.0 * s / (45.0f32 * 45.0) - 2.4).abs() < 1e-4);
     }
 }

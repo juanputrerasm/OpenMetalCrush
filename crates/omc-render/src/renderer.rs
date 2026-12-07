@@ -368,6 +368,8 @@ struct ViewUniform {
     rt: [f32; 4],
     // The truck each light on the ground belongs to: centre (scene) and reach (`pool_owners`).
     pool_owner: [[f32; 4]; POOL_LIGHTS],
+    // The lamps as lights (view.wgsl `lamps_air`): the race camera's view, the projection's depth terms, the air.
+    lamps_air: [f32; 4],
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
@@ -445,6 +447,12 @@ const TRUCK_SLOTS: usize = 9;
 /// The least air the ray-traced lamps' beams are seen in on the darkest night (truck_lights.rs `BEAM_AIR`, a clear
 /// night's 0.04): a slight haze, less as the weather's light grows, none in full daylight.
 const RT_AIR_FLOOR: f64 = 0.25;
+
+/// How much of the ray-traced lamps' light the air scatters (and so takes out of their way) a foot, for each unit of the
+/// air that shows a beam (`rt_air`): a clear night's haze 0.003 a foot, a night's 0.006 (seen for some 500 ft), dense
+/// fog's 0.02 (seen for some 150 ft) (view.wgsl `lamps_air`, lamps.wgsl; what the air shows of it, lamps.wgsl
+/// `AIR_GLOW`).
+const LAMP_AIR: f64 = 0.012;
 
 /// The frames the rays' noise steps through before it starts again (rt.wgsl `rt_noise`), as the temporal anti-aliasing
 /// gathers some 16 and a float keeps the steps exact.
@@ -667,6 +675,8 @@ struct WorldSet {
     /// With ray-traced lamp shadows, the beams with a map this frame (glow.wgsl `RT_BEAM_MAPPED`, rt.rs `trace_beams`):
     /// no ray traced from their steps, which keeps the pass light (`shaft` draws the beams past them).
     shaft_mapped: Option<wgpu::RenderPipeline>,
+    /// With ray-traced lamp shadows the beams read the scene's depth (glow.wgsl `shaft_depth`, group 2: `draw_glow`).
+    shaft_depth: bool,
 }
 
 impl WorldSet {
@@ -726,6 +736,10 @@ struct Pipelines {
     /// The world's pipeline layout with Community Patch 3's group (`cp3_layout`: the sky it mirrors) third.
     cp3_pl: wgpu::PipelineLayout,
     cp3_layout: wgpu::BindGroupLayout,
+    /// With ray-traced lamp shadows the beams' pipeline layout, the scene's depth third (`shaft_depth_layout`): for a
+    /// single sampled scene and a multisampled one.
+    shaft_pl: [wgpu::PipelineLayout; 2],
+    shaft_depth_layout: [wgpu::BindGroupLayout; 2],
     sky_pl: wgpu::PipelineLayout,
     line_pl: wgpu::PipelineLayout,
 }
@@ -1361,16 +1375,7 @@ impl Renderer {
     /// its truck (truck_lights.rs `place_headlight_pools`), so its rays leave that truck out (light.wgsl `pools_light`).
     fn pool_owners(&self, f: &FrameInput, pools: &[PoolLight]) -> [[f32; 4]; POOL_LIGHTS] {
         let mut out = [[0.0; 4]; POOL_LIGHTS];
-        let Some(t) = &self.track else { return out };
-        let spheres: Vec<(Vec3, f32)> = f
-            .trucks
-            .iter()
-            .filter_map(|d| {
-                let m = t.trucks.get(d.model)?;
-                let (body, _, _) = truck_matrices(&d.pose, &m.hubs, &m.tire_lift);
-                Some((body.w_axis.truncate(), m.radius))
-            })
-            .collect();
+        let spheres: Vec<(Vec3, f32)> = (0..f.trucks.len()).filter_map(|k| self.truck_sphere(f, k)).collect();
         for (k, p) in pools.iter().take(POOL_LIGHTS).enumerate() {
             let at = Vec3::from(p.position);
             if let Some((c, r)) = spheres.iter().filter(|(c, r)| c.distance(at) < *r).min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at))) {
@@ -1378,6 +1383,14 @@ impl Renderer {
             }
         }
         out
+    }
+
+    /// The frame's truck `k` as a sphere about its body (scene): its centre and its model's reach.
+    fn truck_sphere(&self, f: &FrameInput, k: usize) -> Option<(Vec3, f32)> {
+        let d = f.trucks.get(k)?;
+        let m = self.track.as_ref()?.trucks.get(d.model)?;
+        let (body, _, _) = truck_matrices(&d.pose, &m.hubs, &m.tire_lift);
+        Some((body.w_axis.truncate(), m.radius))
     }
 
     /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now (or the XR eye size).
@@ -1417,13 +1430,13 @@ impl Renderer {
             return;
         }
         let (d, q, format) = (self.device.clone(), self.queue.clone(), self.config.format);
-        let layouts = (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone());
+        let layouts = (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone(), self.pipelines.shaft_pl.clone());
         let light = visuals.light;
         let sharpness = visuals.sharpness;
         let rays = self.rt_post_layout.clone();
         let handle = std::thread::spawn(move || {
             let mut shaders = Shaders::new()?;
-            let set = if have_set { None } else { Some(build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2), key).map_err(|e| e.to_string())?) };
+            let set = if have_set { None } else { Some(build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2, &layouts.3), key).map_err(|e| e.to_string())?) };
             let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light, sharpness, rays.as_ref())?) };
             Ok((set, post))
         });
@@ -1446,13 +1459,13 @@ impl Renderer {
             crate::ground::prepare(&self.device, &self.pipelines.view_layout, world_vertex_layout(), gk)
         });
         let have = self.pipelines.spare.iter().any(|s| s.key == key);
-        let (d, layouts) = (self.device.clone(), (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone()));
+        let (d, layouts) = (self.device.clone(), (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone(), self.pipelines.shaft_pl.clone()));
         let world = std::thread::spawn(move || {
             if have {
                 return Ok(None);
             }
             let mut shaders = Shaders::new()?;
-            build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2), key).map(Some).map_err(|e| e.to_string())
+            build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2, &layouts.3), key).map(Some).map_err(|e| e.to_string())
         });
         self.lit_pending = Some(LitPending { visuals: lit, world, ground });
     }
@@ -2755,6 +2768,16 @@ impl Renderer {
     /// Draws a frame and presents it.
     pub fn render(&mut self, f: &FrameInput) -> FrameStats {
         let started = Instant::now();
+        // The ray-traced lamps' beams read the scene's depth (glow.wgsl `scene_reach`): it is made readable.
+        if self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some()) {
+            if let Some(p) = self.post.as_mut() {
+                p.read_depth();
+            }
+            if !self.depth_read {
+                self.depth_read = true;
+                self.depth = renderer_particles::depth_view_read(&self.device, self.config.width, self.config.height, true);
+            }
+        }
         let mut stats = FrameStats { gpu: self.timer.as_ref().and_then(|t| t.last), ..Default::default() };
         let acquired = Instant::now();
         let got = if self.draw_offscreen { wgpu::CurrentSurfaceTexture::Occluded } else { self.surface.get_current_texture() };
@@ -3017,9 +3040,26 @@ impl Renderer {
             Some(t) => omc_rules::track_lights::lights_frame(&t.track_lights, f.camera.position, f.camera.forward, omc_rules::weather::weather_look(f.light.weather).headlights, self.visuals.on.lamps, t.world_ft),
             None => Default::default(),
         };
+        // The ray-traced lamps (docs/RAY_TRACING.md): every beam is its lamp's light in the air (glow.wgsl `lamp_air`), the
+        // base look's too, in air that shows a little of it however clear the night (`rt_air`). With the beams' maps the
+        // trucks' lamps light what they fall on themselves (lamps.wgsl `lamps_light`), in place of their pools, while
+        // every one of them is mapped.
+        let traced_lamps = self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some());
+        let air = omc_rules::truck_lights::beam_air(f.light.weather);
+        let rt_air = air.max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
+        let truck_beams = f.race.lamps.iter().filter(|l| l.beam.is_some() && f.race.inside != Some(l.truck)).count();
+        let lamp_lights = traced_lamps && truck_beams <= crate::rt::BEAM_MAX && self.track.as_ref().and_then(|t| t.rt.as_ref()).is_some_and(|r| r.borrow().maps_beams());
         // The lights on the ground, where the race's pipelines sum them (`RenderVisuals::pools`): the headlights' pools,
-        // the gantry's light and the track lights' nearest pools.
-        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).collect();
+        // the gantry's light and the track lights' nearest pools. Where the lamps are lights only the pool of the truck
+        // the cockpit view sits in is left, as its lamps are not drawn (`inside`).
+        let race_pools: Vec<PoolLight> = if lamp_lights {
+            let inside = f.race.inside.and_then(|k| self.truck_sphere(f, k));
+            let owners = self.pool_owners(f, f.race.pools);
+            f.race.pools.iter().zip(owners).filter(|(_, o)| inside.is_some_and(|(c, _)| o[3] > 0.0 && Vec3::new(o[0], o[1], o[2]) == c)).map(|(p, _)| *p).collect()
+        } else {
+            f.race.pools.to_vec()
+        };
+        let pools: Vec<PoolLight> = race_pools.into_iter().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).collect();
         let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
         let mut u = ViewUniform {
             view_proj: (drawn_proj * view).to_cols_array(),
@@ -3058,6 +3098,7 @@ impl Renderer {
                 [gathers as u32 as f32, self.rt_frame as f32, w as f32, h as f32]
             },
             pool_owner: if self.visuals.rt.lamp_shadows && self.visuals.pools { self.pool_owners(f, &pools) } else { [[0.0; 4]; POOL_LIGHTS] },
+            lamps_air: [traced_lamps as u32 as f32, drawn_proj.w_axis.z, drawn_proj.z_axis.z, (LAMP_AIR * rt_air) as f32],
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -3493,11 +3534,11 @@ impl Renderer {
         let (mut beam_runs, mut lens_runs, mut mirror_lens_runs) = (Vec::new(), Vec::new(), Vec::new());
         // "Truck lamps"' beams as light in the air (light-beam.js `shaftMaterial`), drawn before the lenses.
         let mut shaft_verts: Vec<crate::glow::ShaftVertex> = Vec::new();
-        // The ray-traced lamps (docs/RAY_TRACING.md): every beam is light in the air that what stands in it cuts (glow.wgsl
-        // `fs_shaft`), the base look's too, in air that shows a little of it however clear the night (`rt_air`).
-        let traced_lamps = self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some());
-        let air = omc_rules::truck_lights::beam_air(f.light.weather);
-        let rt_air = air.max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
+        // A traced lamp's strength: its truck's pool's (`place_headlight_pools`), with "Truck lamps" as strongly as the
+        // day leaves it to be seen, shared by its headlights (glow.rs `lamp_strength`). The trucks' beams come first.
+        let daylight = omc_rules::weather::weather_look(f.light.weather).light;
+        let pool_strength = |rich: bool| (omc_rules::truck_lights::POOL_STRENGTH * if rich { omc_rules::truck_lights::headlight_reach(daylight) } else { 1.0 }) as f32;
+        let mut truck_shafts = 0usize;
         if let Some(t) = &self.track {
             let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
             let (right, up_axis) = axes(&view);
@@ -3512,10 +3553,11 @@ impl Renderer {
                 if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
                     if traced_lamps {
                         // A "Truck lamps" beam's strength is its level times the air (race_looks.rs); a base look's its
-                        // level times its cone's opacity: either as the level's shaft in the traced air.
+                        // level times its cone's opacity: either as that level of its lamp's light (glow.rs `lamp_shaft`).
                         let level = if l.rich { intensity as f64 / (omc_rules::truck_lights::SHAFT_INTENSITY * air) } else { intensity as f64 / omc_rules::truck_lights::BEAM_INTENSITY };
-                        let strength = (omc_rules::truck_lights::SHAFT_INTENSITY * level * rt_air) as f32;
-                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * strength)));
+                        let strength = level as f32 * crate::glow::lamp_strength(beam.length, pool_strength(l.rich), crate::glow::LAMP_SHARE);
+                        shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * strength)));
+                        truck_shafts += 1;
                     } else if l.rich {
                         // The eye the shaft is aimed at is the frame's camera's, the mirror's too (`aimShaft`).
                         shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)));
@@ -3551,7 +3593,7 @@ impl Renderer {
                 }
             }
             // The track lights' cones and glows (track-lights.js), fixed in the world: the mirror shows them too.
-            crate::track_lights::append(&track_lights, eye, &mut beam_runs, &mut beam_verts, &mut shaft_verts);
+            crate::track_lights::append(&track_lights, eye, traced_lamps, &mut beam_runs, &mut beam_verts, &mut shaft_verts);
         }
         if !shaft_verts.is_empty() {
             let bytes: &[u8] = bytemuck::cast_slice(&shaft_verts);
@@ -3616,7 +3658,7 @@ impl Renderer {
                 );
                 // The beams' maps (rt_beams.wgsl), which their light in the air reads (glow.wgsl `fs_shaft`).
                 if traced_lamps {
-                    let beams: Vec<crate::rt::BeamFrame> = shaft_verts.as_chunks::<{ crate::glow::SHAFT_VERTS }>().0.iter().take(crate::rt::BEAM_MAX).map(|c| crate::glow::shaft_frame(c)).collect();
+                    let beams: Vec<crate::rt::BeamFrame> = shaft_verts.as_chunks::<{ crate::glow::SHAFT_VERTS }>().0.iter().take(crate::rt::BEAM_MAX).enumerate().map(|(i, c)| crate::glow::shaft_frame(c, lamp_lights && i < truck_shafts)).collect();
                     mapped_beams = rt.borrow().trace_beams(&self.queue, &mut encoder, &beams, self.timer.as_ref()) as u32;
                 }
             }
@@ -3765,7 +3807,7 @@ impl Renderer {
         if let (Some(m), Some((me, mf, mview, mproj)), true) = (mirror, mirror_view, mirror_draws) {
             let (format, samples) = (self.pipelines.set.key.format, self.pipelines.set.key.samples);
             // With "Rich particles" its depth is read by the particles drawn in it.
-            let readable = self.particles.is_some();
+            let readable = self.particles.is_some() || traced_lamps;
             if self.mirror.as_ref().is_none_or(|t| t.size != m.size || t.format != format || t.samples != samples || t.readable != readable) {
                 let target = MirrorTarget::with_depth(&self.device, format, samples, m.size, readable);
                 self.hud.set_native(&self.device, crate::hud::MIRROR_IMAGE, &target.shown, [m.size[0] as usize, m.size[1] as usize]);
@@ -3777,6 +3819,8 @@ impl Renderer {
                 eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
+                // Its beams are aimed at the race camera's eye: they do not stop at its depth.
+                lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
                 ..u
             };
             self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&mu));
@@ -3872,7 +3916,8 @@ impl Renderer {
                 if glow_follows {
                     let target = GlowTarget { view: &mt.gamma, resolve: sampled.then_some(&mt.shown_gamma), depth: &mt.depth, keep_depth: false };
                     let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, mapped_beams));
-                    draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, &mirror_glow, None, &mut stats);
+                    let beam_depth = (self.pipelines.set.shaft_depth && mt.readable).then(|| beam_depth_group(&self.device, &self.pipelines, &mt.depth));
+                    draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &mirror_glow, None, &mut stats);
                 }
             }
             encoder.copy_buffer_to_buffer(&self.view_staging, 0, &self.view_buffer, 0, std::mem::size_of::<ViewUniform>() as u64);
@@ -3885,6 +3930,8 @@ impl Renderer {
                 eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
+                // Its beams are aimed at the race camera's eye: they do not stop at its depth.
+                lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
                 ..u
             };
             if let (Some(t), Some((mt, buf))) = (&self.track, &self.water_mirror) {
@@ -4101,7 +4148,8 @@ impl Renderer {
             // The particles' pass resolves the samples where it follows.
             let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps };
             let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, mapped_beams));
-            draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, &main_glow, timer, &mut stats);
+            let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
+            draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
         }
         if let (Some(t), true) = (self.track.as_ref(), particles_on && (self.classic.is_some() || water_sprites)) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4635,10 +4683,12 @@ struct GlowTarget<'a> {
 /// The lamps' beams, then their lenses (`renderOrder` 1 and 2), light added to the picture in gamma space (glow.wgsl):
 /// a pass of its own through the target's view without the sRGB encoding, on the world's depth; through the lens, as
 /// light into the half float picture. `shafts`: the beams' vertices, how many, and how many beams have a map this frame
-/// (the first; rt.rs `trace_beams`).
+/// (the first; rt.rs `trace_beams`). `beam_depth`: with ray-traced lamp shadows the scene's depth the beams read
+/// (`beam_depth_group`), without which they are not drawn; the pass's depth is then only read.
 #[allow(clippy::too_many_arguments)]
-fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: &Pipelines, t: &Track, buf: Option<&wgpu::Buffer>, shafts: Option<(&wgpu::Buffer, u32, u32)>, runs: &[crate::glow::GlowRun], timer: Option<&GpuTimer>, stats: &mut FrameStats) {
-    let shafts = shafts.filter(|s| s.1 > 0);
+fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: &Pipelines, t: &Track, buf: Option<&wgpu::Buffer>, shafts: Option<(&wgpu::Buffer, u32, u32)>, beam_depth: Option<&wgpu::BindGroup>, runs: &[crate::glow::GlowRun], timer: Option<&GpuTimer>, stats: &mut FrameStats) {
+    let beam_depth = beam_depth.filter(|_| pipelines.set.shaft_depth);
+    let shafts = shafts.filter(|s| s.1 > 0 && (beam_depth.is_some() || !pipelines.set.shaft_depth));
     let runs = if buf.is_some() { runs } else { &[] };
     if runs.is_empty() && shafts.is_none() {
         return;
@@ -4653,7 +4703,7 @@ fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: 
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: target.depth,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if target.keep_depth { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+            depth_ops: if beam_depth.is_some() { None } else { Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if target.keep_depth { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }) },
             stencil_ops: None,
         }),
         timestamp_writes: timer.and_then(|t| t.begin(crate::timing::LAMPS)),
@@ -4664,6 +4714,9 @@ fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: 
     // "Truck lamps"' beams as light in the air first (`renderOrder` 1), then the lenses.
     if let Some((sb, count, mapped)) = shafts {
         pass.set_bind_group(1, &t.arrays[0], &[]);
+        if let Some(g) = beam_depth {
+            pass.set_bind_group(2, g, &[]);
+        }
         pass.set_vertex_buffer(0, sb.slice(..));
         // The beams with a map read it; those past them trace rays (glow.wgsl `RT_BEAM_MAPPED`).
         let split = match &pipelines.set.shaft_mapped {
@@ -4694,6 +4747,13 @@ fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: 
         stats.draw_calls += 1;
         stats.triangles += (r.count / 3) as u64;
     }
+}
+
+/// The ray-traced lamps' beams' group 2 (glow.wgsl `shaft_depth`): the scene's depth `depth`, readable, with the set's
+/// samples.
+fn beam_depth_group(d: &wgpu::Device, p: &Pipelines, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+    let layout = &p.shaft_depth_layout[(p.set.key.samples > 1) as usize];
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp shafts: depth"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(depth) }] })
 }
 
 /// Two matrices within `MOTION_EPSILON` of each other, entry by entry (sun-shadows.js `truckMoved`).
@@ -5049,7 +5109,7 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
         // The scene the rays see (rt.rs), on a device that traces them.
-        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::FRAGMENT).into_iter().chain([crate::rt::beam_layout_entry(wgpu::ShaderStages::FRAGMENT)]).collect() } else { Vec::new() })
+        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
         .collect::<Vec<_>>(),
     });
     let caster_uniform = wgpu::BindingType::Buffer {
@@ -5117,6 +5177,14 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         ],
     });
     let cp3_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world, cp3"), bind_group_layouts: &[Some(&view_layout), Some(&art_layout), Some(&cp3_layout)], immediate_size: 0 });
+    // The ray-traced lamps' beams: the scene's depth third (glow.wgsl `shaft_depth`), single sampled and multisampled.
+    let shaft_depth_layout = [false, true].map(|multisampled| {
+        d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("lamp shafts: depth"),
+            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled }, count: None }],
+        })
+    });
+    let shaft_pl = [0, 1].map(|i| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("lamp shafts"), bind_group_layouts: &[Some(&view_layout), Some(&art_layout), Some(&shaft_depth_layout[i])], immediate_size: 0 }));
     let sky_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky"), bind_group_layouts: &[Some(&view_layout), Some(&sky_layout)], immediate_size: 0 });
     let line_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("line"), bind_group_layouts: &[Some(&view_layout)], immediate_size: 0 });
     let caster_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow casters"), bind_group_layouts: &[Some(&caster_layout), Some(&art_layout)], immediate_size: 0 });
@@ -5148,7 +5216,7 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
     // one-sided surface): a slope in the sun never shades itself.
     let ground_caster = depth_only("shadow casters, the ground", &caster_pl, &shadow, &world_vb, Some(wgpu::Face::Front), less);
     let shadow_restore = depth_only("shadow restore", &restore_pl, &shadow_restore, &[], None, wgpu::CompareFunction::Always);
-    let set = build_world_set_with(d, shaders, (&world_layout, &sky_pl, &line_pl), key)?;
+    let set = build_world_set_with(d, shaders, (&world_layout, &sky_pl, &line_pl, &shaft_pl), key)?;
     Ok(Pipelines {
         set,
         needed: Default::default(),
@@ -5164,6 +5232,8 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         world_layout,
         cp3_pl,
         cp3_layout,
+        shaft_pl,
+        shaft_depth_layout,
         sky_pl,
         line_pl,
     })
@@ -5420,11 +5490,15 @@ fn build_parts(i: &PartsInput) -> Parts {
 }
 
 fn build_world_set(d: &wgpu::Device, shaders: &mut Shaders, p: &Pipelines, key: SetKey) -> Result<WorldSet, RenderError> {
-    build_world_set_with(d, shaders, (&p.world_layout, &p.sky_pl, &p.line_pl), key)
+    build_world_set_with(d, shaders, (&p.world_layout, &p.sky_pl, &p.line_pl, &p.shaft_pl), key)
 }
 
+/// The world's pipeline layouts a set is built with: the world's, the sky's, the lines', the ray-traced lamps' beams'
+/// (single sampled, multisampled).
+type SetLayouts<'a> = (&'a wgpu::PipelineLayout, &'a wgpu::PipelineLayout, &'a wgpu::PipelineLayout, &'a [wgpu::PipelineLayout; 2]);
+
 /// The world's pipelines for `key` (its colour format, samples and switches).
-fn build_world_set_with(d: &wgpu::Device, shaders: &mut Shaders, layouts: (&wgpu::PipelineLayout, &wgpu::PipelineLayout, &wgpu::PipelineLayout), key: SetKey) -> Result<WorldSet, RenderError> {
+fn build_world_set_with(d: &wgpu::Device, shaders: &mut Shaders, layouts: SetLayouts<'_>, key: SetKey) -> Result<WorldSet, RenderError> {
     let since = std::time::Instant::now();
     let what = format!("world {key:?}");
     let set = build_world_set_inner(d, shaders, layouts, key);
@@ -5512,7 +5586,7 @@ fn world_pipeline(d: &wgpu::Device, layouts: &WorldLayouts, module: &wgpu::Shade
     })
 }
 
-fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout, sky_pl, line_pl): (&wgpu::PipelineLayout, &wgpu::PipelineLayout, &wgpu::PipelineLayout), key: SetKey) -> Result<WorldSet, RenderError> {
+fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout, sky_pl, line_pl, shaft_pls): SetLayouts<'_>, key: SetKey) -> Result<WorldSet, RenderError> {
     // Glossy paint is the trucks' alone, and they are drawn once (not in the world's copies): the scenery's shaders
     // leave its lines out, and its varyings with them.
     let defs = |extra: &[&'static str], gloss: bool| -> Vec<&'static str> { extra.iter().copied().chain(key.defines.iter().copied().filter(|d| gloss || *d != "GLOSS")).collect() };
@@ -5540,6 +5614,10 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     // The ray-traced lamps cut the beams where something stands in their light (glow.wgsl `fs_shaft`).
     let traced_lamps = key.defines.iter().copied().filter(|d| *d == "RT_LAMP_SHADOWS");
     let glow_defs: Vec<&'static str> = (if hdr { vec!["LINEAR_OUT"] } else { vec![] }).into_iter().chain(volumetric.iter().copied()).chain(traced_lamps).collect();
+    // Then the beams read the scene's depth, multisampled with the scene (glow.wgsl `shaft_depth`).
+    let shaft_depth = glow_defs.contains(&"RT_LAMP_SHADOWS");
+    let glow_defs: Vec<&'static str> = glow_defs.into_iter().chain((shaft_depth && key.samples > 1).then_some("SHAFT_DEPTH_MS")).collect();
+    let shaft_layout = if shaft_depth { &shaft_pls[(key.samples > 1) as usize] } else { world_layout };
     let glow = shaders.module(d, GLOW, &glow_defs).map_err(RenderError::Shader)?;
     let glow_mapped = if glow_defs.contains(&"RT_LAMP_SHADOWS") {
         let with: Vec<&'static str> = glow_defs.iter().copied().chain(["RT_BEAM_MAPPED"]).collect();
@@ -5645,7 +5723,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     let shaft_vb = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<crate::glow::ShaftVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &shaft_attrs })];
     let shaft_pipe = |module: &wgpu::ShaderModule| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("lamp shafts"),
-        layout: Some(world_layout),
+        layout: Some(shaft_layout),
         vertex: wgpu::VertexState { module, entry_point: Some("vs_shaft"), compilation_options: Default::default(), buffers: &shaft_vb },
         primitive: wgpu::PrimitiveState { topology: tl, front_face: wgpu::FrontFace::Ccw, cull_mode: None, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(le), stencil: Default::default(), bias: Default::default() }),
@@ -5693,7 +5771,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     }
     let shaft_mapped = if glow_mapped.is_some() { rest.pop() } else { None };
     let [backdrop, backdrop_blend, sky, line, glow, shaft]: [wgpu::RenderPipeline; 6] = rest.try_into().map_err(|_| RenderError::Shader("the world's pipelines".into()))?;
-    Ok(WorldSet { key, glow, shaft, shaft_mapped, world, backdrop, backdrop_blend, sky, line })
+    Ok(WorldSet { key, glow, shaft, shaft_mapped, shaft_depth, world, backdrop, backdrop_blend, sky, line })
 }
 
 #[cfg(test)]

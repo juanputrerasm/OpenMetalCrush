@@ -8,12 +8,13 @@
 // added as light, as three.js's materials write into a target of their own. With "Truck lamps" (truck-object.js
 // `createRichLamps`) a lens glows past white in its colour, a soft round glow where the lamp has no bitmap, and a beam
 // is light in the air (`fs_shaft`); the fog dims them as `fogDims` does. With RT_LAMP_SHADOWS (an OpenMetalCrush
-// desktop addition, docs/RAY_TRACING.md) a beam's light in the air is cut where something stands between it and its lamp,
-// as its map by rays says (rt_beams.wgsl).
+// desktop addition, docs/RAY_TRACING.md) a beam is its lamp's light scattered by the air toward the eye (lamps.wgsl,
+// `lamp_air`), cut where something stands between a point of it and its lamp, as its map by rays says (rt_beams.wgsl).
 enable wgpu_ray_query;
 #import omc::view::view
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, rt_noise, RT_MASK_ALL}
+#import omc::lamps::{lamp_profile, lamp_falloff, lamp_d2, air_phase, lamp_seen_near, AIR_GLOW}
 #endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog between the eye and a lamp dims it (render/atmosphere.js `fogDims`, `setLightsInFog`).
@@ -186,46 +187,139 @@ fn vs_shaft(v: ShaftIn, @builtin(vertex_index) index: u32) -> ShaftOut {
 #ifdef RT_LAMP_SHADOWS
 // How far short of its lamp a beam's ray stops, feet, so the lamp's own glass and housing do not cut it (light.wgsl's).
 const RT_BEAM_GAP: f32 = 1.0;
-// The beams' maps (rt.rs `BEAM_BINDING`, rt_beams.wgsl): after a head of four words, each mapped beam's `RT_BEAM_SIDE`
-// texels square: how far from the lamp its light gets along each way out of it in front of it, (x * spread, 1) in the
-// beam's frame, `spread` `RT_BEAM_SPREAD` times the beam's widest slope at its end and `x` spread evenly over the inner
-// `RT_BEAM_CORE` of the map (|x| up to 1), then ever wider out to the lamp's plane at its edge (`map_place`). With
-// RT_BEAM_MAPPED the pass draws the mapped beams, which read their maps alone; without, the beams past them (rt.rs
-// `BEAM_MAX`), which trace a ray back to the lamp from each step.
-@group(0) @binding(26) var<storage, read> rt_beam_map: array<f32>;
-const RT_BEAM_SIDE: u32 = 256u;
-const RT_BEAM_HEAD: u32 = 4u;
-// glow.rs `BEAM_SPREAD`; rt_beams.wgsl `CORE`.
-const RT_BEAM_SPREAD: f32 = 2.0;
-const RT_BEAM_CORE: f32 = 0.8;
+// The scene's depth (renderer.rs `draw_glow`): where the view is the race camera's (`view.lamps_air.x`), a beam's light
+// in the air stops where something stands in the line of sight.
+#ifdef SHAFT_DEPTH_MS
+@group(2) @binding(0) var shaft_depth: texture_depth_multisampled_2d;
+#else
+@group(2) @binding(0) var shaft_depth: texture_depth_2d;
+#endif
 
-// The map's place (-1 to 1) of the way `x` along one axis (rt_beams.wgsl `way_of`, inverted).
-fn map_place(x: f32) -> f32 {
-    let a = abs(x);
-    if a <= 1.0 {
-        return x * RT_BEAM_CORE;
+// How far along the line of sight through the point `world` of a beam's face the scene stands, feet (y and z of
+// `view.lamps_air` the projection's depth terms: the distance ahead is y / (depth + z)); far where nothing stands.
+fn scene_reach(frag: vec2<f32>, world: vec3<f32>) -> f32 {
+    if view.lamps_air.x < 0.5 {
+        return 1e9;
     }
-    return sign(x) * (1.0 - (1.0 - RT_BEAM_CORE) / a);
+    let depth = textureLoad(shaft_depth, vec2<i32>(frag), 0);
+    if depth >= 1.0 {
+        return 1e9;
+    }
+    let ahead = view.lamps_air.y / (depth + view.lamps_air.z);
+    let seen = normalize(world - view.eye.xyz);
+    return ahead / max(dot(seen, view.forward.xyz), 1e-3);
 }
 
-// How much of the point `p` of the beam (its frame, the lamp at its origin, in front of it) its lamp's light reaches,
-// from the map (`spread` the core's ways): the four texels nearest its way, each lit where the point is nearer the lamp
-// than what stops that way, blended by how near each is.
-fn beam_lit(beam: u32, p: vec3<f32>, spread: f32) -> f32 {
-    let x = p.xy / (max(p.z, 1e-4) * spread);
-    let s = vec2<f32>(map_place(x.x), map_place(x.y));
-    let side = f32(RT_BEAM_SIDE);
-    let f = clamp((s * 0.5 + 0.5) * side - 0.5, vec2<f32>(0.0), vec2<f32>(side - 1.0));
-    let i0 = vec2<u32>(floor(f));
-    let i1 = min(i0 + vec2<u32>(1u), vec2<u32>(RT_BEAM_SIDE - 1u));
-    let w = f - floor(f);
-    let base = RT_BEAM_HEAD + beam * RT_BEAM_SIDE * RT_BEAM_SIDE;
-    let d = length(p);
-    let a = step(d, rt_beam_map[base + i0.y * RT_BEAM_SIDE + i0.x]);
-    let b = step(d, rt_beam_map[base + i0.y * RT_BEAM_SIDE + i1.x]);
-    let c = step(d, rt_beam_map[base + i1.y * RT_BEAM_SIDE + i0.x]);
-    let e = step(d, rt_beam_map[base + i1.y * RT_BEAM_SIDE + i1.x]);
-    return mix(mix(a, b, w.x), mix(c, e, w.x), w.y);
+// The stretch of the line from `eye` along `way` (the beam's frame) inside the cone the lamp's light fills, from the
+// lamp (its apex) out to `reach`, `widest` its slope: where the light is (lamps.wgsl `lamp_profile`), so that every
+// point `lamp_air` sums is lit. Empty where x > y.
+fn lamp_span(eye: vec3<f32>, way: vec3<f32>, widest: f32, reach: f32) -> vec2<f32> {
+    var t0 = -1e9;
+    var t1 = 1e9;
+    if abs(way.z) > 1e-6 {
+        let a = -eye.z / way.z;
+        let b = (reach - eye.z) / way.z;
+        t0 = min(a, b);
+        t1 = max(a, b);
+    } else if eye.z < 0.0 || eye.z > reach {
+        return vec2<f32>(1.0, 0.0);
+    }
+    // Inside where x^2 + y^2 <= (widest z)^2: qa t^2 + qb t + qc <= 0.
+    let w2 = widest * widest;
+    let qa = dot(way.xy, way.xy) - w2 * way.z * way.z;
+    let qb = 2.0 * (dot(eye.xy, way.xy) - w2 * eye.z * way.z);
+    let qc = dot(eye.xy, eye.xy) - w2 * eye.z * eye.z;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if abs(qa) < 1e-7 {
+        // Along the cone's side: inside on one side of where it crosses.
+        if abs(qb) > 1e-9 {
+            let r = -qc / qb;
+            if qb > 0.0 {
+                t1 = min(t1, r);
+            } else {
+                t0 = max(t0, r);
+            }
+        } else if qc > 0.0 {
+            return vec2<f32>(1.0, 0.0);
+        }
+    } else if qa > 0.0 {
+        // Across the cone: inside between the two crossings.
+        if disc <= 0.0 {
+            return vec2<f32>(1.0, 0.0);
+        }
+        let root = sqrt(disc);
+        t0 = max(t0, (-qb - root) / (2.0 * qa));
+        t1 = min(t1, (-qb + root) / (2.0 * qa));
+    } else if disc > 0.0 {
+        // Steeper than the cone: inside past where it crosses the front half (in front of the lamp), either way.
+        let root = sqrt(disc);
+        if way.z > 0.0 {
+            t0 = max(t0, (-qb - root) / (2.0 * qa));
+        } else {
+            t1 = min(t1, (-qb + root) / (2.0 * qa));
+        }
+    }
+    return vec2<f32>(t0, t1);
+}
+
+// The light the air scatters toward the eye along the line of sight from `t0` to `t1` (from the eye `eye` along `way`,
+// in the beam's frame, whose feet are `scale` scene feet): at each point the lamp's light (lamps.wgsl) times what the
+// air scatters of it toward the eye (`air_phase`, `view.lamps_air.w`). The points are spread evenly in the angle they
+// make at the lamp (equi-angular sampling, Kulla and Fajardo 2012), which puts them where the light is strong and takes
+// out its falling off by the distance, so `LAMP_STEPS` points a pixel sum it smoothly; each pixel's are shifted from
+// frame to frame, for the temporal anti-aliasing to gather. With RT_BEAM_MAPPED a point's light is cut as its beam's
+// map says; without (the beams past rt.rs `BEAM_MAX`), by a ray back to the lamp.
+const LAMP_STEPS: i32 = 6;
+fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scale: f32) -> vec3<f32> {
+    let reach = in.shape.x;
+    let widest = (in.shape.z - in.shape.y) / reach;
+    // Only the stretch inside the light's own cone is summed (`lamp_span`): by the lamp the frustum drawn is wider.
+    let span = lamp_span(eye, way, widest, reach);
+    let s0 = max(t0, span.x);
+    let s1 = min(t1, span.y);
+    if s1 <= s0 {
+        return vec3<f32>(0.0);
+    }
+    // Where the line passes nearest the lamp, and how near (the lamp a disc: `lamp_d2`).
+    let foot = -dot(eye, way);
+    let nearest = eye + way * foot;
+    let h = sqrt(lamp_d2(dot(nearest, nearest), in.shape.y));
+    let a0 = atan2(s0 - foot, h);
+    let a1 = atan2(s1 - foot, h);
+    let shift = rt_noise(in.clip.xy, view.rt.y * view.rt.x);
+#ifndef RT_BEAM_MAPPED
+    let seen_way = normalize(in.world - view.eye.xyz);
+#endif
+    var sum = 0.0;
+    for (var i = 0; i < LAMP_STEPS; i++) {
+        let t = foot + h * tan(mix(a0, a1, (f32(i) + shift) / f32(LAMP_STEPS)));
+        let p = eye + way * t;
+        if p.z <= 0.0 {
+            continue;
+        }
+        let u2 = dot(p.xy, p.xy) / (p.z * p.z * widest * widest);
+        if u2 >= 1.0 {
+            continue;
+        }
+        let d = length(p);
+        // The lamp's light goes out along p; what is scattered toward the eye goes back along the line of sight.
+        var lit = lamp_profile(u2) * lamp_falloff(d, reach) * air_phase(-dot(p, way) / d);
+        if lit < 1e-6 {
+            continue;
+        }
+#ifdef RT_BEAM_MAPPED
+        lit *= lamp_seen_near(in.beam, p, d);
+#else
+        let at = view.eye.xyz + seen_way * (t * scale);
+        let to = in.lamp - at;
+        let dd = length(to);
+        if dd > RT_BEAM_GAP && rt_blocked(at, to / dd, dd - RT_BEAM_GAP, RT_MASK_ALL) {
+            lit = 0.0;
+        }
+#endif
+        sum += lit;
+    }
+    return in.tint * (view.lamps_air.w * AIR_GLOW * sum * (a1 - a0) / (h * f32(LAMP_STEPS)));
 }
 #endif
 
@@ -266,19 +360,18 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if t1 <= t0 {
         discard;
     }
-    // The places summed are shifted from point to point of the picture, which trades their steps for a fine grain.
 #ifdef RT_LAMP_SHADOWS
-    // Traced, the grain moves from frame to frame where the temporal anti-aliasing gathers the frames. The line of sight
-    // in the scene: the eye's, as the beam's frame is the body's turned and moved (`glow.rs` `shaft`).
-    let shift = rt_noise(in.clip.xy, view.rt.y * view.rt.x);
-#ifdef RT_BEAM_MAPPED
-    let spread = RT_BEAM_SPREAD * max(in.shape.z, in.shape.y) / in.shape.x;
+    // The lamp's light in the air, to where the scene stands in the line of sight (scene feet: the beam's frame may be
+    // scaled with its truck).
+    let scale = length(in.world - view.eye.xyz) / max(length(in.local - eye), 1e-4);
+    let t_end = min(t1, scene_reach(in.clip.xy, in.world) / scale);
+    if t_end <= t0 {
+        discard;
+    }
+    return vec4<f32>(srgb(lamp_air(in, eye, way, t0, t_end, scale) * rich_seen(in.world, in.clip.xy)), 1.0);
 #else
-    let seen_way = normalize(in.world - view.eye.xyz);
-#endif
-#else
+    // The places summed are shifted from point to point of the picture, which trades their steps for a fine grain.
     let shift = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
-#endif
     var lit = 0.0;
     for (var i = 0; i < SHAFT_STEPS; i++) {
         let t = t0 + (t1 - t0) * (f32(i) + shift) / f32(SHAFT_STEPS);
@@ -286,25 +379,10 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let radius = near + widen * p.z;
         let across = max(1.0 - dot(p.xy, p.xy) / (radius * radius), 0.0);
         // Thinner as the beam spreads, and gone by its end.
-        var step_lit = across * across * pow(near / radius, 1.25) * (1.0 - smoothstep(0.25, 0.95, p.z / len)) * step(0.0, p.z);
-#ifdef RT_LAMP_SHADOWS
-        // The air lit only where its lamp is in sight: a ray back to it (under the ground, inside a body, behind a truck
-        // ahead: none).
-        if step_lit > 1e-4 {
-#ifdef RT_BEAM_MAPPED
-            step_lit *= beam_lit(in.beam, p, spread);
-#else
-            let at = view.eye.xyz + seen_way * t;
-            let to = in.lamp - at;
-            let d = length(to);
-            if d > RT_BEAM_GAP && rt_blocked(at, to / d, d - RT_BEAM_GAP, RT_MASK_ALL) {
-                step_lit = 0.0;
-            }
-#endif
-        }
-#endif
+        let step_lit = across * across * pow(near / radius, 1.25) * (1.0 - smoothstep(0.25, 0.95, p.z / len)) * step(0.0, p.z);
         lit += step_lit;
     }
     lit *= (t1 - t0) / f32(SHAFT_STEPS);
     return vec4<f32>(srgb(in.tint * (rich_seen(in.world, in.clip.xy) * (1.0 - exp(-lit)))), 1.0);
+#endif
 }

@@ -69,6 +69,11 @@ struct View {
     // for none. Its rays leave it out (light.wgsl `pools_light` with RT_LAMP_SHADOWS): the game's own pool stands
     // inside its truck.
     pool_owner: array<vec4<f32>, 16>,
+    // The lamps as lights with ray-traced lamp shadows (lamps.wgsl, glow.wgsl `lamp_air`): x 1 where a beam's light in
+    // the air stops at the scene's depth (the race camera's view), y and z the projection's depth terms (the distance
+    // ahead at a depth is y / (depth + z)), w how much of the lamps' light the air scatters a foot (renderer.rs
+    // `LAMP_AIR`).
+    lamps_air: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
