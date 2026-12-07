@@ -96,6 +96,28 @@ pub fn taa_jitter(frame: u32) -> [f64; 2] {
     [halton(n, 2) - 0.5, halton(n, 3) - 0.5]
 }
 
+/// Number of Halton jitter phases for TAAU at `scale` (scaled by 1 / scale^2, clamped to 8..=32).
+pub fn taau_jitter_phases(scale: f64) -> u32 {
+    let s = if scale.is_finite() && scale > 0.0 { scale.clamp(0.25, 1.0) } else { 1.0 };
+    ((8.0 / (s * s)).ceil() as u32).clamp(8, 32)
+}
+
+/// Halton subpixel jitter cycled over `taau_jitter_phases(scale)` frames for uniform temporal upscaling coverage.
+pub fn taau_jitter(frame: u32, scale: f64) -> [f64; 2] {
+    let phases = taau_jitter_phases(scale);
+    let idx = (frame.saturating_sub(1) % phases) + 1;
+    [halton(idx, 2) - 0.5, halton(idx, 3) - 0.5]
+}
+
+/// Negative texture LOD bias for temporal upscaling at `scale` (`log2(scale)`, 0 at native resolution).
+pub fn taau_mip_bias(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 && scale < 1.0 {
+        scale.clamp(0.25, 1.0).log2()
+    } else {
+        0.0
+    }
+}
+
 /// Whether this frame's camera move is far enough that the kept frame is no use (`aaResets`).
 pub fn aa_resets(moved_ft: f64, turned_rad: f64) -> bool {
     moved_ft > TAA_RESET_FT || turned_rad > TAA_RESET_TURN
@@ -148,6 +170,11 @@ mod tests {
         assert_eq!((TAA_HISTORY, TAA_RESET_FT, TAA_RESET_TURN, TAA_DEPTH_FT, TAA_DEPTH_SHARE), (0.9, 40.0, 0.2, 0.5, 0.02));
         assert_eq!(taa_jitter(1), [0.0, 1.0 / 3.0 - 0.5]);
         assert_eq!(taa_jitter(0), taa_jitter(1));
+        assert_eq!(taau_jitter_phases(1.0), 8);
+        assert_eq!(taau_jitter_phases(0.5), 32);
+        assert_eq!(taau_jitter(1, 1.0), taau_jitter(9, 1.0));
+        assert_eq!(taau_mip_bias(1.0), 0.0);
+        assert!((taau_mip_bias(0.5) + 1.0).abs() < 1e-12);
         assert!(!aa_resets(0.0, 0.0));
         assert!(!aa_resets(TAA_RESET_FT, 0.0));
         assert!(aa_resets(TAA_RESET_FT + 0.01, 0.0));

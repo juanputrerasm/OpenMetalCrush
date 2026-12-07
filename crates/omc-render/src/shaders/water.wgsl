@@ -7,6 +7,9 @@
 #import omc::view::{view, view_depth, sun_shadow}
 #import omc::light::tone
 #import omc::water_common::{surface, WaterOut, plane_vertex, lake_vertex, wave_field, noise_sampler, ripples, clamp_sampler, land_map, land_sampler, cloud, cloud_at, sky_along, rain_rings, depth_at, shore_fade, water_kept, water_fog, water_detail, water_mask, detail_sampler}
+#ifdef SSR
+#import omc::ssr::ssr_trace
+#endif
 
 @vertex
 fn vs_plane(@builtin(vertex_index) i: u32) -> WaterOut {
@@ -167,7 +170,11 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
         }
         // What it mirrors, blurred by the roughness: the land the line off the water meets, and the sky past it.
         let land = land_along(back, log2(max(1.0, spread * LAND_COLUMNS_A_RADIAN)), in.land_on);
-        let mirrored = sky_along(back, log2(max(1.0, spread * 700.0))) * (1.0 - land.a) + land.rgb;
+        var mirrored = sky_along(back, log2(max(1.0, spread * 700.0))) * (1.0 - land.a) + land.rgb;
+#ifdef SSR
+        let ssr_hit = ssr_trace(in.world, back, rough, in.clip.xy);
+        mirrored = mix(mirrored, ssr_hit.rgb, ssr_hit.a);
+#endif
         // The sun's glint (Cox and Munk): the share of the facets tipped to send the sun to the eye.
         let half_way = normalize(eye + surface.sun.xyz);
         let off = vec2<f32>(-half_way.x, half_way.z) / max(half_way.y, 0.05) - slope;

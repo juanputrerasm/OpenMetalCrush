@@ -805,8 +805,8 @@ impl Water {
 
     /// Draws the water into the world's pass (`draw_world`, after the sky and before the blended scenery); `group0` is
     /// the world's view group.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, weather: i32) -> (u32, u64) {
-        let (mut calls, mut triangles) = self.draw_water(pass, group0, weather);
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
+        let (mut calls, mut triangles) = self.draw_water(pass, group0, ssr, weather);
         // The falls after the water and the lakes (waterfalls.js `WATERFALL_ORDER`).
         if let Some(wf) = &self.falls {
             let (c, t) = wf.draw(pass, group0);
@@ -816,10 +816,10 @@ impl Water {
         (calls, triangles)
     }
 
-    fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, weather: i32) -> (u32, u64) {
+    fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
         let (mut calls, mut triangles) = (0u32, 0u64);
         if let Some(s) = &self.surface {
-            return s.draw(pass, group0, weather == rules::SNOW, self.level_ft.is_some());
+            return s.draw(pass, group0, ssr, weather == rules::SNOW, self.level_ft.is_some());
         }
         let Some(g) = &self.game else { return (0, 0) };
         pass.set_bind_group(0, group0, &[]);

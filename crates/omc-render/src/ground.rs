@@ -126,6 +126,8 @@ pub struct GroundKey {
     pub ripples: bool,
     /// With the volume and the backdrops drawn, the ground and the boxes faded into them too (`FADE_SOLID`).
     pub fade: bool,
+    /// Screen-Space Reflections on Rain puddles (`SSR` define and group 3 binding).
+    pub ssr: bool,
 }
 
 impl GroundKey {
@@ -152,6 +154,9 @@ impl GroundKey {
             }
             if self.ripples && self.puddles {
                 d.push("GROUND_RIPPLES");
+            }
+            if self.ssr && self.puddles {
+                d.push("SSR");
             }
         }
         d
@@ -246,7 +251,8 @@ impl GroundPipelines {
     fn build(d: &wgpu::Device, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout, key: GroundKey) -> Result<GroundPipelines, String> {
         let layout = bind_layout(d);
         let bed = crate::water::bed_layout(d);
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed)], immediate_size: 0 });
+        let ssr = (key.ssr && key.puddles).then(|| crate::ssr::layout(d));
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed), ssr.as_ref()], immediate_size: 0 });
         // Faded: source alpha over what is there, the picture's alpha kept (`fadesToBackdrop`).
         let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
@@ -1099,7 +1105,7 @@ impl Ground {
 
     /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>) -> (u32, u64) {
         let (eye_game, draw_distance_ft) = (self.eye_game, self.draw_distance_ft);
         let (mut calls, mut tris) = (0u32, 0u64);
         let shown: Vec<u32> = (0..if self.single_copy { 1 } else { 9 }).filter(|&k| k == 0 || copies[k as usize][3] != 0.0).collect();
@@ -1107,6 +1113,9 @@ impl Ground {
         pass.set_bind_group(1, &self.group, &[]);
         if let (Some(b), true) = (bed, self.pipelines.key.water_bed || self.pipelines.key.ripples) {
             pass.set_bind_group(2, b, &[]);
+        }
+        if let (Some(s), true) = (ssr, self.pipelines.key.ssr && self.pipelines.key.puddles) {
+            pass.set_bind_group(3, s, &[]);
         }
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1286,7 +1295,7 @@ mod tests {
 
     #[test]
     fn the_switches_compile_in_their_parts() {
-        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false };
+        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false, ssr: false };
         assert_eq!(key.shader_defines(false), ["NATURAL_LIGHT"]);
         let all = GroundKey { detail: true, puddles: true, snow: true, ..key };
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);

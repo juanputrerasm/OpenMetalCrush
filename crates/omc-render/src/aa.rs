@@ -8,7 +8,7 @@
 //! resolve uses are the ones the draw was made with.
 
 use glam::{Mat4, Quat, Vec3};
-use omc_rules::aa::{aa_resets, taa_jitter, TAA_HISTORY};
+use omc_rules::aa::{aa_resets, taa_jitter, taau_jitter, TAA_HISTORY};
 
 /// TAA's state from frame to frame (`createAntiAlias`'s `frame`, `haveHistory`, `slot`, the matrices kept).
 #[derive(Debug, Clone, Default)]
@@ -46,6 +46,16 @@ impl Taa {
         let [jx, jy] = taa_jitter(self.frame);
         let mut p = proj;
         // setViewOffset(w, h, jx, jy, w, h): the window moves `jx` pixels right and `jy` down.
+        p.z_axis.x -= 2.0 * jx as f32 / size[0].max(1) as f32;
+        p.z_axis.y += 2.0 * jy as f32 / size[1].max(1) as f32;
+        p
+    }
+
+    /// TAAU jitter: cycles a scale-aware Halton phase sequence so upscaling resolves uniform subpixel coverage.
+    pub fn jitter_taau(&mut self, proj: Mat4, size: [u32; 2], scale: f64) -> Mat4 {
+        self.frame += 1;
+        let [jx, jy] = taau_jitter(self.frame, scale);
+        let mut p = proj;
         p.z_axis.x -= 2.0 * jx as f32 / size[0].max(1) as f32;
         p.z_axis.y += 2.0 * jy as f32 / size[1].max(1) as f32;
         p

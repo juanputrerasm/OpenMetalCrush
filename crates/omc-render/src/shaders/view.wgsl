@@ -3,7 +3,7 @@
 
 struct View {
     view_proj: mat4x4<f32>,
-    // The eye, scene feet; w unused.
+    // The eye, scene feet; w holds the TAAU texture mip bias (log2(render_scale), 0 when inactive).
     eye: vec4<f32>,
     // The way the camera looks (the fog's depth is along it).
     forward: vec4<f32>,

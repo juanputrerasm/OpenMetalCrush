@@ -44,7 +44,7 @@ impl GraphicsChoice {
 }
 
 /// Shown on the Display page's Enhanced graphics row (`GRAPHICS_HINT`).
-pub const GRAPHICS_HINT: &str = "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the water, puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.";
+pub const GRAPHICS_HINT: &str = "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, reflective water, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.";
 
 /// Past this many points a strong chip steps from Max to High, an integrated one from High to Low.
 pub const GRAPHICS_MANY_POINTS: f64 = 5e6;
@@ -215,13 +215,23 @@ fn gpu_kind(r: &str) -> GpuKind {
             return Integrated;
         }
         if has_word(r, "arc") {
-            // `\ba(\d)\d*`: the first digit of an "A" model number.
+            // Discrete Arc cards: Alchemist (`a3xx`/`a5xx`/`a7xx`) and Battlemage (`b5xx`+).
+            // Integrated Intel Core Ultra ("Intel(R) Arc(TM) Graphics" or "Arc 140V") has no A/B model prefix.
+            if let Some(n) = number_after(r, "b", 3..=3) {
+                return if n >= 500 { Strong } else { Discrete };
+            }
+            if let Some(n) = number_after(r, "a", 3..=3) {
+                return if n >= 500 { Strong } else { Discrete };
+            }
             let first = r.match_indices('a').find_map(|(i, _)| {
                 let before = r[..i].chars().next_back();
                 let next = r[i + 1..].chars().next();
                 (!before.is_some_and(|c| c.is_ascii_alphanumeric()) && next.is_some_and(|c| c.is_ascii_digit())).then(|| next.unwrap())
             });
-            return if matches!(first, Some('5') | Some('7')) { Strong } else { Discrete };
+            if let Some(d) = first {
+                return if matches!(d, '5' | '7') { Strong } else { Discrete };
+            }
+            return IntegratedStrong;
         }
         return Integrated;
     }
@@ -258,7 +268,7 @@ fn gpu_kind(r: &str) -> GpuKind {
                 Weak
             };
         }
-        if radeon_graphics(r) {
+        if radeon_graphics(r) || radeon_mobile_apu(r) {
             return IntegratedStrong;
         }
         if r.contains("vega") {
@@ -298,6 +308,27 @@ fn radeon_graphics(r: &str) -> bool {
         trimmed.len() < rest.len()
             && trimmed.starts_with("graphics")
             && !trimmed[8..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// Modern Ryzen integrated GPUs such as "AMD Radeon(TM) 780M Graphics" or "AMD Radeon 890M":
+/// `radeon(?:\s*\(tm\))?\s+(\d{3})m\b`.
+fn radeon_mobile_apu(r: &str) -> bool {
+    r.match_indices("radeon").any(|(i, _)| {
+        let mut rest = &r[i + 6..];
+        if let Some(after) = rest.trim_start().strip_prefix("(tm)") {
+            rest = after;
+        }
+        let trimmed = rest.trim_start();
+        if trimmed.len() == rest.len() {
+            return false;
+        }
+        let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() != 3 {
+            return false;
+        }
+        let after_digits = &trimmed[digits.len()..];
+        after_digits.starts_with('m') && !after_digits[1..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
     })
 }
 
@@ -406,6 +437,14 @@ mod tests {
             (h("Apple GPU", None, None), Low),
             (h("Intel Arc A770", Some(2e6), None), Max),
             (h("Intel Arc A380", Some(2e6), None), High),
+            (h("Intel(R) Arc(TM) B580 Graphics", Some(2560.0 * 1440.0), None), Max),
+            (h("Intel(R) Arc(TM) B570 Graphics", Some(1920.0 * 1080.0), None), Max),
+            (h("Intel(R) Arc(TM) Graphics", Some(1920.0 * 1080.0), None), High),
+            (h("Intel(R) Arc(TM) Graphics", Some(3840.0 * 2160.0), None), Low),
+            (h("AMD Radeon(TM) 780M Graphics", Some(1920.0 * 1080.0), None), High),
+            (h("AMD Radeon(TM) 780M Graphics", Some(3840.0 * 2160.0), None), Low),
+            (h("AMD Radeon 890M", Some(1920.0 * 1080.0), None), High),
+            (h("AMD Radeon 890M", Some(3840.0 * 2160.0), None), Low),
             (h("NVIDIA GeForce RTX 4070", Some(2e6), Some(2.0)), Max),
             (h("", None, Some(2.0)), Low),
             (h("Intel(R) UHD Graphics", None, Some(8.0)), Low),

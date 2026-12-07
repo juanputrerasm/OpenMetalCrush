@@ -452,6 +452,13 @@ impl OptionsPanel {
         if choose(ui, "opt-scale", &t.s("Picture size"), &mut scale_i, &scales, Some(&t.s("How many of the screen's points a race is drawn at, stretched to fill it. Smaller is faster where the graphics chip is what holds the frame rate down; the HUD and the menus stay sharp. From the next race"))) {
             s.render_scale = RENDER_SCALES[scale_i];
         }
+        toggle(ui, &t.s("Temporal upscaling (TAAU)"), &mut s.taau, Some(&t.s("Replaces bilinear scaling with native-resolution temporal accumulation, per-object motion vectors for moving trucks, texture LOD bias and RCAS sharpening. Overrides Anti-aliasing with temporal AA. From the next race")));
+        s.sharpness = s.sharpness.clamp(SHARPNESS_MIN, SHARPNESS_MAX);
+        if s.taau {
+            slider_u32(ui, &t.s("RCAS sharpness"), &mut s.sharpness, SHARPNESS_MIN, SHARPNESS_MAX, SHARPNESS_STEP, &|v| format!("{v}%"), Some(&t.s("Robust Contrast Adaptive Sharpening after temporal upscaling (0% off, 50% default). From the next race")));
+        }
+        toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
+        toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
     }
 
     fn headset(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {

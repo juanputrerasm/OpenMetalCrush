@@ -808,6 +808,10 @@ pub struct Renderer {
     visuals: RenderVisuals,
     /// The race's passes over the picture (`post`); None where the world is drawn straight onto the window.
     post: Option<crate::post::Post>,
+    /// Per-object motion vector pass for TAAU (dynamic trucks, wheels, axles, moved props, cockpit, helis).
+    motion: Option<crate::motion::MotionPass>,
+    /// Screen-Space Reflections state (double-buffered linear color/depth snapshots for water and puddles).
+    ssr: Option<crate::ssr::SsrState>,
     /// The sample counts the window's format and the half float picture take (wgpu `TextureFormatFeatureFlags`).
     sample_counts: [(wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags); 2],
     /// The next race's pipelines, being built (`prepare_visuals`).
@@ -1252,6 +1256,8 @@ impl Renderer {
             shaders,
             visuals: RenderVisuals::default(),
             post: None,
+            motion: None,
+            ssr: None,
             sample_counts,
             pending: None,
             ground_pending: None,
@@ -1294,8 +1300,11 @@ impl Renderer {
         if let Some(xr) = &self.xr {
             let mut vr_vis = *visuals;
             vr_vis.on.lens = false;
+            vr_vis.gtao = false;
+            vr_vis.ssr = false;
+            vr_vis.taau = false;
             let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
-            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, spatial: None, scaled: false };
+            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, ssr: false, rcas: false, spatial: None, scaled: false };
             return (xr.eye_size(), chain, key);
         }
         let (chain, key) = set_key(&self.config, &self.sample_counts, visuals);
@@ -1308,7 +1317,7 @@ impl Renderer {
     pub fn prepare_visuals(&mut self, visuals: &RenderVisuals) {
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
-        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops };
+        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none() };
         if self.ground_spare.as_ref().map(|g| &g.key) != Some(&gk) && self.ground_pending.as_ref().map(|g| &g.key) != Some(&gk) {
             self.ground_pending = Some(crate::ground::prepare(&self.device, &self.pipelines.view_layout, world_vertex_layout(), gk));
         }
@@ -1324,10 +1333,11 @@ impl Renderer {
         let (d, q, format) = (self.device.clone(), self.queue.clone(), self.config.format);
         let layouts = (self.pipelines.world_layout.clone(), self.pipelines.sky_pl.clone(), self.pipelines.line_pl.clone());
         let light = visuals.light;
+        let sharpness = visuals.sharpness;
         let handle = std::thread::spawn(move || {
             let mut shaders = Shaders::new()?;
             let set = if have_set { None } else { Some(build_world_set_with(&d, &mut shaders, (&layouts.0, &layouts.1, &layouts.2), key).map_err(|e| e.to_string())?) };
-            let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light)?) };
+            let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light, sharpness)?) };
             Ok((set, post))
         });
         self.pending = Some(Pending { visuals: *visuals, size, handle });
@@ -1457,6 +1467,8 @@ impl Renderer {
         self.track = None;
         // The race's passes and pictures go with it; the menus draw straight to the window.
         self.post = None;
+        self.motion = None;
+        self.ssr = None;
         self.visuals = RenderVisuals::default();
         self.truck_parts.dented.clear();
         self.particles = None;
@@ -1704,17 +1716,25 @@ impl Renderer {
         let sky_view = sky.as_ref().map(|s| s.2.clone());
         // The weather's and the water's parts (their pipelines compiled by the driver) on threads of their own beside the
         // world's: `build_parts`.
-        let parts_in = |r: &Renderer, key: SetKey, visuals: RenderVisuals| PartsInput {
-            d: r.device.clone(),
-            q: r.queue.clone(),
-            view_layout: r.pipelines.view_layout.clone(),
-            key,
-            visuals,
-            screen: r.config.format,
-            scene,
-            trucks,
-            cloud: r.shared_noise.as_ref().map(|n| n.cloud.clone()),
-            sky_view: sky_view.clone(),
+        let parts_in = |r: &Renderer, key: SetKey, mut visuals: RenderVisuals| {
+            if r.xr.is_some() {
+                visuals.gtao = false;
+                visuals.ssr = false;
+                visuals.taau = false;
+                visuals.sharpness = 0.0;
+            }
+            PartsInput {
+                d: r.device.clone(),
+                q: r.queue.clone(),
+                view_layout: r.pipelines.view_layout.clone(),
+                key,
+                visuals,
+                screen: r.config.format,
+                scene,
+                trucks,
+                cloud: r.shared_noise.as_ref().map(|n| n.cloud.clone()),
+                sky_view: sky_view.clone(),
+            }
         };
         let input = parts_in(self, key, *visuals);
         std::thread::scope(|s| {
@@ -1784,7 +1804,7 @@ impl Renderer {
                 if chain.direct() {
                     Ok(None)
                 } else {
-                    crate::post::Post::new(&self.device, &self.queue, &mut self.shaders, chain, self.config.format, visuals.light).map(Some)
+                    crate::post::Post::new(&self.device, &self.queue, &mut self.shaders, chain, self.config.format, visuals.light, visuals.sharpness).map(Some)
                 }
             }),
         };
@@ -1796,6 +1816,33 @@ impl Renderer {
                 self.visuals = RenderVisuals::default();
                 let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format: self.config.format, samples: 1, defines: Vec::new() });
             }
+        }
+        // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.
+        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau) {
+            if let Some(m) = self.motion.as_mut() {
+                m.history.reset();
+            } else {
+                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64)
+                    .map_err(|e| eprintln!("motion shader: {e}"))
+                    .ok();
+            }
+        } else {
+            self.motion = None;
+        }
+        let ssr_ms = self.post.as_ref().is_some_and(|p| p.chain.samples > 1);
+        if self.xr.is_none() && self.visuals.ssr && self.post.as_ref().is_some_and(|p| p.chain.ssr) {
+            let reuse = self.ssr.as_ref().is_some_and(|s| s.depth_ms == ssr_ms);
+            if reuse {
+                if let Some(s) = self.ssr.as_mut() {
+                    s.reset();
+                }
+            } else {
+                self.ssr = crate::ssr::SsrState::new(&self.device, &self.queue, &mut self.shaders, ssr_ms)
+                    .map_err(|e| eprintln!("ssr shader: {e}"))
+                    .ok();
+            }
+        } else {
+            self.ssr = None;
         }
         // The ground's pipelines (ground.rs): built ahead with the world's, kept from a race before, or built now. A
         // ground that cannot be built is drawn as the rest of the world is.
@@ -1810,6 +1857,7 @@ impl Renderer {
             water_bed: self.visuals.on.water,
             ripples: self.visuals.on.puddles,
             fade: self.visuals.weather_level > 0 && self.visuals.backdrops,
+            ssr: self.ssr.is_some() && self.visuals.on.puddles,
         };
         let mut ground_pipelines = match self.ground_pending.take() {
             Some(p) if p.key == ground_key => p.join().map_err(|e| eprintln!("ground shader: {e}")).ok(),
@@ -2735,12 +2783,14 @@ impl Renderer {
         // The materials apply the curve where they go to the screen themselves: not through the lens, whose final pass
         // applies it.
         let curve = (self.visuals.light && !self.visuals.on.lens) as u32 as f32;
-        // TAA shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
+        // TAA/TAAU shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
         let size_now = self.post.as_ref().map(|_| crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale));
         let drawn_proj = match (self.post.as_mut(), size_now) {
+            (Some(p), Some(sz)) if p.chain.taau && f.layer.is_none() => p.taa.jitter_taau(proj, sz, self.visuals.render_scale as f64),
             (Some(p), Some(sz)) if p.chain.taa && f.layer.is_none() => p.taa.jitter(proj, sz),
             _ => proj,
         };
+        let mip_bias = if self.visuals.taau && f.layer.is_none() { omc_rules::aa::taau_mip_bias(self.visuals.render_scale as f64) as f32 } else { 0.0 };
         // The texture cycles run at 15 frames a second (track-scene.js `TEXTURE_CYCLE_FPS`).
         let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
         // The start gantry with "Truck lamps" (start-lamps.js `update`): its glows, and in the dark its light.
@@ -2764,7 +2814,7 @@ impl Renderer {
         let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
         let mut u = ViewUniform {
             view_proj: (drawn_proj * view).to_cols_array(),
-            eye: [eye.x, eye.y, eye.z, 1.0],
+            eye: [eye.x, eye.y, eye.z, mip_bias],
             forward: [fwd.x, fwd.y, fwd.z, 0.0],
             fog_color: [fog_c[0], fog_c[1], fog_c[2], 1.0],
             fog: [fog.near, fog.far, 1.0, 0.0],
@@ -2917,14 +2967,30 @@ impl Renderer {
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+        // Per-object motion draws for TAAU (empty when TAAU is off).
+        let mut motion_draws: Vec<crate::motion::MotionDraw> = Vec::new();
+        let mut dented_motion_draws: Vec<(usize, u32, u32, u32)> = Vec::new();
+        let track_motion = self.motion.is_some() && f.layer.is_none();
+        if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
+            mp.begin_frame();
+        }
         let frames = &mut self.shadow_frames;
         if let Some(t) = &self.track {
             let stride = std::mem::size_of::<Instance>() as u64;
+            let copy0_shift = Mat4::from_translation(Vec3::new(copies[0][0], 0.0, copies[0][1]));
             for m in f.moved {
                 let Some(slots) = t.moving.slots.get(&m.sit_index) else { continue };
                 let at = to_scene_matrix(&m.matrix, m.pos);
                 for ms in slots {
                     let model = instance_matrix(at, ms.scale, ms.facing);
+                    if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
+                        let mslot = mp.push_instance(crate::motion::moved_object_key(m.sit_index), copy0_shift * model);
+                        if let Some(od) = t.object_draws.get(ms.object) {
+                            for dr in od.0.iter().filter(|dr| !dr.key.blended) {
+                                motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: mslot });
+                            }
+                        }
+                    }
                     let reach = t.object_draws.get(ms.object).map(|o| o.1).unwrap_or(0.0);
                     match frames.loose.get_mut(&ms.slot) {
                         Some(last) => {
@@ -3010,6 +3076,30 @@ impl Renderer {
                 if self.truck_parts.dented.contains_key(&k_truck) {
                     dented_bodies.push((base, k_truck, d.model));
                 }
+                if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
+                    let body_slot = mp.push_instance(crate::motion::truck_part_key(k_truck, 0), body);
+                    if self.truck_parts.dented.contains_key(&k_truck) {
+                        for dr in model.body.iter().filter(|dr| !dr.key.blended) {
+                            dented_motion_draws.push((k_truck, dr.first_index, dr.index_count, body_slot));
+                        }
+                    } else {
+                        for dr in model.body.iter().filter(|dr| !dr.key.blended) {
+                            motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: body_slot });
+                        }
+                    }
+                    for (k, wd) in model.wheels.iter().enumerate().filter(|(k, _)| !look.hidden_tires.get(*k).copied().unwrap_or(false)) {
+                        let wslot = mp.push_instance(crate::motion::truck_part_key(k_truck, 1 + k as u32), wheels[k]);
+                        for dr in wd.iter().filter(|dr| !dr.key.blended) {
+                            motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: wslot });
+                        }
+                    }
+                    for (k, ad) in model.axles.iter().enumerate().filter(|(k, _)| !look.hidden_axles.get(*k).copied().unwrap_or(false)) {
+                        let aslot = mp.push_instance(crate::motion::truck_part_key(k_truck, 5 + k as u32), axles[k]);
+                        for dr in ad.iter().filter(|dr| !dr.key.blended) {
+                            motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: aslot });
+                        }
+                    }
+                }
                 truck_draws.extend(model.body.iter().map(|dr| (dr, base)));
                 // Its lens groups' glow (truck-object.js `createEvoLampGlow`), placed after every truck's slots so a body's
                 // stays a multiple of TRUCK_SLOTS.
@@ -3085,11 +3175,27 @@ impl Renderer {
                 for (slot, draws) in placed {
                     cockpit_draws.extend(draws.iter().map(|dr| (dr, slot)));
                 }
+                if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
+                    let cslot = mp.push_instance(crate::motion::cockpit_part_key(0), body);
+                    for dr in lc.cab.iter().filter(|dr| !dr.key.blended) {
+                        motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: cslot });
+                    }
+                    for (k, part) in lc.parts.iter().enumerate() {
+                        if let Some((draws, pivot)) = part {
+                            let (axis, angle) = cd.turns[k];
+                            let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
+                            let pslot = mp.push_instance(crate::motion::cockpit_part_key(1 + k as u32), body * Mat4::from_rotation_translation(turn, *pivot));
+                            for dr in draws.iter().filter(|dr| !dr.key.blended) {
+                                motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: pslot });
+                            }
+                        }
+                    }
+                }
             }
             // The recovery helicopters with the trucks (heli-object.js `update`): the airframe at the flight's pose, each
             // rotor's blades and disc turning on the rotors' clock; a pterodactyl's flight is the morph drawer's.
             if let Some(lh) = &t.heli {
-                for h in lh.flights.iter().flatten().filter(|h| !(h.teryl && lh.teryl.is_some()) && !lh.airframe.is_empty()) {
+                for (hi, h) in lh.flights.iter().flatten().filter(|h| !(h.teryl && lh.teryl.is_some()) && !lh.airframe.is_empty()).enumerate() {
                     if inst.len() + 5 > t.truck_capacity {
                         break;
                     }
@@ -3099,9 +3205,15 @@ impl Renderer {
                         let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
                         parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
                     }
-                    for (m, draws) in parts {
+                    for (pi, (m, draws)) in parts.into_iter().enumerate() {
                         truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
                         inst.push(Instance { model: m.to_cols_array(), info: [0; 4] });
+                        if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
+                            let hslot = mp.push_instance(crate::motion::heli_part_key(hi, pi as u32), m);
+                            for dr in draws.iter().filter(|dr| !dr.key.blended) {
+                                motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: hslot });
+                            }
+                        }
                     }
                 }
             }
@@ -3384,7 +3496,7 @@ impl Renderer {
             // The mirror's picture is a target of its own, which three.js does not tone map: no curve in it.
             let mu = ViewUniform {
                 view_proj: (mproj * mview).to_cols_array(),
-                eye: [me.x, me.y, me.z, 1.0],
+                eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 ..u
@@ -3444,6 +3556,7 @@ impl Renderer {
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
                     occlusion: None,
+                    ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                 };
                 draw_world(&w, &mut pass, &mut stats);
                 // The ruts in the mirror too, after what is seen through (tire-tracks.js `TRACK_ORDER`).
@@ -3491,7 +3604,7 @@ impl Renderer {
         if let Some((mvp, me, mf)) = water_mirror_view {
             let wu = ViewUniform {
                 view_proj: mvp.to_cols_array(),
-                eye: [me.x, me.y, me.z, 1.0],
+                eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 ..u
@@ -3543,6 +3656,7 @@ impl Renderer {
                         flare: None,
                         truck_reflections: false,
                         occlusion: None,
+                        ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                     };
                     draw_world(&w, &mut pass, &mut stats);
                 }
@@ -3575,15 +3689,21 @@ impl Renderer {
         // The world's picture: straight onto the window, or into the chain's own picture (`post`). The menus' 2D layer
         // always draws straight.
         let post_on = self.post.is_some() && f.layer.is_none();
+        let out_size = [self.config.width, self.config.height];
+        let scene_sz = crate::post::scene_size(out_size, self.visuals.render_scale);
         let mut taa_frame = None;
         if let Some(p) = self.post.as_mut().filter(|_| post_on) {
             // The glow is worked out by the screen's points (lens.js `glowSize`): the display's, at most 2, times the
-            // picture size.
-            let dense = (self.scale.min(2.0) * self.visuals.render_scale).max(1.0);
-            p.prepare(&self.device, &self.queue, crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale), dense);
+            // picture size (full display scale when TAAU upscales before the lens).
+            let dense = if p.chain.taau { self.scale.min(2.0).max(1.0) } else { (self.scale.min(2.0) * self.visuals.render_scale).max(1.0) };
+            p.prepare(&self.device, &self.queue, scene_sz, out_size, dense);
             if p.chain.taa {
                 taa_frame = Some(p.taa.settle(drawn_proj, view, proj));
             }
+        }
+        if let Some(ssr) = self.ssr.as_mut().filter(|_| post_on) {
+            ssr.prepare(&self.device, scene_sz);
+            ssr.begin_frame(&self.queue, view);
         }
         let post = self.post.as_ref().filter(|_| post_on);
         let lamps_lit = ((!main_glow.is_empty() && self.glow.is_some()) || shaft_count > 0) && self.track.is_some();
@@ -3604,8 +3724,8 @@ impl Renderer {
             }
             None => (crate::post::Attach { view: &target, resolve: None }, crate::post::Attach { view: &hud_target, resolve: None }, &self.depth),
         };
-        // The depth is read after the pass by the lamps and the particles, and by TAA.
-        let keep_depth = lamps_lit || after_lamps || post.is_some_and(|p| p.chain.taa);
+        // The depth is read after the pass by the lamps, particles, TAA/TAAU, GTAO, and SSR.
+        let keep_depth = lamps_lit || after_lamps || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
         // The fog along every way from the eye, worked out just before the world is drawn (fog-state.js `prepare`).
         if let (Some(t), None) = (&self.track, f.layer) {
             stats.draw_calls += t.weather.atmosphere.dispatch(&mut encoder, timer);
@@ -3676,6 +3796,7 @@ impl Renderer {
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
                     occlusion: t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()).map(|(o, solid, blend)| (o, solid, blend, asking)),
+                    ssr: self.ssr.as_ref().map(|s| s.read_group()),
                 };
                 draw_world(&w, &mut pass, &mut stats);
                 stats.triangles = stats.triangles.saturating_sub(w.occlusion.map_or(0, |o| o.0.left_triangles));
@@ -3748,9 +3869,25 @@ impl Renderer {
                 p.draw(&mut pass, &t.truck_group, &mut stats, Some(true), false);
             }
         }
+        // Per-object dynamic motion vectors for TAAU (drawn after the world pass so `scene_depth` is complete).
+        let mut motion_valid = false;
+        if let (Some(mp), Some(p), Some(t), Some(tf)) = (self.motion.as_mut().filter(|_| track_motion), post, self.track.as_ref(), taa_frame) {
+            if let Some(mv) = p.motion_view() {
+                let dented: Vec<(&wgpu::Buffer, u32, u32, u32)> = dented_motion_draws
+                    .iter()
+                    .filter_map(|&(k_truck, first, count, slot)| Some((&self.truck_parts.dented.get(&k_truck)?.1, first, count, slot)))
+                    .collect();
+                stats.draw_calls += mp.run(&self.device, &self.queue, &mut encoder, mv, p.depth(), drawn_proj * view, proj * view, tf.prev_view_proj, &t.vertices, &t.indices, &motion_draws, &dented);
+                motion_valid = true;
+            }
+        }
+        // Snapshot the resolved scene color and linear depth for next frame's SSR traces.
+        if let (Some(ssr), Some(p)) = (self.ssr.as_mut().filter(|_| post_on), post) {
+            stats.draw_calls += ssr.capture(&self.device, &self.queue, &mut encoder, p.scene_color_view(), p.depth(), drawn_proj, view, proj);
+        }
         // The passes over the finished picture, in order (`post`), into the window.
-        if let Some(p) = post {
-            p.write(&self.queue, taa_frame);
+        if let Some(p) = self.post.as_mut().filter(|_| post_on) {
+            p.write(&self.queue, drawn_proj, taa_frame, motion_valid);
             stats.draw_calls += p.run(&mut encoder, &target, &hud_target, timer);
         }
         // The sun's lens flare over the finished frame (sun-flare.js `render`), under the HUD.
@@ -3934,6 +4071,8 @@ struct WorldDraw<'a> {
     /// The race camera's picture with Skip hidden scenery (occlusion.rs): the culled bundles, the chunks left out, and
     /// this frame's boxes asked after the solid scene.
     occlusion: Option<(&'a crate::occlusion::Occlusion, &'a Bundles, &'a Bundles, Option<crate::occlusion::Asking>)>,
+    /// Screen-Space Reflections bind group (group 3 for water and rain puddles; disabled group in mirrors and VR).
+    ssr: Option<&'a wgpu::BindGroup>,
 }
 
 /// The world into `pass`: the sky and backdrops, the solid world, the trucks and the 3D cockpit, what is seen through,
@@ -4060,7 +4199,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     if let Some(g) = &t.ground {
         let fade = w.fade_from.filter(|_| !t.fading.is_empty()).map(|(_, start, _)| (start as f64, std::array::from_fn(fades)));
         let hidden = w.occlusion.map(|o| move |c: usize, k: usize| o.0.chunk_hidden(c, k));
-        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), fade, hidden.as_ref().map(|h| h as &dyn Fn(usize, usize) -> bool));
+        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), w.ssr, fade, hidden.as_ref().map(|h| h as &dyn Fn(usize, usize) -> bool));
         stats.draw_calls += calls;
         stats.triangles += triangles;
     }
@@ -4098,7 +4237,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     }
     // The water (water.rs), seen through, before the blended scenery.
     if let Some(water) = w.water {
-        let (calls, triangles) = water.draw(pass, &t.static_group, w.weather);
+        let (calls, triangles) = water.draw(pass, &t.static_group, w.ssr, w.weather);
         stats.draw_calls += calls;
         stats.triangles += triangles;
     }
@@ -4952,6 +5091,7 @@ fn build_parts(i: &PartsInput) -> Parts {
             ground_tone,
             land_tones: scene.water.as_ref().and_then(|w| w.land_tones.as_deref()),
             wraps: !scene.single_copy,
+            ssr: i.visuals.ssr,
         });
         // A level with no water still has the ripples' field for its puddles ("Rain puddles").
         let no_water = crate::water::WaterScene::default();

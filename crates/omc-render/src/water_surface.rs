@@ -145,6 +145,8 @@ pub struct SurfaceInputs<'a> {
     /// The ground map's texture where another part made it (the weather's, Rg16Float, heights in red against
     /// `reference_ft`): the water reads that one and makes none.
     pub shared_ground: Option<&'a wgpu::TextureView>,
+    /// Screen-Space Reflections enabled (`SSR` shader define and group 3 binding).
+    pub ssr: bool,
 }
 
 /// The textures the water reads that other passes work out: the ground map, the land in the water and the ripples'
@@ -185,6 +187,7 @@ pub struct SurfacePass {
     water_lakes: wgpu::RenderPipeline,
     ice: wgpu::RenderPipeline,
     ice_lakes: wgpu::RenderPipeline,
+    ssr: bool,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     layout: wgpu::BindGroupLayout,
@@ -403,14 +406,28 @@ impl SurfacePass {
             detail_sampler,
         };
         let group = parts.group(d, &layout, &uniform);
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water surface"), bind_group_layouts: &[Some(view_layout), Some(&layout)], immediate_size: 0 });
+        let ssr_layout = inputs.ssr.then(|| crate::ssr::layout(d));
+        let water_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water surface"),
+            bind_group_layouts: &[Some(view_layout), Some(&layout), None, ssr_layout.as_ref()],
+            immediate_size: 0,
+        });
+        let ice_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water ice"),
+            bind_group_layouts: &[Some(view_layout), Some(&layout)],
+            immediate_size: 0,
+        });
         let lake_vb = [Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2] })];
-        let water_module = shaders.module(d, crate::shader::WATER, defines)?;
+        let mut water_defs = defines.to_vec();
+        if inputs.ssr {
+            water_defs.push("SSR");
+        }
+        let water_module = shaders.module(d, crate::shader::WATER, &water_defs)?;
         let ice_module = shaders.module(d, crate::shader::WATER_ICE, defines)?;
-        let make = |label: &str, module: &wgpu::ShaderModule, lake: bool| crate::water::sheet_pipeline(d, &pl, module, label, if lake { "vs_lake" } else { "vs_plane" }, "fs_main", !lake, if lake { &lake_vb[..] } else { &[] }, target);
+        let make = |label: &str, pl: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, lake: bool| crate::water::sheet_pipeline(d, pl, module, label, if lake { "vs_lake" } else { "vs_plane" }, "fs_main", !lake, if lake { &lake_vb[..] } else { &[] }, target);
         // Each on a thread of its own (shader.rs `parallel`).
-        let jobs = vec![("water", &water_module, false), ("water lakes", &water_module, true), ("ice", &ice_module, false), ("ice lakes", &ice_module, true)];
-        let [water, water_lakes, ice, ice_lakes]: [wgpu::RenderPipeline; 4] = crate::shader::parallel(jobs, |(label, module, lake)| make(label, module, lake)).try_into().map_err(|_| "the water's pipelines".to_string())?;
+        let jobs = vec![("water", &water_pl, &water_module, false), ("water lakes", &water_pl, &water_module, true), ("ice", &ice_pl, &ice_module, false), ("ice lakes", &ice_pl, &ice_module, true)];
+        let [water, water_lakes, ice, ice_lakes]: [wgpu::RenderPipeline; 4] = crate::shader::parallel(jobs, |(label, pl, module, lake)| make(label, pl, module, lake)).try_into().map_err(|_| "the water's pipelines".to_string())?;
         // Every lake's sheet and shore, each vertex with how dry it is and whether its lake mirrors the land: within 10 ft
         // of the base plane, as the engine shares that pass (game/lakes.js `lakeReflectionPlan`), and marked reflective.
         let levels: Vec<f64> = lakes.iter().map(|l| l.level_ft as f64).collect();
@@ -450,7 +467,7 @@ impl SurfacePass {
             let turn = WATER_WAVE_LAYOUT.turns[i];
             u.wave_ways[i] = [((wx * turn.cos() - wz * turn.sin()) / length) as f32, ((wx * turn.sin() + wz * turn.cos()) / length) as f32, (1.0 / size) as f32, 0.0];
         }
-        Ok(SurfacePass { water, water_lakes, ice, ice_lakes, uniform, group, layout, parts, lake_mesh, u, clock: 0.0, wave_loop: [0.0; 4], gust_at: 0.0, snow_seconds: 0.0, snow_start: 0.0, begun: false, was_frozen: false, ice_marks: omc_rules::ice::IceMarks::new(), ice_chains: Vec::new(), ice_seed: 0x9e37_79b9_7f4a_7c15, ice_textures, bytes })
+        Ok(SurfacePass { water, water_lakes, ice, ice_lakes, ssr: inputs.ssr, uniform, group, layout, parts, lake_mesh, u, clock: 0.0, wave_loop: [0.0; 4], gust_at: 0.0, snow_seconds: 0.0, snow_start: 0.0, begun: false, was_frozen: false, ice_marks: omc_rules::ice::IceMarks::new(), ice_chains: Vec::new(), ice_seed: 0x9e37_79b9_7f4a_7c15, ice_textures, bytes })
     }
 
     /// Once a frame (`update`): the clocks, the waves and gusts, the light on the water, the sky it mirrors. `plane` is
@@ -637,10 +654,13 @@ impl SurfacePass {
     }
 
     /// Draws the track's plane (where there is one) and the lakes, open or frozen.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, frozen: bool, plane: bool) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, frozen: bool, plane: bool) -> (u32, u64) {
         let (mut calls, mut triangles) = (0, 0);
         pass.set_bind_group(0, group0, &[]);
         pass.set_bind_group(1, &self.group, &[]);
+        if let (Some(s), true) = (ssr, self.ssr && !frozen) {
+            pass.set_bind_group(3, s, &[]);
+        }
         if plane {
             pass.set_pipeline(if frozen { &self.ice } else { &self.water });
             pass.draw(0..4, 0..1);

@@ -21,6 +21,11 @@ struct Post {
     cam_world: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
     prev_view: mat4x4<f32>,
+    // Current projection (for GTAO screen radius), extra (x: RCAS sharpness, y: render_scale, z: frame index, w: motion valid),
+    // and native output texel/size (xy: 1 / output_size, zw: output_size).
+    proj: mat4x4<f32>,
+    extra: vec4<f32>,
+    out_texel: vec4<f32>,
 };
 
 // One pass's own numbers (a blur's size and direction and its weights, the composite's factors).
@@ -45,7 +50,11 @@ struct Stage {
 @group(0) @binding(7) var t3: texture_2d<f32>;
 @group(0) @binding(8) var t4: texture_2d<f32>;
 @group(0) @binding(9) var t5: texture_2d<f32>;
+#ifdef DEPTH_MS
+@group(0) @binding(10) var scene_depth: texture_depth_multisampled_2d;
+#else
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
+#endif
 
 struct Quad {
     @builtin(position) clip: vec4<f32>,

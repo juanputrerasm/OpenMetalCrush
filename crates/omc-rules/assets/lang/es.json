@@ -560,8 +560,8 @@
   "text": "Todo, incluidos los efectos de lente."
  },
  {
-  "tag": "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the water, puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.",
-  "text": "Desactivado, el predeterminado, es la imagen original del juego. Automático elige Bajo, Alto o Máximo para este equipo. Bajo conserva el agua, los charcos, la nieve, la pintura, las luces y el polvo detallado, y quita el terreno suavizado, el clima volumétrico, el detalle del suelo, la luz natural y los efectos de lente. Alto quita solo los efectos de lente. Máximo lo incluye todo. Personalizado ajusta cada parte por separado. Se aplica desde la próxima carrera."
+  "tag": "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, reflective water, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.",
+  "text": "Desactivado, el predeterminado, es la imagen original del juego. Automático elige Bajo, Alto o Máximo para este equipo. Bajo conserva los charcos, la nieve, la pintura, las luces y el polvo detallado, y quita el terreno suavizado, el agua reflectante, el clima volumétrico, el detalle del suelo, la luz natural y los efectos de lente. Alto quita solo los efectos de lente. Máximo lo incluye todo. Personalizado ajusta cada parte por separado. Se aplica desde la próxima carrera."
  },
  {
   "tag": "Accelerate",

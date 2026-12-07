@@ -293,7 +293,7 @@ impl Renderer {
 
         let mut base_u = ViewUniform {
             view_proj: (cyclops_proj * cyclops_view).to_cols_array(),
-            eye: [eye.x, eye.y, eye.z, 1.0],
+            eye: [eye.x, eye.y, eye.z, 0.0],
             forward: [fwd.x, fwd.y, fwd.z, 0.0],
             fog_color: [fog_c[0], fog_c[1], fog_c[2], 1.0],
             fog: [fog.near, fog.far, 1.0, 0.0],
@@ -792,7 +792,7 @@ impl Renderer {
             let (ep, ef, ev, eproj) = eye_mats[i];
             ViewUniform {
                 view_proj: (eproj * ev).to_cols_array(),
-                eye: [ep.x, ep.y, ep.z, 1.0],
+                eye: [ep.x, ep.y, ep.z, 0.0],
                 forward: [ef.x, ef.y, ef.z, 0.0],
                 ..base_u
             }
@@ -902,6 +902,7 @@ impl Renderer {
                             flare: t.weather.flare.as_ref(),
                             truck_reflections: true,
                             occlusion: None,
+                            ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                         };
                         draw_world(&w, &mut pass, &mut stats);
                         if let Some(r) = self.ruts.as_ref() {

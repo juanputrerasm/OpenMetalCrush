@@ -562,6 +562,13 @@ pub struct Settings {
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
     pub graphics_api: GraphicsApi,
+    /// OMC desktop graphics additions (not in OpenMTM2): GTAO screen-space ambient occlusion, screen-space reflections
+    /// for reflective water and rain puddles, temporal upscaling (TAAU) with per-object motion vectors and native
+    /// history accumulation, and RCAS sharpening intensity (0 to 100 percent).
+    pub ambient_occlusion: bool,
+    pub screen_space_reflections: bool,
+    pub taau: bool,
+    pub sharpness: u32,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -753,6 +760,10 @@ impl Default for Settings {
             occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
+            ambient_occlusion: false,
+            screen_space_reflections: false,
+            taau: false,
+            sharpness: 50,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,

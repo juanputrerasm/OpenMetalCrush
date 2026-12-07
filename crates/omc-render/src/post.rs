@@ -18,7 +18,7 @@
 
 use crate::aa::{Taa, TaaFrame};
 use crate::lens::{bloom_factors, gaussian, glow_sizes, lens_numbers, GLOW_RADIUS, GLOW_STRENGTH, KERNELS, MIPS};
-use crate::shader::{Shaders, BLIT, FXAA, LENS, SMAA, TAA};
+use crate::shader::{Shaders, BLIT, FXAA, GTAO, LENS, RCAS, SMAA, TAA};
 use crate::visuals::RenderVisuals;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -26,6 +26,8 @@ use omc_rules::aa::{aa_samples, AaChoice, TAA_DEPTH_FT, TAA_DEPTH_SHARE};
 
 /// The half float picture the lens draws the scene into (`HalfFloatType`), and TAA's steady pictures.
 pub const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Half-resolution GTAO output (visibility, linear depth) and per-object motion vectors (du, dv).
+pub const RG16F: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// SMAA's edges and weights.
 const SMAA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -42,7 +44,11 @@ pub enum Spatial {
 /// One pass over the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostPass {
-    /// TAA's one pass (aa.js `settle`).
+    /// Half-resolution GTAO horizon integration (`gtao.wgsl` `fs_gtao`).
+    Gtao,
+    /// Full-resolution depth-aware bilateral GTAO apply (`gtao.wgsl` `fs_gtao_apply`).
+    GtaoApply,
+    /// TAA / TAAU resolve pass (aa.js `settle`, `taa.wgsl`).
     Taa,
     /// The glow's bright pass, each blur (`mip`, across then down) and the composite (UnrealBloomPass).
     Bright,
@@ -54,7 +60,9 @@ pub enum PostPass {
     SmaaEdges,
     SmaaWeights,
     SmaaBlend,
-    /// The smaller picture stretched over the window.
+    /// Robust Contrast Adaptive Sharpening (`rcas.wgsl`) after TAAU.
+    Rcas,
+    /// The smaller picture stretched over the window (or offscreen copy when SSR holds the scene).
     Blit,
 }
 
@@ -65,6 +73,14 @@ pub struct Chain {
     /// The scene's samples a point (1: none).
     pub samples: u32,
     pub taa: bool,
+    /// Temporal upscaling (native-resolution history, motion vectors, Catmull-Rom + variance clip).
+    pub taau: bool,
+    /// Ground-Truth Ambient Occlusion.
+    pub gtao: bool,
+    /// Screen-Space Reflections require readable scene color and depth.
+    pub ssr: bool,
+    /// RCAS sharpening pass after TAAU.
+    pub rcas: bool,
     pub spatial: Option<Spatial>,
     /// Drawn smaller than the window and stretched (`renderScale` under 1).
     pub scaled: bool,
@@ -75,17 +91,26 @@ impl Chain {
     /// sample count; where MSAA's count is not offered, four, else none.
     pub fn new(v: &RenderVisuals, size: [u32; 2], supported: impl Fn(wgpu::TextureFormat, u32) -> bool, surface: wgpu::TextureFormat) -> Chain {
         let lens = v.on.lens;
+        let taau = v.taau;
         let format = if lens { HDR } else { surface };
         let wanted = aa_samples(v.aa, size[0], size[1]).max(1);
         let samples = [wanted, 4].into_iter().find(|&n| n == 1 || supported(format, n)).unwrap_or(1);
         Chain {
             lens,
-            samples: if v.aa == AaChoice::Msaa { samples } else { 1 },
-            taa: v.aa == AaChoice::Taa,
-            spatial: match v.aa {
-                AaChoice::Fxaa => Some(Spatial::Fxaa),
-                AaChoice::Smaa => Some(Spatial::Smaa),
-                _ => None,
+            samples: if v.aa == AaChoice::Msaa && !taau { samples } else { 1 },
+            taa: v.aa == AaChoice::Taa || taau,
+            taau,
+            gtao: v.gtao,
+            ssr: v.ssr,
+            rcas: taau && v.sharpness > 0.0,
+            spatial: if taau {
+                None
+            } else {
+                match v.aa {
+                    AaChoice::Fxaa => Some(Spatial::Fxaa),
+                    AaChoice::Smaa => Some(Spatial::Smaa),
+                    _ => None,
+                }
             },
             scaled: v.render_scale < 1.0,
         }
@@ -93,7 +118,17 @@ impl Chain {
 
     /// The world is drawn straight onto the window, as before: no pass, no picture of its own.
     pub fn direct(&self) -> bool {
-        !self.lens && self.samples == 1 && !self.taa && self.spatial.is_none() && !self.scaled
+        !self.lens && self.samples == 1 && !self.taa && !self.gtao && !self.ssr && !self.rcas && self.spatial.is_none() && !self.scaled
+    }
+
+    /// Whether the scene's depth texture is multisampled and read by post passes (GTAO with MSAA).
+    pub fn depth_ms(&self) -> bool {
+        self.samples > 1 && self.gtao
+    }
+
+    /// Whether another pass follows `GtaoApply` (so `GtaoApply` writes to an intermediate scene texture).
+    fn has_after_gtao(&self) -> bool {
+        self.taa || self.lens || self.spatial.is_some() || self.rcas
     }
 
     /// The scene's picture's format: half floats through the lens, else the window's.
@@ -108,6 +143,10 @@ impl Chain {
     /// The passes, in order.
     pub fn passes(&self) -> Vec<PostPass> {
         let mut p = Vec::new();
+        if self.gtao {
+            p.push(PostPass::Gtao);
+            p.push(PostPass::GtaoApply);
+        }
         if self.taa {
             p.push(PostPass::Taa);
         }
@@ -125,7 +164,10 @@ impl Chain {
             Some(Spatial::Smaa) => p.extend([PostPass::SmaaEdges, PostPass::SmaaWeights, PostPass::SmaaBlend]),
             None => {}
         }
-        if self.scaled {
+        if self.rcas {
+            p.push(PostPass::Rcas);
+        }
+        if (self.scaled && !self.taau) || (self.ssr && p.is_empty()) {
             p.push(PostPass::Blit);
         }
         p
@@ -150,6 +192,9 @@ pub struct PostUniform {
     pub cam_world: [f32; 16],
     pub prev_view_proj: [f32; 16],
     pub prev_view: [f32; 16],
+    pub proj: [f32; 16],
+    pub extra: [f32; 4],
+    pub out_texel: [f32; 4],
 }
 
 /// A pass's own numbers (post.wgsl `Stage`).
@@ -200,13 +245,20 @@ fn picture(d: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureF
 /// The chain's pictures at one size.
 struct Targets {
     size: [u32; 2],
+    output_size: [u32; 2],
     color: Picture,
-    /// Through the lens with MSAA: the scene's samples resolved, which the passes read.
+    /// Through the lens, GTAO or SSR with MSAA: the scene's samples resolved, which the passes read.
     resolved: Option<Picture>,
     depth: wgpu::TextureView,
-    /// The smaller picture the last pass writes, then stretched (`scaled`).
+    /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAAU.
+    motion: Option<Picture>,
+    /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth).
+    ao_half: Option<Picture>,
+    /// Scene color after GTAO modulation when further passes follow.
+    ao_out: Option<Picture>,
+    /// The smaller picture the last pass writes, then stretched (`scaled && !taau`).
     picture: Option<Picture>,
-    /// The encoded picture the lens's final pass writes for FXAA or SMAA.
+    /// The encoded picture the lens's final pass (or TAAU without lens) writes for FXAA, SMAA or RCAS.
     encoded: Option<Picture>,
     history: Option<[Picture; 2]>,
     bright: Option<Picture>,
@@ -250,6 +302,10 @@ pub struct Post {
     /// How far under the water the eye is, 0 to 1 (water.rs `under_amount`): the final pass takes the red out of the
     /// picture and darkens its corners further (lens.js `uUnder`).
     pub under: f32,
+    /// RCAS sharpening strength (0.0 to 1.0) when `chain.rcas` is on.
+    pub sharpness: f32,
+    /// Frame counter for GTAO temporal noise rotation.
+    frame: u32,
 }
 
 /// Where the world's pass and the lamps' pass draw.
@@ -260,8 +316,9 @@ pub struct Attach<'a> {
 
 impl Post {
     /// The chain's pipelines (`createScenery`'s `aa` and `lens`), `tone` with Natural light.
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool) -> Result<Post, String> {
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool, sharpness: f32) -> Result<Post, String> {
         let passes = chain.passes();
+        let depth_ms = chain.depth_ms();
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -284,12 +341,13 @@ impl Post {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: 10,
             visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: depth_ms },
             count: None,
         });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("post"), entries: &entries });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let gamma = surface.remove_srgb_suffix();
+        let scene_fmt = chain.scene_format(surface);
         let mut modules: Vec<(&str, Vec<&str>, wgpu::ShaderModule)> = Vec::new();
         let mut module = |src: (&'static str, &'static str), defs: &[&'static str]| -> Result<wgpu::ShaderModule, String> {
             if let Some((_, _, m)) = modules.iter().find(|(f, dd, _)| *f == src.0 && dd.as_slice() == defs) {
@@ -303,6 +361,10 @@ impl Post {
         let mut jobs: Vec<(PostPass, wgpu::ShaderModule, &'static str, Vec<wgpu::TextureFormat>)> = Vec::new();
         for &pass in &passes {
             let (src, defs, entry, formats): (_, &[&'static str], _, Vec<wgpu::TextureFormat>) = match pass {
+                PostPass::Gtao => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao", vec![RG16F]),
+                PostPass::GtaoApply => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao_apply", vec![scene_fmt]),
+                PostPass::Taa if chain.lens && chain.taau => (TAA, &["TAAU"], "fs_main", vec![HDR]),
+                PostPass::Taa if chain.taau => (TAA, &["TAAU", "TAA_OUT"], "fs_main", vec![HDR, surface]),
                 PostPass::Taa if chain.lens => (TAA, &[], "fs_main", vec![HDR]),
                 PostPass::Taa => (TAA, &["TAA_OUT"], "fs_main", vec![HDR, surface]),
                 PostPass::Bright => (LENS, &[], "fs_bright", vec![HDR]),
@@ -313,6 +375,7 @@ impl Post {
                 PostPass::SmaaEdges => (SMAA, &[], "fs_edges", vec![SMAA_FORMAT]),
                 PostPass::SmaaWeights => (SMAA, &[], "fs_weights", vec![SMAA_FORMAT]),
                 PostPass::SmaaBlend => (SMAA, &[], "fs_blend", vec![gamma]),
+                PostPass::Rcas => (RCAS, &[], "fs_main", vec![gamma]),
                 PostPass::Blit => (BLIT, &[], "fs_main", vec![gamma]),
             };
             if jobs.iter().any(|(p, ..)| std::mem::discriminant(p) == std::mem::discriminant(&pass)) {
@@ -364,10 +427,10 @@ impl Post {
                 label: Some("post blank depth"),
                 size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: if depth_ms { chain.samples } else { 1 },
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | if depth_ms { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::empty() },
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -386,22 +449,24 @@ impl Post {
             post_buf: buffer("post", std::mem::size_of::<PostUniform>() as u64),
             stage_buf: buffer("post stages", STAGES * STAGE_STRIDE),
         };
-        Ok(Post { chain, passes, surface, pipes, targets: None, taa: Taa::default(), dense: 1.0, tone, depth_read: false, under: 0.0 })
+        Ok(Post { chain, passes, surface, pipes, targets: None, taa: Taa::default(), dense: 1.0, tone, depth_read: false, under: 0.0, sharpness, frame: 0 })
     }
 
-    /// The scene's pictures for a window of `size` at the chain's share, `dense` the pixels a point for the glow; made
-    /// again when either changes (TAA then drops its kept frame).
-    pub fn prepare(&mut self, d: &wgpu::Device, q: &wgpu::Queue, size: [u32; 2], dense: f32) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) && self.dense == dense {
+    /// The scene's pictures for a scene of `size` and window of `output_size`, `dense` the pixels a point for the glow;
+    /// made again when any changes (TAA then drops its kept frame).
+    pub fn prepare(&mut self, d: &wgpu::Device, q: &wgpu::Queue, size: [u32; 2], output_size: [u32; 2], dense: f32) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size) && self.dense == dense {
             return;
         }
         self.dense = dense;
         self.taa.reset();
         let c = self.chain;
         let format = c.scene_format(self.surface);
+        let post_size = if c.taau { output_size } else { size };
         let read_color = c.samples == 1;
         let color = picture(d, "scene", size, format, c.samples, read_color);
-        let resolved = (c.lens && c.samples > 1).then(|| picture(d, "scene resolved", size, HDR, 1, true));
+        let needs_resolved = c.samples > 1 && (c.lens || c.gtao || c.ssr);
+        let resolved = needs_resolved.then(|| picture(d, "scene resolved", size, format, 1, true));
         let depth = d
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("scene depth"),
@@ -410,18 +475,22 @@ impl Post {
                 sample_count: c.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if c.taa || self.depth_read { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if c.taa || c.gtao || c.ssr || self.depth_read { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let pic = c.scaled.then(|| picture(d, "picture", size, self.surface, 1, true));
-        let encoded = (c.lens && c.spatial.is_some()).then(|| picture(d, "encoded", size, self.surface, 1, true));
-        let history = c.taa.then(|| [picture(d, "taa steady", size, HDR, 1, true), picture(d, "taa steady", size, HDR, 1, true)]);
-        let glow = glow_sizes(size[0], size[1], dense);
+        let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
+        let ao_half = c.gtao.then(|| picture(d, "gtao half", [size[0].div_ceil(2), size[1].div_ceil(2)], RG16F, 1, true));
+        let ao_out = (c.gtao && c.has_after_gtao()).then(|| picture(d, "gtao scene", size, format, 1, true));
+        let pic = (c.scaled && !c.taau).then(|| picture(d, "picture", size, self.surface, 1, true));
+        let needs_encoded = (c.lens && (c.spatial.is_some() || c.rcas)) || (!c.lens && c.taa && c.rcas);
+        let encoded = needs_encoded.then(|| picture(d, "encoded", post_size, self.surface, 1, true));
+        let history = c.taa.then(|| [picture(d, "taa steady", post_size, HDR, 1, true), picture(d, "taa steady", post_size, HDR, 1, true)]);
+        let glow = glow_sizes(post_size[0], post_size[1], dense);
         let bright = c.lens.then(|| picture(d, "glow bright", glow[0], HDR, 1, true));
         let blur: Vec<[Picture; 2]> = if c.lens { glow.iter().map(|&s| [picture(d, "glow across", s, HDR, 1, true), picture(d, "glow down", s, HDR, 1, true)]).collect() } else { Vec::new() };
-        let edges = (c.spatial == Some(Spatial::Smaa)).then(|| picture(d, "smaa edges", size, SMAA_FORMAT, 1, true));
-        let weights = (c.spatial == Some(Spatial::Smaa)).then(|| picture(d, "smaa weights", size, SMAA_FORMAT, 1, true));
+        let edges = (c.spatial == Some(Spatial::Smaa)).then(|| picture(d, "smaa edges", post_size, SMAA_FORMAT, 1, true));
+        let weights = (c.spatial == Some(Spatial::Smaa)).then(|| picture(d, "smaa weights", post_size, SMAA_FORMAT, 1, true));
 
         // The stages' numbers: each blur's texel, direction and weights, the composite's factors.
         let mut stages = vec![0u8; (STAGES * STAGE_STRIDE) as usize];
@@ -448,16 +517,28 @@ impl Post {
 
         // The bind groups: what each pass reads, for each of TAA's steady pictures being written.
         let p = &self.pipes;
-        let scene_read = resolved.as_ref().map(|r| &r.view).unwrap_or(&color.view);
+        let scene_pic = resolved.as_ref().unwrap_or(&color);
+        let after_ao_pic = ao_out.as_ref().unwrap_or(scene_pic);
         let group = |pass: PostPass, written: usize| {
             let steady = history.as_ref().map(|h| &h[written].view);
-            let lit = steady.unwrap_or(scene_read);
+            let lit = steady.unwrap_or(&after_ao_pic.view);
             let mut t: [&wgpu::TextureView; 6] = [&p.blank; 6];
             let mut depth_view = &p.blank_depth;
             match pass {
+                PostPass::Gtao => {
+                    depth_view = &depth;
+                }
+                PostPass::GtaoApply => {
+                    t[0] = &scene_pic.view;
+                    t[1] = &ao_half.as_ref().expect("GTAO half").view;
+                    depth_view = &depth;
+                }
                 PostPass::Taa => {
-                    t[0] = scene_read;
+                    t[0] = &after_ao_pic.view;
                     t[1] = &history.as_ref().expect("TAA's pictures")[1 - written].view;
+                    if let Some(m) = motion.as_ref() {
+                        t[2] = &m.view;
+                    }
                     depth_view = &depth;
                 }
                 PostPass::Bright | PostPass::Final => {
@@ -479,7 +560,7 @@ impl Post {
                     t = [v(0), v(1), &p.blank, v(2), v(3), v(4)];
                 }
                 PostPass::Fxaa | PostPass::SmaaEdges | PostPass::SmaaBlend => {
-                    t[0] = encoded.as_ref().map(|e| &e.gamma).unwrap_or(&color.gamma);
+                    t[0] = encoded.as_ref().map(|e| &e.gamma).unwrap_or(&after_ao_pic.gamma);
                     if pass == PostPass::SmaaBlend {
                         t[1] = &weights.as_ref().expect("SMAA's weights").view;
                     }
@@ -489,7 +570,12 @@ impl Post {
                     t[3] = p.area.as_ref().expect("SMAA's area texture");
                     t[4] = p.search.as_ref().expect("SMAA's search texture");
                 }
-                PostPass::Blit => t[0] = &pic.as_ref().expect("the smaller picture").gamma,
+                PostPass::Rcas => {
+                    t[0] = &encoded.as_ref().expect("RCAS encoded input").gamma;
+                }
+                PostPass::Blit => {
+                    t[0] = pic.as_ref().map(|p| &p.gamma).unwrap_or(&after_ao_pic.gamma);
+                }
             }
             let slot = stage_slot(pass) * STAGE_STRIDE;
             let mut e = vec![
@@ -508,7 +594,7 @@ impl Post {
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("post"), layout: &p.layout, entries: &e })
         };
         let groups = self.passes.iter().map(|&pass| (pass, [group(pass, 0), group(pass, 1)])).collect();
-        self.targets = Some(Targets { size, color, resolved, depth, picture: pic, encoded, history, bright, blur, edges, weights, groups });
+        self.targets = Some(Targets { size, output_size, color, resolved, depth, motion, ao_half, ao_out, picture: pic, encoded, history, bright, blur, edges, weights, groups });
     }
 
     /// The scene's depth is read as a texture by the particles (renderer_particles.rs): the pictures are made again.
@@ -524,14 +610,30 @@ impl Post {
         &self.targets.as_ref().expect("prepared").depth
     }
 
+    /// Single-sample readable scene color view (for SSR capture).
+    pub fn scene_color_view(&self) -> &wgpu::TextureView {
+        let t = self.targets.as_ref().expect("prepared");
+        t.resolved.as_ref().map(|r| &r.view).unwrap_or(&t.color.view)
+    }
+
+    /// Per-object motion vector target view (`Rg16Float`, `scene_size`) when TAAU is active.
+    pub fn motion_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref()?.motion.as_ref().map(|m| &m.view)
+    }
+
     /// The scene picture's size.
     pub fn size(&self) -> [u32; 2] {
         self.targets.as_ref().map(|t| t.size).unwrap_or([1, 1])
     }
 
+    /// The native output picture's size.
+    pub fn output_size(&self) -> [u32; 2] {
+        self.targets.as_ref().map(|t| t.output_size).unwrap_or([1, 1])
+    }
+
     /// Where the world's pass and then the lamps' pass draw (`lamps`: the lamps are drawn after it), `out` and
     /// `out_gamma` the window's picture with and without the encoding. MSAA's samples resolve at the end of the last
-    /// of the two: into the half float picture through the lens, else into the picture the window shows.
+    /// of the two: into the resolved picture when post/SSR reads it, else into the picture the window shows.
     pub fn attachments<'a>(&'a self, out: &'a wgpu::TextureView, out_gamma: &'a wgpu::TextureView, lamps: bool) -> (Attach<'a>, Attach<'a>) {
         let t = self.targets.as_ref().expect("prepared");
         let hdr = self.chain.lens;
@@ -540,7 +642,7 @@ impl Post {
         let (resolve, resolve_gamma) = if self.chain.samples == 1 {
             (None, None)
         } else if let Some(r) = &t.resolved {
-            (Some(&r.view), Some(&r.view))
+            (Some(&r.view), Some(if hdr { &r.view } else { &r.gamma }))
         } else if let Some(p) = &t.picture {
             (Some(&p.view), Some(&p.gamma))
         } else {
@@ -549,13 +651,18 @@ impl Post {
         (Attach { view: world_view, resolve: if lamps { None } else { resolve } }, Attach { view: lamp_view, resolve: resolve_gamma })
     }
 
-    /// The frame's numbers (`settle`'s, the lens's): `taa` TAA's matrices this frame.
-    pub fn write(&self, q: &wgpu::Queue, taa: Option<TaaFrame>) {
+    /// The frame's numbers (`settle`'s, the lens's, GTAO's, TAAU/RCAS's): `proj` the current projection, `taa` TAA's
+    /// matrices this frame, `motion_valid` whether the dynamic motion vector target holds this frame's velocities.
+    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, taa: Option<TaaFrame>, motion_valid: bool) {
+        self.frame = self.frame.wrapping_add(1);
         let size = self.size();
+        let out_size = self.output_size();
         let [glow_from, glow_width, corners, brightest] = lens_numbers();
         let clean = self.chain.lens && !self.chain.taa;
         let taa_clean = self.chain.lens;
-        let f = taa.unwrap_or(TaaFrame { inv_proj: Mat4::IDENTITY, cam_world: Mat4::IDENTITY, prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
+        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: Mat4::IDENTITY, prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
+        let render_scale = (size[0] as f32 / out_size[0].max(1) as f32).clamp(0.25, 1.0);
+        let temporal_frame = if self.chain.taa { (self.frame % 64) as f32 } else { 0.0 };
         let u = PostUniform {
             // The TAA pass cleans the raw scene through the lens; the lens's passes clean it where TAA has not.
             flags: [if self.chain.taa { taa_clean as u32 as f32 } else { clean as u32 as f32 }, self.tone as u32 as f32, corners, brightest],
@@ -566,6 +673,9 @@ impl Post {
             cam_world: f.cam_world.to_cols_array(),
             prev_view_proj: f.prev_view_proj.to_cols_array(),
             prev_view: f.prev_view.to_cols_array(),
+            proj: proj.to_cols_array(),
+            extra: [self.sharpness, render_scale, temporal_frame, if motion_valid { 1.0 } else { 0.0 }],
+            out_texel: [1.0 / out_size[0] as f32, 1.0 / out_size[1] as f32, out_size[0] as f32, out_size[1] as f32],
         };
         q.write_buffer(&self.pipes.post_buf, 0, bytemuck::bytes_of(&u));
     }
@@ -586,10 +696,12 @@ impl Post {
             };
             let mut colour: Vec<&wgpu::TextureView> = Vec::new();
             match pass {
+                PostPass::Gtao => colour.push(&t.ao_half.as_ref().expect("GTAO half").view),
+                PostPass::GtaoApply => colour.push(t.ao_out.as_ref().map(|a| &a.view).unwrap_or_else(|| screen(false))),
                 PostPass::Taa => {
                     colour.push(&t.history.as_ref().expect("TAA's pictures")[written].view);
                     if !c.lens {
-                        colour.push(screen(false));
+                        colour.push(t.encoded.as_ref().map(|e| &e.view).unwrap_or_else(|| screen(false)));
                     }
                 }
                 PostPass::Bright => colour.push(&t.bright.as_ref().expect("the bright pass").view),
@@ -599,6 +711,7 @@ impl Post {
                 PostPass::Fxaa | PostPass::SmaaBlend => colour.push(screen(true)),
                 PostPass::SmaaEdges => colour.push(&t.edges.as_ref().expect("SMAA's edges").view),
                 PostPass::SmaaWeights => colour.push(&t.weights.as_ref().expect("SMAA's weights").view),
+                PostPass::Rcas => colour.push(out_gamma),
                 PostPass::Blit => colour.push(out_gamma),
             }
             let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = colour
@@ -664,5 +777,51 @@ mod tests {
         assert_eq!(big.samples, 4);
         assert_eq!(scene_size([1920, 1080], 0.66), [1267, 713]);
         assert_eq!(scene_size([1920, 1080], 1.0), [1920, 1080]);
+    }
+
+    #[test]
+    fn gtao_taau_rcas_and_ssr_chains_wire_in_order() {
+        // GTAO alone runs half-res horizon integration then bilateral apply.
+        let gtao = chain(Settings { aa: AaChoice::Off, ambient_occlusion: true, ..Default::default() });
+        assert!(!gtao.direct() && !gtao.depth_ms());
+        assert_eq!(gtao.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+
+        // GTAO with MSAA uses multisampled depth.
+        let gtao_msaa = chain(Settings { aa: AaChoice::Msaa, ambient_occlusion: true, ..Default::default() });
+        assert_eq!(gtao_msaa.samples, 4);
+        assert!(gtao_msaa.depth_ms());
+        assert_eq!(gtao_msaa.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+
+        // TAAU replaces MSAA/spatial AA and bilinear Blit with native-res TAA + RCAS.
+        let taau = chain(Settings { aa: AaChoice::Msaa, taau: true, render_scale: 0.66, sharpness: 50, ..Default::default() });
+        assert_eq!(taau.samples, 1);
+        assert!(taau.taa && taau.taau && taau.rcas && taau.spatial.is_none());
+        assert_eq!(taau.passes(), [PostPass::Taa, PostPass::Rcas]);
+
+        // TAAU with sharpness 0 omits RCAS.
+        let taau_unsharp = chain(Settings { taau: true, render_scale: 0.75, sharpness: 0, ..Default::default() });
+        assert!(!taau_unsharp.rcas);
+        assert_eq!(taau_unsharp.passes(), [PostPass::Taa]);
+
+        // Full stack: GTAO + TAAU + Lens + RCAS + SSR.
+        let full = chain(Settings { ambient_occlusion: true, taau: true, lens_effects: true, enhanced_water: true, screen_space_reflections: true, render_scale: 0.75, sharpness: 60, ..Default::default() });
+        let passes = full.passes();
+        assert_eq!(passes[0], PostPass::Gtao);
+        assert_eq!(passes[1], PostPass::GtaoApply);
+        assert_eq!(passes[2], PostPass::Taa);
+        assert_eq!(passes[3], PostPass::Bright);
+        assert_eq!(passes[passes.len() - 2], PostPass::Final);
+        assert_eq!(passes[passes.len() - 1], PostPass::Rcas);
+        assert!(!passes.contains(&PostPass::Blit));
+
+        // SSR alone (with water on) keeps scene offscreen and copies out via Blit.
+        let ssr_only = chain(Settings { aa: AaChoice::Off, enhanced_water: true, screen_space_reflections: true, ..Default::default() });
+        assert!(!ssr_only.direct() && ssr_only.ssr);
+        assert_eq!(ssr_only.passes(), [PostPass::Blit]);
+
+        // SSR with neither Reflective water nor Rain puddles pays nothing.
+        let ssr_noop = chain(Settings { aa: AaChoice::Off, screen_space_reflections: true, ..Default::default() });
+        assert!(ssr_noop.direct() && !ssr_noop.ssr);
+        assert!(ssr_noop.passes().is_empty());
     }
 }

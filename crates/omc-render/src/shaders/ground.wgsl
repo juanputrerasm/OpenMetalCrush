@@ -27,6 +27,9 @@
 #import omc::water_bed::{ripples_at, ripple_slope}
 var<private> puddle_ripple_slope: vec2<f32>;
 #endif
+#ifdef SSR
+#import omc::ssr::ssr_trace
+#endif
 
 struct Ground {
     // The atlas's width and height in texels, a slot's pitch, the padding round a tile (`atlasUniforms` `layout`).
@@ -272,7 +275,7 @@ fn rain_rings(p: vec2<f32>, seconds: f32) -> vec2<f32> {
 
 // What wet ground and a puddle mirror at game (x, z) `at`, seen from the eye (`gfxMirror`): rgb the light they send it,
 // a how much of what the eye sees there that is. `span` how much ground one pixel spans, feet.
-fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f32>, wet: f32, pool: f32, snow: f32, level: f32, froth: f32) -> vec4<f32> {
+fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f32>, wet: f32, pool: f32, snow: f32, level: f32, froth: f32, frag_xy: vec2<f32>) -> vec4<f32> {
     if wet <= 0.0 {
         return vec4<f32>(0.0);
     }
@@ -298,6 +301,12 @@ fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f3
     var sky = vec3<f32>(0.0);
     if shine > 0.0 {
         sky = sky_along(vec3<f32>(back.x, max(back.y, 0.0), back.z), 2.0 + 2.0 * ground.gfx_has.x);
+#ifdef SSR
+        let puddle_ray = normalize(vec3<f32>(back.x, max(back.y, 0.02), back.z));
+        let puddle_rough = 0.02 + 0.06 * ground.gfx_has.x;
+        let ssr_hit = ssr_trace(world, puddle_ray, puddle_rough, frag_xy);
+        sky = mix(sky, ssr_hit.rgb, ssr_hit.a);
+#endif
     }
     // Wet ground that holds no pool has a film of water on it, which mirrors the sky a very little from above and
     // somewhat at a low angle, unevenly (`WET`).
@@ -339,8 +348,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let wx = dpdx(in.world);
     let wy = dpdy(in.world);
     let px = in.slot_uv * ground.atlas.xy;
-    let across = dpdx(in.uv * ground.atlas.xy) / ground.tile.x;
-    let down = dpdy(in.uv * ground.atlas.xy) / ground.tile.x;
+    let mip_scale = exp2(view.eye.w);
+    let across = dpdx(in.uv * ground.atlas.xy) / ground.tile.x * mip_scale;
+    let down = dpdy(in.uv * ground.atlas.xy) / ground.tile.x * mip_scale;
     // Which tile a point reads, from where it falls in the atlas (`MAP`, `TILES_MAP`).
     let cell = floor(px / ground.atlas.z);
     let slot = cell.y * ground.tile.y + cell.x;
@@ -524,7 +534,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var emitted = vec3<f32>(0.0);
     var mirrored_a = 0.0;
 #ifdef GROUND_WET
-    let mirrored = mirror(at, adx, ady, span, in.world, wet, pool, snow, level, froth);
+    let mirrored = mirror(at, adx, ady, span, in.world, wet, pool, snow, level, froth, in.clip.xy);
     emitted += mirrored.rgb;
     mirrored_a = mirrored.a;
 #endif

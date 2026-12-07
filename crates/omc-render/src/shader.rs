@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The composable modules, each after those it imports: the curve, the view, the light, the paint, the post passes'.
-const MODULES: [(&str, &str); 9] = [
+const MODULES: [(&str, &str); 10] = [
     ("tone.wgsl", include_str!("shaders/tone.wgsl")),
     ("view.wgsl", include_str!("shaders/view.wgsl")),
     // The fog as a volume (atmosphere.rs) and how it reaches the materials.
@@ -21,6 +21,8 @@ const MODULES: [(&str, &str); 9] = [
     ("water_common.wgsl", include_str!("shaders/water_common.wgsl")),
     // The ground under the water as its bed (water.rs `Bed`), imported by ground.wgsl.
     ("water_bed.wgsl", include_str!("shaders/water_bed.wgsl")),
+    // Screen-Space Reflections (ssr.rs), imported by water.wgsl and ground.wgsl under SSR.
+    ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
 ];
 pub const WORLD: (&str, &str) = ("world.wgsl", include_str!("shaders/world.wgsl"));
 pub const SKY: (&str, &str) = ("sky.wgsl", include_str!("shaders/sky.wgsl"));
@@ -33,6 +35,10 @@ pub const FXAA: (&str, &str) = ("fxaa.wgsl", include_str!("shaders/fxaa.wgsl"));
 pub const SMAA: (&str, &str) = ("smaa.wgsl", include_str!("shaders/smaa.wgsl"));
 pub const TAA: (&str, &str) = ("taa.wgsl", include_str!("shaders/taa.wgsl"));
 pub const BLIT: (&str, &str) = ("blit.wgsl", include_str!("shaders/blit.wgsl"));
+pub const GTAO: (&str, &str) = ("gtao.wgsl", include_str!("shaders/gtao.wgsl"));
+pub const RCAS: (&str, &str) = ("rcas.wgsl", include_str!("shaders/rcas.wgsl"));
+pub const MOTION: (&str, &str) = ("motion.wgsl", include_str!("shaders/motion.wgsl"));
+pub const SSR_CAPTURE: (&str, &str) = ("ssr_capture.wgsl", include_str!("shaders/ssr_capture.wgsl"));
 /// The water (water.rs).
 pub const WATER_GAME: (&str, &str) = ("water_game.wgsl", include_str!("shaders/water_game.wgsl"));
 /// The port's own water and its ice (water_surface.rs).
@@ -210,7 +216,19 @@ mod tests {
             (SMAA, &[]),
             (TAA, &[]),
             (TAA, &["TAA_OUT"]),
+            (TAA, &["TAAU"]),
+            (TAA, &["TAAU", "TAA_OUT"]),
             (BLIT, &[]),
+            (GTAO, &[]),
+            (GTAO, &["DEPTH_MS"]),
+            (RCAS, &[]),
+            (MOTION, &[]),
+            (SSR_CAPTURE, &[]),
+            (SSR_CAPTURE, &["DEPTH_MS"]),
+            (WATER, &["SSR"]),
+            (WATER, &["NATURAL_LIGHT", "VOLUMETRIC", "SSR"]),
+            (crate::ground::GROUND, &["GROUND_WET", "GROUND_WEATHER", "SSR"]),
+            (crate::ground::GROUND, &["GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "NATURAL_LIGHT", "VOLUMETRIC", "SSR"]),
             (WATER_GAME, &[]),
             (WATER_GAME, &["NATURAL_LIGHT"]),
             (WATER, &[]),
