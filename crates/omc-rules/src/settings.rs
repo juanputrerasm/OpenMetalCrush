@@ -581,6 +581,12 @@ pub struct Settings {
     /// the next race.
     pub realistic_sky: bool,
     pub cloud_quality: u32,
+    /// OMC desktop graphics additions (not in OpenMTM2): physically based material layers over stock models, trucks
+    /// and terrain (omc-rules `materials`, docs/PBR_MATERIALS.md). Off by default, from the next race.
+    pub pbr_materials: bool,
+    pub pbr_auto_maps: bool,
+    pub pbr_material_strength: u32,
+    pub pbr_packs: Vec<String>,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -782,6 +788,10 @@ impl Default for Settings {
             rt_lamp_shadows: false,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
+            pbr_materials: false,
+            pbr_auto_maps: true,
+            pbr_material_strength: crate::materials::DEFAULT_PBR_STRENGTH,
+            pbr_packs: Vec::new(),
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,

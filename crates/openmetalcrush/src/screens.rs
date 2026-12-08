@@ -676,11 +676,13 @@ impl Game {
     /// The truck previews the screen asked for: loaded into the renderer when they changed, this frame's view.
     fn preview_frame(&mut self, req: Option<&PreviewRequest>, dt: f64, map: StageMap, out: &mut DrawList) -> crate::menu_preview::PreviewFrame {
         let reqs: Vec<PreviewRequest> = req.into_iter().cloned().chain(self.frame_preview_second.take()).collect();
-        let look = if self.panels.as_ref().is_some_and(|p| p.settings.look.as_str() == "classic") { Look::Classic } else { Look::Enhanced };
+        let default_settings = omc_rules::settings::Settings::default();
+        let settings = self.panels.as_ref().map(|p| &p.settings).unwrap_or(&default_settings);
+        let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
         let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
             return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None };
         };
-        self.preview.frame(renderer, vfs, look, &reqs, (dt, map), out)
+        self.preview.frame(renderer, vfs, look, settings, &reqs, (dt, map), out)
     }
 
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {

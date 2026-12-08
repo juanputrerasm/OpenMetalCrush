@@ -56,6 +56,7 @@ pub mod kpodman_lite;
 pub mod lighting;
 pub mod lightning;
 pub mod loading_bar;
+pub mod materials;
 pub mod menu_data;
 pub mod mounts;
 pub mod mtm1_particles;

@@ -25,6 +25,7 @@ pub mod image;
 pub mod install;
 pub mod kpodman_lite;
 pub mod level;
+pub mod materials;
 pub mod model;
 pub mod palette;
 pub mod pod_ini;

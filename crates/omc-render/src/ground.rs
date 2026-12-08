@@ -128,14 +128,19 @@ pub struct GroundKey {
     pub fade: bool,
     /// Screen-Space Reflections on Rain puddles (`SSR` define and group 3 binding).
     pub ssr: bool,
+    /// Physically based terrain material layers (`GROUND_PBR` define, per-slot properties in rows 1 and 2 of `place`).
+    pub pbr: bool,
 }
 
 impl GroundKey {
     /// The shader's defines for the ground (`boxes` false) or the ground boxes.
     pub fn shader_defines(&self, boxes: bool) -> Vec<&'static str> {
-        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "REALISTIC_SKY")).collect();
+        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "REALISTIC_SKY" | "RT_LAMP_SHADOWS")).collect();
         if self.detail && (!boxes || self.box_grain) {
             d.push("GROUND_DETAIL");
+        }
+        if self.pbr {
+            d.push("GROUND_PBR");
         }
         if self.puddles {
             d.push("GROUND_WET");
@@ -769,16 +774,50 @@ impl Ground {
         } else {
             vec![0]
         };
-        // The table of where each slot's tile is (red its stack, green and blue its layer), its share in alpha
-        // (ground.wgsl `tile_read`, `det_share`), a texel a slot.
+        // The table of where each slot's tile is (row 0: red stack, green+blue layer, alpha grain share), plus per-slot
+        // PBR parameters in rows 1 and 2 (`ground.wgsl` `GROUND_PBR`).
         let places = |d: &wgpu::Device, q: &wgpu::Queue, place: &[u8]| {
-            let slots = (place.len() / 4).max(shares.len());
-            let mut texels = vec![0u8; slots * 4];
-            texels[..place.len() / 4 * 4].copy_from_slice(&place[..place.len() / 4 * 4]);
-            for (k, &v) in shares.iter().enumerate() {
+            let slots = (place.len() / 4).max(shares.len()).max(tiles.slots as usize).max(1);
+            let rows: u32 = if key.pbr { 3 } else { 1 };
+            let mut texels = vec![0u8; slots * rows as usize * 4];
+            let copy_len = (place.len() / 4 * 4).min(slots * 4);
+            texels[..copy_len].copy_from_slice(&place[..copy_len]);
+            for (k, &v) in shares.iter().enumerate().take(slots) {
                 texels[k * 4 + 3] = v;
             }
-            texture_2d(d, q, "ground tile places", slots as u32, 1, wgpu::TextureFormat::Rgba8Unorm, &texels)
+            if key.pbr {
+                let to_b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let row1_base = slots * 4;
+                let row2_base = slots * 8;
+                for s in 0..slots {
+                    let slot_pbr = tiles.pbr_slots.get(s).copied().unwrap_or_else(|| {
+                        let tty = tiles.slot_values.get(s).copied().unwrap_or(0) as i32;
+                        let preset = omc_rules::materials::tty_surface_preset(tty);
+                        let m = omc_rules::materials::ResolvedMaterial::from_preset(preset);
+                        crate::scene::GroundSlotPbr {
+                            roughness: m.roughness,
+                            metallic: m.metallic,
+                            clearcoat: m.clearcoat,
+                            normal_strength: m.normal_strength,
+                            wet_roughness: m.wet_roughness,
+                            wet_darken: m.wet_darken,
+                            ao_strength: m.ao_strength,
+                            reflectance: m.reflectance,
+                        }
+                    });
+                    let o1 = row1_base + s * 4;
+                    texels[o1] = to_b(slot_pbr.roughness);
+                    texels[o1 + 1] = to_b(slot_pbr.metallic);
+                    texels[o1 + 2] = to_b(slot_pbr.clearcoat);
+                    texels[o1 + 3] = to_b(slot_pbr.normal_strength * 0.5);
+                    let o2 = row2_base + s * 4;
+                    texels[o2] = to_b(slot_pbr.wet_roughness);
+                    texels[o2 + 1] = to_b(slot_pbr.wet_darken / 0.6);
+                    texels[o2 + 2] = to_b(slot_pbr.ao_strength);
+                    texels[o2 + 3] = to_b(slot_pbr.reflectance);
+                }
+            }
+            texture_2d(d, q, "ground tile places", slots as u32, rows, wgpu::TextureFormat::Rgba8Unorm, &texels)
         };
         let (tile_views, place, tile_sampler) = match (stacks, input.atlas_texture) {
             (Some(s), _) => {
@@ -829,7 +868,7 @@ impl Ground {
         let weathered = key.puddles || key.snow;
         // The noises (render/noise-textures.js): repeating, filtered, with their smaller copies; the detail noise read
         // across a slant by eight samples.
-        let (cloud, detail) = if let Some(n) = input.noise.filter(|_| key.detail || weathered) {
+        let (cloud, detail) = if let Some(n) = input.noise.filter(|_| key.detail || weathered || key.pbr) {
             (n.cloud.clone(), n.detail.clone())
         } else {
             let one = texture_2d(d, q, "ground no noise", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[128; 4]);
@@ -880,7 +919,7 @@ impl Ground {
             ..Default::default()
         });
         let blank_sky;
-        let sky_view = match input.sky.filter(|_| key.puddles) {
+        let sky_view = match input.sky.filter(|_| key.puddles || key.pbr) {
             Some(v) => v,
             None => {
                 let (v, _, _) = crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![0; 4]] });
@@ -1284,7 +1323,7 @@ mod tests {
             }
         }
         let atlas = TextureArray { width: 8, height: 4, layers: vec![px] };
-        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], stacks: None };
+        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], pbr_slots: vec![], stacks: None };
         let s = stack_layers(&atlas, &tiles).unwrap();
         assert_eq!((s.stacks.len(), s.stacks[0].side, s.stacks[0].slots), (1, 2, 2));
         assert_eq!(s.stacks[0].data.iter().step_by(4).copied().collect::<Vec<_>>(), [9, 10, 17, 18, 13, 14, 21, 22]);
@@ -1295,8 +1334,10 @@ mod tests {
 
     #[test]
     fn the_switches_compile_in_their_parts() {
-        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false, ssr: false };
+        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false, ssr: false, pbr: false };
         assert_eq!(key.shader_defines(false), ["NATURAL_LIGHT"]);
+        let pbr_key = GroundKey { pbr: true, ..key.clone() };
+        assert_eq!(pbr_key.shader_defines(false), ["NATURAL_LIGHT", "GROUND_PBR"]);
         let all = GroundKey { detail: true, puddles: true, snow: true, ..key };
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
         let all = GroundKey { box_grain: true, ..all };

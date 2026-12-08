@@ -1,0 +1,215 @@
+// Physically based shading (Cook-Torrance GGX, automotive clearcoat, split-sum IBL approximation, PBR spot lights
+// and weather wetness) for OpenMetalCrush desktop PBR material layers (docs/PBR_MATERIALS.md).
+enable wgpu_ray_query;
+#define_import_path omc::pbr
+#import omc::view::view
+#import omc::light::{sun_light, ambient_light}
+#ifdef RT_LAMP_SHADOWS
+#import omc::rt::{rt_blocked, RT_MASK_ALL}
+#import omc::light::owner_exit
+#endif
+
+const PBR_PI: f32 = 3.14159265;
+const PBR_LAMP_GAP: f32 = 1.0;
+
+struct PbrSurface {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    ao: f32,
+    f0_dielectric: f32,
+    foliage: f32,
+};
+
+// Trowbridge-Reitz GGX normal distribution function.
+fn pbr_d_ggx(ndh: f32, a2: f32) -> f32 {
+    let d = (ndh * ndh) * (a2 - 1.0) + 1.0;
+    return a2 / max(PBR_PI * d * d, 1e-6);
+}
+
+// Height-correlated Smith-GGX visibility term (V = G / (4 * ndv * ndl)).
+fn pbr_v_smith_ggx(ndv: f32, ndl: f32, a2: f32) -> f32 {
+    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+// Schlick Fresnel.
+fn pbr_f_schlick(vdh: f32, f0: vec3<f32>) -> vec3<f32> {
+    let x = clamp(1.0 - vdh, 0.0, 1.0);
+    let x2 = x * x;
+    return f0 + (vec3<f32>(1.0) - f0) * (x2 * x2 * x);
+}
+
+// Roughness-attenuated Schlick Fresnel for IBL (prevents bright rim halos on rough surfaces).
+fn pbr_f_schlick_rough(ndv: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let x = clamp(1.0 - ndv, 0.0, 1.0);
+    let x2 = x * x;
+    return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (x2 * x2 * x);
+}
+
+// Karis analytical environment BRDF split-sum approximation (no LUT texture needed).
+fn pbr_env_brdf(f0: vec3<f32>, roughness: f32, ndv: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + vec3<f32>(ab.y);
+}
+
+// Screen-space cotangent frame normal perturbation (OpenGL +X right, +Y up, +Z out tangent space).
+// WGSL's dpdy runs down the screen, so `face_dir` flips appropriately for front vs back faces.
+fn pbr_perturb_normal(
+    q0: vec3<f32>,
+    q1: vec3<f32>,
+    st0: vec2<f32>,
+    st1: vec2<f32>,
+    n: vec3<f32>,
+    map_n: vec3<f32>,
+    face_dir: f32,
+) -> vec3<f32> {
+    let q1perp = cross(q1, n);
+    let q0perp = cross(n, q0);
+    let t = q1perp * st0.x + q0perp * st1.x;
+    let b = q1perp * st0.y + q0perp * st1.y;
+    let det = max(dot(t, t), dot(b, b));
+    let scale = select(face_dir * inverseSqrt(det), 0.0, det < 1e-10);
+    // OpenGL +Y up maps to -b because image V runs top-to-bottom.
+    return normalize(t * (map_n.x * scale) - b * (map_n.y * scale) + n * map_n.z);
+}
+
+// Applies dynamic rain wetness to a PBR surface: porous surfaces darken and smooth out, and upward faces
+// develop a thin water film (clearcoat).
+fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32) -> PbrSurface {
+    var out = s;
+    if wet <= 0.001 {
+        return out;
+    }
+    let up_facing = smoothstep(-0.1, 0.65, s.normal.y);
+    let w = wet * mix(0.45, 1.0, up_facing);
+    // Porous non-metals darken and become more saturated when wet.
+    let porosity = (1.0 - s.metallic) * wet_darken * w;
+    let luma = dot(out.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    out.albedo = max(mix(vec3<f32>(luma), out.albedo, 1.0 + 0.25 * porosity), vec3<f32>(0.0)) * (1.0 - porosity);
+    out.roughness = clamp(mix(out.roughness, out.roughness * wet_roughness, w), 0.04, 1.0);
+    let film = w * up_facing * (1.0 - s.foliage) * 0.55;
+    out.clearcoat = max(out.clearcoat, film);
+    out.clearcoat_roughness = mix(out.clearcoat_roughness, min(out.clearcoat_roughness, 0.06), film);
+    return out;
+}
+
+// Direct light evaluation (sun or spot light) with Cook-Torrance GGX base + automotive clearcoat lobe.
+fn pbr_direct_light(s: PbrSurface, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    let raw_ndl = dot(s.normal, l);
+    let ndl_diff = mix(max(raw_ndl, 0.0), abs(raw_ndl), s.foliage);
+    if ndl_diff <= 1e-5 {
+        return vec3<f32>(0.0);
+    }
+    let ndl = max(raw_ndl, 0.0);
+    let ndv = max(dot(s.normal, v), 1e-4);
+    let h = normalize(v + l);
+    let ndh = max(dot(s.normal, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+
+    let r = clamp(s.roughness, 0.04, 1.0);
+    let a = r * r;
+    let a2 = max(a * a, 1e-5);
+    let f0 = mix(vec3<f32>(s.f0_dielectric), s.albedo, s.metallic);
+
+    let f = pbr_f_schlick(vdh, f0);
+    let d = pbr_d_ggx(ndh, a2);
+    let vis = pbr_v_smith_ggx(ndv, max(ndl, 1e-4), a2);
+    let spec_base = (d * vis) * f * ndl;
+
+    let kd = (vec3<f32>(1.0) - f) * (1.0 - s.metallic);
+    let diff = kd * (s.albedo / PBR_PI) * ndl_diff;
+
+    var brdf = diff + spec_base;
+
+    // Automotive / lacquer clearcoat layer (glTF KHR_materials_clearcoat).
+    if s.clearcoat > 0.005 && ndl > 1e-5 {
+        let cr = clamp(s.clearcoat_roughness, 0.02, 1.0);
+        let ca = cr * cr;
+        let ca2 = max(ca * ca, 1e-5);
+        let fc = pbr_f_schlick(vdh, vec3<f32>(0.04)).x;
+        let dc = pbr_d_ggx(ndh, ca2);
+        let vc = pbr_v_smith_ggx(ndv, ndl, ca2);
+        let coat_spec = (dc * vc * fc) * s.clearcoat * ndl;
+        brdf = brdf * (1.0 - s.clearcoat * fc) + vec3<f32>(coat_spec);
+    }
+
+    return brdf * radiance;
+}
+
+// Indirect hemisphere diffuse + split-sum specular IBL (base + clearcoat).
+// `env_base` and `env_coat` are the pre-blurred sky/ground/RT reflection colors along `reflect(-v, n)`.
+fn pbr_indirect_light(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat: vec3<f32>) -> vec3<f32> {
+    let ndv = max(dot(s.normal, v), 1e-4);
+    let r = clamp(s.roughness, 0.04, 1.0);
+    let f0 = mix(vec3<f32>(s.f0_dielectric), s.albedo, s.metallic);
+
+    let f_ibl = pbr_f_schlick_rough(ndv, f0, r);
+    let kd = (vec3<f32>(1.0) - f_ibl) * (1.0 - s.metallic);
+    let diffuse_ibl = kd * s.albedo * (ambient_light(s.normal) / PBR_PI) * s.ao;
+
+    // Specular occlusion derived from AO and roughness (Lagarde horizon specular AO).
+    let spec_ao = clamp(pow(ndv + s.ao, exp2(-16.0 * r - 1.0)) - 1.0 + s.ao, 0.0, 1.0);
+    let spec_weight = pbr_env_brdf(f0, r, ndv);
+    var out = diffuse_ibl + env_base * spec_weight * spec_ao;
+
+    if s.clearcoat > 0.005 {
+        let cr = clamp(s.clearcoat_roughness, 0.02, 1.0);
+        let fc = pbr_f_schlick_rough(ndv, vec3<f32>(0.04), cr).x * s.clearcoat;
+        let coat_ao = mix(1.0, spec_ao, 0.5);
+        out = out * (1.0 - fc) + env_coat * fc * coat_ao;
+    }
+
+    return out;
+}
+
+// Evaluates the scene sun with PBR direct shading and shadow.
+fn pbr_sun_light(s: PbrSurface, v: vec3<f32>, shadow: f32) -> vec3<f32> {
+    return pbr_direct_light(s, v, view.sun.xyz, sun_light() * shadow);
+}
+
+#ifdef POOLS
+// Evaluates all active spot lights (truck headlights, start gantry, CP3 track lights) with full PBR specular.
+fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = u32(view.pools.x);
+    for (var i = 0u; i < count; i++) {
+        let to = view.pool_at[i].xyz - world;
+        let d = max(length(to), 1e-4);
+        let l = to / d;
+        let cone = view.pool_cone[i];
+        let spot = smoothstep(cone.x, cone.y, dot(-l, view.pool_way[i].xyz));
+        var fall = 1.0;
+        if cone.z > 0.0 {
+            fall = 1.0 / max(pow(d, cone.z), 0.01);
+        }
+        let cutoff = view.pool_way[i].w;
+        if cutoff > 0.0 {
+            let r = d / cutoff;
+            let k = clamp(1.0 - r * r * r * r, 0.0, 1.0);
+            fall *= k * k;
+        }
+        let atten = view.pool_at[i].w * spot * fall;
+        if atten <= 1e-4 {
+            continue;
+        }
+#ifdef RT_LAMP_SHADOWS
+        let lift = select(-s.normal, s.normal, dot(s.normal, l) >= 0.0);
+        let reach = d - max(PBR_LAMP_GAP, owner_exit(view.pool_owner[i], view.pool_at[i].xyz, -l));
+        if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, RT_MASK_ALL) {
+            continue;
+        }
+#endif
+        sum += pbr_direct_light(s, v, l, view.pool_colour[i].rgb * atten);
+    }
+    return sum;
+}
+#endif

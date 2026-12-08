@@ -1,0 +1,108 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Example Clean-Room PBR Material Layer Pack",
+  "author": "OpenMetalCrush",
+  "description": "Demonstrates how to layer physically based materials, UV-region overrides, night-only emissive glow, and separate sidecar maps on top of stock trucks, track models, and terrain without shipping any copyrighted game assets.",
+  "priority": 10,
+  "rules": [
+    {
+      "name": "High-gloss metallic flake paint on stock truck bodies",
+      "target": {
+        "scope": "truck-body"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.26,
+        "metallic": 0.28,
+        "clearcoat": 0.92,
+        "clearcoatRoughness": 0.06,
+        "normalStrength": 0.8
+      }
+    },
+    {
+      "name": "Deep vulcanized rubber tread on truck tires",
+      "target": {
+        "scope": "truck-tire"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.25
+      }
+    },
+    {
+      "name": "Polished steel shocks and suspension links",
+      "target": {
+        "scope": "truck-suspension"
+      },
+      "layer": {
+        "preset": "chrome",
+        "roughness": 0.18,
+        "metallic": 0.92
+      }
+    },
+    {
+      "name": "Warm night-time glow on track lamp and scoreboard textures",
+      "target": {
+        "scope": "track-model",
+        "texture": "*LITE*"
+      },
+      "layer": {
+        "preset": "emissive-lamp",
+        "emissiveColor": [1.0, 0.92, 0.72],
+        "emissiveStrength": 1.8,
+        "emissiveNightOnly": true
+      }
+    },
+    {
+      "name": "Example UV-region override on a single-sheet truck skin (no game pixels stored)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "EXAMPLE_TRUCK",
+        "texture": "EXAMPLE_BODY"
+      },
+      "layer": {
+        "normalMap": "maps/example_body_n.png",
+        "ormMap": "maps/example_body_orm.png",
+        "regions": [
+          {
+            "rect": [0.10, 0.05, 0.45, 0.28],
+            "preset": "glass",
+            "roughness": 0.05,
+            "clearcoat": 1.0
+          },
+          {
+            "rect": [0.55, 0.72, 0.92, 0.88],
+            "preset": "chrome",
+            "metallic": 0.96,
+            "roughness": 0.12
+          },
+          {
+            "rect": [0.05, 0.75, 0.18, 0.84],
+            "preset": "emissive-lamp",
+            "emissiveColor": [1.0, 0.95, 0.82],
+            "emissiveStrength": 2.0,
+            "emissiveNightOnly": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Smoother wet asphalt sheen on cemented road tiles",
+      "target": {
+        "scope": "terrain",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "asphalt",
+        "roughness": 0.70,
+        "wetRoughness": 0.18,
+        "wetDarken": 0.34,
+        "normalStrength": 0.95
+      }
+    }
+  ]
+}

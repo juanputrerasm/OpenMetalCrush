@@ -1,0 +1,1287 @@
+//! External PBR material layer packs and fast in-memory PBR map synthesis (OpenMetalCrush desktop addition,
+//! docs/PBR_MATERIALS.md).
+//!
+//! External material packs live completely separate from the game's POD archives. Each pack is a folder containing
+//! `pack.json` (or `materials.json`) plus optional original sidecar textures (`_N`, `_ORM`, `_R`, `_M`, `_AO`, `_E`,
+//! `_C`, `_H` in `maps/` or `art/`). Packs never contain or copy copyrighted game textures or models; nothing is
+//! written or cached to disk.
+//!
+//! When a stock texture has no authored sidecar maps and `auto_synthesize` is enabled, `build_pbr_maps` analyzes
+//! the texture in memory to generate tangent-space normals, cavity ambient occlusion, spatially varying roughness,
+//! metallic, clearcoat and optional emissive maps, and rasterizes any clean-room UV-region overrides on top.
+
+use crate::image::{decode_true_color_texture, shrink_image, Image};
+use crate::render_data::RenderData;
+use omc_rules::materials::{
+    asset_stem, tty_surface_kind, MaterialLayer, MaterialLayerStack, MaterialPackManifest, MaterialQuery, MaterialRule,
+    MaterialScope, MaterialTarget, ResolvedMaterial, SurfacePreset, UvRegionOverride,
+};
+use rayon::prelude::*;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+
+/// Largest dimension synthesized procedurally in memory (keeps load times fast and VRAM compact).
+pub const SYNTH_MAX_DIM: usize = 512;
+/// Largest dimension accepted for an external pack sidecar map.
+pub const PACK_MAP_MAX_DIM: usize = 2048;
+
+/// Where a pack's file is: on disk, or built into OpenMetalCrush (`BUILT_IN_PACKS`).
+#[derive(Debug, Clone)]
+enum FileSource {
+    Disk(PathBuf),
+    Built(&'static [u8]),
+}
+
+/// A file of a pack: its path inside the pack (lower case) and where its bytes are.
+#[derive(Debug, Clone, Copy)]
+pub struct PackFile<'a> {
+    pub rel: &'a str,
+    source: &'a FileSource,
+}
+
+impl PackFile<'_> {
+    /// Its bytes, read from disk or borrowed from the binary.
+    fn bytes(&self) -> Option<Cow<'static, [u8]>> {
+        match self.source {
+            FileSource::Disk(path) => std::fs::read(path).ok().map(Cow::Owned),
+            FileSource::Built(bytes) => Some(Cow::Borrowed(bytes)),
+        }
+    }
+}
+
+/// The maps of a built-in pack, from its folder's `maps/`.
+macro_rules! built_in_maps {
+    ($dir:literal: $($name:literal),* $(,)?) => {
+        &[$((concat!("maps/", $name), include_bytes!(concat!("../../../assets/materials/", $dir, "/maps/", $name)) as &[u8])),*]
+    };
+}
+
+/// The material packs built into OpenMetalCrush (`assets/materials/`), loaded as if found on disk unless a pack of
+/// the same name is (`MaterialPackSet::discover`): each one's folder name, manifest and files (paths inside the pack).
+/// Original, clean-room art only: no game data.
+const BUILT_IN_PACKS: [(&str, &str, &[(&str, &[u8])]); 1] = [(
+    "snakebite-pbr",
+    include_str!("../../../assets/materials/snakebite-pbr/pack.json"),
+    built_in_maps!(
+        "snakebite-pbr":
+        "SNAKBIT1_N.png", "SNAKBIT1_ORM.png", "SNAKBIT1_E.png",
+        "SNAKBIT2_N.png", "SNAKBIT2_ORM.png", "SNAKBIT2_E.png",
+        "16GRYL1_N.png", "16GRYL1_ORM.png", "16GRYL2_N.png", "16GRYL2_ORM.png", "16GRYL3_N.png", "16GRYL3_ORM.png",
+        "NEWAXLE_N.png", "NEWAXLE_ORM.png", "BARDRV_N.png", "BARDRV_ORM.png",
+        "SHOCK2_N.png", "SHOCK2_ORM.png", "AXLEBAR2_N.png", "AXLEBAR2_ORM.png",
+    ),
+)];
+
+/// One loaded material pack (manifest + where its sidecar maps are): a folder on disk, or built in.
+#[derive(Debug, Clone)]
+pub struct LoadedMaterialPack {
+    pub root: PathBuf,
+    pub manifest: MaterialPackManifest,
+    /// Lowercase relative map index (`maps/bigfoot_n.png` -> its file) for case-insensitive lookup on Linux.
+    files: HashMap<String, FileSource>,
+}
+
+impl LoadedMaterialPack {
+    /// The packs built into OpenMetalCrush (`BUILT_IN_PACKS`).
+    pub fn built_in() -> Vec<Self> {
+        BUILT_IN_PACKS
+            .iter()
+            .filter_map(|&(dir, manifest, maps)| {
+                let mut manifest = MaterialPackManifest::parse_json(manifest).map_err(|e| eprintln!("materials: built-in {dir}: {e}")).ok()?;
+                if manifest.name.is_empty() {
+                    manifest.name = dir.to_string();
+                }
+                let files = maps.iter().map(|&(rel, bytes)| (rel.to_ascii_lowercase(), FileSource::Built(bytes))).collect();
+                Some(Self { root: PathBuf::from(format!("<built-in>/{dir}")), manifest, files })
+            })
+            .collect()
+    }
+
+    /// Loads a pack folder containing `pack.json` or `materials.json`.
+    pub fn load_dir(dir: &Path) -> Result<Self, String> {
+        let manifest_path = ["pack.json", "materials.json"]
+            .into_iter()
+            .map(|f| dir.join(f))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("{}: no pack.json or materials.json found", dir.display()))?;
+        let text = std::fs::read_to_string(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let mut manifest = MaterialPackManifest::parse_json(&text).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        if manifest.name.is_empty() {
+            manifest.name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "unnamed-pack".into());
+        }
+        let mut files = HashMap::new();
+        index_pack_files(dir, dir, &mut files, 0);
+        Ok(Self { root: dir.to_path_buf(), manifest, files })
+    }
+
+    /// Resolves a safe relative path inside this pack (rejects absolute paths and `..` traversal).
+    pub fn resolve_file(&self, rel: &str) -> Option<PackFile<'_>> {
+        let normalized = sanitize_rel_path(rel)?;
+        self.files.get_key_value(&normalized).map(|(rel, source)| PackFile { rel, source })
+    }
+
+    /// Looks up a convention-based sidecar map by stem and suffix (`_N`, `_ORM`, `_R`, `_M`, `_AO`, `_E`, `_C`, `_H`)
+    /// inside `maps/`, `art/`, or the pack root.
+    pub fn find_sidecar(&self, stem: &str, suffix: &str) -> Option<PackFile<'_>> {
+        if stem.is_empty() {
+            return None;
+        }
+        let key_base = format!("{}{}", stem.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+        for folder in ["maps/", "art/", ""] {
+            for ext in ["png", "tga"] {
+                let candidate = format!("{folder}{key_base}.{ext}");
+                if let Some((rel, source)) = self.files.get_key_value(&candidate) {
+                    return Some(PackFile { rel, source });
+                }
+            }
+        }
+        None
+    }
+}
+
+fn sanitize_rel_path(rel: &str) -> Option<String> {
+    let clean = rel.replace('\\', "/");
+    let path = Path::new(&clean);
+    let mut parts = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_string_lossy().to_ascii_lowercase()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn index_pack_files(root: &Path, dir: &Path, out: &mut HashMap<String, FileSource>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            index_pack_files(root, &path, out, depth + 1);
+        } else if path.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                out.insert(rel_s, FileSource::Disk(path));
+            }
+        }
+    }
+}
+
+/// Active set of external material packs plus their composed `MaterialLayerStack`.
+#[derive(Debug, Clone)]
+pub struct MaterialPackSet {
+    /// Packs ordered by `(priority, load_order)` from lowest to highest.
+    pub packs: Vec<LoadedMaterialPack>,
+    pub stack: MaterialLayerStack,
+    pub warnings: Vec<String>,
+}
+
+impl Default for MaterialPackSet {
+    fn default() -> Self {
+        Self::new(Vec::new(), true)
+    }
+}
+
+impl MaterialPackSet {
+    /// Builds a pack set from already-loaded packs.
+    pub fn new(mut packs: Vec<LoadedMaterialPack>, auto_synthesize: bool) -> Self {
+        let mut order: Vec<(usize, i32)> = packs.iter().enumerate().map(|(i, p)| (i, p.manifest.priority)).collect();
+        order.sort_by_key(|&(i, prio)| (prio, i));
+        let mut sorted = Vec::with_capacity(packs.len());
+        let mut slots: Vec<Option<LoadedMaterialPack>> = packs.drain(..).map(Some).collect();
+        for (i, _) in order {
+            if let Some(p) = slots[i].take() {
+                sorted.push(p);
+            }
+        }
+        let manifests: Vec<MaterialPackManifest> = sorted.iter().map(|p| p.manifest.clone()).collect();
+        let stack = MaterialLayerStack::new(manifests, auto_synthesize);
+        Self { packs: sorted, stack, warnings: Vec::new() }
+    }
+
+    /// Discovers external packs in `search_roots` (each child directory containing `pack.json` or `materials.json`)
+    /// plus any explicit `extra_dirs` (e.g. from `--material-pack`), and the packs built in
+    /// (`LoadedMaterialPack::built_in`), each unless a pack of its name is found on disk, which takes its place.
+    /// When `enabled_filter` is non-empty, only packs whose directory name or manifest name matches are kept from
+    /// `search_roots` and the built-in ones; explicit `extra_dirs` are always loaded.
+    pub fn discover(search_roots: &[PathBuf], extra_dirs: &[PathBuf], enabled_filter: &[String], auto_synthesize: bool) -> Self {
+        let mut loaded = Vec::new();
+        let mut warnings = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for root in search_roots {
+            if !root.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(root) else { continue };
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for dir in dirs {
+                if !dir.join("pack.json").is_file() && !dir.join("materials.json").is_file() {
+                    continue;
+                }
+                let canon = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                if !seen.insert(canon) {
+                    continue;
+                }
+                match LoadedMaterialPack::load_dir(&dir) {
+                    Ok(pack) => {
+                        if !enabled_filter.is_empty() {
+                            let dir_name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            let kept = enabled_filter
+                                .iter()
+                                .any(|f| f.eq_ignore_ascii_case(&dir_name) || f.eq_ignore_ascii_case(&pack.manifest.name));
+                            if !kept {
+                                continue;
+                            }
+                        }
+                        loaded.push(pack);
+                    }
+                    Err(e) => warnings.push(e),
+                }
+            }
+        }
+
+        for dir in extra_dirs {
+            let canon = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            match LoadedMaterialPack::load_dir(dir) {
+                Ok(pack) => loaded.push(pack),
+                Err(e) => warnings.push(e),
+            }
+        }
+
+        // The built-in packs first, so a pack on disk of the same priority layers over them.
+        let built: Vec<LoadedMaterialPack> = LoadedMaterialPack::built_in()
+            .into_iter()
+            .zip(BUILT_IN_PACKS.iter().map(|&(dir, _, _)| dir))
+            .filter(|(pack, dir)| {
+                let named = |name: &str| name.eq_ignore_ascii_case(dir) || name.eq_ignore_ascii_case(&pack.manifest.name);
+                !loaded.iter().any(|p| named(&p.manifest.name)) && (enabled_filter.is_empty() || enabled_filter.iter().any(|f| named(f)))
+            })
+            .map(|(pack, _)| pack)
+            .collect();
+        loaded.splice(0..0, built);
+
+        let mut set = Self::new(loaded, auto_synthesize);
+        set.warnings = warnings;
+        set
+    }
+
+    /// Loads a pack's image file (PNG or TGA), capped to `PACK_MAP_MAX_DIM`.
+    fn load_pack_image(file: PackFile<'_>) -> Option<Image> {
+        let path = Path::new(file.rel);
+        let ext = path.extension()?.to_string_lossy().to_ascii_uppercase();
+        if ext != "PNG" && ext != "TGA" {
+            return None;
+        }
+        let bytes = file.bytes()?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let img = decode_true_color_texture(&bytes, &name, &ext).ok()?;
+        if img.width == 0 || img.height == 0 {
+            return None;
+        }
+        Some(if img.width > PACK_MAP_MAX_DIM || img.height > PACK_MAP_MAX_DIM {
+            shrink_image(img, PACK_MAP_MAX_DIM)
+        } else {
+            img
+        })
+    }
+
+    /// Finds an explicit map path from `resolved.maps` or falls back to convention-based sidecar lookup across packs
+    /// (highest priority first).
+    fn find_map(&self, explicit: Option<&str>, pack_index: Option<usize>, stem: &str, suffix: &str) -> Option<Image> {
+        if let Some(rel) = explicit {
+            if let Some(idx) = pack_index {
+                if let Some(file) = self.packs.get(idx).and_then(|p| p.resolve_file(rel)) {
+                    if let Some(img) = Self::load_pack_image(file) {
+                        return Some(img);
+                    }
+                }
+            }
+            for pack in self.packs.iter().rev() {
+                if let Some(file) = pack.resolve_file(rel) {
+                    if let Some(img) = Self::load_pack_image(file) {
+                        return Some(img);
+                    }
+                }
+            }
+        }
+        for pack in self.packs.iter().rev() {
+            if let Some(file) = pack.find_sidecar(stem, suffix) {
+                if let Some(img) = Self::load_pack_image(file) {
+                    return Some(img);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves PBR maps for a single stock texture, combining (in order):
+    /// 1. Procedural in-memory synthesis from the stock texture pixels (if `resolved.auto_synthesize`),
+    /// 2. Authored CP3 `_N` / `_AO` maps if provided,
+    /// 3. External material pack sidecar maps (`_N`, `_H`, `_ORM`, `_R`, `_M`, `_AO`, `_C`, `_E`),
+    /// 4. Clean-room UV-region overrides from `resolved.regions`.
+    pub fn build_pbr_maps(
+        &self,
+        stem: &str,
+        diffuse: Option<(u32, u32, &[u8])>,
+        resolved: &ResolvedMaterial,
+        cp3_normal: Option<(u32, u32, &[u8])>,
+        cp3_ao: Option<(u32, u32, &[u8])>,
+    ) -> SynthesizedPbrMaps {
+        let rm = &resolved.maps;
+        let ext_normal = self.find_map(rm.normal_map.as_deref(), rm.pack_index, stem, "_N");
+        let ext_height = if ext_normal.is_none() {
+            self.find_map(rm.height_map.as_deref(), rm.pack_index, stem, "_H")
+        } else {
+            None
+        };
+        let ext_orm = self.find_map(rm.orm_map.as_deref(), rm.pack_index, stem, "_ORM");
+        let ext_rough = self.find_map(rm.roughness_map.as_deref(), rm.pack_index, stem, "_R");
+        let ext_metal = self.find_map(rm.metallic_map.as_deref(), rm.pack_index, stem, "_M");
+        let ext_ao = self.find_map(rm.ao_map.as_deref(), rm.pack_index, stem, "_AO");
+        let ext_clearcoat = self.find_map(rm.clearcoat_map.as_deref(), rm.pack_index, stem, "_C");
+        let ext_emissive = self.find_map(rm.emissive_map.as_deref(), rm.pack_index, stem, "_E");
+
+        let mut out = SynthesizedPbrMaps::default();
+
+        // 1. Normal map: external _N > external _H converted to normal > CP3 _N (Y-flipped to OpenGL) > procedural synthesis.
+        if let Some(n) = ext_normal {
+            out.normal = Some(PbrImage { width: n.width as u32, height: n.height as u32, rgba: n.rgba });
+        } else if let Some(h) = ext_height {
+            out.normal = Some(height_image_to_normal(&h, 2.2));
+        } else if let Some((w, h, rgba)) = cp3_normal.filter(|(w, h, px)| *w > 0 && *h > 0 && px.len() == (*w * *h * 4) as usize) {
+            // CP3 normal maps point green down; flip green to standard OpenGL +Y up and keep alpha (shine mask).
+            let mut flipped = rgba.to_vec();
+            for px in flipped.chunks_exact_mut(4) {
+                px[1] = 255u8.saturating_sub(px[1]);
+            }
+            out.normal = Some(PbrImage { width: w, height: h, rgba: flipped });
+            out.has_cp3_shine_mask = true;
+        } else if resolved.auto_synthesize {
+            if let Some((w, h, rgba)) = diffuse.filter(|(w, h, px)| *w > 0 && *h > 0 && px.len() == (*w * *h * 4) as usize) {
+                let synth = synthesize_from_diffuse(w, h, rgba, resolved);
+                out.normal = Some(synth.normal);
+                out.orm = Some(synth.orm);
+                out.emissive = synth.emissive;
+            }
+        }
+
+        // 2. ORM+Clearcoat map (R=AO, G=Roughness, B=Metallic, A=Clearcoat).
+        let has_any_ext_orm = ext_orm.is_some()
+            || ext_rough.is_some()
+            || ext_metal.is_some()
+            || ext_ao.is_some()
+            || ext_clearcoat.is_some()
+            || cp3_ao.is_some()
+            || !resolved.regions.is_empty();
+
+        if has_any_ext_orm || (out.orm.is_none() && resolved.auto_synthesize && diffuse.is_some()) {
+            let (tw, th) = if let Some(ref o) = ext_orm {
+                (o.width as u32, o.height as u32)
+            } else if let Some(ref r) = ext_rough {
+                (r.width as u32, r.height as u32)
+            } else if let Some(ref m) = ext_metal {
+                (m.width as u32, m.height as u32)
+            } else if let Some(ref a) = ext_ao {
+                (a.width as u32, a.height as u32)
+            } else if let Some(ref o) = out.orm {
+                (o.width, o.height)
+            } else if let Some((w, h, _)) = diffuse {
+                cap_dims(w, h, SYNTH_MAX_DIM as u32)
+            } else {
+                (64, 64)
+            };
+
+            let mut orm = match out.orm.take() {
+                Some(existing) if existing.width == tw && existing.height == th => existing,
+                Some(existing) => resize_rgba(&existing, tw, th),
+                None => {
+                    let base = [
+                        255u8,
+                        to_byte(resolved.roughness),
+                        to_byte(resolved.metallic),
+                        to_byte(resolved.clearcoat),
+                    ];
+                    let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+                    for _ in 0..(tw * th) {
+                        rgba.extend_from_slice(&base);
+                    }
+                    PbrImage { width: tw, height: th, rgba }
+                }
+            };
+
+            // Layer CP3 AO if present (before external pack overrides).
+            if let Some((w, h, rgba)) = cp3_ao.filter(|(w, h, px)| *w > 0 && *h > 0 && px.len() == (*w * *h * 4) as usize) {
+                overlay_channel(&mut orm, w, h, rgba, 0, 0);
+            }
+            // External packed ORM replaces R, G, B (and A if not constant 255).
+            if let Some(ref o) = ext_orm {
+                let has_cc = o.rgba.chunks_exact(4).any(|p| p[3] != 255);
+                let src = PbrImage { width: o.width as u32, height: o.height as u32, rgba: o.rgba.clone() };
+                let scaled = if src.width == tw && src.height == th { src } else { resize_rgba(&src, tw, th) };
+                for (dst, s) in orm.rgba.chunks_exact_mut(4).zip(scaled.rgba.chunks_exact(4)) {
+                    dst[0] = s[0];
+                    dst[1] = s[1];
+                    dst[2] = s[2];
+                    if has_cc {
+                        dst[3] = s[3];
+                    }
+                }
+            }
+            // Separate channel maps override individual ORM channels.
+            if let Some(ref a) = ext_ao {
+                overlay_channel(&mut orm, a.width as u32, a.height as u32, &a.rgba, 0, 0);
+            }
+            if let Some(ref r) = ext_rough {
+                overlay_channel(&mut orm, r.width as u32, r.height as u32, &r.rgba, 0, 1);
+            }
+            if let Some(ref m) = ext_metal {
+                overlay_channel(&mut orm, m.width as u32, m.height as u32, &m.rgba, 0, 2);
+            }
+            if let Some(ref c) = ext_clearcoat {
+                overlay_channel(&mut orm, c.width as u32, c.height as u32, &c.rgba, 0, 3);
+            }
+
+            // 3. External emissive map.
+            if let Some(ref e) = ext_emissive {
+                let night_a = if resolved.emissive_night_only { 255u8 } else { 0u8 };
+                let mut rgba = e.rgba.clone();
+                for px in rgba.chunks_exact_mut(4) {
+                    px[3] = night_a;
+                }
+                out.emissive = Some(PbrImage { width: e.width as u32, height: e.height as u32, rgba });
+            }
+
+            // 4. Clean-room UV-region overrides rasterized on top of ORM and Emissive.
+            if !resolved.regions.is_empty() {
+                apply_uv_regions(&mut orm, &mut out.emissive, &resolved.regions);
+            }
+
+            out.orm = Some(orm);
+        } else if let Some(ref e) = ext_emissive {
+            let night_a = if resolved.emissive_night_only { 255u8 } else { 0u8 };
+            let mut rgba = e.rgba.clone();
+            for px in rgba.chunks_exact_mut(4) {
+                px[3] = night_a;
+            }
+            out.emissive = Some(PbrImage { width: e.width as u32, height: e.height as u32, rgba });
+        }
+
+        out
+    }
+
+    /// Synthesizes and loads PBR maps for a batch of stock textures in parallel using rayon.
+    pub fn build_pbr_maps_batch<'a>(
+        &self,
+        jobs: &[(&'a str, Option<(u32, u32, &'a [u8])>, &'a ResolvedMaterial, Option<(u32, u32, &'a [u8])>, Option<(u32, u32, &'a [u8])>)],
+    ) -> Vec<SynthesizedPbrMaps> {
+        jobs.par_iter()
+            .map(|&(stem, diff, resolved, cp3_n, cp3_ao)| self.build_pbr_maps(stem, diff, resolved, cp3_n, cp3_ao))
+            .collect()
+    }
+}
+
+/// Raw RGBA8 image buffer for a PBR map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PbrImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Resolved PBR sidecar maps ready to be packed alongside a diffuse texture.
+#[derive(Debug, Clone, Default)]
+pub struct SynthesizedPbrMaps {
+    /// Tangent-space normal map (OpenGL +X right, +Y up, +Z out).
+    pub normal: Option<PbrImage>,
+    /// Linear ORM+Clearcoat map: R = AO, G = Roughness, B = Metallic, A = Clearcoat.
+    pub orm: Option<PbrImage>,
+    /// sRGB emissive RGB + A = night-only weight (255 = night-only, 0 = always active).
+    pub emissive: Option<PbrImage>,
+    /// True if `normal` came from a legacy CP3 `_N` map whose alpha encodes an inverted shine mask.
+    pub has_cp3_shine_mask: bool,
+}
+
+struct SynthPair {
+    normal: PbrImage,
+    orm: PbrImage,
+    emissive: Option<PbrImage>,
+}
+
+fn to_byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn cap_dims(w: u32, h: u32, max_dim: u32) -> (u32, u32) {
+    if w <= max_dim && h <= max_dim {
+        return (w.max(1), h.max(1));
+    }
+    if w >= h {
+        let nh = ((h as f64 * max_dim as f64) / w.max(1) as f64).round().max(1.0) as u32;
+        (max_dim, nh)
+    } else {
+        let nw = ((w as f64 * max_dim as f64) / h.max(1) as f64).round().max(1.0) as u32;
+        (nw, max_dim)
+    }
+}
+
+/// Bilinear resize of an RGBA8 image.
+fn resize_rgba(src: &PbrImage, dw: u32, dh: u32) -> PbrImage {
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    let (w, h) = (dw as usize, dh as usize);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) * sh as f32 / h as f32 - 0.5).max(0.0);
+        let (y0, ty) = ((fy.floor() as usize).min(sh - 1), fy.fract());
+        let y1 = (y0 + 1).min(sh - 1);
+        for x in 0..w {
+            let fx = ((x as f32 + 0.5) * sw as f32 / w as f32 - 0.5).max(0.0);
+            let (x0, tx) = ((fx.floor() as usize).min(sw - 1), fx.fract());
+            let x1 = (x0 + 1).min(sw - 1);
+            for c in 0..4 {
+                let at = |xx: usize, yy: usize| src.rgba[(yy * sw + xx) * 4 + c] as f32;
+                let v = (at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx) * (1.0 - ty)
+                    + (at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx) * ty;
+                out[(y * w + x) * 4 + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    PbrImage { width: dw, height: dh, rgba: out }
+}
+
+fn overlay_channel(dst: &mut PbrImage, sw: u32, sh: u32, src_rgba: &[u8], src_ch: usize, dst_ch: usize) {
+    let (dw, dh) = (dst.width as usize, dst.height as usize);
+    let (sw, sh) = (sw as usize, sh as usize);
+    for y in 0..dh {
+        let sy = ((y * sh) / dh.max(1)).min(sh.saturating_sub(1));
+        for x in 0..dw {
+            let sx = ((x * sw) / dw.max(1)).min(sw.saturating_sub(1));
+            dst.rgba[(y * dw + x) * 4 + dst_ch] = src_rgba[(sy * sw + sx) * 4 + src_ch];
+        }
+    }
+}
+
+/// Converts a grayscale height image (`_H`) into an OpenGL tangent-space normal map using a Scharr gradient kernel.
+pub fn height_image_to_normal(img: &Image, strength: f32) -> PbrImage {
+    let (w, h) = (img.width, img.height);
+    let mut lum = vec![0.0f32; w * h];
+    for i in 0..(w * h) {
+        let p = &img.rgba[i * 4..i * 4 + 4];
+        lum[i] = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (gx, gy) = scharr_grad(&lum, w, h, x, y, 1);
+            let nx = -gx * strength;
+            // OpenGL tangent-space +Y up: image rows run top-to-bottom, so upward height increase is -gy.
+            let ny = gy * strength;
+            let nz = 1.0f32;
+            let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+            let o = (y * w + x) * 4;
+            rgba[o] = to_byte(nx * inv * 0.5 + 0.5);
+            rgba[o + 1] = to_byte(ny * inv * 0.5 + 0.5);
+            rgba[o + 2] = to_byte(nz * inv * 0.5 + 0.5);
+            rgba[o + 3] = 255;
+        }
+    }
+    PbrImage { width: w as u32, height: h as u32, rgba }
+}
+
+/// Multi-scale Scharr gradient on a wrapping height field.
+#[inline]
+fn scharr_grad(field: &[f32], w: usize, h: usize, x: usize, y: usize, step: usize) -> (f32, f32) {
+    let xm = (x + w - step % w) % w;
+    let xp = (x + step) % w;
+    let ym = (y + h - step % h) % h;
+    let yp = (y + step) % h;
+    let tl = field[ym * w + xm];
+    let tc = field[ym * w + x];
+    let tr = field[ym * w + xp];
+    let ml = field[y * w + xm];
+    let mr = field[y * w + xp];
+    let bl = field[yp * w + xm];
+    let bc = field[yp * w + x];
+    let br = field[yp * w + xp];
+    let gx = (3.0 * (tr - tl) + 10.0 * (mr - ml) + 3.0 * (br - bl)) / 16.0;
+    let gy = (3.0 * (bl - tl) + 10.0 * (bc - tc) + 3.0 * (br - tr)) / 16.0;
+    (gx, gy)
+}
+
+/// Deterministic micro-grain hash for procedural material micro-normals.
+#[inline]
+fn hash2(x: usize, y: usize) -> f32 {
+    let mut n = (x as u32).wrapping_mul(374_761_393).wrapping_add((y as u32).wrapping_mul(668_265_263));
+    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+    ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0
+}
+
+/// Fast in-memory PBR normal, ORM+clearcoat, and optional emissive map synthesizer from stock diffuse pixels.
+fn synthesize_from_diffuse(orig_w: u32, orig_h: u32, orig_rgba: &[u8], resolved: &ResolvedMaterial) -> SynthPair {
+    let (w_u32, h_u32) = cap_dims(orig_w, orig_h, SYNTH_MAX_DIM as u32);
+    let (w, h) = (w_u32 as usize, h_u32 as usize);
+    let src_owned;
+    let rgba: &[u8] = if w_u32 == orig_w && h_u32 == orig_h {
+        orig_rgba
+    } else {
+        src_owned = resize_rgba(&PbrImage { width: orig_w, height: orig_h, rgba: orig_rgba.to_vec() }, w_u32, h_u32);
+        &src_owned.rgba
+    };
+
+    let n = w * h;
+    let mut lum = vec![0.0f32; n];
+    let mut sat = vec![0.0f32; n];
+    let mut val = vec![0.0f32; n];
+
+    for i in 0..n {
+        let r = rgba[i * 4] as f32 / 255.0;
+        let g = rgba[i * 4 + 1] as f32 / 255.0;
+        let b = rgba[i * 4 + 2] as f32 / 255.0;
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        val[i] = hi;
+        sat[i] = if hi > 1e-4 { (hi - lo) / hi } else { 0.0 };
+        lum[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    // Edge-preserving 3x3 bilateral denoise of luminance to suppress 8-bit palette dithering before normal extraction.
+    let mut smooth = vec![0.0f32; n];
+    let mut blur_broad = vec![0.0f32; n];
+    for y in 0..h {
+        let ym = (y + h - 1) % h;
+        let yp = (y + 1) % h;
+        let ym2 = (y + h - 2.min(h)) % h;
+        let yp2 = (y + 2) % h;
+        for x in 0..w {
+            let xm = (x + w - 1) % w;
+            let xp = (x + 1) % w;
+            let xm2 = (x + w - 2.min(w)) % w;
+            let xp2 = (x + 2) % w;
+            let c = lum[y * w + x];
+            let mut sum = 0.0f32;
+            let mut wsum = 0.0f32;
+            for &(ny, wy) in &[(ym, 1.0f32), (y, 2.0), (yp, 1.0)] {
+                for &(nx, wx) in &[(xm, 1.0f32), (x, 2.0), (xp, 1.0)] {
+                    let v = lum[ny * w + nx];
+                    let diff = (v - c).abs();
+                    // Preserves sharp panel seams and mortar lines while smoothing small dither steps.
+                    let range_w = (-diff * diff * 28.0).exp();
+                    let wt = wx * wy * range_w;
+                    sum += v * wt;
+                    wsum += wt;
+                }
+            }
+            smooth[y * w + x] = if wsum > 1e-5 { sum / wsum } else { c };
+            // 5-tap broad neighborhood average for local cavity AO.
+            blur_broad[y * w + x] = (c * 2.0
+                + lum[ym * w + x]
+                + lum[yp * w + x]
+                + lum[y * w + xm]
+                + lum[y * w + xp]
+                + lum[ym2 * w + xm2]
+                + lum[ym2 * w + xp2]
+                + lum[yp2 * w + xm2]
+                + lum[yp2 * w + xp2])
+                * 0.1;
+        }
+    }
+
+    let mut normal_rgba = vec![0u8; n * 4];
+    let mut orm_rgba = vec![0u8; n * 4];
+    let preset = resolved.preset;
+    let detail_amp = resolved.detail_strength;
+    let base_slope = match preset {
+        SurfacePreset::Glass => 0.35,
+        SurfacePreset::Chrome => 0.75,
+        SurfacePreset::AutomotivePaint | SurfacePreset::Plastic => 1.25,
+        SurfacePreset::Rubber | SurfacePreset::Brick | SurfacePreset::Rock | SurfacePreset::RustedMetal => 2.8,
+        SurfacePreset::Wood | SurfacePreset::Concrete | SurfacePreset::Asphalt | SurfacePreset::Dirt => 2.2,
+        _ => 1.6,
+    };
+
+    for y in 0..h {
+        let v_norm = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u_norm = (x as f32 + 0.5) / w as f32;
+            let idx = y * w + x;
+            let (gx1, gy1) = scharr_grad(&smooth, w, h, x, y, 1);
+            let (gx2, gy2) = scharr_grad(&smooth, w, h, x, y, 2.min(w.min(h).max(1)));
+            let mut gx = (gx1 * 0.65 + gx2 * 0.35) * base_slope;
+            let mut gy = (gy1 * 0.65 + gy2 * 0.35) * base_slope;
+            let grad_mag = gx1.hypot(gy1);
+
+            // Subtle material-specific micro-normal relief.
+            if detail_amp > 0.01 {
+                let h0 = hash2(x, y) - 0.5;
+                let h1 = hash2(x + 17, y + 31) - 0.5;
+                match preset {
+                    SurfacePreset::BrushedMetal => {
+                        // Fine horizontal brush streaks.
+                        let streak = (hash2(x / 4, y) - 0.5) * 0.25 * detail_amp;
+                        gy += streak;
+                        gx += h0 * 0.04 * detail_amp;
+                    }
+                    SurfacePreset::Wood => {
+                        // Wood grain striations along V.
+                        let grain = (hash2(x, y / 3) - 0.5) * 0.32 * detail_amp;
+                        gx += grain;
+                        gy += h1 * 0.08 * detail_amp;
+                    }
+                    SurfacePreset::Rubber | SurfacePreset::Asphalt | SurfacePreset::Concrete | SurfacePreset::Dirt | SurfacePreset::Rock | SurfacePreset::Brick => {
+                        gx += h0 * 0.16 * detail_amp;
+                        gy += h1 * 0.16 * detail_amp;
+                    }
+                    _ => {
+                        gx += h0 * 0.04 * detail_amp;
+                        gy += h1 * 0.04 * detail_amp;
+                    }
+                }
+            }
+
+            let nx = -gx;
+            let ny = gy;
+            let nz = 1.0f32;
+            let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+            let o = idx * 4;
+            normal_rgba[o] = to_byte(nx * inv * 0.5 + 0.5);
+            normal_rgba[o + 1] = to_byte(ny * inv * 0.5 + 0.5);
+            normal_rgba[o + 2] = to_byte(nz * inv * 0.5 + 0.5);
+            normal_rgba[o + 3] = 255;
+
+            // Cavity AO: depressions darker than local neighborhood lose indirect light.
+            let cavity = (blur_broad[idx] - smooth[idx]).max(0.0);
+            let dark_crevice = (1.0 - (smooth[idx] / 0.18).clamp(0.0, 1.0)) * 0.35;
+            let mut ao = (1.0 - (cavity * 2.2 + dark_crevice) * resolved.ao_strength).clamp(0.28, 1.0);
+            let mut rough = resolved.roughness;
+            let mut metal = resolved.metallic;
+            let mut cc = resolved.clearcoat;
+
+            let l = lum[idx];
+            let s = sat[idx];
+            let v = val[idx];
+
+            // Smart pixel-driven material segmentation per semantic preset.
+            match preset {
+                SurfacePreset::AutomotivePaint => {
+                    if v < 0.09 {
+                        // Grilles, wheel wells, dark gaps: matte, non-glossy, deeper AO.
+                        rough = 0.84;
+                        metal = 0.04;
+                        cc = 0.0;
+                        ao = ao.min(0.45);
+                    } else if s < 0.16 && v > 0.72 {
+                        // Bright neutral metallic highlights: chrome bumpers, headers, trim.
+                        let t = ((v - 0.72) / 0.20).clamp(0.0, 1.0);
+                        metal = lerp(metal, 0.92, t);
+                        rough = lerp(rough, 0.16, t);
+                        cc = lerp(cc, 0.08, t);
+                    } else if s < 0.22 && l > 0.09 && l < 0.34 && grad_mag < 0.10 {
+                        // Dark smooth neutral panes: windshields and side windows on single-sheet truck skins.
+                        let t = (1.0 - (grad_mag / 0.10)).clamp(0.0, 1.0);
+                        rough = lerp(rough, 0.07, t);
+                        metal = lerp(metal, 0.04, t);
+                        cc = lerp(cc, 0.98, t);
+                    } else {
+                        // Painted body panels: subtle roughness breakup along seams/decals, strong clearcoat.
+                        rough = (rough + grad_mag * 0.25).clamp(0.14, 0.72);
+                        metal = (metal * (0.65 + 0.55 * s)).clamp(0.0, 0.55);
+                        cc = (cc * (1.0 - grad_mag * 0.45)).clamp(0.35, 1.0);
+                    }
+                }
+                SurfacePreset::Rubber => {
+                    // Tire textures often pack the metallic rim/hub near the center or as bright neutral pixels.
+                    let radial = (u_norm - 0.5).hypot(v_norm - 0.5);
+                    let rim_mask = if s < 0.18 && v > 0.52 {
+                        let brightness_w = ((v - 0.52) / 0.24).clamp(0.0, 1.0);
+                        let radial_w = if radial < 0.36 { 1.0 } else { 0.75 };
+                        brightness_w * radial_w
+                    } else {
+                        0.0
+                    };
+                    if rim_mask > 0.05 {
+                        metal = lerp(0.0, 0.88, rim_mask);
+                        rough = lerp(rough, 0.22, rim_mask);
+                        cc = lerp(0.0, 0.12, rim_mask);
+                    } else {
+                        // Rubber tread grooves are darker and slightly rougher than raised lugs.
+                        rough = (rough + (0.35 - l).clamp(-0.08, 0.12)).clamp(0.68, 0.98);
+                    }
+                }
+                SurfacePreset::Concrete | SurfacePreset::Brick | SurfacePreset::Wood => {
+                    // Building facades: smooth dark blue/grey patches act like glossy glass windows.
+                    let is_window = s < 0.30 && l > 0.07 && l < 0.28 && grad_mag < 0.06;
+                    if is_window {
+                        rough = 0.12;
+                        cc = 0.85;
+                    } else {
+                        rough = (rough + (0.5 - l) * 0.18 + grad_mag * 0.22).clamp(0.45, 0.98);
+                    }
+                }
+                SurfacePreset::Asphalt => {
+                    // Worn wheel tracks are smoother; aggregate peaks rougher.
+                    rough = (rough + (l - 0.4) * 0.22 + grad_mag * 0.18).clamp(0.42, 0.94);
+                }
+                SurfacePreset::BrushedMetal | SurfacePreset::PaintedMetal | SurfacePreset::RustedMetal => {
+                    // Bright clean spots are smoother and more metallic; dark grime/rust spots are rougher.
+                    let clean = ((l - 0.25) / 0.55).clamp(0.0, 1.0);
+                    rough = (rough + (0.5 - clean) * 0.28 + grad_mag * 0.20).clamp(0.14, 0.95);
+                    metal = (metal * (0.45 + 0.65 * clean)).clamp(0.0, 1.0);
+                }
+                _ => {
+                    rough = (rough + grad_mag * 0.18).clamp(0.06, 0.98);
+                }
+            }
+
+            orm_rgba[o] = to_byte(ao);
+            orm_rgba[o + 1] = to_byte(rough);
+            orm_rgba[o + 2] = to_byte(metal);
+            orm_rgba[o + 3] = to_byte(cc);
+        }
+    }
+
+    SynthPair {
+        normal: PbrImage { width: w_u32, height: h_u32, rgba: normal_rgba },
+        orm: PbrImage { width: w_u32, height: h_u32, rgba: orm_rgba },
+        emissive: None,
+    }
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Rasterizes clean-room UV-region overrides onto the ORM+Clearcoat and optional Emissive maps.
+fn apply_uv_regions(orm: &mut PbrImage, emissive: &mut Option<PbrImage>, regions: &[UvRegionOverride]) {
+    let (w, h) = (orm.width as usize, orm.height as usize);
+    let any_emissive = regions.iter().any(|r| r.emissive_strength.unwrap_or(0.0) > 0.0 || r.emissive_color.is_some());
+    if any_emissive && emissive.is_none() {
+        *emissive = Some(PbrImage { width: orm.width, height: orm.height, rgba: vec![0u8; w * h * 4] });
+    }
+    for region in regions {
+        let u0 = region.rect[0].min(region.rect[2]).clamp(0.0, 1.0);
+        let v0 = region.rect[1].min(region.rect[3]).clamp(0.0, 1.0);
+        let u1 = region.rect[0].max(region.rect[2]).clamp(0.0, 1.0);
+        let v1 = region.rect[1].max(region.rect[3]).clamp(0.0, 1.0);
+        if u1 <= u0 || v1 <= v0 {
+            continue;
+        }
+        let base = region.preset.map(ResolvedMaterial::from_preset);
+        let r_ao = region.ao;
+        let r_rough = region.roughness.or_else(|| base.as_ref().map(|b| b.roughness));
+        let r_metal = region.metallic.or_else(|| base.as_ref().map(|b| b.metallic));
+        let r_cc = region.clearcoat.or_else(|| base.as_ref().map(|b| b.clearcoat));
+        let r_ecolor = region.emissive_color.or_else(|| base.as_ref().filter(|b| b.emissive_strength > 0.0).map(|b| b.emissive_color));
+        let r_estrength = region.emissive_strength.or_else(|| base.as_ref().map(|b| b.emissive_strength)).unwrap_or(0.0);
+        let r_night = region.emissive_night_only.or_else(|| base.as_ref().map(|b| b.emissive_night_only)).unwrap_or(false);
+
+        let x_start = ((u0 * w as f32).floor() as usize).min(w);
+        let x_end = ((u1 * w as f32).ceil() as usize).min(w);
+        let y_start = ((v0 * h as f32).floor() as usize).min(h);
+        let y_end = ((v1 * h as f32).ceil() as usize).min(h);
+
+        for y in y_start..y_end {
+            let v = (y as f32 + 0.5) / h as f32;
+            if v < v0 || v > v1 {
+                continue;
+            }
+            for x in x_start..x_end {
+                let u = (x as f32 + 0.5) / w as f32;
+                if u < u0 || u > u1 {
+                    continue;
+                }
+                let o = (y * w + x) * 4;
+                if let Some(a) = r_ao {
+                    orm.rgba[o] = to_byte(a);
+                }
+                if let Some(r) = r_rough {
+                    orm.rgba[o + 1] = to_byte(r);
+                }
+                if let Some(m) = r_metal {
+                    orm.rgba[o + 2] = to_byte(m);
+                }
+                if let Some(c) = r_cc {
+                    orm.rgba[o + 3] = to_byte(c);
+                }
+                if let (Some(em), Some(col)) = (emissive.as_mut(), r_ecolor) {
+                    if r_estrength > 0.0 {
+                        let scale = (r_estrength / 2.0).clamp(0.0, 1.0);
+                        em.rgba[o] = to_byte(col[0] * scale);
+                        em.rgba[o + 1] = to_byte(col[1] * scale);
+                        em.rgba[o + 2] = to_byte(col[2] * scale);
+                        em.rgba[o + 3] = if r_night { 255 } else { 0 };
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Builds a clean-room starter `MaterialPackManifest` listing every stock truck texture, track model texture,
+/// and terrain surface kind in `render_data` (zero copyrighted pixels or geometry). Authors can edit the
+/// generated JSON and drop sidecar `_N` / `_ORM` / `_E` PNGs into a `maps/` subfolder.
+pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &MaterialLayerStack) -> MaterialPackManifest {
+    let track_stem = asset_stem(track_sit);
+    let mut rules = Vec::new();
+    let mut seen_truck = BTreeSet::new();
+    let mut seen_model = BTreeSet::new();
+    let mut seen_tty = BTreeSet::new();
+
+    // 1. Trucks and their part textures.
+    for truck in &r.trucks {
+        let truck_stem = asset_stem(&truck.file);
+        for part in &truck.parts {
+            let scope = match part.role.as_str() {
+                "body" => MaterialScope::TruckBody,
+                r if r.starts_with("tire") => MaterialScope::TruckTire,
+                r if r.starts_with("axle") => MaterialScope::TruckAxle,
+                "driveshaft" => MaterialScope::TruckDriveshaft,
+                _ => MaterialScope::TruckBody,
+            };
+            for mesh in &part.model.meshes {
+                let tex_stem = asset_stem(&mesh.texture_name);
+                if tex_stem.is_empty() || !seen_truck.insert((truck_stem.clone(), scope, tex_stem.clone())) {
+                    continue;
+                }
+                let q = MaterialQuery {
+                    scope,
+                    track: Some(&track_stem),
+                    truck: Some(&truck_stem),
+                    model: Some(&part.model.name),
+                    texture: Some(&tex_stem),
+                    cutout: mesh.cutout,
+                    blended: mesh.blended,
+                    shiny: mesh.shiny,
+                    foliage: mesh.translucency > 0.0,
+                    ..Default::default()
+                };
+                let res = stack.resolve(&q);
+                rules.push(MaterialRule {
+                    name: format!("{truck_stem} / {tex_stem}"),
+                    target: MaterialTarget {
+                        scope,
+                        truck: Some(truck_stem.clone()),
+                        texture: Some(tex_stem),
+                        ..Default::default()
+                    },
+                    layer: MaterialLayer {
+                        preset: Some(res.preset),
+                        roughness: Some(res.roughness),
+                        metallic: Some(res.metallic),
+                        clearcoat: Some(res.clearcoat),
+                        normal_strength: Some(res.normal_strength),
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+
+    // 2. Track placed models.
+    for obj in &r.objects {
+        let Some(model) = r.models.get(obj.model) else { continue };
+        let model_stem = asset_stem(&model.name);
+        for mesh in &model.meshes {
+            let tex_stem = asset_stem(&mesh.texture_name);
+            if tex_stem.is_empty() || !seen_model.insert((model_stem.clone(), tex_stem.clone())) {
+                continue;
+            }
+            let q = MaterialQuery {
+                scope: MaterialScope::TrackModel,
+                track: Some(&track_stem),
+                model: Some(&model_stem),
+                texture: Some(&tex_stem),
+                cutout: mesh.cutout,
+                blended: mesh.blended,
+                shiny: mesh.shiny,
+                foliage: mesh.translucency > 0.0,
+                ..Default::default()
+            };
+            let res = stack.resolve(&q);
+            rules.push(MaterialRule {
+                name: format!("{model_stem} / {tex_stem}"),
+                target: MaterialTarget {
+                    scope: MaterialScope::TrackModel,
+                    track: Some(track_stem.clone()),
+                    model: Some(model_stem.clone()),
+                    texture: Some(tex_stem),
+                    ..Default::default()
+                },
+                layer: MaterialLayer {
+                    preset: Some(res.preset),
+                    roughness: Some(res.roughness),
+                    metallic: Some(res.metallic),
+                    clearcoat: Some(res.clearcoat),
+                    normal_strength: Some(res.normal_strength),
+                    ..Default::default()
+                },
+            });
+        }
+    }
+
+    // 3. Terrain surface kinds present on this track.
+    for &tty in &r.terrain.atlas.slot_values {
+        let kind = tty_surface_kind(tty).to_string();
+        if !seen_tty.insert(kind.clone()) {
+            continue;
+        }
+        let q = MaterialQuery { scope: MaterialScope::Terrain, track: Some(&track_stem), tty_value: Some(tty), ..Default::default() };
+        let res = stack.resolve(&q);
+        rules.push(MaterialRule {
+            name: format!("Terrain ({kind})"),
+            target: MaterialTarget { scope: MaterialScope::Terrain, track: Some(track_stem.clone()), surface_kind: Some(kind), ..Default::default() },
+            layer: MaterialLayer {
+                preset: Some(res.preset),
+                roughness: Some(res.roughness),
+                metallic: Some(res.metallic),
+                clearcoat: Some(res.clearcoat),
+                normal_strength: Some(res.normal_strength),
+                wet_roughness: Some(res.wet_roughness),
+                ..Default::default()
+            },
+        });
+    }
+
+    MaterialPackManifest {
+        name: format!("{track_stem} Material Layer Template"),
+        author: String::new(),
+        description: format!("Starter PBR material layer pack for {track_stem}. Drop original _N, _ORM, _R, _M, _AO, _E or _H PNGs in maps/."),
+        priority: 10,
+        rules,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_truck_skin(w: u32, h: u32) -> Vec<u8> {
+        // Four quadrants: top-left saturated red paint, top-right bright chrome bumper,
+        // bottom-left dark neutral windshield glass, bottom-right deep dark grille.
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                let px = match (x >= w / 2, y >= h / 2) {
+                    (false, false) => [210, 30, 30, 255],   // red paint
+                    (true, false) => [230, 232, 235, 255],  // bright chrome
+                    (false, true) => [48, 52, 56, 255],     // tinted glass
+                    (true, true) => [10, 10, 12, 255],      // dark grille
+                };
+                rgba[o..o + 4].copy_from_slice(&px);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn synthesizer_segments_truck_paint_chrome_glass_and_grille_and_keeps_valid_normals() {
+        let skin = synthetic_truck_skin(64, 64);
+        let set = MaterialPackSet::default();
+        let resolved = set.stack.resolve(&MaterialQuery { scope: MaterialScope::TruckBody, texture: Some("BFBODY.RAW"), ..Default::default() });
+        let maps = set.build_pbr_maps("BFBODY", Some((64, 64, &skin)), &resolved, None, None);
+        let normal = maps.normal.expect("synthesized normal");
+        let orm = maps.orm.expect("synthesized orm");
+        assert_eq!((normal.width, normal.height), (64, 64));
+        assert_eq!((orm.width, orm.height), (64, 64));
+
+        // Every synthesized normal must point out of the surface (nz > 0 -> b > 128) and be roughly unit length.
+        for px in normal.rgba.chunks_exact(4) {
+            let nx = px[0] as f32 / 255.0 * 2.0 - 1.0;
+            let ny = px[1] as f32 / 255.0 * 2.0 - 1.0;
+            let nz = px[2] as f32 / 255.0 * 2.0 - 1.0;
+            assert!(nz > 0.1, "normal z must point outward: {nz}");
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            assert!((len - 1.0).abs() < 0.05, "normal should be unit length: {len}");
+        }
+
+        let sample = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 64 + x) * 4;
+            [orm.rgba[o], orm.rgba[o + 1], orm.rgba[o + 2], orm.rgba[o + 3]]
+        };
+        let paint = sample(16, 16);
+        let chrome = sample(48, 16);
+        let glass = sample(16, 48);
+        let grille = sample(48, 48);
+
+        assert!(chrome[2] > 200 && chrome[1] < 60, "chrome should be high metallic, low roughness: {chrome:?}");
+        assert!(glass[1] < 35 && glass[3] > 220, "glass should be smooth with strong clearcoat: {glass:?}");
+        assert!(grille[1] > 180 && grille[3] < 20, "grille should be rough with no clearcoat: {grille:?}");
+        assert!(paint[3] > 180 && paint[2] < 150, "paint should have strong clearcoat and moderate metallic: {paint:?}");
+    }
+
+    #[test]
+    fn uv_region_overrides_rasterize_cleanly_over_orm_and_emissive() {
+        let skin = synthetic_truck_skin(32, 32);
+        let pack = MaterialPackManifest::parse_json(
+            r#"{
+                "format": "omc-material-layer",
+                "version": 1,
+                "name": "Headlight Override",
+                "rules": [{
+                    "name": "Emissive headlight box",
+                    "target": { "scope": "truck-body", "texture": "TESTSKIN" },
+                    "layer": {
+                        "regions": [{
+                            "rect": [0.0, 0.0, 0.25, 0.25],
+                            "preset": "emissive-lamp",
+                            "emissiveColor": [1.0, 0.9, 0.7],
+                            "emissiveStrength": 2.0,
+                            "emissiveNightOnly": true
+                        }]
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let stack = MaterialLayerStack::new(vec![pack], true);
+        let set = MaterialPackSet { packs: Vec::new(), stack, warnings: Vec::new() };
+        let resolved = set.stack.resolve(&MaterialQuery { scope: MaterialScope::TruckBody, texture: Some("TESTSKIN.RAW"), ..Default::default() });
+        let maps = set.build_pbr_maps("TESTSKIN", Some((32, 32, &skin)), &resolved, None, None);
+        let em = maps.emissive.expect("emissive map created by UV region");
+        // Pixel (2, 2) is inside [0, 0, 0.25, 0.25]; pixel (20, 20) is outside.
+        let inside = &em.rgba[(2 * 32 + 2) * 4..(2 * 32 + 2) * 4 + 4];
+        let outside = &em.rgba[(20 * 32 + 20) * 4..(20 * 32 + 20) * 4 + 4];
+        assert!(inside[0] > 200 && inside[3] == 255, "inside region should emit at night: {inside:?}");
+        assert_eq!(outside, &[0, 0, 0, 0], "outside region should stay dark");
+    }
+
+    #[test]
+    fn external_pack_directory_loads_manifest_and_blocks_path_traversal() {
+        let tmp = std::env::temp_dir().join(format!("omc-pbr-pack-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("maps")).unwrap();
+        std::fs::write(
+            tmp.join("pack.json"),
+            r#"{"format":"omc-material-layer","version":1,"name":"Test Pack","priority":5,"rules":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.join("maps").join("test_n.tga"), b"").unwrap();
+        let loaded = LoadedMaterialPack::load_dir(&tmp).unwrap();
+        assert_eq!(loaded.manifest.name, "Test Pack");
+        assert!(loaded.find_sidecar("TEST", "_N").is_some());
+        assert!(loaded.resolve_file("../etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn height_to_normal_tilts_along_slope() {
+        // Vertical ramp: height increases with x.
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for y in 0..16 {
+            for x in 0..16 {
+                let v = (x * 16) as u8;
+                let o = (y * 16 + x) * 4;
+                rgba[o..o + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let img = Image { width: 16, height: 16, rgba };
+        let n = height_image_to_normal(&img, 2.0);
+        // At interior pixel (8, 8), height increases to the right (+x), so normal tilts left (nx < 0 -> r < 128).
+        let o = (8 * 16 + 8) * 4;
+        assert!(n.rgba[o] < 120, "expected left-tilted normal, got r={}", n.rgba[o]);
+        assert!(n.rgba[o + 2] > 128, "expected outward z, got b={}", n.rgba[o + 2]);
+    }
+
+    #[test]
+    fn shipped_example_material_pack_parses_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/material-pack");
+        let pack = LoadedMaterialPack::load_dir(&dir).expect("example pack must parse");
+        assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT);
+        assert!(pack.manifest.rules.len() >= 5);
+    }
+
+    /// The Snake Bite pack is built in: every map of its folder is in the binary and decodes, it is found with no pack
+    /// on disk, a pack of its name on disk takes its place, and the packs named in the settings filter it out.
+    #[test]
+    fn the_snakebite_pack_is_built_in() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials/snakebite-pbr");
+        let disk = LoadedMaterialPack::load_dir(&dir).expect("snakebite-pbr pack must parse");
+        let built = LoadedMaterialPack::built_in();
+        let pack = built.iter().find(|p| p.root.ends_with("snakebite-pbr")).expect("built in");
+        assert_eq!(pack.manifest.rules.len(), disk.manifest.rules.len());
+        let maps: Vec<&String> = disk.files.keys().filter(|k| k.starts_with("maps/")).collect();
+        assert_eq!(maps.len(), pack.files.len(), "every map of the folder is built in");
+        for rel in maps {
+            let file = pack.resolve_file(rel).unwrap_or_else(|| panic!("{rel} not built in"));
+            assert!(MaterialPackSet::load_pack_image(file).is_some(), "{rel} does not decode");
+        }
+        let name = &pack.manifest.name;
+        let found = MaterialPackSet::discover(&[], &[], &[], false);
+        assert!(found.packs.iter().any(|p| &p.manifest.name == name));
+        let replaced = MaterialPackSet::discover(&[], &[dir], &[], false);
+        let named: Vec<_> = replaced.packs.iter().filter(|p| &p.manifest.name == name).collect();
+        assert_eq!(named.len(), 1);
+        assert!(!named[0].root.starts_with("<built-in>"));
+        assert!(MaterialPackSet::discover(&[], &[], &["another-pack".into()], false).packs.is_empty());
+        assert_eq!(MaterialPackSet::discover(&[], &[], &["snakebite-pbr".into()], false).packs.len(), 1);
+    }
+
+    #[test]
+    fn shipped_snakebite_pbr_pack_resolves_and_decodes_all_maps() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials/snakebite-pbr");
+        let pack = LoadedMaterialPack::load_dir(&dir).expect("snakebite-pbr pack must parse");
+        assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT);
+        assert_eq!(pack.manifest.rules.len(), 9);
+
+        let stack = MaterialLayerStack::new(vec![pack.manifest.clone()], false);
+        let set = MaterialPackSet { packs: vec![pack], stack, warnings: Vec::new() };
+
+        let cases = [
+            (MaterialScope::TruckBody, "SNAKBIT1", true),
+            (MaterialScope::TruckBody, "SNAKBIT2", true),
+            (MaterialScope::TruckTire, "16GRYL1", false),
+            (MaterialScope::TruckTire, "16GRYL2", false),
+            (MaterialScope::TruckTire, "16GRYL3", false),
+            (MaterialScope::TruckAxle, "NEWAXLE", false),
+            (MaterialScope::TruckDriveshaft, "BARDRV", false),
+            (MaterialScope::TruckSuspension, "SHOCK2", false),
+            (MaterialScope::TruckSuspension, "AXLEBAR2", false),
+        ];
+
+        for (scope, stem, expect_emissive) in cases {
+            let resolved = set.stack.resolve(&MaterialQuery {
+                scope,
+                truck: Some("SNAKEBIT"),
+                texture: Some(stem),
+                ..Default::default()
+            });
+            let maps = set.build_pbr_maps(stem, None, &resolved, None, None);
+            let normal = maps.normal.unwrap_or_else(|| panic!("{stem} normal map missing"));
+            let orm = maps.orm.unwrap_or_else(|| panic!("{stem} ORM map missing"));
+            assert_eq!((normal.width, normal.height), (orm.width, orm.height), "{stem} map size mismatch");
+            assert!(normal.width >= 256, "{stem} normal map should be high-res");
+
+            // Verify every pixel normal points outward (+Z) and is roughly unit length.
+            for px in normal.rgba.chunks_exact(4) {
+                let nx = px[0] as f32 / 255.0 * 2.0 - 1.0;
+                let ny = px[1] as f32 / 255.0 * 2.0 - 1.0;
+                let nz = px[2] as f32 / 255.0 * 2.0 - 1.0;
+                assert!(nz > 0.05, "{stem} normal z must point outward: {nz}");
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                assert!((len - 1.0).abs() < 0.08, "{stem} normal should be unit length: {len}");
+            }
+
+            if expect_emissive {
+                let em = maps.emissive.unwrap_or_else(|| panic!("{stem} emissive map missing"));
+                assert_eq!((em.width, em.height), (normal.width, normal.height));
+                assert!(em.rgba.chunks_exact(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0), "{stem} emissive empty");
+            } else {
+                assert!(maps.emissive.is_none(), "{stem} should not have an emissive map");
+            }
+        }
+    }
+}

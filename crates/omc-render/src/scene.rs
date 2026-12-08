@@ -95,6 +95,92 @@ pub struct Material {
     /// normal map and occlusion), None for the plain Lambert of the game's own art. Drawn by world.wgsl's `CP3`
     /// variant, built only for a track that has such a part (renderer.rs `PipeKey::cp3`).
     pub cp3: Option<Cp3>,
+    /// Physically based material layer (pbr.wgsl, docs/PBR_MATERIALS.md), None when PBR material layers are off.
+    /// Drawn by world.wgsl's `PBR` variant (renderer.rs `PipeKey::pbr`).
+    pub pbr: Option<PbrMaterial>,
+}
+
+/// Physically based surface material parameters for a mesh part (pbr.wgsl, docs/PBR_MATERIALS.md).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PbrMaterial {
+    /// Tangent-space normal map layer in the part's texture array (OpenGL +Y up), None for flat shading normal.
+    pub normal_layer: Option<u32>,
+    /// Packed ORM+Clearcoat map layer in the part's texture array (R=AO, G=Roughness, B=Metallic, A=Clearcoat).
+    pub orm_layer: Option<u32>,
+    /// Emissive map layer in the part's texture array (RGB=emissive color, A=night-only mask).
+    pub emissive_layer: Option<u32>,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub normal_scale: f32,
+    pub ao_strength: f32,
+    /// Dielectric F0 reflectance (`0.16 * r^2`, 0.04 default).
+    pub f0_dielectric: f32,
+    pub emissive_color: [f32; 3],
+    pub emissive_strength: f32,
+    pub emissive_night_only: bool,
+    pub wet_roughness: f32,
+    pub wet_darken: f32,
+    /// True if `normal_layer` came from a CP3 normal map whose alpha holds an inverted shine mask.
+    pub cp3_shine_mask: bool,
+    /// Optional Fresnel alpha opening carried over from a CP3 blended glass record `(bias, strength)`.
+    pub fresnel_alpha: Option<(f32, f32)>,
+    /// Environment reflection multiplier (1.0 default).
+    pub env_boost: f32,
+}
+
+impl Default for PbrMaterial {
+    fn default() -> Self {
+        Self {
+            normal_layer: None,
+            orm_layer: None,
+            emissive_layer: None,
+            roughness: 0.72,
+            metallic: 0.0,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.12,
+            normal_scale: 0.85,
+            ao_strength: 0.65,
+            f0_dielectric: 0.04,
+            emissive_color: [0.0; 3],
+            emissive_strength: 0.0,
+            emissive_night_only: false,
+            wet_roughness: 0.45,
+            wet_darken: 0.22,
+            cp3_shine_mask: false,
+            fresnel_alpha: None,
+            env_boost: 1.0,
+        }
+    }
+}
+
+/// Per-tile PBR properties for terrain and ground boxes (`ground.wgsl` `GROUND_PBR`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundSlotPbr {
+    pub roughness: f32,
+    pub metallic: f32,
+    pub clearcoat: f32,
+    pub normal_strength: f32,
+    pub wet_roughness: f32,
+    pub wet_darken: f32,
+    pub ao_strength: f32,
+    pub reflectance: f32,
+}
+
+impl Default for GroundSlotPbr {
+    fn default() -> Self {
+        Self {
+            roughness: 0.88,
+            metallic: 0.0,
+            clearcoat: 0.0,
+            normal_strength: 0.9,
+            wet_roughness: 0.36,
+            wet_darken: 0.30,
+            ao_strength: 0.70,
+            reflectance: 0.40,
+        }
+    }
 }
 
 /// The specular of a Community Patch 3 material (three.js Phong's `specular`): none (Lambert), black (a record's lit
@@ -155,6 +241,7 @@ impl Default for Material {
             additive: false,
             depth_write: None,
             cp3: None,
+            pbr: None,
         }
     }
 }
@@ -354,6 +441,8 @@ pub struct GroundTiles {
     pub slots: u32,
     /// Each slot's `.TTY` value (`atlas.slotValues ?? sim.textureValues`); empty: none known.
     pub slot_values: Vec<u32>,
+    /// Per-slot PBR material parameters (when PBR material layers are enabled); empty: derived from `slot_values`.
+    pub pbr_slots: Vec<GroundSlotPbr>,
     /// The tiles at their own size where the track has wider art than the atlas holds (worker/terrain-mesh.js
     /// `buildTileStacks`); None: the stack is the atlas's tiles.
     pub stacks: Option<GroundStacks>,

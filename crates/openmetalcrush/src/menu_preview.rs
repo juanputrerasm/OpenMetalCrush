@@ -15,10 +15,11 @@
 //! rectangle. A still, drawn once in the JS too, is drawn once into the hidden picture, read back and then shown as an
 //! image, so a screen can have a still beside a live preview (the Winner's Circle's two places).
 
-use crate::track_scene::{adapt, Look};
+use crate::track_scene::{adapt_with_pbr, Look, PbrAdapt};
 use omc_assets::pod_set::PodSet;
 use omc_assets::preview::{truck_previews, PreviewLayout, WINNER_AT, WINNER_INDEX};
 use omc_render::{CameraInput, MovedObject, Renderer, TruckDraw, TruckPose};
+use omc_rules::settings::Settings;
 use omc_ui::bitmap::context::PreviewRequest;
 use omc_ui::bitmap::draw::{DrawList, Image, Quad};
 use omc_ui::bitmap::ui::StageMap;
@@ -63,7 +64,7 @@ struct Stand {
 }
 
 struct Loaded {
-    key: (Vec<String>, bool),
+    key: (Vec<String>, bool, bool, bool, u32),
     layout: PreviewLayout,
     stands: HashMap<String, Stand>,
     orbit: f64,
@@ -160,7 +161,7 @@ impl MenuPreview {
 
     /// The previews the screen asked for this frame (`reqs`): loaded into the renderer when they changed, the stills
     /// already drawn put in `out`, and the world view to draw. `at`: the seconds since the last frame and the stage.
-    pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList) -> PreviewFrame {
+    pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, settings: &Settings, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList) -> PreviewFrame {
         let (dt, map) = at;
         let mut f = PreviewFrame { trucks: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None };
         if !reqs.iter().any(|r| r.mode == "turn") {
@@ -173,7 +174,14 @@ impl MenuPreview {
             }
             return f;
         }
-        let key = (reqs.iter().map(|r| r.truck.clone()).collect::<Vec<_>>(), reqs.iter().any(|r| r.mode == "crown"));
+        let pbr_on = settings.pbr_materials && look != Look::Classic;
+        let key = (
+            reqs.iter().map(|r| r.truck.clone()).collect::<Vec<_>>(),
+            reqs.iter().any(|r| r.mode == "crown"),
+            pbr_on,
+            settings.pbr_auto_maps,
+            settings.pbr_material_strength,
+        );
         if self.loaded.as_ref().is_none_or(|l| l.key != key) {
             let files: Vec<&str> = key.0.iter().map(String::as_str).collect();
             let (data, layout) = truck_previews(vfs, &files, key.1);
@@ -184,7 +192,12 @@ impl MenuPreview {
                     eprintln!("truck: {n}");
                 }
             }
-            let a = adapt(&data, look, false);
+            let pbr_packs = pbr_on.then(|| {
+                let install = crate::game_folder::game_folder(&settings.mounts);
+                crate::storage::Storage::new().load_material_packs(settings, &[], Some(&install))
+            });
+            let pbr_adapt = pbr_packs.as_ref().map(|packs| PbrAdapt { packs, track: None });
+            let a = adapt_with_pbr(&data, look, false, settings.reflections, settings.cp4_normal_map_strength, pbr_adapt.as_ref());
             let mut stands = HashMap::new();
             for (file, i) in &layout.trucks {
                 let model = a.trucks.get(*i);
@@ -203,7 +216,12 @@ impl MenuPreview {
             if layout.trucks.is_empty() && !layout.garage {
                 renderer.unload_track();
             } else {
-                renderer.load_track(&a.scene, &a.trucks, &omc_render::RenderVisuals::default());
+                let vis = if pbr_on {
+                    omc_render::RenderVisuals { light: true, pbr: true, pbr_relief_percent: settings.pbr_material_strength, ..Default::default() }
+                } else {
+                    omc_render::RenderVisuals::default()
+                };
+                renderer.load_track(&a.scene, &a.trucks, &vis);
             }
             self.loaded = Some(Loaded { key, layout, stands, orbit: 0.8, turn: 0.6, stills: HashMap::new() });
         }

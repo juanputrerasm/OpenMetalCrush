@@ -473,12 +473,21 @@ impl OptionsPanel {
             s.cloud_quality = s.cloud_quality.min(top);
             slider_u32(ui, &t.s("Volumetric clouds"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
         }
+        // Physically based material layers (an OpenMetalCrush desktop addition, docs/PBR_MATERIALS.md): layered
+        // over stock models, trucks and terrain without touching game archives.
+        heading(ui, &t.s("Material layers (PBR)"));
+        toggle(ui, &t.s("PBR material layers"), &mut s.pbr_materials, Some(&t.s("Layers physically based roughness, metallic, automotive clearcoat, normal relief, occlusion, emissive glow and external material packs over stock trucks, track models and terrain without modifying game files. From the next race")));
+        if s.pbr_materials {
+            toggle(ui, &t.s("Synthesize maps for stock art"), &mut s.pbr_auto_maps, Some(&t.s("Generates tangent-space normal, cavity occlusion, roughness, metallic and clearcoat maps in memory from stock textures when no external material pack map is supplied. Nothing is cached to disk. From the next race")));
+            s.pbr_material_strength = s.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH);
+            slider_u32(ui, &t.s("Surface relief strength"), &mut s.pbr_material_strength, 0, omc_rules::materials::MAX_PBR_STRENGTH, 5, &|v| format!("{v}%"), Some(&t.s("How strongly surface normal relief catches the light across trucks, track models and terrain (100% default). From the next race")));
+        }
         // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
         // on a graphics card that cannot trace rays.
         heading(ui, &t.s("Ray tracing"));
         let rt = self.ray_tracing;
         toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
-        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water and Rain puddles show the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. Needs Reflective water or Rain puddles. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles and glossy PBR surfaces show the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. Needs Reflective water, Rain puddles or PBR material layers. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
         if !rt {

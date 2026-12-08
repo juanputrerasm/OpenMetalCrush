@@ -57,6 +57,11 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         race_line: settings.race_line,
         original_backdrops: settings.original_backdrops,
         system_font: settings.system_font,
+        pbr: settings.pbr_materials.then(|| {
+            let install = crate::game_folder::game_folder(&settings.mounts);
+            crate::storage::Storage::new().load_material_packs(settings, &[], Some(&install))
+        }),
+        dump_materials: None,
     };
     track_race(vfs, t, LoadTimes::default())
 }

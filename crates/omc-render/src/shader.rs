@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The composable modules, each after those it imports: the curve, the view, the light, the paint, the post passes'.
-const MODULES: [(&str, &str); 14] = [
+const MODULES: [(&str, &str); 15] = [
     ("tone.wgsl", include_str!("shaders/tone.wgsl")),
     // Hardware ray tracing (rt.rs), imported under its switches by the view, the light, the water, the ground and the
     // ray-traced ambient occlusion.
@@ -19,6 +19,8 @@ const MODULES: [(&str, &str); 14] = [
     ("atmosphere.wgsl", include_str!("shaders/atmosphere.wgsl")),
     ("fog.wgsl", include_str!("shaders/fog.wgsl")),
     ("light.wgsl", include_str!("shaders/light.wgsl")),
+    // Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md), imported by world.wgsl and ground.wgsl.
+    ("pbr.wgsl", include_str!("shaders/pbr.wgsl")),
     // What a ray sees, lit (rt_shade.wgsl): the reflections by rays.
     ("rt_shade.wgsl", include_str!("shaders/rt_shade.wgsl")),
     ("gloss.wgsl", include_str!("shaders/gloss.wgsl")),
@@ -203,6 +205,15 @@ mod tests {
             (WORLD, &["CP3", "GLOSS", "POOLS"]),
             (WORLD, &["WORLD_COPIES", "FADE_SOLID", "CP3", "VOLUMETRIC"]),
             (WORLD, &["NATURAL_LIGHT", "CLEAN_EDGES", "CP3"]),
+            // Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md) across world and ground variants.
+            (WORLD, &["WORLD_COPIES", "PBR", "NATURAL_LIGHT"]),
+            (WORLD, &["PBR", "NATURAL_LIGHT", "POOLS", "REALISTIC_SKY"]),
+            (WORLD, &["PBR", "NATURAL_LIGHT", "POOLS", "RT_LAMP_SHADOWS", "RT_REFLECTIONS", "RT_SHADOWS", "REALISTIC_SKY"]),
+            (WORLD, &["WORLD_COPIES", "FADE_SOLID", "PBR", "VOLUMETRIC"]),
+            (WORLD, &["NATURAL_LIGHT", "CLEAN_EDGES", "PBR"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "POOLS"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_WEATHER", "GROUND_SNOW", "POOLS", "REALISTIC_SKY"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "BOXES"]),
             (WORLD, &[]),
             (WORLD, &["BACKDROP"]),
             (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT", "GLOSS"]),

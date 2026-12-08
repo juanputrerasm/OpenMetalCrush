@@ -73,6 +73,35 @@ impl Storage {
         self.dir.join("logs")
     }
 
+    /// The user folder where external PBR material layer packs live (`<config>/materials/`).
+    pub fn materials_dir(&self) -> PathBuf {
+        self.dir.join("materials")
+    }
+
+    /// Discovers active external PBR material layer packs from `<config>/materials/`, beside the executable,
+    /// beside the game install (if any), and any explicit CLI pack folders.
+    pub fn load_material_packs(
+        &self,
+        settings: &Settings,
+        extra_dirs: &[PathBuf],
+        install: Option<&Path>,
+    ) -> omc_assets::materials::MaterialPackSet {
+        let mut roots = vec![self.materials_dir()];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                roots.push(dir.join("materials"));
+            }
+        }
+        if let Some(inst) = install {
+            roots.push(inst.join("materials"));
+        }
+        let set = omc_assets::materials::MaterialPackSet::discover(&roots, extra_dirs, &settings.pbr_packs, settings.pbr_auto_maps);
+        for w in &set.warnings {
+            eprintln!("materials: {w}");
+        }
+        set
+    }
+
     /// The settings (`loadSettings`): the stored ones brought up to this version, or the defaults when there are none
     /// or they cannot be read.
     pub fn load_settings(&self) -> Settings {

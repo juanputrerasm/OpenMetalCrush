@@ -32,6 +32,11 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --realistic-sky        this run with the realistic sky in place of the painted one (not stored; a dev check)
   --clouds <0-3>         this run with the realistic sky and its clouds at that step: 0 none, 1 Low, 2 Medium,
                          3 High (not stored; a dev check)
+  --pbr                  this run with physically based material layers over stock models, trucks and terrain
+  --material-pack <dir>  an external PBR material layer pack folder layered over stock art (repeatable; implies --pbr)
+  --pbr-strength <0-200> surface relief strength percent for PBR material layers (default 100)
+  --no-pbr-auto          disable in-memory PBR map synthesis (use pack maps and scalar PBR rules only)
+  --dump-materials <file.json>  write a clean-room starter material pack manifest for the loaded track (no game art)
   --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
   --fixture <case>       race a recorded session, fixtures/sim/<case>/init.json (TPARK-omtm2, CHICAGO-omtm2, ...),
                          drawn as the debug view (the dev path)
@@ -118,6 +123,12 @@ pub struct Args {
     /// `--realistic-sky`, `--clouds`: the realistic sky for this run, and its clouds' step.
     pub realistic_sky: bool,
     pub clouds: Option<u32>,
+    /// `--pbr`, `--material-pack`, `--pbr-strength`, `--no-pbr-auto`, `--dump-materials`: PBR material layer overrides.
+    pub pbr: bool,
+    pub material_packs: Vec<String>,
+    pub pbr_strength: Option<u32>,
+    pub no_pbr_auto: bool,
+    pub dump_materials: Option<String>,
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
@@ -199,6 +210,17 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--realistic-sky" => a.realistic_sky = true,
             "--clouds" => a.clouds = Some((num(it.next(), "--clouds")? as u32).min(3)),
+            "--pbr" => a.pbr = true,
+            "--material-pack" => {
+                a.material_packs.push(it.next().ok_or("--material-pack needs a folder")?);
+                a.pbr = true;
+            }
+            "--pbr-strength" => {
+                a.pbr_strength = Some((num(it.next(), "--pbr-strength")? as u32).min(omc_rules::materials::MAX_PBR_STRENGTH));
+                a.pbr = true;
+            }
+            "--no-pbr-auto" => a.no_pbr_auto = true,
+            "--dump-materials" => a.dump_materials = Some(it.next().ok_or("--dump-materials needs a file path")?),
             "--sharpness" => a.sharpness = Some((num(it.next(), "--sharpness")? as u32).min(100)),
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
             "--vr" => a.vr = true,
@@ -239,6 +261,13 @@ impl Args {
         settings.realistic_sky |= self.realistic_sky || self.clouds.is_some();
         if let Some(c) = self.clouds {
             settings.cloud_quality = c;
+        }
+        settings.pbr_materials |= self.pbr || !self.material_packs.is_empty();
+        if let Some(s) = self.pbr_strength {
+            settings.pbr_material_strength = s;
+        }
+        if self.no_pbr_auto {
+            settings.pbr_auto_maps = false;
         }
         if let Some(sh) = self.sharpness {
             settings.sharpness = sh;

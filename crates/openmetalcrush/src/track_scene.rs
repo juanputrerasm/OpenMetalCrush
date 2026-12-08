@@ -10,8 +10,10 @@
 //! point sampling) and "enhanced" (the default: lit ground and smooth models, filtered textures).
 
 use openphotex::model::bin::mrglmat;
+use omc_assets::materials::{MaterialPackSet, PbrImage, SynthesizedPbrMaps};
 use omc_assets::render_data::{Mesh, Model, ModelMesh, RenderData, TextureId, TruckRender};
-use omc_render::{Beam, CockpitModel, Lighting, Material, MeshPart, PlacedModel, Placement, SceneMesh, Sky, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
+use omc_render::{Beam, CockpitModel, GroundSlotPbr, Lighting, Material, MeshPart, PbrMaterial, PlacedModel, Placement, SceneMesh, Sky, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
+use omc_rules::materials::{asset_stem, MaterialQuery, MaterialScope, ResolvedMaterial};
 use std::collections::HashMap;
 
 /// The look (Options, Display: `settings.look`).
@@ -24,9 +26,36 @@ pub enum Look {
 /// Layers an array holds at most (WebGPU's default `maxTextureArrayLayers`).
 const MAX_LAYERS: usize = 256;
 
+/// External PBR material layer context passed into `adapt_with_pbr` (None when PBR material layers are off).
+pub struct PbrAdapt<'a> {
+    pub packs: &'a MaterialPackSet,
+    pub track: Option<&'a str>,
+}
+
+/// Semantic context for one mesh being adapted into a PBR material.
+#[derive(Clone, Copy, Default)]
+struct PbrCtx<'a> {
+    scope: MaterialScope,
+    truck: Option<&'a str>,
+    model: Option<&'a str>,
+}
+
+/// Cache key deduplicating resolved PBR materials and synthesized maps per unique surface.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PbrCacheKey {
+    scope: MaterialScope,
+    truck: String,
+    model: String,
+    tex_stem: String,
+    tex_id: Option<TextureId>,
+    cp3_normal: Option<TextureId>,
+    cp3_ao: Option<TextureId>,
+    flags: u8,
+}
+
 /// Packs textures into arrays by size.
 #[derive(Default)]
-struct Packer {
+struct Packer<'a> {
     arrays: Vec<TextureArray>,
     single: HashMap<TextureId, TextureRef>,
     runs: HashMap<Vec<TextureId>, TextureRef>,
@@ -45,6 +74,12 @@ struct Packer {
     normal_strength: f32,
     /// A normal map's or occlusion's layer in an array (`data_layer`), by its texture and the array.
     data_layers: HashMap<(TextureId, u32), u32>,
+    /// Active PBR material layer pack set (None when PBR material layers are off).
+    pbr: Option<&'a PbrAdapt<'a>>,
+    /// Pre-synthesized PBR maps keyed by unique surface, built in parallel with rayon.
+    pbr_cache: HashMap<PbrCacheKey, (ResolvedMaterial, SynthesizedPbrMaps)>,
+    /// Uploaded PBR sidecar layers `(normal, orm, emissive, cp3_shine_mask)` per `(key, array)`.
+    pbr_uploaded: HashMap<(PbrCacheKey, u32), (Option<u32>, Option<u32>, Option<u32>, bool)>,
 }
 
 /// The sRGB byte whose reading through an sRGB array gives back `b` (a normal map or occlusion is data, not colour:
@@ -53,7 +88,57 @@ fn data_byte(b: u8) -> u8 {
     srgb_byte(b as f64 / 255.0)
 }
 
-impl Packer {
+impl<'a> Packer<'a> {
+    /// Uploads a `PbrImage` as a layer in `like.array`, resizing bilinearly if needed.
+    /// When `linear_data` is true (normal / ORM maps), RGB bytes are pre-encoded via `data_byte` so the sRGB
+    /// texture array returns exact linear values in the shader.
+    fn pbr_image_layer(&mut self, img: &PbrImage, like: TextureRef, linear_data: bool) -> Option<u32> {
+        if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
+            return None;
+        }
+        let a = self.arrays.get(like.array as usize)?;
+        if a.layers.len() >= MAX_LAYERS {
+            return None;
+        }
+        let (w, h) = (a.width as usize, a.height as usize);
+        let (tw, th) = (img.width as usize, img.height as usize);
+        let lut: [u8; 256] = std::array::from_fn(|i| data_byte(i as u8));
+        let mut out = vec![0u8; w * h * 4];
+        if w == tw && h == th {
+            if linear_data {
+                for (dst, src) in out.chunks_exact_mut(4).zip(img.rgba.chunks_exact(4)) {
+                    dst[0] = lut[src[0] as usize];
+                    dst[1] = lut[src[1] as usize];
+                    dst[2] = lut[src[2] as usize];
+                    dst[3] = src[3];
+                }
+            } else {
+                out.copy_from_slice(&img.rgba);
+            }
+        } else {
+            for y in 0..h {
+                let fy = ((y as f32 + 0.5) * th as f32 / h as f32 - 0.5).max(0.0);
+                let (y0, ty) = ((fy.floor() as usize).min(th - 1), fy.fract());
+                let y1 = (y0 + 1).min(th - 1);
+                for x in 0..w {
+                    let fx = ((x as f32 + 0.5) * tw as f32 / w as f32 - 0.5).max(0.0);
+                    let (x0, tx) = ((fx.floor() as usize).min(tw - 1), fx.fract());
+                    let x1 = (x0 + 1).min(tw - 1);
+                    for c in 0..4 {
+                        let at = |xx: usize, yy: usize| img.rgba[(yy * tw + xx) * 4 + c] as f32;
+                        let v = (at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx) * (1.0 - ty)
+                            + (at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx) * ty;
+                        let b = v.round().clamp(0.0, 255.0) as u8;
+                        out[(y * w + x) * 4 + c] = if linear_data && c < 3 { lut[b as usize] } else { b };
+                    }
+                }
+            }
+        }
+        let a = &mut self.arrays[like.array as usize];
+        let layer = a.layers.len() as u32;
+        a.layers.push(out);
+        Some(layer)
+    }
     /// Community Patch 3's normal map or occlusion (track-scene.js `normalFor`) as a layer of the array its part's
     /// texture is in, `like`: scaled to that array's size (bilinear), its colour stored so the array's sRGB reading gives
     /// the data back. None where the array is full.
@@ -97,9 +182,11 @@ impl Packer {
     /// `layers` in consecutive layers of one array of their size (a backdrop's in a backdrop's array).
     fn add(&mut self, w: u32, h: u32, layers: Vec<Vec<u8>>) -> TextureRef {
         let n = layers.len();
+        // When PBR material layers are active, keep 3 slots of headroom so diffuse + normal + ORM + emissive stay in one array.
+        let headroom = if self.pbr.is_some() && !self.backdrop { 3 } else { 0 };
         let backdrop = self.backdrop;
         let own = |k: usize, arrays: &std::collections::BTreeSet<u32>| arrays.contains(&(k as u32)) == backdrop;
-        let k = match self.arrays.iter().enumerate().position(|(k, a)| own(k, &self.backdrop_arrays) && a.width == w && a.height == h && a.layers.len() + n <= MAX_LAYERS) {
+        let k = match self.arrays.iter().enumerate().position(|(k, a)| own(k, &self.backdrop_arrays) && a.width == w && a.height == h && a.layers.len() + n + headroom <= MAX_LAYERS) {
             Some(k) => k,
             None => {
                 self.arrays.push(TextureArray { width: w, height: h, layers: Vec::new() });
@@ -268,7 +355,123 @@ fn srgb_byte(c: f64) -> u8 {
 /// TINT colours the texture, ADDITIVE adds, NOZWRITE leaves depth alone, and EMISSIVE adds its light to a lit face.
 /// Not ported: the record's specular power (a shiny facet's highlight), reflectivity and Fresnel term, which OMC's
 /// world shader has no light for.
-fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> Material {
+fn pbr_cache_key(ctx: PbrCtx<'_>, m: &ModelMesh) -> PbrCacheKey {
+    let flags = (m.cutout as u8)
+        | ((m.blended as u8) << 1)
+        | ((m.shiny as u8) << 2)
+        | (((m.translucency > 0.0) as u8) << 3);
+    PbrCacheKey {
+        scope: ctx.scope,
+        truck: ctx.truck.map(asset_stem).unwrap_or_default(),
+        model: ctx.model.map(asset_stem).unwrap_or_default(),
+        tex_stem: asset_stem(&m.texture_name),
+        tex_id: m.texture,
+        cp3_normal: m.normal_texture,
+        cp3_ao: m.ao_texture,
+        flags,
+    }
+}
+
+/// Resolves and packs a `PbrMaterial` for `m` when PBR material layers are active.
+fn build_pbr_material(
+    p: &mut Packer<'_>,
+    r: &RenderData,
+    m: &ModelMesh,
+    ctx: PbrCtx<'_>,
+    texture: Option<TextureRef>,
+    rec: Option<&openphotex::model::bin::BinMaterial>,
+    blended: bool,
+) -> Option<PbrMaterial> {
+    let pbr = p.pbr?;
+    let key = pbr_cache_key(ctx, m);
+    let resolved = if let Some((res, _)) = p.pbr_cache.get(&key) {
+        res.clone()
+    } else {
+        let q = MaterialQuery {
+            scope: ctx.scope,
+            track: pbr.track,
+            truck: ctx.truck,
+            model: ctx.model,
+            texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
+            cutout: m.cutout,
+            blended: m.blended,
+            shiny: m.shiny,
+            foliage: m.translucency > 0.0,
+            ..Default::default()
+        };
+        let res = pbr.packs.stack.resolve(&q);
+        let diff = m.texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+        let cp3_n = m.normal_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+        let cp3_ao = m.ao_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+        let maps = pbr.packs.build_pbr_maps(&key.tex_stem, diff, &res, cp3_n, cp3_ao);
+        p.pbr_cache.insert(key.clone(), (res.clone(), maps));
+        res
+    };
+
+    let (normal_layer, orm_layer, emissive_layer, cp3_shine_mask) = if let Some(t) = texture {
+        let upload_key = (key.clone(), t.array);
+        if let Some(&layers) = p.pbr_uploaded.get(&upload_key) {
+            layers
+        } else {
+            let maps = p.pbr_cache.get(&key).map(|(_, maps)| maps.clone()).unwrap_or_default();
+            let nl = maps.normal.as_ref().and_then(|img| p.pbr_image_layer(img, t, true));
+            let ol = maps.orm.as_ref().and_then(|img| p.pbr_image_layer(img, t, true));
+            let el = maps.emissive.as_ref().and_then(|img| p.pbr_image_layer(img, t, false));
+            let res_layers = (nl, ol, el, maps.has_cp3_shine_mask);
+            p.pbr_uploaded.insert(upload_key, res_layers);
+            res_layers
+        }
+    } else {
+        (None, None, None, false)
+    };
+
+    let mut roughness = resolved.roughness;
+    let mut normal_scale = resolved.normal_strength * m.normal_strength.unwrap_or(1.0) * p.normal_strength;
+    let mut fresnel_alpha = None;
+    let mut env_boost = 1.0f32;
+    if let Some(rec) = rec {
+        if rec.spec_power > 0.5 && orm_layer.is_none() {
+            roughness = (2.0 / (rec.spec_power as f32 + 2.0)).sqrt().clamp(0.06, 0.96);
+        }
+        if rec.reflectivity > 0.05 {
+            env_boost = (1.0 + rec.reflectivity.clamp(0.0, 0.8) as f32 * 0.65).min(1.6);
+        }
+        if blended && rec.fresnel_strength > 0.0 {
+            fresnel_alpha = Some((rec.fresnel_bias.clamp(0.0, 1.0) as f32, rec.fresnel_strength as f32));
+        }
+        if m.normal_strength.is_none() && m.normal_texture.is_some() {
+            normal_scale = p.normal_strength;
+        }
+    }
+
+    Some(PbrMaterial {
+        normal_layer,
+        orm_layer,
+        emissive_layer,
+        roughness,
+        metallic: resolved.metallic,
+        clearcoat: resolved.clearcoat,
+        clearcoat_roughness: resolved.clearcoat_roughness,
+        normal_scale,
+        ao_strength: resolved.ao_strength,
+        f0_dielectric: resolved.dielectric_f0(),
+        emissive_color: resolved.emissive_color,
+        emissive_strength: resolved.emissive_strength,
+        emissive_night_only: resolved.emissive_night_only,
+        wet_roughness: resolved.wet_roughness,
+        wet_darken: resolved.wet_darken,
+        cp3_shine_mask,
+        fresnel_alpha,
+        env_boost,
+    })
+}
+
+#[cfg(test)]
+fn model_material(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: Look) -> Material {
+    model_material_ctx(p, r, m, look, PbrCtx { scope: MaterialScope::TrackModel, ..Default::default() })
+}
+
+fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: Look, ctx: PbrCtx<'_>) -> Material {
     let (texture, frames) = match p.cycle(r, &m.frame_textures) {
         Some((t, n)) => (Some(t), n),
         None => (m.texture.and_then(|id| p.texture(r, id)), 1),
@@ -293,10 +496,15 @@ fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> 
         translucency: (m.translucency * 16.0).round().clamp(0.0, 16.0) as u8,
         ..Default::default()
     };
-    // Community Patch 3's normal map and occlusion, in the part's own array (`normalFor`).
-    let normal_layer = m.normal_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
-    let ao_layer = m.ao_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+    let use_pbr = p.pbr.is_some() && look != Look::Classic && !p.backdrop;
     let Some(rec) = &m.material else {
+        if use_pbr && plain.lighting != Lighting::Unlit {
+            let pbr = build_pbr_material(p, r, m, ctx, texture, None, m.blended);
+            return Material { pbr, ..plain };
+        }
+        // Community Patch 3's normal map and occlusion, in the part's own array (`normalFor`).
+        let normal_layer = m.normal_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+        let ao_layer = m.ao_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
         // Lambert with the normal map and occlusion; shiny only with Community Patch 3 art (a shiny facet with its normal
         // map) in the enhanced look, at `CP3_SHINE` to the power 32.
         let cp3 = (normal_layer.is_some() || ao_layer.is_some()).then(|| omc_render::Cp3 {
@@ -324,6 +532,23 @@ fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> 
     // The tint colours a texture; a flat-coloured face keeps its colour.
     let color = if texture.is_some() { tint.map(srgb_byte) } else { [plain.color[0], plain.color[1], plain.color[2]] };
     let lit_record = f & mrglmat::LIT != 0;
+    let (cp3, pbr) = if use_pbr && lit_record {
+        (None, build_pbr_material(p, r, m, ctx, texture, Some(rec), blended))
+    } else {
+        let normal_layer = m.normal_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+        let ao_layer = m.ao_texture.zip(texture).and_then(|(n, t)| p.data_layer(r, n, t));
+        let cp3 = lit_record.then(|| omc_render::Cp3 {
+            normal_layer,
+            normal_scale: m.normal_strength.unwrap_or(1.0) * p.normal_strength,
+            ao_layer,
+            specular: if m.shiny && look != Look::Classic { omc_render::Specular::Shine } else { omc_render::Specular::Black },
+            shininess: if rec.spec_power > 0.5 { rec.spec_power as f32 } else { 32.0 },
+            reflectivity: if p.reflect_sky && rec.reflectivity.clamp(0.0, 1.0) > 0.01 { rec.reflectivity.clamp(0.0, 0.8) as f32 } else { 0.0 },
+            fresnel: (rec.fresnel_strength > 0.0 && look != Look::Classic).then(|| (rec.fresnel_bias.clamp(0.0, 1.0) as f32, rec.fresnel_strength as f32)),
+            fresnel_alpha: blended,
+        });
+        (cp3, None)
+    };
     Material {
         color: [color[0], color[1], color[2], if blended { (rec.base_alpha.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 255 }],
         cutout: alpha_test > 0.0,
@@ -336,19 +561,8 @@ fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> 
         lighting: if lit_record { lit } else { Lighting::Unlit },
         // A lit record's EMISSIVE: white at the record's intensity (`emissiveIntensity`), in fifteenths.
         emissive: if lit_record && f & mrglmat::EMISSIVE != 0 { (rec.emissive.clamp(0.0, 1.0) * 15.0).round() as u8 } else { 0 },
-        // A lit record is three.js's Phong: the sun's highlight (black but for Schlick's term, Community Patch 3's shine on
-        // a shiny facet in the enhanced look) at the record's power, the normal map at the material's strength times the
-        // engine's, the occlusion, the sky mirrored by the reflectivity (at most 0.8) and the Fresnel term.
-        cp3: lit_record.then(|| omc_render::Cp3 {
-            normal_layer,
-            normal_scale: m.normal_strength.unwrap_or(1.0) * p.normal_strength,
-            ao_layer,
-            specular: if m.shiny && look != Look::Classic { omc_render::Specular::Shine } else { omc_render::Specular::Black },
-            shininess: if rec.spec_power > 0.5 { rec.spec_power as f32 } else { 32.0 },
-            reflectivity: if p.reflect_sky && rec.reflectivity.clamp(0.0, 1.0) > 0.01 { rec.reflectivity.clamp(0.0, 0.8) as f32 } else { 0.0 },
-            fresnel: (rec.fresnel_strength > 0.0 && look != Look::Classic).then(|| (rec.fresnel_bias.clamp(0.0, 1.0) as f32, rec.fresnel_strength as f32)),
-            fresnel_alpha: blended,
-        }),
+        cp3,
+        pbr,
         ..plain
     }
 }
@@ -357,7 +571,7 @@ fn model_material(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> 
 /// (the record's TINT, else a pale blue) and see-through (its base alpha within 0.15 to 0.6), lit, without its texture
 /// and without writing depth, after the solid texels (`modelMaterial`'s alpha-tested part): Phong at three.js's default
 /// specular, and the sky at 0.35 where it is mirrored.
-fn texsolid_glass(p: &Packer, m: &ModelMesh, look: Look) -> Option<Material> {
+fn texsolid_glass(p: &Packer<'_>, m: &ModelMesh, look: Look) -> Option<Material> {
     let rec = m.material.as_ref().filter(|r| r.flags & mrglmat::TEXSOLID != 0)?;
     let tint = if rec.flags & mrglmat::TINT != 0 { rec.tint } else { [0.85, 0.9, 1.0] };
     let [r, g, b] = tint.map(srgb_byte);
@@ -388,30 +602,45 @@ const SOLID_TEXEL_SIXTEENTHS: u8 = 15;
 /// roof; only the see-through texels, which leave depth alone, let them show. The part as `modelMaterial` makes it
 /// unblended and not cut out, then alpha tested at `SOLID_TEXEL` (no alpha to coverage in OpenMTM2, which this
 /// pipeline key cannot leave out with Natural light's clean edges on).
-fn blended_solid(p: &mut Packer, r: &RenderData, m: &ModelMesh, look: Look) -> Option<Material> {
+#[cfg(test)]
+fn blended_solid(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: Look) -> Option<Material> {
+    blended_solid_ctx(p, r, m, look, PbrCtx { scope: MaterialScope::TrackModel, ..Default::default() })
+}
+
+fn blended_solid_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: Look, ctx: PbrCtx<'_>) -> Option<Material> {
     if !m.blended || m.material.is_some() {
         return None;
     }
-    let base = model_material(p, r, m, look);
+    let base = model_material_ctx(p, r, m, look, ctx);
     Some(Material { blended: false, cutout: true, alpha_ref: SOLID_TEXEL_SIXTEENTHS, depth_write: None, ..base })
 }
 
 /// A model's meshes as one scene mesh, a part each (unindexed triangles, indexed in order). The parts are ordered by
 /// how they are drawn, so the renderer joins neighbours that share a texture array and a pipeline into one draw
 /// (render/part-merge.js joins a model's parts by texture stack the same way).
-fn model_mesh(p: &mut Packer, r: &RenderData, model: &Model, look: Look) -> SceneMesh {
-    model_mesh_ordered(p, r, model, look).0
+fn model_mesh(p: &mut Packer<'_>, r: &RenderData, model: &Model, look: Look) -> SceneMesh {
+    model_mesh_ctx(p, r, model, look, PbrCtx { scope: MaterialScope::TrackModel, model: Some(&model.name), ..Default::default() })
+}
+
+fn model_mesh_ctx(p: &mut Packer<'_>, r: &RenderData, model: &Model, look: Look, ctx: PbrCtx<'_>) -> SceneMesh {
+    model_mesh_ordered_ctx(p, r, model, look, ctx).0
 }
 
 /// `model_mesh`, with the model's meshes in the order the scene's mesh holds their vertices (those with none left out).
-fn model_mesh_ordered(p: &mut Packer, r: &RenderData, model: &Model, look: Look) -> (SceneMesh, Vec<usize>) {
+#[cfg(test)]
+fn model_mesh_ordered(p: &mut Packer<'_>, r: &RenderData, model: &Model, look: Look) -> (SceneMesh, Vec<usize>) {
+    model_mesh_ordered_ctx(p, r, model, look, PbrCtx { scope: MaterialScope::TrackModel, model: Some(&model.name), ..Default::default() })
+}
+
+fn model_mesh_ordered_ctx(p: &mut Packer<'_>, r: &RenderData, model: &Model, look: Look, ctx: PbrCtx<'_>) -> (SceneMesh, Vec<usize>) {
     let mut out = SceneMesh::default();
     let mut order = Vec::new();
-    let mut meshes: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().map(|(i, m)| (model_material(p, r, m, look), m, i)).collect();
+    let ctx = PbrCtx { model: ctx.model.or(Some(&model.name)), ..ctx };
+    let mut meshes: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().map(|(i, m)| (model_material_ctx(p, r, m, look, ctx), m, i)).collect();
     // Each TEXSOLID part's glass, a part of its own over the same triangles (`createModelLibrary`).
     meshes.extend(model.meshes.iter().enumerate().filter_map(|(i, m)| texsolid_glass(p, m, look).map(|g| (g, m, i))));
     // Each blended part's solid texels again, a solid part of its own (`createModelLibrary`, `blended_solid`).
-    let solids: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().filter_map(|(i, m)| blended_solid(p, r, m, look).map(|s| (s, m, i))).collect();
+    let solids: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().filter_map(|(i, m)| blended_solid_ctx(p, r, m, look, ctx).map(|s| (s, m, i))).collect();
     meshes.extend(solids);
     meshes.sort_by_key(|(mat, _, _)| (mat.blended, mat.double_sided, mat.depth_bias, mat.texture.map(|t| t.array as i64).unwrap_or(-1)));
     for (material, m, i) in meshes {
@@ -442,8 +671,8 @@ fn model_mesh_ordered(p: &mut Packer, r: &RenderData, model: &Model, look: Look)
 /// An animated model for the morph drawer (omc-render `evo_life`: the AI life's bird, the pterodactyl): its mesh as the
 /// look draws a model, and each keyframe's positions and normals in the mesh's vertex order (the mesh's own for a still
 /// model), for `count` instances.
-fn morph_scene(p: &mut Packer, r: &RenderData, model: &Model, look: Look, count: usize) -> omc_render::evo_life::EvoLifeScene {
-    let (mesh, order) = model_mesh_ordered(p, r, model, look);
+fn morph_scene(p: &mut Packer<'_>, r: &RenderData, model: &Model, look: Look, count: usize) -> omc_render::evo_life::EvoLifeScene {
+    let (mesh, order) = model_mesh_ordered_ctx(p, r, model, look, PbrCtx { scope: MaterialScope::TrackModel, model: Some(&model.name), ..Default::default() });
     let frames: Vec<(Vec<f32>, Vec<f32>)> = if model.keyframes.is_empty() {
         vec![(mesh.positions.clone(), mesh.normals.clone())]
     } else {
@@ -580,16 +809,103 @@ pub struct RaceLooks {
 
 /// `createTrackWorld` at the Off preset. `sky_shown` is false in a weather that hides the sky (Foggy, Dense Fog,
 /// Snow, Pitch Black: `noSky`).
+#[allow(dead_code)]
 pub fn adapt(r: &RenderData, look: Look, sky_shown: bool) -> Adapted {
     adapt_with(r, look, sky_shown, true, 100.0)
 }
 
 /// `adapt` with Options' Reflections (`reflections`: the sky Community Patch 3's reflective materials mirror) and
 /// Community Patch 4's normal map strength in percent (`cp4NormalMapStrength`).
+#[allow(dead_code)]
 pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64) -> Adapted {
+    adapt_with_pbr(r, look, sky_shown, reflections, normal_strength, None)
+}
+
+/// Collects every unique PBR surface across trucks, cockpits, and placed models and synthesizes/loads their PBR
+/// maps in parallel with rayon before packing.
+fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey, (ResolvedMaterial, SynthesizedPbrMaps)> {
+    let mut keys: Vec<PbrCacheKey> = Vec::new();
+    let mut seen: std::collections::HashSet<PbrCacheKey> = std::collections::HashSet::new();
+    let mut resolved_list: Vec<ResolvedMaterial> = Vec::new();
+    let mut collect = |ctx: PbrCtx<'_>, m: &ModelMesh| {
+        if m.emissive {
+            return;
+        }
+        let key = pbr_cache_key(ctx, m);
+        if seen.insert(key.clone()) {
+            let q = MaterialQuery {
+                scope: ctx.scope,
+                track: pbr.track,
+                truck: ctx.truck,
+                model: ctx.model,
+                texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
+                cutout: m.cutout,
+                blended: m.blended,
+                shiny: m.shiny,
+                foliage: m.translucency > 0.0,
+                ..Default::default()
+            };
+            resolved_list.push(pbr.packs.stack.resolve(&q));
+            keys.push(key);
+        }
+    };
+    for t in &r.trucks {
+        for part in &t.parts {
+            let scope = match part.role.as_str() {
+                "body" => MaterialScope::TruckBody,
+                s if s.starts_with("tire") => MaterialScope::TruckTire,
+                s if s.starts_with("axle") => MaterialScope::TruckAxle,
+                "driveshaft" => MaterialScope::TruckDriveshaft,
+                _ => MaterialScope::TruckBody,
+            };
+            let ctx = PbrCtx { scope, truck: Some(&t.file), model: Some(&part.model.name) };
+            for m in &part.model.meshes {
+                collect(ctx, m);
+            }
+        }
+    }
+    for o in &r.objects {
+        if let Some(model) = r.models.get(o.model) {
+            let ctx = PbrCtx { scope: MaterialScope::TrackModel, truck: None, model: Some(&model.name) };
+            for m in &model.meshes {
+                collect(ctx, m);
+            }
+        }
+    }
+    for &id in [r.heli, r.blimp].iter().flatten() {
+        if let Some(model) = r.models.get(id) {
+            let ctx = PbrCtx { scope: MaterialScope::TrackModel, truck: None, model: Some(&model.name) };
+            for m in &model.meshes {
+                collect(ctx, m);
+            }
+        }
+    }
+    if keys.is_empty() {
+        return HashMap::new();
+    }
+    let jobs: Vec<_> = keys
+        .iter()
+        .zip(&resolved_list)
+        .map(|(k, res)| {
+            let diff = k.tex_id.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+            let cp3_n = k.cp3_normal.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+            let cp3_ao = k.cp3_ao.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
+            (k.tex_stem.as_str(), diff, res, cp3_n, cp3_ao)
+        })
+        .collect();
+    let maps = pbr.packs.build_pbr_maps_batch(&jobs);
+    keys.into_iter().zip(resolved_list).zip(maps).map(|((k, res), m)| (k, (res, m))).collect()
+}
+
+/// `adapt_with` plus optional physically based material layers (`pbr`, docs/PBR_MATERIALS.md).
+pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64, pbr: Option<&PbrAdapt<'_>>) -> Adapted {
+    let pbr = pbr.filter(|_| look != Look::Classic);
+    let pbr_cache = pbr.map(|x| presynthesize_pbr(r, x)).unwrap_or_default();
     let mut p = Packer {
         reflect_sky: reflections && look != Look::Classic && r.stadium.is_none() && r.sky.is_some(),
         normal_strength: if normal_strength.is_finite() { (normal_strength / 100.0).clamp(0.0, 3.0) as f32 } else { 1.0 },
+        pbr,
+        pbr_cache,
         ..Default::default()
     };
     // The drag tree's face in an array of its own, which is sampled point by point without mips as
@@ -638,6 +954,31 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
     // How the ground's tiles lie in the atlas and what ground each is, for its tiles' stack (render/ground-detail.js).
     if r.terrain.atlas.width > 0 && r.terrain.atlas.tile_side > 0 {
         let a = &r.terrain.atlas;
+        let pbr_slots = match pbr {
+            Some(pb) => (0..a.slots as usize)
+                .map(|s| {
+                    let tty = a.slot_values.get(s).copied().unwrap_or(0);
+                    let q = MaterialQuery {
+                        scope: MaterialScope::Terrain,
+                        track: pb.track,
+                        tty_value: Some(tty),
+                        ..Default::default()
+                    };
+                    let res = pb.packs.stack.resolve(&q);
+                    GroundSlotPbr {
+                        roughness: res.roughness,
+                        metallic: res.metallic,
+                        clearcoat: res.clearcoat,
+                        normal_strength: res.normal_strength,
+                        wet_roughness: res.wet_roughness,
+                        wet_darken: res.wet_darken,
+                        ao_strength: res.ao_strength,
+                        reflectance: res.reflectance,
+                    }
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         scene.ground_tiles = Some(omc_render::GroundTiles {
             width: a.width,
             height: a.height,
@@ -645,6 +986,7 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
             padding: a.padding,
             slots: a.slots,
             slot_values: a.slot_values.iter().map(|&v| v.max(0) as u32).collect(),
+            pbr_slots,
             stacks: None,
         });
     }
@@ -886,17 +1228,18 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
     // lamps lit by themselves (`selfLit`). A quad lamp's colour is not known (CP4_EXE_ANALYSIS.md 6): not drawn.
     for c in &r.cockpits {
         let l = &c.layout;
-        let mesh = |p: &mut Packer, name: Option<&str>, lit: bool| -> SceneMesh {
+        let mesh = |p: &mut Packer<'_>, name: Option<&str>, lit: bool| -> SceneMesh {
             let Some(m) = name.and_then(|n| c.model(n)) else { return SceneMesh::default() };
-            let mut out = model_mesh(p, r, m, look);
+            let mut out = model_mesh_ctx(p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() });
             if lit {
                 for part in &mut out.parts {
                     part.material.lighting = Lighting::Unlit;
+                    part.material.pbr = None;
                 }
             }
             out
         };
-        let part = |p: &mut Packer, part: &Option<omc_rules::cockpit3d::Part>| part.as_ref().map(|x| (mesh(p, Some(&x.model), false), x.pivot));
+        let part = |p: &mut Packer<'_>, part: &Option<omc_rules::cockpit3d::Part>| part.as_ref().map(|x| (mesh(p, Some(&x.model), false), x.pivot));
         let parts = [part(&mut p, &l.speedo), part(&mut p, &l.tach), part(&mut p, &l.wheel), part(&mut p, &l.shifter)];
         let gear_lamps = std::array::from_fn(|i| mesh(&mut p, l.gear_lamps[i].as_ref().and_then(|g| g.model.as_deref()), true));
         let shift_light = mesh(&mut p, l.shift_light.as_ref().and_then(|g| g.model.as_deref()), true);
@@ -1079,29 +1422,81 @@ fn evo_glow_groups(t: &TruckRender) -> Vec<(usize, usize, f64)> {
 
 /// A truck's parts by role (`createTruckObject`): the body at the origin, each corner's tire (its own, else the left
 /// or right one by the side it is on) about its hub, the axles about their middles.
-fn truck_model(p: &mut Packer, r: &RenderData, t: &TruckRender, look: Look) -> TruckModel {
+fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) -> TruckModel {
     let part = |role: &str| t.parts.iter().find(|x| x.role == role).map(|x| &x.model);
-    let mesh = |p: &mut Packer, m: Option<&Model>| m.map(|m| model_mesh(p, r, m, look)).unwrap_or_default();
+    let mesh = |p: &mut Packer<'_>, m: Option<&Model>, scope: MaterialScope| {
+        m.map(|m| model_mesh_ctx(p, r, m, look, PbrCtx { scope, truck: Some(&t.file), model: Some(&m.name) })).unwrap_or_default()
+    };
     let hubs: [[f64; 3]; 4] = std::array::from_fn(|i| t.anchors.get(i).copied().flatten().unwrap_or([0.0; 3]));
     let corners = ["tireFR", "tireFL", "tireRR", "tireRL"];
     let wheels = std::array::from_fn(|i| {
         let side = if hubs[i][0] < 0.0 { part("tireLeft") } else { part("tireRight") };
-        mesh(p, part(corners[i]).or(side))
+        mesh(p, part(corners[i]).or(side), MaterialScope::TruckTire)
     });
-    let axles = [mesh(p, part("axleFront").or(part("axle"))), mesh(p, part("axleRear").or(part("axle")))];
+    let axles = [
+        mesh(p, part("axleFront").or(part("axle")), MaterialScope::TruckAxle),
+        mesh(p, part("axleRear").or(part("axle")), MaterialScope::TruckAxle),
+    ];
     let lift = t.tire_lift.clone().unwrap_or_default();
-    // The bars and shocks (truck-object.js `ribbons`): Lambert, from both sides, grey without their art.
-    let ribbon = |p: &mut Packer, id: Option<TextureId>| {
+    // The bars and shocks (truck-object.js `ribbons`): Lambert, or brushed/chrome steel PBR with pack maps when enabled.
+    let ribbon = |p: &mut Packer<'_>, id: Option<TextureId>, tex_name: &str| {
         let texture = id.and_then(|id| p.texture(r, id));
+        let pbr = (p.pbr.is_some() && look != Look::Classic).then(|| {
+            let pb = p.pbr.unwrap();
+            let stem = asset_stem(tex_name);
+            let q = MaterialQuery {
+                scope: MaterialScope::TruckSuspension,
+                track: pb.track,
+                truck: Some(&t.file),
+                texture: (!tex_name.is_empty()).then_some(tex_name),
+                ..Default::default()
+            };
+            let res = pb.packs.stack.resolve(&q);
+            let diff = id.and_then(|tid| r.textures.get(tid)).map(|tx| (tx.width, tx.height, tx.rgba.as_slice()));
+            let maps = pb.packs.build_pbr_maps(&stem, diff, &res, None, None);
+            let (normal_layer, orm_layer, emissive_layer) = if let Some(tref) = texture {
+                (
+                    maps.normal.as_ref().and_then(|img| p.pbr_image_layer(img, tref, true)),
+                    maps.orm.as_ref().and_then(|img| p.pbr_image_layer(img, tref, true)),
+                    maps.emissive.as_ref().and_then(|img| p.pbr_image_layer(img, tref, false)),
+                )
+            } else {
+                (None, None, None)
+            };
+            PbrMaterial {
+                normal_layer,
+                orm_layer,
+                emissive_layer,
+                roughness: res.roughness,
+                metallic: res.metallic,
+                clearcoat: res.clearcoat,
+                clearcoat_roughness: res.clearcoat_roughness,
+                normal_scale: res.normal_strength,
+                ao_strength: res.ao_strength,
+                f0_dielectric: res.dielectric_f0(),
+                emissive_color: res.emissive_color,
+                emissive_strength: res.emissive_strength,
+                emissive_night_only: res.emissive_night_only,
+                wet_roughness: res.wet_roughness,
+                wet_darken: res.wet_darken,
+                ..Default::default()
+            }
+        });
         Material {
             texture,
             color: if texture.is_some() { [255; 4] } else { rgb(0x606060) },
             double_sided: true,
             lighting: if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth },
+            pbr,
             ..Default::default()
         }
     };
-    let suspension = t.suspension.as_ref().map(|s| TruckRibbons { axlebar: s.axlebar, driveshaft: s.driveshaft, bar: ribbon(p, s.bar_texture), shock: ribbon(p, s.shock_texture) });
+    let suspension = t.suspension.as_ref().map(|s| TruckRibbons {
+        axlebar: s.axlebar,
+        driveshaft: s.driveshaft,
+        bar: ribbon(p, s.bar_texture, &s.bar_texture_name),
+        shock: ribbon(p, s.shock_texture, &s.shock_texture_name),
+    });
     // The lamps as the base look draws them (truck-object.js `createLamps`): a lens where the lamp has its bitmap and a
     // radius, a beam where it has a cone (the base look's needs its fuzz too).
     let lamps = t
@@ -1130,12 +1525,12 @@ fn truck_model(p: &mut Packer, r: &RenderData, t: &TruckRender, look: Look) -> T
     TruckModel {
         glows,
         lamps,
-        body: mesh(p, part("body")),
+        body: mesh(p, part("body"), MaterialScope::TruckBody),
         wheels,
         axles,
         hubs,
         tire_lift: std::array::from_fn(|i| lift.get(i).copied().unwrap_or(0.0)),
-        driveshaft: if suspension.is_some() { mesh(p, part("driveshaft")) } else { SceneMesh::default() },
+        driveshaft: if suspension.is_some() { mesh(p, part("driveshaft"), MaterialScope::TruckDriveshaft) } else { SceneMesh::default() },
         suspension,
         hull: t.scrape_points.clone(),
     }
@@ -1215,5 +1610,66 @@ mod tests {
         let parts: Vec<(bool, bool)> = mesh.parts.iter().map(|x| (x.material.blended, x.material.writes_depth())).collect();
         assert_eq!(parts.iter().filter(|&&(b, w)| b && !w).count(), 1, "the see-through texels leave depth alone");
         assert_eq!(parts.iter().filter(|&&(b, w)| !b && w).count(), 2, "the body and the glass's solid texels write it");
+    }
+
+    #[test]
+    fn pbr_adapt_synthesizes_and_packs_truck_and_ground_layers_in_same_array() {
+        use omc_assets::render_data::{ArtSource, Texture, TruckPart};
+        let mut r = RenderData::default();
+        // 16x16 synthetic red truck paint texture and 16x16 dark tire texture.
+        let mut paint_rgba = vec![0u8; 16 * 16 * 4];
+        let mut tire_rgba = vec![0u8; 16 * 16 * 4];
+        for i in 0..(16 * 16) {
+            paint_rgba[i * 4..i * 4 + 4].copy_from_slice(&[200, 30, 30, 255]);
+            tire_rgba[i * 4..i * 4 + 4].copy_from_slice(&[35, 35, 38, 255]);
+        }
+        r.textures.push(Texture { name: "BFBODY.RAW".into(), width: 16, height: 16, rgba: paint_rgba, source: ArtSource::Raw, has_alpha: false });
+        r.textures.push(Texture { name: "BFTIRE.RAW".into(), width: 16, height: 16, rgba: tire_rgba, source: ArtSource::Raw, has_alpha: false });
+        let tri = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let uvs = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let body = Model {
+            name: "BIGFOOT.BIN".into(),
+            meshes: vec![ModelMesh { texture_name: "BFBODY.RAW".into(), texture: Some(0), positions: tri.clone(), uvs: uvs.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        let tire = Model {
+            name: "BFTIRE16L.BIN".into(),
+            meshes: vec![ModelMesh { texture_name: "BFTIRE.RAW".into(), texture: Some(1), positions: tri, uvs, ..Default::default() }],
+            ..Default::default()
+        };
+        r.trucks.push(TruckRender {
+            file: "BIGFOOT.TRK".into(),
+            name: "Bigfoot".into(),
+            parts: vec![
+                TruckPart { role: "body".into(), model: body },
+                TruckPart { role: "tireLeft".into(), model: tire.clone() },
+                TruckPart { role: "tireRight".into(), model: tire },
+            ],
+            ..Default::default()
+        });
+        r.terrain.atlas.width = 16;
+        r.terrain.atlas.height = 16;
+        r.terrain.atlas.tile_side = 16;
+        r.terrain.atlas.slots = 2;
+        r.terrain.atlas.slot_values = vec![100, 600]; // cement, grass
+        r.terrain.atlas.rgba = vec![128; 16 * 16 * 4];
+
+        let packs = MaterialPackSet::default();
+        let pbr = PbrAdapt { packs: &packs, track: Some("TPARK") };
+        let adapted = adapt_with_pbr(&r, Look::Enhanced, true, true, 100.0, Some(&pbr));
+
+        let body_mat = adapted.trucks[0].body.parts[0].material;
+        let body_pbr = body_mat.pbr.expect("truck body gets PBR material");
+        assert!(body_pbr.normal_layer.is_some() && body_pbr.orm_layer.is_some());
+        assert!(body_pbr.clearcoat > 0.7);
+        let tire_pbr = adapted.trucks[0].wheels[0].parts[0].material.pbr.expect("tire gets PBR material");
+        assert!(tire_pbr.roughness > 0.8 && tire_pbr.clearcoat == 0.0);
+        // Normal and ORM layers live in the same texture array as the diffuse layer.
+        let arr = &adapted.scene.textures.arrays[body_mat.texture.unwrap().array as usize];
+        assert!(arr.layers.len() > body_pbr.orm_layer.unwrap() as usize);
+        // Terrain PBR slots populated for cement and grass.
+        let gt = adapted.scene.ground_tiles.expect("ground tiles");
+        assert_eq!(gt.pbr_slots.len(), 2);
+        assert!(gt.pbr_slots[0].roughness < gt.pbr_slots[1].roughness, "asphalt/cement smoother than grass");
     }
 }

@@ -74,6 +74,9 @@ struct View {
     // ahead at a depth is y / (depth + z)), w how much of the lamps' light the air scatters a foot (renderer.rs
     // `LAMP_AIR`).
     lamps_air: vec4<f32>,
+    // PBR material layers (pbr.wgsl, docs/PBR_MATERIALS.md): x weather wetness (0..1), y night factor (0..1) for
+    // night-only emissives, z environment reflection strength, w surface relief strength scale.
+    pbr: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };

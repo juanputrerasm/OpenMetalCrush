@@ -335,6 +335,11 @@ impl Renderer {
             rt: [0.0; 4],
             pool_owner: [[0.0; 4]; POOL_LIGHTS],
             lamps_air: [0.0; 4],
+            pbr: omc_rules::materials::weather_pbr_params(
+                f.light.weather,
+                self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
+                self.visuals.pbr_relief_percent,
+            ),
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
@@ -477,15 +482,18 @@ impl Renderer {
                             truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
                         }
                         let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
-                        for (mut verts, mat) in [(bars, r.bar), (shocks, r.shock)] {
+                        for ((mut verts, mat), pbr_idx) in [(bars, r.bar), (shocks, r.shock)].into_iter().zip(model.ribbon_pbr) {
                             let half = verts.len() / 2;
                             for (k, v) in verts.iter_mut().enumerate() {
                                 if look.hidden_axles[usize::from(k >= half)] {
                                     v.pos = [0.0; 3];
                                 }
+                                if let Some(idx) = pbr_idx {
+                                    v.ext = [idx, 0];
+                                }
                             }
                             let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
-                            let key = PipeKey { double_sided: true, ..Default::default() };
+                            let key = PipeKey { double_sided: true, pbr: pbr_idx.is_some(), ..Default::default() };
                             ribbon_draws.push((array, key, ribbon_verts.len() as u32, verts.len() as u32, base));
                             ribbon_verts.extend(verts);
                         }

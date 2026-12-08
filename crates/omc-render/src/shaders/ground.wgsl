@@ -38,6 +38,13 @@ var<private> puddle_ripple_slope: vec2<f32>;
 // addition.
 #import omc::rt_shade::rt_seen
 #endif
+#ifdef GROUND_PBR
+// Physically based terrain material layers (pbr.wgsl, docs/PBR_MATERIALS.md).
+#import omc::pbr::{PbrSurface, pbr_wet_surface, pbr_sun_light, pbr_indirect_light}
+#ifdef POOLS
+#import omc::pbr::pbr_pools_light
+#endif
+#endif
 
 struct Ground {
     // The atlas's width and height in texels, a slot's pitch, the padding round a tile (`atlasUniforms` `layout`).
@@ -359,6 +366,23 @@ fn glints(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, world: vec3<f32>, snow: f
 }
 #endif
 
+#ifdef GROUND_PBR
+// Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur for terrain IBL.
+fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let mip = clamp(roughness * 5.0, 0.0, 5.0);
+#ifdef REALISTIC_SKY
+    let sky_c = textureSampleLevel(sky_art, sky_sampler, sky_round_uv(way, mip), 0, mip).rgb;
+#else
+    let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.06);
+    let around = atan2(way.x, -way.z) / 6.2831853;
+    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
+#endif
+    let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
+    return mix(ground_c, sky_c, smoothstep(-0.2, 0.08, way.y)) * view.pbr.z;
+}
+#endif
+
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     // Derivatives first, in uniform control flow.
@@ -380,6 +404,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         tex = textureSampleGrad(tiles, tile_sampler, in.slot_uv, 0, dpdx(in.uv), dpdy(in.uv));
     }
     var albedo = tex.rgb;
+#ifdef GROUND_PBR
+    // Tile micro-relief gradient and noise slope sampled in uniform control flow.
+    let pbr_luma = dot(tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let pbr_ldx = dpdx(pbr_luma);
+    let pbr_ldy = dpdy(pbr_luma);
+    let pbr_noise_slope = textureSampleGrad(detail_noise, detail_sampler, in.world.xz / 14.0, wx.xz / 14.0, wy.xz / 14.0).gb - 0.5;
+#endif
 #ifdef GROUND_DETAIL
     // "Ground detail" (ground-detail.js `MAP`): the grain, the cliffs, the patches.
     var det_share = textureLoad(place, vec2<i32>(i32(slot + 0.5), 0), 0).a;
@@ -590,6 +621,63 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if dot(n, view.sun.xyz) > 0.0 {
             shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
         }
+#ifdef GROUND_PBR
+        // Per-tile PBR parameters packed in rows 1 and 2 of `place` (ground.rs).
+        let slot_i = i32(slot + 0.5);
+        let pbr_row1 = textureLoad(place, vec2<i32>(slot_i, 1), 0);
+        let pbr_row2 = textureLoad(place, vec2<i32>(slot_i, 2), 0);
+        var g_rough = clamp(pbr_row1.r, 0.06, 1.0);
+        var g_metal = pbr_row1.g;
+        var g_coat = pbr_row1.b;
+        let g_nscale = pbr_row1.a * 2.0 * view.pbr.w;
+        let g_wet_rough = max(pbr_row2.r, 0.12);
+        let g_wet_darken = pbr_row2.g * 0.6;
+        let g_ao_str = pbr_row2.b;
+        let g_f0 = 0.16 * pbr_row2.a * pbr_row2.a;
+        // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
+        let pbr_fade = 1.0 - smoothstep(45.0, 260.0, distance(view.eye.xyz, in.world));
+        if g_nscale > 0.01 && pbr_fade > 0.005 {
+            let ns = pbr_noise_slope * (0.42 * g_nscale * pbr_fade);
+            let wx_len = max(length(wx), 1e-4);
+            let wy_len = max(length(wy), 1e-4);
+            let tx = wx / wx_len;
+            let ty = wy / wy_len;
+            let bump_t = clamp(pbr_ldx * 3.5, -0.5, 0.5) * tx + clamp(pbr_ldy * 3.5, -0.5, 0.5) * ty;
+            let relief = vec3<f32>(-ns.x, 0.0, ns.y) - bump_t * (0.35 * g_nscale * pbr_fade);
+            n = normalize(n + relief);
+        }
+        // Subtle cavity AO from tile luminance depressions.
+        let g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6);
+#ifdef GROUND_WEATHER
+        let albedo_lit = rgb * (1.0 - mirrored_a);
+        // Snow overrides the underlying tile's PBR properties.
+        g_rough = mix(g_rough, 0.70, snow);
+        g_metal = mix(g_metal, 0.0, snow);
+        g_coat = mix(g_coat, 0.16, snow);
+        let live_wet = wet * (1.0 - snow) * (1.0 - pool);
+#else
+        let albedo_lit = rgb;
+        let live_wet = view.pbr.x;
+#endif
+        let view_dir = normalize(view.eye.xyz - in.world);
+        var g_surf = PbrSurface(albedo_lit, n, g_rough, g_metal, g_coat, 0.12, g_ao, g_f0, 0.0);
+        // Ground weather already darkens wet albedo when GROUND_WEATHER is active; avoid double darkening.
+#ifdef GROUND_WEATHER
+        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, 0.0);
+#else
+        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, g_wet_darken);
+#endif
+        let refl_dir = reflect(-view_dir, g_surf.normal);
+        let env_base = ground_pbr_env(refl_dir, g_surf.roughness);
+        let env_coat = ground_pbr_env(refl_dir, g_surf.clearcoat_roughness);
+        rgb = pbr_sun_light(g_surf, view_dir, shadow) + pbr_indirect_light(g_surf, view_dir, env_base, env_coat);
+#ifdef POOLS
+        rgb += pbr_pools_light(g_surf, in.world, view_dir);
+#endif
+#ifdef GROUND_WEATHER
+        rgb += emitted;
+#endif
+#else
 #ifdef GROUND_WEATHER
         // The ground's own light gives way to what is mirrored, which is added once it is lit (`GFX_LIT`).
         let albedo_lit = rgb * (1.0 - mirrored_a);
@@ -601,6 +689,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #ifdef POOLS
         // The headlights' pools on the ground (weather-scene.js's spot lights, as world.wgsl).
         rgb += albedo_lit * pools_light(in.world, n) / 3.14159265;
+#endif
 #endif
     } else {
 #ifdef GROUND_WEATHER

@@ -370,6 +370,38 @@ struct ViewUniform {
     pool_owner: [[f32; 4]; POOL_LIGHTS],
     // The lamps as lights (view.wgsl `lamps_air`): the race camera's view, the projection's depth terms, the air.
     lamps_air: [f32; 4],
+    // PBR material layers (view.wgsl `pbr`, docs/PBR_MATERIALS.md): wetness, night factor, env strength, relief scale.
+    pbr: [f32; 4],
+}
+
+/// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
+struct PbrMatGpu {
+    maps: [u32; 4],
+    params0: [f32; 4],
+    params1: [f32; 4],
+    params2: [f32; 4],
+    params3: [f32; 4],
+}
+
+fn pbr_mat_gpu(p: &crate::scene::PbrMaterial) -> PbrMatGpu {
+    let flags = (p.emissive_night_only as u32)
+        | ((p.cp3_shine_mask as u32) << 1)
+        | ((p.fresnel_alpha.is_some() as u32) << 2);
+    let (fb, fs) = p.fresnel_alpha.unwrap_or((0.0, 0.0));
+    PbrMatGpu {
+        maps: [
+            p.normal_layer.map_or(0xffff, |l| l & 0xff),
+            p.orm_layer.map_or(0xffff, |l| l & 0xff),
+            p.emissive_layer.map_or(0xffff, |l| l & 0xff),
+            flags,
+        ],
+        params0: [p.roughness, p.metallic, p.clearcoat, p.clearcoat_roughness],
+        params1: [p.normal_scale, p.ao_strength, p.f0_dielectric, p.emissive_strength],
+        params2: [p.emissive_color[0], p.emissive_color[1], p.emissive_color[2], p.wet_roughness],
+        params3: [p.wet_darken, fb, fs, p.env_boost],
+    }
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
@@ -417,6 +449,8 @@ struct PipeKey {
     zflip: bool,
     /// Community Patch 3's shading (`Material::cp3`): world.wgsl's `CP3` variant, with the sky it mirrors in group 2.
     cp3: bool,
+    /// Physically based material layers (`Material::pbr`): world.wgsl's `PBR` variant, with sky and material table in group 2.
+    pbr: bool,
     /// A world model's cut-out with Natural light (track-scene.js `createModelLibrary` `cleanEdges`: `alphaToCoverage`):
     /// drawn by world.wgsl's CLEAN_EDGES variant, its edge ramped and, under MSAA, spread over the samples. Built only in
     /// a set with Natural light; elsewhere the key without it.
@@ -424,10 +458,10 @@ struct PipeKey {
 }
 
 impl PipeKey {
-    /// A key only some Community Patch 3 materials take: its pipelines are built for the track that has them
+    /// A key only some Community Patch 3 or PBR materials take: its pipelines are built for the track that has them
     /// (`Pipelines::need`), not with every set.
     fn rare(&self) -> bool {
-        self.additive || self.zflip || self.cp3
+        self.additive || self.zflip || self.cp3 || self.pbr
     }
 }
 
@@ -473,6 +507,7 @@ struct LoadedTruck {
     /// The driveshaft model's draws (drawn twice, one an axle) and the bars and shocks (`truck_parts`).
     shaft: Vec<Draw>,
     ribbons: Option<crate::scene::TruckRibbons>,
+    ribbon_pbr: [Option<u32>; 2],
     /// The body's vertices as loaded, which a dented body's own copy starts from.
     body_template: Vec<Vertex>,
     /// The lamps (`glow`).
@@ -693,14 +728,14 @@ impl WorldSet {
 
     /// Builds the rare keys' pipelines this set lacks (`PipeKey::rare`), their modules compiled for them.
     fn ensure(&mut self, d: &wgpu::Device, shaders: &mut Shaders, layouts: &WorldLayouts, needed: &std::collections::BTreeSet<(bool, PipeKey)>) {
-        let mut modules: HashMap<(bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
+        let mut modules: HashMap<(bool, bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
         for &(copies, pk) in needed {
             if self.world.contains_key(&(copies, pk)) {
                 continue;
             }
-            let m = (copies, pk.coverage, pk.cp3);
+            let m = (copies, pk.coverage, pk.cp3, pk.pbr);
             if let std::collections::hash_map::Entry::Vacant(e) = modules.entry(m) {
-                match shaders.module(d, WORLD, &world_defines(&self.key, copies, pk.coverage, pk.cp3, false)) {
+                match shaders.module(d, WORLD, &world_defines(&self.key, copies, pk.coverage, pk.cp3, pk.pbr, false)) {
                     Ok(module) => {
                         e.insert(module);
                     }
@@ -740,6 +775,9 @@ struct Pipelines {
     /// single sampled scene and a multisampled one.
     shaft_pl: [wgpu::PipelineLayout; 2],
     shaft_depth_layout: [wgpu::BindGroupLayout; 2],
+    /// The world's pipeline layout with PBR material layers (`pbr_layout`: sky + material table) third.
+    pbr_pl: wgpu::PipelineLayout,
+    pbr_layout: wgpu::BindGroupLayout,
     sky_pl: wgpu::PipelineLayout,
     line_pl: wgpu::PipelineLayout,
 }
@@ -747,6 +785,10 @@ struct Pipelines {
 impl Pipelines {
     fn world(&self, copies: bool, key: PipeKey) -> &wgpu::RenderPipeline {
         self.set.world(copies, key)
+    }
+
+    fn world_layouts(&self) -> WorldLayouts<'_> {
+        WorldLayouts { plain: &self.world_layout, cp3: &self.cp3_pl, pbr: &self.pbr_pl }
     }
 
     /// Makes `key`'s set the one in use, building it if no set was built for it before.
@@ -758,16 +800,15 @@ impl Pipelines {
             };
             self.adopt(next);
         }
-        let layouts = WorldLayouts { plain: &self.world_layout, cp3: &self.cp3_pl };
+        let layouts = WorldLayouts { plain: &self.world_layout, cp3: &self.cp3_pl, pbr: &self.pbr_pl };
         self.set.ensure(d, shaders, &layouts, &self.needed);
         Ok(())
     }
 
-    /// The rare keys (`PipeKey::rare`) the track being loaded draws with: built into the set in use now and into any
-    /// set made the one in use later (`activate`).
+    /// The rare keys (`PipeKey::rare`) the track being loaded draws with: built into each set it uses.
     fn need(&mut self, d: &wgpu::Device, shaders: &mut Shaders, keys: std::collections::BTreeSet<PipeKey>) {
         self.needed = keys.into_iter().flat_map(|k| [(false, k), (true, k)]).collect();
-        let layouts = WorldLayouts { plain: &self.world_layout, cp3: &self.cp3_pl };
+        let layouts = WorldLayouts { plain: &self.world_layout, cp3: &self.cp3_pl, pbr: &self.pbr_pl };
         self.set.ensure(d, shaders, &layouts, &self.needed);
     }
 
@@ -1422,7 +1463,7 @@ impl Renderer {
         let visuals = &self.traced(visuals);
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
-        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none() };
+        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none(), pbr: visuals.pbr };
         if self.ground_spare.as_ref().map(|g| &g.key) != Some(&gk) && self.ground_pending.as_ref().map(|g| &g.key) != Some(&gk) {
             self.ground_pending = Some(crate::ground::prepare(&self.device, &self.pipelines.view_layout, world_vertex_layout(), gk));
         }
@@ -1508,7 +1549,7 @@ impl Renderer {
             g.set_pipelines(p);
         }
         // The scenery's bundles again with the new pipelines (and the dissolve's faded ones).
-        let layouts = WorldLayouts { plain: &self.pipelines.world_layout, cp3: &self.pipelines.cp3_pl };
+        let layouts = self.pipelines.world_layouts();
         let fade = if t.scenery.dissolve { fade_pipelines(&self.device, &mut self.shaders, &layouts, &key, t.scenery.copies, &self.pipelines.needed).ok() } else { None };
         let (solid, blend, fading) = t.scenery.record(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, fade.as_ref());
         (t.solid, t.blend, t.fading) = (solid, blend, fading);
@@ -1997,6 +2038,7 @@ impl Renderer {
             ripples: self.visuals.on.puddles,
             fade: self.visuals.weather_level > 0 && self.visuals.backdrops,
             ssr: self.ssr.is_some() && self.visuals.on.puddles,
+            pbr: self.visuals.pbr,
         };
         let mut ground_pipelines = match self.ground_pending.take() {
             Some(p) if p.key == ground_key => p.join().map_err(|e| eprintln!("ground shader: {e}")).ok(),
@@ -2311,24 +2353,37 @@ impl Renderer {
         self.truck_parts.dented.clear();
         let loaded: Vec<LoadedTruck> = trucks
             .iter()
-            .map(|t| LoadedTruck {
-                body_template: {
-                    let from = geo.vertices.len();
-                    let draws = geo.add(&t.body);
-                    let template = geo.vertices[from..].to_vec();
-                    pending_body = draws;
-                    template
-                },
-                body: std::mem::take(&mut pending_body),
-                shaft: if t.suspension.is_some() { geo.add(&t.driveshaft) } else { Vec::new() },
-                ribbons: t.suspension,
-                wheels: std::array::from_fn(|i| geo.add(&t.wheels[i])),
-                axles: std::array::from_fn(|i| geo.add(&t.axles[i])),
-                hubs: t.hubs,
-                tire_lift: t.tire_lift,
-                radius: truck_reach(t),
-                lamps: t.lamps.clone(),
-                glows: t.glows.iter().map(|g| geo.add(g)).collect(),
+            .map(|t| {
+                let ribbon_pbr = t.suspension.map_or([None, None], |r| {
+                    let mut reg = |mat: &Material| {
+                        mat.pbr.map(|p| {
+                            let idx = geo.register_pbr(&p);
+                            geo.rare.insert(PipeKey { double_sided: true, pbr: true, ..Default::default() });
+                            idx
+                        })
+                    };
+                    [reg(&r.bar), reg(&r.shock)]
+                });
+                LoadedTruck {
+                    body_template: {
+                        let from = geo.vertices.len();
+                        let draws = geo.add(&t.body);
+                        let template = geo.vertices[from..].to_vec();
+                        pending_body = draws;
+                        template
+                    },
+                    body: std::mem::take(&mut pending_body),
+                    shaft: if t.suspension.is_some() { geo.add(&t.driveshaft) } else { Vec::new() },
+                    ribbons: t.suspension,
+                    ribbon_pbr,
+                    wheels: std::array::from_fn(|i| geo.add(&t.wheels[i])),
+                    axles: std::array::from_fn(|i| geo.add(&t.axles[i])),
+                    hubs: t.hubs,
+                    tire_lift: t.tire_lift,
+                    radius: truck_reach(t),
+                    lamps: t.lamps.clone(),
+                    glows: t.glows.iter().map(|g| geo.add(g)).collect(),
+                }
             })
             .collect();
         // The 3D cockpits, each part in the body frame (render/cockpit3d.js `createCockpit3d`).
@@ -2630,7 +2685,7 @@ impl Renderer {
         self.pipelines.need(d, &mut self.shaders, std::mem::take(&mut geo.rare));
         let fade = if dissolve {
             let key = self.pipelines.set.key.clone();
-            let layouts = WorldLayouts { plain: &self.pipelines.world_layout, cp3: &self.pipelines.cp3_pl };
+            let layouts = self.pipelines.world_layouts();
             fade_pipelines(d, &mut self.shaders, &layouts, &key, copies, &self.pipelines.needed).map_err(|e| eprintln!("shader: {e}")).ok()
         } else {
             None
@@ -2660,7 +2715,40 @@ impl Renderer {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
             })
         });
-        let scenery = Scenery { statics, lines: line_buf.map(|b| (b, line_verts.len() as u32)), instance_count, copies, dissolve: fade.is_some(), cp3_group: cp3_group.clone() };
+        // Physically based material layers' group (sky IBL with mipmapped sampler + material storage table).
+        let pbr_group = self.pipelines.needed.iter().any(|(_, k)| k.pbr).then(|| {
+            let white;
+            let view = match sky.as_ref() {
+                Some(s) => &s.2,
+                None => {
+                    white = upload_array(d, &self.queue, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0;
+                    &white
+                }
+            };
+            let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("pbr sky"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            });
+            if geo.pbr_materials.is_empty() {
+                geo.pbr_materials.push(pbr_mat_gpu(&crate::scene::PbrMaterial::default()));
+            }
+            let mat_buf = buffer(d, "pbr materials", bytemuck::cast_slice(&geo.pbr_materials), wgpu::BufferUsages::STORAGE, &mut bytes);
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pbr"),
+                layout: &self.pipelines.pbr_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: mat_buf.as_entire_binding() },
+                ],
+            })
+        });
+        let scenery = Scenery { statics, lines: line_buf.map(|b| (b, line_verts.len() as u32)), instance_count, copies, dissolve: fade.is_some(), cp3_group: cp3_group.clone(), pbr_group: pbr_group.clone() };
         let (solid, blend, fading) = scenery.record(d, &self.pipelines.set, &static_group, (&vertices, &indices), &arrays, fade.as_ref());
         let mut atmosphere = atmosphere;
         atmosphere.dissolve = !fading.is_empty();
@@ -2754,7 +2842,7 @@ impl Renderer {
             sky,
             sky_plane: scene.sky.as_ref().and_then(|s| s.flat).map(|_| sky_plane_mesh(&self.device)),
             lamp_colours: scene.lamp_colours,
-            light_scene: (self.visuals.light || self.visuals.on.gloss).then(|| crate::light_rig::LightScene::new(scene)),
+            light_scene: (self.visuals.light || self.visuals.on.gloss || self.visuals.pbr).then(|| crate::light_rig::LightScene::new(scene)),
             ground_casts: !ground_casters.is_empty(),
             sun: [sun.x, sun.y, sun.z],
             object_draws,
@@ -3155,6 +3243,11 @@ impl Renderer {
             },
             pool_owner: if self.visuals.rt.lamp_shadows && self.visuals.pools { self.pool_owners(f, &pools) } else { [[0.0; 4]; POOL_LIGHTS] },
             lamps_air: [traced_lamps as u32 as f32, drawn_proj.w_axis.z, drawn_proj.z_axis.z, (LAMP_AIR * rt_air) as f32],
+            pbr: omc_rules::materials::weather_pbr_params(
+                f.light.weather,
+                self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
+                self.visuals.pbr_relief_percent,
+            ),
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -3375,16 +3468,19 @@ impl Renderer {
                         truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
                     }
                     let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
-                    for (mut verts, mat) in [(bars, r.bar), (shocks, r.shock)] {
+                    for ((mut verts, mat), pbr_idx) in [(bars, r.bar), (shocks, r.shock)].into_iter().zip(model.ribbon_pbr) {
                         // The parts come axle by axle, front first: a lost axle's are folded to nothing.
                         let half = verts.len() / 2;
                         for (k, v) in verts.iter_mut().enumerate() {
                             if look.hidden_axles[usize::from(k >= half)] {
                                 v.pos = [0.0; 3];
                             }
+                            if let Some(idx) = pbr_idx {
+                                v.ext = [idx, 0];
+                            }
                         }
                         let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
-                        let key = PipeKey { double_sided: true, ..Default::default() };
+                        let key = PipeKey { double_sided: true, pbr: pbr_idx.is_some(), ..Default::default() };
                         ribbon_draws.push((array, key, ribbon_verts.len() as u32, verts.len() as u32, base));
                         ribbon_verts.extend(verts);
                     }
@@ -4477,10 +4573,17 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     let t = w.t;
     let trucks = |pass: &mut wgpu::RenderPass, blended: bool, stats: &mut FrameStats| {
         pass.set_bind_group(0, &t.truck_group, &[]);
-        // Community Patch 3's group for the parts with its shading (`PipeKey::cp3`); the other pipelines take two groups.
-        if let Some(g) = &t.scenery.cp3_group {
-            pass.set_bind_group(2, g, &[]);
-        }
+        let bind_group2 = |pass: &mut wgpu::RenderPass, key: PipeKey| {
+            if key.pbr {
+                if let Some(g) = &t.scenery.pbr_group {
+                    pass.set_bind_group(2, g, &[]);
+                }
+            } else if key.cp3 {
+                if let Some(g) = &t.scenery.cp3_group {
+                    pass.set_bind_group(2, g, &[]);
+                }
+            }
+        };
         pass.set_vertex_buffer(0, t.vertices.slice(..));
         pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut last: Option<(PipeKey, usize)> = None;
@@ -4494,6 +4597,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
             if last != Some((dr.key, dr.array)) {
                 pass.set_pipeline(w.pipelines.world(false, dr.key));
                 pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                bind_group2(pass, dr.key);
                 last = Some((dr.key, dr.array));
             }
             pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
@@ -4506,6 +4610,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
             for dr in m.body.iter().filter(|dr| dr.key.blended == blended) {
                 pass.set_pipeline(w.pipelines.world(false, dr.key));
                 pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                bind_group2(pass, dr.key);
                 pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, 0, slot..slot + 1);
                 stats.draw_calls += 1;
                 stats.triangles += (dr.index_count / 3) as u64;
@@ -4517,6 +4622,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
                 for &(array, key, first, count, slot) in w.ribbon_draws {
                     pass.set_pipeline(w.pipelines.world(false, key));
                     pass.set_bind_group(1, &t.arrays[array], &[]);
+                    bind_group2(pass, key);
                     pass.draw(first..first + count, slot..slot + 1);
                     stats.draw_calls += 1;
                     stats.triangles += (count / 3) as u64;
@@ -4529,6 +4635,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
             for (dr, slot) in w.cockpit_draws.iter().filter(|(dr, _)| dr.key.blended == blended) {
                 pass.set_pipeline(w.pipelines.world(false, dr.key));
                 pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                bind_group2(pass, dr.key);
                 pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
                 stats.draw_calls += 1;
                 stats.triangles += (dr.index_count / 3) as u64;
@@ -5038,6 +5145,20 @@ struct Geometry {
     coverage: bool,
     /// The rare keys the parts added take (`PipeKey::rare`).
     rare: std::collections::BTreeSet<PipeKey>,
+    /// Deduplicated PBR materials uploaded to group 2 (`pbr_materials`).
+    pbr_materials: Vec<PbrMatGpu>,
+}
+
+impl Geometry {
+    fn register_pbr(&mut self, p: &crate::scene::PbrMaterial) -> u32 {
+        let gpu = pbr_mat_gpu(p);
+        if let Some(pos) = self.pbr_materials.iter().position(|x| *x == gpu) {
+            return pos as u32;
+        }
+        let idx = self.pbr_materials.len() as u32;
+        self.pbr_materials.push(gpu);
+        idx
+    }
 }
 
 /// Community Patch 3's shading packed for world.wgsl's `CP3` variant. The first word: the normal map's layer (bits 0
@@ -5095,10 +5216,13 @@ impl Geometry {
         let first = self.indices.len() as u32;
         // Each vertex takes its part's material (a vertex shared by two parts takes the last).
         let mut material = vec![Material::default(); n];
+        let mut pbr_ids: Vec<Option<u32>> = vec![None; n];
         for p in &m.parts {
+            let pbr_id = p.material.pbr.as_ref().map(|pm| self.register_pbr(pm));
             for &i in &m.indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
                 if let Some(slot) = material.get_mut(i as usize) {
                     *slot = p.material;
+                    pbr_ids[i as usize] = pbr_id;
                 }
             }
         }
@@ -5106,13 +5230,18 @@ impl Geometry {
             let vc = if m.colors.len() >= (i + 1) * 4 { [m.colors[i * 4], m.colors[i * 4 + 1], m.colors[i * 4 + 2], m.colors[i * 4 + 3]] } else { [255; 4] };
             let uv = if m.uvs.len() >= (i + 1) * 2 { [m.uvs[i * 2], m.uvs[i * 2 + 1]] } else { [0.0, 0.0] };
             let normal = (m.normals.len() >= (i + 1) * 3).then(|| [m.normals[i * 3], m.normals[i * 3 + 1], m.normals[i * 3 + 2]]);
-            self.vertices.push(material_vertex(mat, [m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]], uv, normal, vc));
+            let mut v = material_vertex(mat, [m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]], uv, normal, vc);
+            if let Some(id) = pbr_ids[i] {
+                v.ext = [id, 0];
+            }
+            self.vertices.push(v);
         }
         self.indices.extend_from_slice(&m.indices);
         // Neighbouring parts with one texture array and one pipeline are one draw: each vertex carries its own layer,
         // lamp and cut-out, so nothing else tells them apart.
         let mut out: Vec<Draw> = Vec::new();
         for p in m.parts.iter().filter(|p| p.index_count > 0) {
+            let is_pbr = p.material.pbr.is_some();
             let d = Draw {
                 array: p.material.texture.map(|t| t.array as usize + 1).unwrap_or(0),
                 key: PipeKey {
@@ -5122,7 +5251,8 @@ impl Geometry {
                     coverage: self.coverage && p.material.cutout,
                     additive: p.material.additive,
                     zflip: p.material.writes_depth() == p.material.blended,
-                    cp3: p.material.cp3.is_some(),
+                    cp3: !is_pbr && p.material.cp3.is_some(),
+                    pbr: is_pbr,
                 },
                 first_index: first + p.first_index,
                 index_count: p.index_count,
@@ -5258,6 +5388,16 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         })
     });
     let shaft_pl = [0, 1].map(|i| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("lamp shafts"), bind_group_layouts: &[Some(&view_layout), Some(&art_layout), Some(&shaft_depth_layout[i])], immediate_size: 0 }));
+    // PBR material layers' group: sky IBL texture, sampler, and PBR material table storage buffer.
+    let pbr_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("pbr"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None },
+        ],
+    });
+    let pbr_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world, pbr"), bind_group_layouts: &[Some(&view_layout), Some(&art_layout), Some(&pbr_layout)], immediate_size: 0 });
     let sky_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky"), bind_group_layouts: &[Some(&view_layout), Some(&sky_layout)], immediate_size: 0 });
     let line_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("line"), bind_group_layouts: &[Some(&view_layout)], immediate_size: 0 });
     let caster_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow casters"), bind_group_layouts: &[Some(&caster_layout), Some(&art_layout)], immediate_size: 0 });
@@ -5307,6 +5447,8 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         cp3_layout,
         shaft_pl,
         shaft_depth_layout,
+        pbr_pl,
+        pbr_layout,
         sky_pl,
         line_pl,
     })
@@ -5329,12 +5471,12 @@ fn fade_pipelines(d: &wgpu::Device, shaders: &mut Shaders, layouts: &WorldLayout
     }
     // The track's rare opaque keys fade too (atmosphere.js changes the blending of whatever material is opaque).
     keys.extend(rare.iter().filter(|(c, k)| *c == copies && !k.blended).map(|(_, k)| *k));
-    let mut modules: HashMap<(bool, bool), wgpu::ShaderModule> = HashMap::new();
+    let mut modules: HashMap<(bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
     let mut out = HashMap::new();
     for pk in keys {
-        let m = (pk.coverage, pk.cp3);
+        let m = (pk.coverage, pk.cp3, pk.pbr);
         if let std::collections::hash_map::Entry::Vacant(e) = modules.entry(m) {
-            e.insert(shaders.module(d, WORLD, &world_defines(key, copies, pk.coverage, pk.cp3, true))?);
+            e.insert(shaders.module(d, WORLD, &world_defines(key, copies, pk.coverage, pk.cp3, pk.pbr, true))?);
         }
         out.insert(pk, world_pipeline(d, layouts, &modules[&m], key, pk, true));
     }
@@ -5362,6 +5504,8 @@ struct Scenery {
     statics: Vec<(Draw, u32, u32)>,
     /// Community Patch 3's group, bound for the draws with its shading (`PipeKey::cp3`).
     cp3_group: Option<wgpu::BindGroup>,
+    /// Physically based material layers' group, bound for draws with `PipeKey::pbr`.
+    pbr_group: Option<wgpu::BindGroup>,
     lines: Option<(wgpu::Buffer, u32)>,
     instance_count: u32,
     copies: bool,
@@ -5392,7 +5536,9 @@ impl Scenery {
             if last != Some((dr.key, dr.array)) {
                 enc.set_pipeline(fading.and_then(|f| f.get(&dr.key).or_else(|| f.get(&PipeKey { coverage: false, ..dr.key }))).unwrap_or_else(|| set.world(self.copies, dr.key)));
                 enc.set_bind_group(1, &arrays[dr.array], &[]);
-                if let (true, Some(g)) = (dr.key.cp3, self.cp3_group.as_ref()) {
+                if let (true, Some(g)) = (dr.key.pbr, self.pbr_group.as_ref()) {
+                    enc.set_bind_group(2, g, &[]);
+                } else if let (true, Some(g)) = (dr.key.cp3, self.cp3_group.as_ref()) {
                     enc.set_bind_group(2, g, &[]);
                 }
                 last = Some((dr.key, dr.array));
@@ -5585,15 +5731,17 @@ pub(crate) const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
 };
 
-/// The world's pipeline layouts: the plain one and Community Patch 3's (`PipeKey::cp3`).
+/// The world's pipeline layouts: plain, Community Patch 3's (`PipeKey::cp3`), and PBR material layers (`PipeKey::pbr`).
 struct WorldLayouts<'a> {
     plain: &'a wgpu::PipelineLayout,
     cp3: &'a wgpu::PipelineLayout,
+    pbr: &'a wgpu::PipelineLayout,
 }
 
 /// The defines of world.wgsl for a pipeline of the set `key`: in the world's copies or once (Glossy paint only once, the
-/// trucks'), Natural light's clean edges (`coverage`), Community Patch 3's shading (`cp3`), the far fade (`fade`).
-fn world_defines(key: &SetKey, copies: bool, coverage: bool, cp3: bool, fade: bool) -> Vec<&'static str> {
+/// trucks'), Natural light's clean edges (`coverage`), Community Patch 3's shading (`cp3`), PBR material layers (`pbr`),
+/// and the far fade (`fade`).
+fn world_defines(key: &SetKey, copies: bool, coverage: bool, cp3: bool, pbr: bool, fade: bool) -> Vec<&'static str> {
     let mut defs: Vec<&'static str> = Vec::new();
     if copies {
         defs.push("WORLD_COPIES");
@@ -5601,11 +5749,13 @@ fn world_defines(key: &SetKey, copies: bool, coverage: bool, cp3: bool, fade: bo
     if fade {
         defs.push("FADE_SOLID");
     }
-    defs.extend(key.defines.iter().copied().filter(|d| (!copies && !fade) || *d != "GLOSS"));
+    defs.extend(key.defines.iter().copied().filter(|d| (!copies && !fade && !pbr) || *d != "GLOSS"));
     if coverage && key.defines.contains(&"NATURAL_LIGHT") {
         defs.push("CLEAN_EDGES");
     }
-    if cp3 {
+    if pbr {
+        defs.push("PBR");
+    } else if cp3 {
         defs.push("CP3");
     }
     defs
@@ -5626,7 +5776,13 @@ fn world_pipeline(d: &wgpu::Device, layouts: &WorldLayouts, module: &wgpu::Shade
     } else {
         pk.blended.then_some(wgpu::BlendState::ALPHA_BLENDING)
     };
-    let layout = if pk.cp3 { layouts.cp3 } else { layouts.plain };
+    let layout = if pk.pbr {
+        layouts.pbr
+    } else if pk.cp3 {
+        layouts.cp3
+    } else {
+        layouts.plain
+    };
     let world_vb = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &VERTEX_ATTRS })];
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if fade { "world, fading to the backdrop" } else { "world" }),
@@ -5823,7 +5979,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
                 (false, true) => &world_copies,
                 (false, false) => &world_once,
             };
-            (Some((copies, pk)), world_pipeline(d, &WorldLayouts { plain: world_layout, cp3: world_layout }, module, &key, pk, false))
+            (Some((copies, pk)), world_pipeline(d, &WorldLayouts { plain: world_layout, cp3: world_layout, pbr: world_layout }, module, &key, pk, false))
         }
         Job::Backdrop(blend) => (None, make(if blend { "backdrop blended" } else { "backdrop" }, world_layout, &backdrop, &world_vb, tl, None, blend, false, le, false, false)),
         Job::Sky => (None, make("sky", sky_pl, &sky, &sky_vb, tl, None, false, false, le, false, false)),
@@ -5858,5 +6014,41 @@ mod present_mode_tests {
         assert_eq!(present_mode(&[Fifo, Immediate], false), Immediate);
         assert_eq!(present_mode(&[Fifo, Mailbox], false), Mailbox);
         assert_eq!(present_mode(&[Fifo], false), AutoNoVsync);
+    }
+
+    #[test]
+    fn pbr_material_gpu_packing_matches_layout_and_flags() {
+        let p = crate::scene::PbrMaterial {
+            normal_layer: Some(7),
+            orm_layer: Some(8),
+            emissive_layer: Some(9),
+            roughness: 0.25,
+            metallic: 0.8,
+            clearcoat: 0.9,
+            clearcoat_roughness: 0.06,
+            normal_scale: 1.2,
+            ao_strength: 0.7,
+            f0_dielectric: 0.04,
+            emissive_color: [1.0, 0.8, 0.4],
+            emissive_strength: 1.5,
+            emissive_night_only: true,
+            wet_roughness: 0.3,
+            wet_darken: 0.2,
+            cp3_shine_mask: true,
+            fresnel_alpha: Some((0.1, 0.5)),
+            env_boost: 1.0,
+        };
+        let gpu = pbr_mat_gpu(&p);
+        assert_eq!(std::mem::size_of::<PbrMatGpu>(), 80);
+        assert_eq!(gpu.maps, [7, 8, 9, 0b111]);
+        assert!((gpu.params0[0] - 0.25).abs() < 1e-6);
+        assert!((gpu.params3[1] - 0.1).abs() < 1e-6);
+        assert!((gpu.params3[2] - 0.5).abs() < 1e-6);
+
+        let plain = pbr_mat_gpu(&crate::scene::PbrMaterial::default());
+        assert_eq!(plain.maps[0], 0xffff);
+        assert_eq!(plain.maps[1], 0xffff);
+        assert_eq!(plain.maps[2], 0xffff);
+        assert_eq!(plain.maps[3], 0);
     }
 }
