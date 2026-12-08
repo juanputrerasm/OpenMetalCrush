@@ -118,6 +118,26 @@ pub(crate) struct ShaftVertex {
     pub lamp: [f32; 3],
 }
 
+/// The vertices of one beam as light in the air (`shaft`): twelve a side (glow.wgsl `SHAFT_VERTS`).
+pub(crate) const SHAFT_VERTS: usize = BEAM_SIDES * 12;
+/// The ways out of a lamp its beam's map holds (rt_beams.wgsl, glow.wgsl `RT_BEAM_SPREAD`): this many times the beam's
+/// widest slope at its end each way. A point of the air whose way is wider (beside the lamp, within a few feet of it)
+/// traces its own ray.
+pub(crate) const BEAM_SPREAD: f32 = 2.0;
+
+/// A beam's lamp, frame and shape in the scene, read back from its `SHAFT_VERTS` vertices (`shaft`): its first side's
+/// ring point (0, -radius at the lamp, 0), the lamp (0, 0, 0) and the end (0, 0, length) are its vertices 0, 6 and 9;
+/// and the spread of the ways its map holds (`BEAM_SPREAD`). For the beams' maps the rays trace (rt.rs `trace_beams`).
+pub(crate) fn shaft_frame(v: &[ShaftVertex]) -> crate::rt::BeamFrame {
+    let lamp = Vec3::from(v[6].pos);
+    let z = (Vec3::from(v[9].pos) - lamp).normalize_or(Vec3::Z);
+    let y = (lamp - Vec3::from(v[0].pos)).normalize_or(Vec3::Y);
+    let x = y.cross(z);
+    let w = |a: Vec3| [a.x, a.y, a.z, 0.0];
+    let [len, base, rim, _] = v[0].shape;
+    crate::rt::BeamFrame { lamp: w(lamp), x: w(x), y: w(y), z: w(z), shape: [len, base, rim, BEAM_SPREAD * rim.max(base) / len] }
+}
+
 /// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
 /// along `dir` (the body's scene frame) placed by the body's matrix, for the eye at `eye` (scene), in `tint` (its tone
 /// times its intensity). The faces wind outward, so a face seen from outside is a front face.
@@ -190,5 +210,22 @@ mod tests {
         }
         let inside = shaft(&Mat4::IDENTITY, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), &beam, Vec3::new(0.0, 0.0, -30.0), [1.0; 3]);
         assert_eq!(inside[0].shape[3], 1.0);
+    }
+
+    /// The frame read back from a shaft's vertices places every vertex: lamp + x * local.x + y * local.y + z * local.z.
+    #[test]
+    fn a_shafts_frame_is_read_back_from_its_vertices() {
+        let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
+        let body = Mat4::from_rotation_translation(Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.2), Vec3::new(30.0, 4.0, -12.0));
+        let v = shaft(&body, Vec3::new(1.0, 3.0, -8.0), Vec3::new(0.2, -0.1, -1.0), &beam, Vec3::new(0.0, 3.0, 20.0), [1.0; 3]);
+        assert_eq!(v.len(), SHAFT_VERTS);
+        let f = shaft_frame(&v);
+        let axis = |a: [f32; 4]| Vec3::new(a[0], a[1], a[2]);
+        for p in &v {
+            let l = Vec3::from(p.local);
+            let at = axis(f.lamp) + axis(f.x) * l.x + axis(f.y) * l.y + axis(f.z) * l.z;
+            assert!((at - Vec3::from(p.pos)).length() < 1e-3, "{at} against {:?}", p.pos);
+        }
+        assert_eq!(f.shape, [75.0, 0.5, 10.0, BEAM_SPREAD * 10.0 / 75.0]);
     }
 }

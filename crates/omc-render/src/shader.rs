@@ -77,6 +77,8 @@ pub const EVO_LIFE: (&str, &str) = ("evo_life.wgsl", include_str!("shaders/evo_l
 pub const KEYFRAMED: (&str, &str) = ("keyframed.wgsl", include_str!("shaders/keyframed.wgsl"));
 /// The rays' texels (rt.rs `Texels`): the track's art resampled for the rays.
 pub const RT_TEXELS: (&str, &str) = ("rt_texels.wgsl", include_str!("shaders/rt_texels.wgsl"));
+/// The beams' maps by rays (rt.rs `trace_beams`).
+pub const RT_BEAMS: (&str, &str) = ("rt_beams.wgsl", include_str!("shaders/rt_beams.wgsl"));
 /// Skip hidden scenery's boxes (occlusion.rs).
 pub const OCCLUSION: (&str, &str) = ("occlusion.wgsl", include_str!("shaders/occlusion.wgsl"));
 /// What the extension modes draw (extensions/gpu.rs).
@@ -241,12 +243,16 @@ mod tests {
             (TAA, &["TAA_OUT"]),
             (TAA, &["TAAU"]),
             (TAA, &["TAAU", "TAA_OUT"]),
+            (TAA, &["TAA_AO"]),
+            (TAA, &["TAAU", "TAA_AO"]),
+            (TAA, &["TAAU", "TAA_OUT", "TAA_AO"]),
             (BLIT, &[]),
             (GTAO, &[]),
             (GTAO, &["DEPTH_MS"]),
             // Ray-traced ambient occlusion (rt.rs), its rays in the pass's group 1.
             (GTAO, &["RTAO", "RT_IN_POST"]),
             (GTAO, &["DEPTH_MS", "RTAO", "RT_IN_POST"]),
+            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"]),
             (RCAS, &[]),
             (MOTION, &[]),
             (SSR_CAPTURE, &[]),
@@ -271,6 +277,7 @@ mod tests {
             (EVO_LIFE, &["NATURAL_LIGHT", "VOLUMETRIC"]),
             (KEYFRAMED, &[]),
             (RT_TEXELS, &[]),
+            (RT_BEAMS, &[]),
             (OCCLUSION, &[]),
             (TIRE_DEBRIS, &[]),
             (TIRE_DEBRIS, &["NATURAL_LIGHT", "VOLUMETRIC"]),
@@ -341,6 +348,7 @@ mod tests {
             (WORLD, &["NATURAL_LIGHT", "GLOSS", "POOLS", "RT_SHADOWS", "RT_LAMP_SHADOWS"]),
             (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS"]),
             (GLOW, &["RT_LAMP_SHADOWS"]),
+            (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS", "RT_BEAM_MAPPED"]),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             s.composer
@@ -365,6 +373,7 @@ mod tests {
             (GLOW, &["RT_LAMP_SHADOWS"], true),
             (GTAO, &[], false),
             (GTAO, &["RTAO", "RT_IN_POST"], true),
+            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"], true),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             let module = s

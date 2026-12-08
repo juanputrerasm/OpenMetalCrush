@@ -2506,6 +2506,9 @@ impl App {
             if let (Some(b), Some(last)) = (self.bench.as_mut(), self.last_frame_end) {
                 if since_first >= settle {
                     b.frame((end - last).as_secs_f64() * 1e3, (end - began).as_secs_f64() * 1e3, &stats);
+                    if let Some(r) = self.run.as_ref() {
+                        b.detail([sim_wait_ms, render_ms, r.frame.steps as f64, r.frame.tick_ms, stats.acquire_ms, stats.wait_ms, stats.gpu.map_or(0.0, |g| g.span)]);
+                    }
                 }
             }
         }

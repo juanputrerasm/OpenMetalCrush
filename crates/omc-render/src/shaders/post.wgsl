@@ -88,3 +88,53 @@ fn clean(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     }
     return clamp(color, vec3<f32>(0.0), vec3<f32>(post.flags.w));
 }
+
+// The ambient occlusion's share of the light it shuts off (GTAO's and the ray-traced occlusion's: gtao.wgsl).
+const AO_STRENGTH: f32 = 0.72;
+
+// Multi-bounce color approximation (Jimenez et al. 2016) so dark crevices keep natural saturation.
+fn multibounce_ao(vis: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let a = 2.0404 * albedo - 0.3324;
+    let b = -4.7951 * albedo + 0.6417;
+    let c = 2.7552 * albedo + 0.6903;
+    return max(vec3<f32>(vis), ((vis * a + b) * vis + c) * vis);
+}
+
+// What the occlusion `ao` leaves of the light `c`, each colour's share.
+fn ao_share(c: vec3<f32>, ao: f32) -> vec3<f32> {
+    return mix(vec3<f32>(1.0), multibounce_ao(ao, clamp(c, vec3<f32>(0.0), vec3<f32>(1.0))), AO_STRENGTH);
+}
+
+// The light `c` with the occlusion `ao` laid on.
+fn ao_lit(c: vec3<f32>, ao: f32) -> vec3<f32> {
+    return c * ao_share(c, ao);
+}
+
+// The occlusion at the point `uv` of the scene's picture (`d` its depth, short of the far plane) from the half-resolution
+// occlusion `ao` (visibility, linear depth): a depth-aware cross-bilateral filter over the 4x4 texels about it, the
+// edge repeated past the picture's edge. Gathered four texels at a time: the 2x2 blocks whose top left texels are
+// (-1, -1), (1, -1), (-1, 1) and (1, 1) from the nearest texel short of the point, each gathered at the corner its four
+// texels share (a gather's texels: x at (0, 1), y (1, 1), z (1, 0), w (0, 0) of its block). Laid on by gtao.wgsl's
+// `fs_gtao_apply`, or by TAA's pass where it follows (post.rs `Chain::ao_in_taa`).
+fn ao_seen(ao: texture_2d<f32>, uv: vec2<f32>, d: f32) -> f32 {
+    let h = post.inv_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let z_center = max(-h.z / h.w, 0.1);
+    let size = vec2<f32>(textureDimensions(ao));
+    let base = floor(uv * size - 0.5);
+    let inv_sigma = 1.0 / max(0.35, z_center * 0.04);
+    var ao_sum = 0.0;
+    var w_sum = 0.0;
+    for (var b = 0u; b < 4u; b++) {
+        let o = vec2<f32>(f32(b & 1u), f32(b >> 1u)) * 2.0 - 1.0;
+        let at = (base + o + 1.0) / size;
+        let vis = textureGather(0, ao, nearest_sampler, at);
+        let z = textureGather(1, ao, nearest_sampler, at);
+        let ox = vec4<f32>(o.x, o.x + 1.0, o.x + 1.0, o.x);
+        let oy = vec4<f32>(o.y + 1.0, o.y + 1.0, o.y, o.y);
+        let dz = (z - z_center) * inv_sigma;
+        let w = exp(-dz * dz * 1.5 - (ox * ox + oy * oy) * 0.25);
+        ao_sum += dot(vis, w);
+        w_sum += w.x + w.y + w.z + w.w;
+    }
+    return select(1.0, clamp(ao_sum / w_sum, 0.0, 1.0), w_sum > 1e-5);
+}

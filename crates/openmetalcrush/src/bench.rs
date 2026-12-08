@@ -14,6 +14,9 @@ pub struct Bench {
     sim_busy_start: Option<(f64, u64)>,
     sim_busy_end: (f64, u64),
     sim_steps: u64,
+    /// Each frame's wait for the simulation, whole `render` call, steps read, last tick's time, wait for the swap chain's
+    /// picture, wait for the GPU and the GPU's span of the frame (`OMC_BENCH_FRAMES`).
+    detail: Vec<[f64; 7]>,
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {
@@ -40,6 +43,10 @@ impl Bench {
         self.triangles.push(stats.triangles);
     }
 
+    pub fn detail(&mut self, d: [f64; 7]) {
+        self.detail.push(d);
+    }
+
     /// The simulation thread's busy total (ms) and ticks so far, and its steps this frame.
     pub fn sim(&mut self, busy_ms_total: f64, ticks: u64, steps: u32) {
         if self.sim_busy_start.is_none() {
@@ -50,6 +57,15 @@ impl Bench {
     }
 
     pub fn report(&self, meta: Value) -> Value {
+        // Each frame's figures, for a look at the slow ones (`OMC_BENCH_FRAMES=<file.csv>`, a dev check).
+        if let Some(path) = std::env::var_os("OMC_BENCH_FRAMES") {
+            let mut csv = String::from("frame_ms,main_ms,render_ms,draws,sim_wait_ms,render_call_ms,steps,tick_ms,acquire_ms,gpu_wait_ms,gpu_span_ms\n");
+            for i in 0..self.frame_ms.len() {
+                let d = self.detail.get(i).copied().unwrap_or_default();
+                csv += &format!("{:.3},{:.3},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{:.3}\n", self.frame_ms[i], self.main_ms[i], self.render_cpu_ms[i], self.draws[i], d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+            }
+            let _ = std::fs::write(path, csv);
+        }
         let n = self.frame_ms.len().max(1) as f64;
         let mean = self.frame_ms.iter().sum::<f64>() / n;
         let mut sorted = self.frame_ms.clone();
