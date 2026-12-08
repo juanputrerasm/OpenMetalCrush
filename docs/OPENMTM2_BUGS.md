@@ -30,17 +30,95 @@ fixes are done.
 
 - **OpenMTM2:** none; the browser's WebGPU has no ray queries. `src/render/sun-shadows.js` draws the sun's shadows
   into the cascades alone.
-- **OMC (2026-12-07, the user's request):** Options, Display, "Ray-traced shadows", off by default
+- **OMC (2026-12-07, the user's request):** Options, Display, "Ray-traced shadows" (at the bottom of the tab, under
+  "Ray tracing"), off by default
   (`settings.rt_shadows`, `rtShadows`; `--rt-shadows` for one run). Greyed out where the graphics card has no ray
   queries (wgpu `EXPERIMENTAL_RAY_QUERY`; Vulkan, Direct3D 12 and Metal through the same code). The device is asked
   for them as the game starts, so switching it on asks for a restart. `rt_shadows.rs` builds a bottom level structure
   for each solid placed model, the ground boxes, the ground (Natural light, the fine level in the camera's copy) and
-  each truck part, once, and the top level every frame; view.wgsl's `sun_shadow` (`RT_SHADOWS`) casts one ray toward
-  the sun and multiplies it into the cascades. Cut-outs, camera-facing and keyframed models, Community Patch 4's
+  each truck part, once, and the top level every frame; view.wgsl's `sun_shadow` (`RT_SHADOWS`) casts rays toward
+  the sun and multiplies them into the cascades: four within 400 ft of the eye, spread over a sun disc of 0.012 rad
+  turned per pixel, so edges soften with the distance from what casts them; one further out.
+- **Ray-traced ambient occlusion (OMC, 2026-12-07):** Options, Display, under Ray-traced shadows and only with them,
+  off by default (`settings.rt_ao`, `rtAo`; `--rt-ao`). view.wgsl `rt_ao` (`RT_AO`): six rays over the surface's side by
+  the cosine, 6 ft long (14 ft since 2026-12-08), nearer hits darker, at most 0.8 (1.0 since), faded out from 400 to 500 ft; it darkens the light with no
+  direction (light.wgsl `lambert_ao`, `lambert_foliage`'s `ao`, CP3's ambient) on the world's models and the ground. Cut-outs, camera-facing and keyframed models, Community Patch 4's
   vegetation and 4x4 Evolution's forest still cast into the cascades, which then hold only those. Not traced: dented
   bodies (the undented shape casts), the bars, shocks and driveshafts, loose wheels, the helicopters and the blimp.
-  Tests: `rt_shadows_need_the_enhanced_look`, `a_run_reaches_its_largest_index`, `rows_put_the_translation_last`, the
-  `RT_SHADOWS` variants in `the_shaders_compose`.
+- **Ray-traced global illumination and reflections (OMC, 2026-12-07):** Options, Display, under Ray tracing and only
+  with Ray-traced shadows, both off by default (`settings.rt_gi`, `rt_reflections`; `--rt-gi`, `--rt-reflections`).
+  Either reads the surface a ray hits (view.wgsl `RT_HIT`, `rt_surface`): each instance's custom data is its mesh's
+  first entry in the run table (rt_shadows.rs `run_table`: first index, base vertex, the array's first layer in the
+  atlas), the hit's geometry index the run; its triangle's uv, colour and normal come from the track's vertex and
+  index buffers (bindings 5 and 6, made `STORAGE`), its texture from the atlas (`atlas`: every layer of every array
+  shrunk to 64 by 64 by its texels' mean, binding 16), and it is lit by the sun through one shadow ray and the light
+  with no direction (`rt_hit_light`). Global illumination (`RT_GI`, `bounced_light`): two rays by the cosine, 40 ft,
+  within 400 ft of the eye, the light they bring back times the surface's colour added to its light, on the world's
+  models and the ground (not the 3D cockpit). Reflections (`RT_REFLECT`, `reflected_light`): Glossy paint's mirrored
+  sky (gloss.wgsl `shine`), Community Patch 3's reflective materials' sky and the rain puddles' sky (ground.wgsl
+  `mirror`) take the nearest solid thing within 300 ft along the mirrored ray, within 600 ft of the eye; the water
+  keeps its own mirror. What the rays cannot see is as for the shadows (cut-outs, vegetation, the forest).
+  Tests: `rt_shadows_need_the_enhanced_look`, `a_run_reaches_its_largest_index`, `rows_put_the_translation_last`,
+  `the_run_table_finds_each_runs_texture`, `the_atlas_takes_each_layer_shrunk`, the `RT_*` variants in
+  `the_shaders_compose`.
+- **Stronger, with the cut-outs, the water and a sharper atlas (OMC, 2026-12-08, the user's request):** the occlusion
+  reaches 14 ft at full strength (1.0), a hit weighed `1 - (t / reach)^2`, so the ground under a truck's body darkens;
+  the bounce reaches 60 ft at twice its light (`RT_GI_STRENGTH`). The occlusion, the bounce and the reflections see
+  the cut-outs (trees, fences, signs) and the models turned to the camera: rt_shadows.rs puts a placed model's cut-out
+  runs, or every run of one turned to the camera (turned to the eye each frame, `facing_turn`), in a mesh of their own,
+  not opaque, on the instance mask `MASK_CUT`; view.wgsl `rt_query` traces both masks and confirms a candidate hit only
+  where the atlas's texel is not see-through (`rt_cut_solid`, alpha 0.5). The sun's rays trace `MASK_SOLID` alone, so
+  its shadows of the cut-outs stay the cascades'. With the occlusion on, `RT_HIT` is defined too. "Reflective water"
+  mirrors the trucks and the world by the traced reflections (water.wgsl, the mirrored land and sky as `open`). The
+  atlas is 256, 128 or 64 texels a side, the largest whose layers fit 96 MB (`atlas_side`). Still not traced:
+  Community Patch 4's vegetation, 4x4 Evolution's forest, the keyframed models. Tests: `a_ray_finds_a_placed_quad`
+  (a cut-out quad confirmed, not confirmed, unseen by a shadow's ray), `the_atlas_side_fits_the_budget`,
+  `a_facing_model_turns_its_front_to_the_eye`.
+
+### Paint's sun glint ignores the weather, and Dusk's and Night's sky and backdrops are too bright
+
+- **OpenMTM2:** gloss.js draws the sun's glint on shiny paint with the same broad lobe (a power of 260, plus a soft one
+  of 18) in every weather, scaled only by the sun's light; Community Patch 3's Blinn-Phong highlight on track
+  materials likewise. The sky dome draws NITESKY's art as painted.
+- **What happened:** in Clear on TPARK a truck's back showed a big round spot like a lamp; Cloudy and the other
+  overcast weathers still showed a sun glint; Dusk's was as large as Clear's; Night's sky looked too bright (user,
+  2026-12-08).
+- **OMC (2026-12-08):** `light_rig::sun_glint` gives each weather a glint strength and tightness (`gloss_sun.w`,
+  `gloss_horizon.w`): Clear 0.6 at a power of 1200, Dusk 0.5 and Night's moon 0.4 at 4000, none in Cloudy, Foggy,
+  Dense Fog, Rain, Snow and Pitch Black, where Community Patch 3's sun highlight is off too. `light_rig::sky_shade`
+  draws Night's dome at 0.35 (`sky_light.w`, sky.wgsl). A backdrop's faces the sun does not light took the classic
+  ground's brightness, which the lamp-lit weathers leave at 1, so the far hills stood in daylight at Dusk and Night
+  (user, 2026-12-08): `light_rig::backdrop_shade` shades them in linear rgb, Night 0.06 and Dusk (0.06, 0.045, 0.04),
+  dark and warm to match the far terrain under Dusk's orange light (TPARK, by the median: backdrop sRGB 30, 21, 18,
+  terrain 31, 23, 19), in the view uniform's `backdrop` (world.wgsl under `BACKDROP`). OpenMTM2 to follow.
+
+### Trucks' lamps in Foggy, Dense Fog, Rain and Snow (OMC only)
+
+- **The game and OpenMTM2:** a race starts with every truck's lamp switch on only in Dusk, Night and Pitch Black
+  (MONSTER_EXE_ANALYSIS.md 11b: the weather's lamp flag at `0x657878 + 4`); in Rain the computer trucks drove dark.
+- **OMC (2026-12-08, the user's request):** omc-rules `truck_lights::weather_lamps`: Foggy, Dense Fog, Rain and Snow
+  start with the lamps on too (the race, app.rs, and the replays, replay.rs, which record no switch). The beams in the
+  base look, the pools and the lit ground stay the game's lamp weathers'. A weather changed during a race leaves the
+  switches as they are, as the game does. Test: `the_switch` (extended).
+- **The beams by the light (OMC, 2026-12-08):** with "Truck lamps" a headlight's beam was as strong in Dusk, Rain, fog
+  and Snow as at night (light-beam.js: `SHAFT_INTENSITY * level * BEAM_AIR[weather]`), white cones against a grey day
+  (user). `truck_lights::beam_contrast` weighs the air by how dark it is (`WeatherLook::light`): full from Night's
+  light (0.25) down, `0.08 + 0.92 * ((1 - light) / 0.75)^1.5` above it: about half in Dusk and Rain, a trace in
+  Foggy, Dense Fog and Snow (race_looks.rs `RichLamps::in_weather`). OpenMTM2 to follow. Test:
+  `a_beam_is_seen_by_what_is_in_the_air_and_the_pools_as_the_day_lets_them` (extended).
+
+### Idle menus are not redrawn (OMC only)
+
+- **OpenMTM2:** the page is redrawn every animation frame (`requestAnimationFrame`), and the browser itself stops
+  drawing a page that does not change.
+- **What happened in OMC:** a native window has no browser to do that: the menus drew and presented every frame at up
+  to 75 FPS (`MENU_FPS_MAX`) on a still screen, and a laptop ran hot on the races screen (user, 2026-12-07).
+- **OMC (2026-12-07):** `screens.rs` `MenuIdle`: a menus frame whose picture (the bitmap menus' quads and images, the
+  window's size: `MenuPicture`) and panels (`Renderer::ui_changed`, egui's shapes) look as the last one drawn is not
+  drawn, and the window keeps showing that one. A live truck preview, a still to read back, a resize, a window shown
+  again and a hidden run are always drawn. With no input and no change for 1 s the menus run at 15 FPS
+  (`MENU_IDLE_FPS`) in place of the limit; any window event brings the full rate back at once (`FramePacer::reset`).
+  Start videos and the loading screen keep the full rate. `unload_track` also lets the race's ray-traced scene go.
 
 ### Auto picks Vulkan under Wine and Proton (OMC only)
 

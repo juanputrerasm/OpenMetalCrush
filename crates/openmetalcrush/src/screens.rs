@@ -190,6 +190,8 @@ pub struct Game {
     launched: Instant,
     /// Options' frame rate limit in the menus (app.rs `FramePacer`).
     pacer: crate::app::FramePacer,
+    /// Whether the menus are idle, and the last picture they drew (`MenuIdle`).
+    idle: MenuIdle,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     /// The settings and the egui panels; the race holds them while it runs.
@@ -242,6 +244,61 @@ pub struct Game {
     pub exit_code: i32,
 }
 
+/// The idle menus' rate, frames a second (OMC only, user 2026-12-07: a laptop ran hot on a still menu redrawn at
+/// `MENU_FPS_MAX`). The menus are still run at it, so a change the player did not cause (a tooltip, the next song's
+/// title) shows within a frame of it, and the full rate comes back at once.
+const MENU_IDLE_FPS: f64 = 15.0;
+/// How long the menus stay at the full rate after the player last did something or the picture last changed, s.
+const MENU_ACTIVE_S: f64 = 1.0;
+
+/// The menus' idle state (OMC only; OpenMTM2 redraws the page every animation frame): a frame that would look as the
+/// last one drawn is not drawn, the window keeps showing that one, and with nothing changing for `MENU_ACTIVE_S` the
+/// menus run at `MENU_IDLE_FPS` in place of the frame rate limit.
+#[derive(Default)]
+struct MenuIdle {
+    /// The last picture the menus drew; None when something else drew the window since (a race, a start video).
+    shown: Option<MenuPicture>,
+    /// When the player last did something, or the picture last changed.
+    active: Option<Instant>,
+    /// The next frame is drawn whatever it shows (the window resized or shown again).
+    force: bool,
+}
+
+impl MenuIdle {
+    fn idle(&self, now: Instant) -> bool {
+        self.active.is_none_or(|t| now.duration_since(t).as_secs_f64() > MENU_ACTIVE_S)
+    }
+
+    /// The player did something: the full rate again, the next frame at once.
+    fn wake(&mut self, pacer: &mut crate::app::FramePacer) {
+        let now = Instant::now();
+        if self.idle(now) {
+            pacer.reset();
+        }
+        self.active = Some(now);
+    }
+}
+
+/// What a menus frame shows: the bitmap menus' quads and their images, where the world view goes, and the window's size.
+/// The panels' (egui) part is compared by the renderer (`Renderer::ui_changed`).
+#[derive(PartialEq)]
+struct MenuPicture {
+    under: Vec<omc_ui::bitmap::draw::Quad>,
+    over: Vec<omc_ui::bitmap::draw::Quad>,
+    /// Each image's id and pixels (an image redrawn under the same id is a new picture).
+    images: Vec<(u64, usize)>,
+    world: Option<[f32; 4]>,
+    clear: [u8; 3],
+    size: (u32, u32),
+}
+
+impl MenuPicture {
+    fn of(out: DrawList, size: (u32, u32)) -> MenuPicture {
+        let images = out.images.iter().map(|i| (i.id, Arc::as_ptr(&i.rgba) as usize)).collect();
+        MenuPicture { under: out.under, over: out.over, images, world: out.world_viewport, clear: out.clear, size }
+    }
+}
+
 fn xorshift(s: &mut u64) -> f64 {
     *s ^= *s << 13;
     *s ^= *s >> 7;
@@ -262,6 +319,7 @@ impl Game {
             args,
             launched,
             pacer: crate::app::FramePacer::default(),
+            idle: MenuIdle::default(),
             window: None,
             renderer: None,
             panels: Some(crate::panels::Shell::load()),
@@ -463,6 +521,18 @@ impl Game {
     }
 
     /// The frame's input, taken; the gamepad's menu presses added.
+    /// The menus' frame interval, ms: Options' limit or `MENU_FPS_MAX` (`menu_limit_ms`), `MENU_IDLE_FPS` when idle.
+    /// A start video, the loading screen and the hidden harness keep the full rate.
+    fn menu_interval_ms(&self, refresh_hz: Option<f64>) -> f64 {
+        let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, refresh_hz));
+        let busy = !matches!(self.phase, Phase::Menus) || self.args.hidden() || self.menu_sound.as_ref().is_some_and(|m| m.video_playing());
+        if busy || !self.idle.idle(Instant::now()) {
+            limit
+        } else {
+            limit.max(1000.0 / MENU_IDLE_FPS)
+        }
+    }
+
     fn take_input(&mut self) -> Input {
         self.pads.update();
         let now = self.launched.elapsed().as_secs_f64() * 1e3;
@@ -494,6 +564,7 @@ impl Game {
             let pad_down = self.pads.pad().is_some_and(|p| p.pressed.iter().any(|b| *b));
             let (Some(m), Some(r)) = (self.menu_sound.as_mut(), self.renderer.as_mut()) else { return };
             if m.video_frame(r, pad_down) {
+                self.idle.shown = None;
                 return;
             }
             m.start_music();
@@ -574,7 +645,22 @@ impl Game {
         };
         let pf = self.preview_frame(preview.as_ref(), dt, map, &mut out);
         let layer = to_layer(&out);
-        if let Some(r) = self.renderer.as_mut() {
+        // A frame that looks as the last one drawn is not drawn (`MenuIdle`); a live truck preview, a still to read
+        // back, a hidden run and a window that gave no picture last time always are.
+        let picture = MenuPicture::of(out, (w, h));
+        let (ui_changed, ui_busy) = self.renderer.as_ref().map_or((true, false), |r| r.ui_changed());
+        let changed = self.idle.shown.as_ref() != Some(&picture) || ui_changed;
+        let live = picture.world.is_some();
+        if changed || ui_busy || live || matches!(self.phase, Phase::Loading(_)) {
+            self.idle.active = Some(now);
+        }
+        let hidden_window = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
+        let draw = changed || live || self.idle.force || hidden_window || pf.capture.is_some() || self.args.hidden();
+        if draw {
+            self.idle.force = false;
+            self.idle.shown = Some(picture);
+        }
+        if let Some(r) = self.renderer.as_mut().filter(|_| draw) {
             // A still preview is drawn once into the hidden picture and read back (`menu_preview`).
             r.draw_offscreen = self.args.hidden() || pf.capture.is_some();
             // Options' V-sync, at once (render/xr/xr-host.js reads it every frame); `--vsync` overrides it.
@@ -1502,6 +1588,8 @@ impl ApplicationHandler for Game {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Phase::Racing(r) = &mut self.phase {
+            // The race draws the window: the menus draw their next frame whatever it shows.
+            self.idle.shown = None;
             let redraw = matches!(event, WindowEvent::RedrawRequested);
             r.app.window_event(event_loop, id, event);
             if redraw {
@@ -1514,6 +1602,14 @@ impl ApplicationHandler for Game {
                 }
             }
             return;
+        }
+        // Anything but the frame itself wakes idle menus; a new size, or the window shown again, is drawn whatever the
+        // menus show.
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.idle.wake(&mut self.pacer);
+        }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_) | WindowEvent::Focused(_)) {
+            self.idle.force = true;
         }
         let taken = match (self.panels.as_mut(), self.window.as_ref()) {
             (Some(p), Some(w)) => p.on_window_event(w, &event, self.modifiers),
@@ -1583,7 +1679,7 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::RedrawRequested => {
                 let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
-                let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, hz));
+                let limit = self.menu_interval_ms(hz);
                 if self.pacer.take(limit, self.launched) {
                     self.menus_frame(event_loop);
                 }
@@ -1597,7 +1693,7 @@ impl ApplicationHandler for Game {
             Phase::Racing(r) => r.app.about_to_wait(event_loop),
             _ => {
                 if let Some(w) = &self.window {
-                    let limit = self.panels.as_ref().map_or(1000.0 / crate::app::MENU_FPS_MAX, |p| crate::app::menu_limit_ms(&self.args, &p.settings, crate::app::refresh_hz(w)));
+                    let limit = self.menu_interval_ms(crate::app::refresh_hz(w));
                     let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
                     self.pacer.ask(limit, self.launched, event_loop, w, hidden);
                 }
@@ -1621,6 +1717,29 @@ impl ApplicationHandler for Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_menus_draw_only_a_new_picture() {
+        let quad = omc_ui::bitmap::draw::Quad { image: 1, src: [0.0; 4], dst: [0.0, 0.0, 10.0, 10.0], color: [255; 4], smooth: false, clip: None };
+        let image = Image::new(1, 1, 1, vec![0; 4]);
+        let list = |dst_x: f32, img: &Image| {
+            let mut d = DrawList::default();
+            d.use_image(img);
+            d.over.push(omc_ui::bitmap::draw::Quad { dst: [dst_x, 0.0, 10.0, 10.0], ..quad });
+            d
+        };
+        let a = MenuPicture::of(list(0.0, &image), (640, 480));
+        assert!(a == MenuPicture::of(list(0.0, &image), (640, 480)));
+        assert!(a != MenuPicture::of(list(1.0, &image), (640, 480)), "a quad moved");
+        assert!(a != MenuPicture::of(list(0.0, &image), (800, 600)), "the window resized");
+        assert!(a != MenuPicture::of(list(0.0, &Image::new(1, 1, 1, vec![9; 4])), (640, 480)), "new pixels under the same id");
+        let mut idle = MenuIdle::default();
+        let now = Instant::now();
+        assert!(idle.idle(now), "idle until something happens");
+        idle.wake(&mut crate::app::FramePacer::default());
+        assert!(!idle.idle(Instant::now()));
+        assert!(idle.idle(Instant::now() + std::time::Duration::from_secs_f64(MENU_ACTIVE_S + 0.1)));
+    }
 
     #[test]
     fn screens_by_name() {

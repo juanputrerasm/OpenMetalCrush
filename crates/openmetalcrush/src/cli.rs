@@ -27,6 +27,9 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --truck-reflections    this run with MTM2 Truck reflections on (not stored; a dev check)
   --rt-shadows           this run with Ray-traced shadows on, where the graphics card has ray queries (not stored;
                          a dev check)
+  --rt-ao                with --rt-shadows, this run with Ray-traced ambient occlusion on (not stored; a dev check)
+  --rt-gi                with --rt-shadows, this run with Ray-traced global illumination on (not stored; a dev check)
+  --rt-reflections       with --rt-shadows, this run with Ray-traced reflections on (not stored; a dev check)
   --normal-water         this run with Always On Normal-Water (not stored; a dev check)
   --puddles              this run with Rain puddles on (not stored; a dev check)
   --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
@@ -102,6 +105,9 @@ pub struct Args {
     pub water_reflections: bool,
     pub truck_reflections: bool,
     pub rt_shadows: bool,
+    pub rt_ao: bool,
+    pub rt_gi: bool,
+    pub rt_reflections: bool,
     pub normal_water: bool,
     pub puddles: bool,
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
@@ -161,6 +167,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--water-reflections" => a.water_reflections = true,
             "--truck-reflections" => a.truck_reflections = true,
             "--rt-shadows" => a.rt_shadows = true,
+            "--rt-ao" => a.rt_ao = true,
+            "--rt-gi" => a.rt_gi = true,
+            "--rt-reflections" => a.rt_reflections = true,
             "--normal-water" => a.normal_water = true,
             "--puddles" => a.puddles = true,
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
@@ -186,6 +195,9 @@ impl Args {
         settings.water_reflections |= self.water_reflections;
         settings.truck_reflections |= self.truck_reflections;
         settings.rt_shadows |= self.rt_shadows;
+        settings.rt_ao |= self.rt_ao;
+        settings.rt_gi |= self.rt_gi;
+        settings.rt_reflections |= self.rt_reflections;
         settings.cp4_water_normal_always |= self.normal_water;
         if let Some(d) = self.dust {
             settings.dust_amount = d;

@@ -2,7 +2,7 @@
 // truck's surface mirrors of the sky and the ground, by the angle it is seen at, and the sun's glint, both as far as the
 // sun reaches it. Added to the lit colour before the curve and the fog (`outgoingLight`, before `opaque_fragment`).
 #define_import_path omc::gloss
-#import omc::view::view
+#import omc::view::{view, view_depth, reflected_light}
 
 const FACE_ON: f32 = 0.04;
 const GLANCING: f32 = 0.26;
@@ -26,6 +26,8 @@ fn shine(diffuse: vec3<f32>, n: vec3<f32>, round: vec3<f32>, front: bool, world:
     let back = reflect(-v, gn);
     var sky = mix(view.gloss_horizon.rgb, view.gloss_zenith.rgb, smoothstep(0.0, 0.75, back.y));
     sky = mix(view.gloss_ground.rgb, sky, smoothstep(-0.22, 0.04, back.y));
+    // OMC's traced reflections: the trucks and the world where they stand in the way of that sky (OMC only).
+    sky = reflected_light(world, gn, back, sky, view_depth(world));
     // How much of the sun reaches here: the direct light this surface got against what the sun gives it in the open.
     let sun = view.sun.xyz;
     let facing = max(dot(gn, sun), 0.0);
@@ -34,7 +36,9 @@ fn shine(diffuse: vec3<f32>, n: vec3<f32>, round: vec3<f32>, front: bool, world:
     let third = vec3<f32>(0.3333);
     let reached = clamp(dot(direct, third) / max(dot(open, third), 1e-4), 0.0, 1.0) * step(1e-3, facing);
     let to_sun = max(dot(back, sun), 1e-8);
-    let glint = view.gloss_sun.rgb * (pow(to_sun, 260.0) * 1.6 + pow(to_sun, 18.0) * BROAD_GLINT) * reached;
+    // OMC: the glint's strength and tightness by the weather (none under a cloud, a small point in Clear, smaller at
+    // Dusk and under Night's moon), where OpenMTM2 draws a broad spot (a power of 260) in every weather.
+    let glint = view.gloss_sun.rgb * (pow(to_sun, view.gloss_horizon.w) * 1.6 + pow(to_sun, 18.0) * BROAD_GLINT) * reached * view.gloss_sun.w;
     // What it mirrors, only where it is in the light: as far as the sun reaches a surface turned to it; for one turned
     // away, the open sky it faces (none for the running gear, which sits under the body).
     var open_sky = 0.0;

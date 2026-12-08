@@ -775,12 +775,13 @@ impl ReplayView {
         // The lamps (replay.js): the game records neither the brakes nor the lamp switch, so the lamps are what the
         // weather gave them; the dents knock them as in the race.
         let headlights = omc_rules::weather::weather_look(s.weather).headlights;
-        let lamp_state = omc_rules::truck_lights::LampState { lamps: omc_rules::truck_lights::lamps_at_start(headlights), night: headlights, ..Default::default() };
+        let lit = omc_rules::truck_lights::weather_lamps(s.weather);
+        let lamp_state = omc_rules::truck_lights::LampState { lamps: omc_rules::truck_lights::lamps_at_start(lit), night: headlights, ..Default::default() };
         // The pools on the ground (replay.js `weatherScene.update`): the weather's lamps on every truck, the game's pool.
         let pool_trucks: Vec<omc_rules::truck_lights::PoolTruck> = poses
             .iter()
             .flatten()
-            .map(|p| omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit: headlights, own_pool: false, pool: None, matrix: None })
+            .map(|p| omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, pool: None, matrix: None })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, s.rich_lamps.is_some(), s.weather, camera.position);
         // The sparks' light in the dark (tire-effects.js `sparkLight`).

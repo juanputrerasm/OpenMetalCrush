@@ -4,7 +4,7 @@
 // the light through the water's depth over the bed; the trucks' ripples, foam and silt; the shore's lace; from below
 // Snell's window. One pass over the water; the land in it comes from water_land.wgsl's map. Community Patch 4's
 // Normal-Water (beta 0.53 hotfixes 2 and 3) adds its detail normal's drifting layers where its mask or switch says.
-#import omc::view::{view, view_depth, sun_shadow}
+#import omc::view::{view, view_depth, sun_shadow, reflected_light}
 #import omc::light::tone
 #import omc::water_common::{surface, WaterOut, plane_vertex, lake_vertex, wave_field, noise_sampler, ripples, clamp_sampler, land_map, land_sampler, cloud, cloud_at, sky_along, rain_rings, depth_at, shore_fade, water_kept, water_fog, water_detail, water_mask, detail_sampler}
 
@@ -167,7 +167,9 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
         }
         // What it mirrors, blurred by the roughness: the land the line off the water meets, and the sky past it.
         let land = land_along(back, log2(max(1.0, spread * LAND_COLUMNS_A_RADIAN)), in.land_on);
-        let mirrored = sky_along(back, log2(max(1.0, spread * 700.0))) * (1.0 - land.a) + land.rgb;
+        var mirrored = sky_along(back, log2(max(1.0, spread * 700.0))) * (1.0 - land.a) + land.rgb;
+        // OMC's traced reflections: the trucks and the world where they stand in the way of that (OMC only).
+        mirrored = reflected_light(in.world, mirror_face, back, mirrored, view_depth(in.world));
         // The sun's glint (Cox and Munk): the share of the facets tipped to send the sun to the eye.
         let half_way = normalize(eye + surface.sun.xyz);
         let off = vec2<f32>(-half_way.x, half_way.z) / max(half_way.y, 0.05) - slope;

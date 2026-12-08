@@ -2,7 +2,7 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow, ambient_occlusion, bounced_light, reflected_light}
 #import omc::light::{lambert_foliage, tone}
 #import omc::gloss::{gloss_round, shine}
 #ifdef VOLUMETRIC
@@ -302,6 +302,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if shaded {
         rgb *= view.light.w;
     }
+#ifdef BACKDROP
+    // OMC: a backdrop the sun does not light, darkened and tinted at Dusk and Night (`view.backdrop`), where the lit
+    // lamps leave the classic ground's brightness at 1 and the far scenery stood in daylight against the dark sky.
+    if !lit {
+        rgb *= view.backdrop.rgb;
+    }
+#endif
     if lit {
         var n = select(flat_n, normalize(in.normal), smooth_n);
         // Seen from its back (a two-sided sheet), a face is lit as its front. The smooth normal turns with the face
@@ -328,9 +335,14 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // The sun's shadow, read only where the face takes the sun (a face turned from it takes none of its light,
         // unless it is foliage).
         var shadow = 1.0;
+        // OMC's ray-traced ambient occlusion on the light with no direction (1 without it).
+        var occlusion = 1.0;
 #ifndef BACKDROP
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & 2u) == 0u {
             shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
+        }
+        if (in.inst_flags & 2u) == 0u {
+            occlusion = ambient_occlusion(in.world, n, in.depth);
         }
 #endif
         let albedo = rgb;
@@ -341,7 +353,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let ao = select(1.0, cp3_ao, ((in.ext.x >> 17u) & 1u) != 0u);
         let cp3_nl = dot(n, view.sun.xyz);
         let irradiance = sun_light() * mix(max(cp3_nl, 0.0), abs(cp3_nl), foliage) * shadow;
-        rgb = albedo * (ambient_light(n) * ao + irradiance) / CP3_PI;
+        rgb = albedo * (ambient_light(n) * ao * occlusion + irradiance) / CP3_PI;
         let spec = (in.ext.x >> 18u) & 3u;
         if spec != 0u {
             // Black, Community Patch 3's shine (`CP3_SHINE`), three.js's default 0x111111 in linear light.
@@ -352,10 +364,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             let fr = exp2((-5.55473 * dvh - 6.98316) * dvh);
             let shininess = f32((in.ext.x >> 20u) & 255u);
             let d = (0.5 * shininess + 1.0) * pow(clamp(dot(n, h), 0.0, 1.0), shininess) / CP3_PI;
-            rgb += irradiance * ((f0 * (1.0 - fr) + fr) * 0.25 * d) * cp3_strength;
+            // OMC: no sun highlight where the weather hides the sun (`view.gloss_sun.w`, the glint's strength, 0).
+            rgb += irradiance * ((f0 * (1.0 - fr) + fr) * 0.25 * d) * cp3_strength * step(1e-4, view.gloss_sun.w);
         }
 #else
-        rgb = lambert_foliage(albedo, n, shadow, foliage);
+        rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
+#endif
+#ifndef BACKDROP
+        // OMC's ray-traced global illumination: the light bounced off what is near (none without it).
+        if (in.inst_flags & 2u) == 0u {
+            rgb += albedo * bounced_light(in.world, n, in.depth);
+        }
 #endif
 #ifdef POOLS
         rgb += albedo * pools_light(in.world, n) / 3.14159265;
@@ -390,7 +409,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if reflectivity > 0.0 {
             let r = reflect(normalize(in.world - view.eye.xyz), n);
             let at = vec2<f32>(atan2(r.z, r.x) / (2.0 * CP3_PI) + 0.5, asin(clamp(r.y, -1.0, 1.0)) / CP3_PI + 0.5);
-            let env = textureSampleLevel(cp3_sky, cp3_sky_sampler, at, 0, 0.0).rgb;
+            // OMC's traced reflections mirror what stands in the way of the sky (the sky alone without them).
+            let env = reflected_light(in.world, n, r, textureSampleLevel(cp3_sky, cp3_sky_sampler, at, 0, 0.0).rgb, in.depth);
             rgb = mix(rgb, env, cp3_strength * reflectivity * fres);
         }
 #endif

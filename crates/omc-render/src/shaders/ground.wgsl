@@ -8,8 +8,8 @@
 //  - GROUND_WET, "Rain puddles", and GROUND_SNOW, "Snow cover" (render/ground-surface.js): the ground in the weather;
 //  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover.
 // Without the three switches this is the Off preset's ground.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow}
-#import omc::light::{lambert, tone}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow, ambient_occlusion, bounced_light, reflected_light}
+#import omc::light::{lambert_ao, tone}
 #ifdef VOLUMETRIC
 #import omc::fog::{fog_volume, fog_dissolve}
 #endif
@@ -298,6 +298,8 @@ fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f3
     var sky = vec3<f32>(0.0);
     if shine > 0.0 {
         sky = sky_along(vec3<f32>(back.x, max(back.y, 0.0), back.z), 2.0 + 2.0 * ground.gfx_has.x);
+        // OMC's traced reflections: the trucks and the world mirrored where they stand in the way of the sky.
+        sky = reflected_light(world, vec3<f32>(0.0, 1.0, 0.0), back, sky, view_depth(world));
     }
     // Wet ground that holds no pool has a film of water on it, which mirrors the sky a very little from above and
     // somewhat at a low angle, unevenly (`WET`).
@@ -562,14 +564,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if dot(n, view.sun.xyz) > 0.0 {
             shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
         }
+        // OMC's ray-traced ambient occlusion on the light with no direction (1 without it).
+        let occlusion = ambient_occlusion(in.world, n, in.depth);
 #ifdef GROUND_WEATHER
         // The ground's own light gives way to what is mirrored, which is added once it is lit (`GFX_LIT`).
         let albedo_lit = rgb * (1.0 - mirrored_a);
-        rgb = lambert(albedo_lit, n, shadow) + emitted;
+        rgb = lambert_ao(albedo_lit, n, shadow, occlusion) + emitted;
 #else
         let albedo_lit = rgb;
-        rgb = lambert(rgb, n, shadow);
+        rgb = lambert_ao(rgb, n, shadow, occlusion);
 #endif
+        // OMC's ray-traced global illumination: the light bounced off what is near (none without it).
+        rgb += albedo_lit * bounced_light(in.world, n, in.depth);
 #ifdef POOLS
         // The headlights' pools on the ground (weather-scene.js's spot lights, as world.wgsl).
         rgb += albedo_lit * pools_light(in.world, n) / 3.14159265;

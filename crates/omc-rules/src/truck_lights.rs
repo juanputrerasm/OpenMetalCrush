@@ -13,6 +13,13 @@ pub fn lamps_at_start(weather_headlights: bool) -> u8 {
     }
 }
 
+/// Whether a race in `weather` starts with every truck's lamps on: the game's lamp weathers (Dusk, Night, Pitch Black:
+/// `WeatherLook::headlights`) and, OMC only (user, 2026-12-08), Foggy, Dense Fog, Rain and Snow, where the game left
+/// them off. The weather's other lamp rules (the beams in the base look, the pools, the lit ground) stay the game's.
+pub fn weather_lamps(weather: i32) -> bool {
+    crate::weather::weather_look(weather).headlights || matches!(weather, 2..=5)
+}
+
 /// The Headlights key: the switch goes from off to on and from on to off.
 pub fn toggle_lamps(lamps: u8) -> u8 {
     if lamps != 0 {
@@ -272,6 +279,16 @@ pub const POOL_REACH: f64 = 2.0;
 
 /// A beam as light in the air at full level and in air that shows it fully (render/light-beam.js `SHAFT_INTENSITY`).
 pub const SHAFT_INTENSITY: f64 = 0.2;
+
+/// How much of a beam shows against the weather's own light (OMC only, user 2026-12-08): a beam is light added to the
+/// air, which the eye sees only against the dark. Full from Night's light (0.25, `WeatherLook::light`) down, fading
+/// as the day comes up, to `BEAM_DAY_SHARE` in daylight: faint in Dusk and Rain, a trace in Foggy, Dense Fog and Snow,
+/// where OpenMTM2 draws it as strong as at night.
+pub const BEAM_DAY_SHARE: f64 = 0.08;
+pub fn beam_contrast(daylight: f64) -> f64 {
+    let dark = ((1.0 - daylight) / 0.75).clamp(0.0, 1.0);
+    BEAM_DAY_SHARE + (1.0 - BEAM_DAY_SHARE) * dark.powf(1.5)
+}
 
 /// Whether a lamp throws light ahead of the truck (`throwsBeam`): a headlight or a roof lamp, with a cone.
 pub fn throws_beam(light: &Lamp) -> bool {
@@ -543,6 +560,8 @@ mod tests {
     #[test]
     fn the_switch() {
         assert_eq!((lamps_at_start(true), lamps_at_start(false)), (2, 0));
+        // Lit at the start: Foggy to Pitch Black; not in Clear nor Cloudy.
+        assert_eq!((0..9).map(weather_lamps).collect::<Vec<_>>(), [false, false, true, true, true, true, true, true, true]);
         assert_eq!((toggle_lamps(0), toggle_lamps(2)), (2, 0));
     }
 
@@ -683,6 +702,11 @@ mod tests {
         const { assert!(BEAM_AIR[0] <= 0.05 && BEAM_AIR[1] < 0.1) };
         assert_eq!(beam_air(99), BEAM_AIR[0]);
         assert_eq!(headlight_reach(0.0), 1.0);
+        // Against the dark in full, faint in Dusk's and Rain's light, a trace in the day's.
+        assert_eq!(beam_contrast(0.25), 1.0);
+        assert_eq!(beam_contrast(0.015), 1.0);
+        assert!((0.4..0.65).contains(&beam_contrast(0.5)));
+        assert!(beam_contrast(0.9) < 0.15 && beam_contrast(1.0) == BEAM_DAY_SHARE);
         assert!(headlight_reach(1.0) > 0.0 && headlight_reach(1.0) < 0.1);
     }
 

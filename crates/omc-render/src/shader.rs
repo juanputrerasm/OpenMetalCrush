@@ -294,6 +294,20 @@ mod tests {
             (TRACKS, &["NATURAL_LIGHT", "RT_SHADOWS"]),
             (PARTICLES, &["LINEAR_OUT", "SOFT", "NATURAL_LIGHT", "RT_SHADOWS"]),
             (SKY, &["RT_SHADOWS"]),
+            // With the ray-traced ambient occlusion (view.wgsl `RT_AO`): the world and the ground take it.
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS", "RT_AO", "RT_HIT"]),
+            (WORLD, &["NATURAL_LIGHT", "GLOSS", "POOLS", "CP3", "RT_SHADOWS", "RT_AO", "RT_HIT"]),
+            (WORLD, &["VEG_FADE", "NATURAL_LIGHT", "RT_SHADOWS", "RT_AO", "RT_HIT"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_WET", "GROUND_WEATHER", "RT_SHADOWS", "RT_AO", "RT_HIT"]),
+            (crate::ground::GROUND, &["RT_SHADOWS", "RT_AO", "RT_HIT"]),
+            // With the ray-traced global illumination and reflections (view.wgsl `RT_HIT`, `RT_GI`, `RT_REFLECT`).
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS", "RT_HIT", "RT_GI", "RT_REFLECT"]),
+            (WORLD, &["NATURAL_LIGHT", "GLOSS", "POOLS", "CP3", "RT_SHADOWS", "RT_AO", "RT_HIT", "RT_GI", "RT_REFLECT"]),
+            (WORLD, &["NATURAL_LIGHT", "GLOSS", "RT_SHADOWS", "RT_HIT", "RT_REFLECT"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_WET", "GROUND_WEATHER", "RT_SHADOWS", "RT_HIT", "RT_GI", "RT_REFLECT"]),
+            (crate::ground::GROUND, &["RT_SHADOWS", "RT_HIT", "RT_GI"]),
+            // "Reflective water" mirrors by the traced reflections too.
+            (WATER, &["NATURAL_LIGHT", "RT_SHADOWS", "RT_AO", "RT_HIT", "RT_REFLECT"]),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             s.composer

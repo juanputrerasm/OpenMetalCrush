@@ -375,18 +375,6 @@ impl OptionsPanel {
             // needed.
             self.alert = Some(t.s("Restart the game to use the new graphics API"));
         }
-        // OMC's own (user 2026-12-07): the sun's shadows of solid things by ray queries, where the graphics card has them.
-        // The renderer asks the device for them as the game starts, so switching them on in a run without them says a
-        // restart is needed.
-        let (rt_card, rt_now) = self.rt;
-        let rt_hint = if rt_card {
-            t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
-        } else {
-            t.s("This graphics card or its driver cannot ray trace for the game")
-        };
-        if toggle_enabled(ui, &t.s("Ray-traced shadows"), &mut self.draft.rt_shadows, rt_card, Some(&rt_hint)) && self.draft.rt_shadows && !rt_now {
-            self.alert = Some(t.s("Restart the game to use ray-traced shadows"));
-        }
         let s = &mut self.draft;
         let mut smooth = s.look == Look::Enhanced;
         if toggle(ui, &t.s("Smooth textures"), &mut smooth, Some(&t.s("Textures filtered smooth and the world lit by the sun (the enhanced look). Off: the game's own sharp texels and baked light"))) {
@@ -466,6 +454,28 @@ impl OptionsPanel {
         if choose(ui, "opt-scale", &t.s("Picture size"), &mut scale_i, &scales, Some(&t.s("How many of the screen's points a race is drawn at, stretched to fill it. Smaller is faster where the graphics chip is what holds the frame rate down; the HUD and the menus stay sharp. From the next race"))) {
             s.render_scale = RENDER_SCALES[scale_i];
         }
+        // At the bottom of the tab (user 2026-12-07), under their own heading.
+        heading(ui, &t.s("Ray tracing"));
+        // OMC's own (user 2026-12-07): the sun's shadows of solid things by ray queries, where the graphics card has them.
+        // The renderer asks the device for them as the game starts, so switching them on in a run without them says a
+        // restart is needed.
+        let (rt_card, rt_now) = self.rt;
+        let rt_hint = if rt_card {
+            t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
+        } else {
+            t.s("This graphics card or its driver cannot ray trace for the game")
+        };
+        if toggle_enabled(ui, &t.s("Ray-traced shadows"), &mut self.draft.rt_shadows, rt_card, Some(&rt_hint)) && self.draft.rt_shadows && !rt_now {
+            self.alert = Some(t.s("Restart the game to use ray-traced shadows"));
+        }
+        // Ambient occlusion rides on the ray-traced shadows' structures: offered only with them.
+        let ao_hint = t.s("With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race");
+        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut self.draft.rt_ao, rt_card && self.draft.rt_shadows, Some(&ao_hint));
+        // One bounce of light and traced reflections read the surfaces the rays hit, from the same structures.
+        let gi_hint = t.s("With Ray-traced shadows: sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. Costs many more rays. Not in OpenMTM2. From the next race");
+        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut self.draft.rt_gi, rt_card && self.draft.rt_shadows, Some(&gi_hint));
+        let reflect_hint = t.s("With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race");
+        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut self.draft.rt_reflections, rt_card && self.draft.rt_shadows, Some(&reflect_hint));
     }
 
     fn sound(&mut self, ui: &mut Ui, t: &Tr) {

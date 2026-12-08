@@ -349,6 +349,8 @@ struct ViewUniform {
     // Each bar's own box (start_lamps.rs `GantryFrame::bars`) and how many.
     gantry_bars: [[f32; 4]; crate::start_lamps::GANTRY_BARS * 2],
     gantry_bar_count: [f32; 4],
+    // OMC: the backdrop's shade where unlit in this weather, rgb (`light_rig::backdrop_shade`); w unused.
+    backdrop: [f32; 4],
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
@@ -806,6 +808,8 @@ pub struct Renderer {
     rt_supported: bool,
     ray_query: bool,
     rt_empty: Option<wgpu::Tlas>,
+    /// The hit bindings' placeholders, likewise (`HitEmpty`).
+    rt_hit_empty: Option<crate::rt_shadows::HitEmpty>,
     rt_scene: Option<crate::rt_shadows::RtScene>,
     /// The ground's pipelines (ground.rs), built with them, and the last built.
     ground_pending: Option<crate::ground::PendingGround>,
@@ -1087,11 +1091,12 @@ impl Renderer {
         let depth = depth_view(&device, config.width, config.height);
         let mut shaders = Shaders::new().map_err(RenderError::Shader)?;
         let sample_counts = [format, crate::post::HDR].map(|f| (f, adapter.get_texture_format_features(f).flags));
-        let usable = |v: RenderVisuals| RenderVisuals { rt_shadows: v.rt_shadows && ray_query, ..v };
+        let usable = |v: RenderVisuals| RenderVisuals { rt_shadows: v.rt_shadows && ray_query, rt_ao: v.rt_ao && v.rt_shadows && ray_query, rt_gi: v.rt_gi && v.rt_shadows && ray_query, rt_reflections: v.rt_reflections && v.rt_shadows && ray_query, ..v };
         let options = RenderOptions { first: options.first.map(usable), ..options };
         let first = options.first.map(|v| set_key(&config, &sample_counts, &v).1);
         let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }), ray_query)?;
         let rt_empty = ray_query.then(|| crate::rt_shadows::empty_tlas(&device, &queue));
+        let rt_hit_empty = ray_query.then(|| crate::rt_shadows::HitEmpty::new(&device, &queue));
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -1204,6 +1209,7 @@ impl Renderer {
             rt_supported,
             ray_query,
             rt_empty,
+            rt_hit_empty,
             rt_scene: None,
         };
         // The first race's ground and passes over the picture start building at once.
@@ -1221,7 +1227,8 @@ impl Renderer {
 
     /// `visuals` as this device can draw them: no ray-traced shadows without ray queries.
     fn usable(&self, visuals: &RenderVisuals) -> RenderVisuals {
-        RenderVisuals { rt_shadows: visuals.rt_shadows && self.ray_query, ..*visuals }
+        let rt = visuals.rt_shadows && self.ray_query;
+        RenderVisuals { rt_shadows: rt, rt_ao: visuals.rt_ao && rt, rt_gi: visuals.rt_gi && rt, rt_reflections: visuals.rt_reflections && rt, ..*visuals }
     }
 
     /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now.
@@ -1374,6 +1381,12 @@ impl Renderer {
         self.hud.run_ui(input, hud, ui)
     }
 
+    /// Whether the last `run_ui` pass's picture differs from the one before it, and whether egui is animating (it wants
+    /// the next pass at once): `(changed, busy)`.
+    pub fn ui_changed(&self) -> (bool, bool) {
+        self.hud.ui_changed()
+    }
+
     /// Bytes of GPU memory the track's buffers and textures take (this renderer's own count).
     pub fn gpu_bytes(&self) -> u64 {
         self.track.as_ref().map(|t| t.bytes).unwrap_or(0) + self.sprites.gpu_bytes()
@@ -1384,6 +1397,8 @@ impl Renderer {
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.track = None;
+        // The race's ray-traced scene (rt_shadows.rs): the menus never trace, so its memory goes now.
+        self.rt_scene = None;
         // The race's passes and pictures go with it; the menus draw straight to the window.
         self.post = None;
         self.visuals = RenderVisuals::default();
@@ -1861,6 +1876,9 @@ impl Renderer {
         // Ray-traced shadows (rt_shadows.rs): what is solid casts by rays, not into the kept copies; the ground boxes'
         // draws and each placed model's, with their instances.
         let rt_on = self.visuals.rt_shadows && scene.sun_shadows;
+        // The occlusion, the bounced light and the reflections read the surfaces a ray hits (view.wgsl `RT_HIT`), and see
+        // the cut-outs and the models turned to the camera, by their textures' alpha (rt_shadows.rs `MASK_CUT`).
+        let rt_hit = rt_on && (self.visuals.rt_ao || self.visuals.rt_gi || self.visuals.rt_reflections);
         let mut rt = crate::rt_shadows::RtInput::default();
         let mut rt_boxes: Vec<Draw> = Vec::new();
         let identity = Instance { model: Mat4::IDENTITY.to_cols_array(), info: [0; 4] };
@@ -1972,8 +1990,10 @@ impl Renderer {
             if let Some(k) = animated {
                 keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
             }
-            // A placed model that keeps its shape casts by rays (rt_shadows.rs); its cut-outs into the kept copies.
+            // A placed model that keeps its shape casts by rays (rt_shadows.rs); its cut-outs into the kept copies. Its
+            // cut-outs, or all of it turned to the camera, are seen by the rays that read hits (`MASK_CUT`).
             let traced = rt_on && !obj.facing && animated.is_none();
+            let traced_cut = rt_hit && animated.is_none();
             for &dr in &draws {
                 statics.push((dr, base, obj.placements.len() as u32));
                 if !(traced && geo.solid(&dr)) {
@@ -1985,7 +2005,15 @@ impl Renderer {
                 if !runs.is_empty() {
                     let mesh = rt.meshes.len() as u32;
                     rt.meshes.push(runs);
-                    rt.statics.extend((base..instances.len() as u32).map(|slot| (mesh, slot, Mat4::from_cols_array(&instances[slot as usize].model))));
+                    rt.statics.extend((base..instances.len() as u32).map(|slot| (mesh, slot, Mat4::from_cols_array(&instances[slot as usize].model), false)));
+                }
+            }
+            if traced_cut {
+                let runs = geo.rt_cut_runs(&draws, obj.facing);
+                if !runs.is_empty() {
+                    let mesh = rt.meshes.len() as u32;
+                    rt.meshes.push(runs);
+                    rt.statics.extend((base..instances.len() as u32).map(|slot| (mesh, slot, Mat4::from_cols_array(&instances[slot as usize].model), obj.facing)));
                 }
             }
             let scale = obj.placements.iter().map(|p| p.local_scale.iter().fold(0f32, |a, b| a.max(b.abs()))).fold(1f32, f32::max);
@@ -2105,7 +2133,7 @@ impl Renderer {
                 })
             };
             if let Some(mesh) = mesh_of(geo.rt_runs(&rt_boxes)) {
-                rt.statics.push((mesh, identity_slot, Mat4::IDENTITY));
+                rt.statics.push((mesh, identity_slot, Mat4::IDENTITY, false));
             }
             if let Some(coarse) = mesh_of(geo.rt_runs(&ground_casters)) {
                 rt.ground = Some((mesh_of(geo.rt_runs(&ground_fine_casters)), coarse));
@@ -2119,6 +2147,14 @@ impl Renderer {
         let vertex_usage = if keyframed_meshes.is_empty() { wgpu::BufferUsages::VERTEX } else { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE };
         // The acceleration structures are built from the track's own vertices and indices.
         let rt_input = if rt_on { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        // The occlusion, global illumination and reflections read the hit surfaces' vertices and indices too (view.wgsl
+        // `RT_HIT`).
+        let rt_input = if rt_hit { rt_input | wgpu::BufferUsages::STORAGE } else { rt_input };
+        let hit_tables = rt_hit.then(|| {
+            let arrays: Vec<&TextureArray> = std::iter::once(&white).chain(scene.textures.arrays.iter()).collect();
+            let atlas = crate::rt_shadows::atlas(&arrays, d.limits().max_texture_array_layers);
+            crate::rt_shadows::HitTables::new(d, &self.queue, &atlas, &crate::rt_shadows::run_table(&rt.meshes, &atlas.bases))
+        });
         let vertex_usage = vertex_usage | rt_input;
         let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage, &mut bytes);
         let keyframed = crate::keyframed::Keyframed::new(d, &mut self.shaders, &vertices, &keyframed_meshes).unwrap_or_else(|e| {
@@ -2142,8 +2178,9 @@ impl Renderer {
         bytes += truck_instances.size();
         let rt_scene = rt_on.then(|| {
             rt.truck_capacity = truck_capacity / TRUCK_SLOTS;
-            let r = crate::rt_shadows::RtScene::new(d, rt);
-            bytes += r.bytes;
+            let mut r = crate::rt_shadows::RtScene::new(d, rt);
+            bytes += r.bytes + hit_tables.as_ref().map_or(0, |h| h.bytes);
+            r.hit = hit_tables;
             r
         });
         let shadow_tex = |label: &str, size: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
@@ -2197,6 +2234,11 @@ impl Renderer {
                 ]
                 .into_iter()
                 .chain(rt_scene.as_ref().map(|r| &r.tlas).or(self.rt_empty.as_ref()).map(|t| wgpu::BindGroupEntry { binding: 4, resource: t.as_binding() }))
+                .chain(match (rt_scene.as_ref().and_then(|r| r.hit.as_ref()), self.rt_hit_empty.as_ref()) {
+                    (Some(h), _) => Some(h.entries(&vertices, &indices)),
+                    (None, Some(e)) => Some(e.tables.entries(&e.words, &e.words)),
+                    (None, None) => None,
+                }.into_iter().flatten())
                 .chain(atmosphere.entries())
                 .collect::<Vec<_>>(),
             })
@@ -2717,6 +2759,7 @@ impl Renderer {
             }
         }
         let gloss = light_scene.as_ref().map(|ls| crate::light_rig::gloss_light(ls, &lit, f.light.weather));
+        let glint = crate::light_rig::sun_glint(f.light.weather);
         // The materials apply the curve where they go to the screen themselves: not through the lens, whose final pass
         // applies it.
         let curve = (self.visuals.light && !self.visuals.on.lens) as u32 as f32;
@@ -2762,12 +2805,14 @@ impl Renderer {
             copies,
             shadow: ShadowUniform::default(),
             sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
-            sky_light: [lit.sky[0], lit.sky[1], lit.sky[2], 0.0],
+            // w: the sky dome's brightness in this weather (OMC only, `light_rig::sky_shade`).
+            sky_light: [lit.sky[0], lit.sky[1], lit.sky[2], crate::light_rig::sky_shade(f.light.weather)],
             ground_light: [lit.ground[0], lit.ground[1], lit.ground[2], 0.0],
             gloss_zenith: gloss.map(|g| g.zenith).unwrap_or_default(),
-            gloss_horizon: gloss.map(|g| g.horizon).unwrap_or_default(),
+            // horizon w and sun w: the sun's glint's tightness and strength in this weather (OMC only, `light_rig::sun_glint`).
+            gloss_horizon: { let h = gloss.map(|g| g.horizon).unwrap_or_default(); [h[0], h[1], h[2], glint.1] },
             gloss_ground: gloss.map(|g| g.ground).unwrap_or_default(),
-            gloss_sun: gloss.map(|g| g.sun).unwrap_or_default(),
+            gloss_sun: { let g = gloss.map(|g| g.sun).unwrap_or_default(); [g[0], g[1], g[2], glint.0] },
             pool_at: pool_u.0,
             pool_way: pool_u.1,
             pool_cone: pool_u.2,
@@ -2777,6 +2822,7 @@ impl Renderer {
             gantry_lit: gantry.lit,
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
+            backdrop: { let b = crate::light_rig::backdrop_shade(f.light.weather); [b[0], b[1], b[2], 0.0] },
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -3234,7 +3280,7 @@ impl Renderer {
             let held = &frames.loose;
             let loose = |slot: u32| held.get(&slot).map(|l| l.0);
             let layout = crate::rt_shadows::VertexLayout { stride: std::mem::size_of::<Vertex>() as u64 };
-            rt.build(&mut encoder, (&t.vertices, &t.indices, &layout), frames.offset, &copies, t.ground_casts, &loose, &rt_trucks);
+            rt.build(&mut encoder, (&t.vertices, &t.indices, &layout), frames.offset, &copies, t.ground_casts, &loose, &rt_trucks, eye);
         }
         let timer = self.timer.as_ref();
         // The sun's shadows (`SunShadows.update` and the shadow pass), before the picture that reads them.
@@ -4591,9 +4637,23 @@ impl Geometry {
         !dr.key.additive && self.cutouts.get(k).is_none_or(|&(start, _)| start >= to)
     }
 
+    /// The cut-out runs of `draws` as the rays that read hits see them (rt_shadows.rs `MASK_CUT`): every run that is not
+    /// added light nor blended where `all` (a model turned to the camera), else those that are cut-outs.
+    fn rt_cut_runs<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>, all: bool) -> crate::rt_shadows::MeshRuns {
+        draws
+            .into_iter()
+            .filter(|dr| !dr.key.additive && !dr.key.blended && (all || !self.solid(dr)))
+            .filter_map(|dr| crate::rt_shadows::run_of(&self.indices, dr.first_index, dr.index_count, dr.base_vertex).map(|r| crate::rt_shadows::Run { array: dr.array as u32, cut: true, ..r }))
+            .collect()
+    }
+
     /// The draws' runs as the acceleration structures take them (rt_shadows.rs).
     fn rt_runs<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>) -> crate::rt_shadows::MeshRuns {
-        draws.into_iter().filter(|dr| self.solid(dr)).filter_map(|dr| crate::rt_shadows::run_of(&self.indices, dr.first_index, dr.index_count, dr.base_vertex)).collect()
+        draws
+            .into_iter()
+            .filter(|dr| self.solid(dr))
+            .filter_map(|dr| crate::rt_shadows::run_of(&self.indices, dr.first_index, dr.index_count, dr.base_vertex).map(|r| crate::rt_shadows::Run { array: dr.array as u32, ..r }))
+            .collect()
     }
 }
 
@@ -4638,6 +4698,8 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, ray_que
         ]
         .into_iter()
         .chain(ray_query.then_some(wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None }))
+        // What a ray's hit reads of the surface (rt_shadows.rs `HitTables`, view.wgsl `RT_HIT`).
+        .chain(ray_query.then(crate::rt_shadows::HitTables::layout_entries).into_iter().flatten())
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
         .collect::<Vec<_>>(),

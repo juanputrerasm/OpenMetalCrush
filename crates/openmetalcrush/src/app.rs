@@ -1082,7 +1082,7 @@ impl App {
         self.lamp_clock_ms = 0.0;
         self.body_dents = Default::default();
         self.wheels_news = Default::default();
-        self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::weather::weather_look(self.weather).headlights); self.truck_count];
+        self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
         let damage_key = self.mode.as_ref().is_some_and(|m| m.manifest.damage_key.is_some());
@@ -3356,6 +3356,11 @@ impl FramePacer {
         }
         event_loop.set_control_flow(ControlFlow::Poll);
         window.request_redraw();
+    }
+
+    /// The next frame is due at once (idle menus woken: `screens::MenuIdle`).
+    pub(crate) fn reset(&mut self) {
+        self.limiter.reset();
     }
 
     /// Whether a redraw asked for now is drawn.

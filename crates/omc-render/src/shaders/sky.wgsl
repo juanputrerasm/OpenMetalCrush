@@ -1,5 +1,6 @@
 // The sky dome the game draws (0x42bca0, render/track-scene.js `skyGeometry`, `createSky`): rings of quads round the
 // eye, and the flat cap over the hole in the colour of the art's top rows. No fog, depth tested and not written.
+// OMC: drawn at the weather's shade (`view.sky_light.w`: Night's darker).
 // Or the flat sky (track-scene.js `createFlatSky`): MTM1's ceiling a fixed height over the camera, or a Terminal Velocity,
 // Fury3 or Hellbender level's fixed in the world (which can be flown up to), its art fixed to the world so it slides past
 // overhead, fading into the horizon colour (`cap`) with distance.
@@ -59,15 +60,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // The art repeats across the world; it fades into the horizon from 0.4 of the view's reach to all of it.
         let art_c = textureSampleLevel(art, art_sampler, fract(in.uv), 0u, 0.0).rgb;
         // Not veiled by the fog as a volume: createFlatSky's material takes no `veilSky`.
-        return vec4<f32>(mix(art_c, sky.cap.rgb, smoothstep(sky.radius.x * 0.4, sky.radius.x, in.distance)), 1.0);
+        return vec4<f32>(mix(art_c, sky.cap.rgb, smoothstep(sky.radius.x * 0.4, sky.radius.x, in.distance)) * view.sky_light.w, 1.0);
     }
     let c = textureSample(art, art_sampler, in.uv, 0u);
 #ifdef VOLUMETRIC
-    return vec4<f32>(fog_sky(select(c.rgb, sky.cap.rgb, in.uv.x < 0.0), in.world), 1.0);
+    return vec4<f32>(fog_sky(select(c.rgb, sky.cap.rgb, in.uv.x < 0.0) * view.sky_light.w, in.world), 1.0);
 #else
     if in.uv.x < 0.0 {
-        return vec4<f32>(sky.cap.rgb, 1.0);
+        return vec4<f32>(sky.cap.rgb * view.sky_light.w, 1.0);
     }
-    return vec4<f32>(c.rgb, 1.0);
+    return vec4<f32>(c.rgb * view.sky_light.w, 1.0);
 #endif
 }

@@ -114,6 +114,11 @@ pub(crate) struct HudPass {
     /// The pass the app ran this frame with its panels (`run_ui`), drawn by the next `prepare`.
     pending: Option<egui::FullOutput>,
     textures: Textures,
+    /// The shapes of the last pass `run_ui` ran, and whether this one's picture differs from it or egui asks to be run
+    /// again at once (an animation): the menus skip drawing a frame that would look the same (OMC only).
+    last_shapes: Vec<egui::epaint::ClippedShape>,
+    changed: bool,
+    busy: bool,
 }
 
 /// The HUD's images as egui textures, by image id, and the renderer's own textures registered with egui (the mirror).
@@ -249,7 +254,7 @@ fn paint_hud(ctx: &egui::Context, textures: &mut Textures, hud: &Hud, points: eg
 
 impl HudPass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> HudPass {
-        HudPass { ctx: egui::Context::default(), renderer: egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default()), pending: None, textures: Textures::default() }
+        HudPass { ctx: egui::Context::default(), renderer: egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default()), pending: None, textures: Textures::default(), last_shapes: Vec::new(), changed: true, busy: false }
     }
 
     /// The egui context the HUD and the app's panels share.
@@ -267,6 +272,9 @@ impl HudPass {
             ui(ctx);
         });
         let platform = std::mem::take(&mut out.platform_output);
+        self.changed = out.shapes != self.last_shapes || !out.textures_delta.is_empty();
+        self.busy = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+        self.last_shapes.clone_from(&out.shapes);
         // A frame that was not drawn keeps its textures for the next one.
         if let Some(mut older) = self.pending.take() {
             older.textures_delta.append(std::mem::take(&mut out.textures_delta));
@@ -274,6 +282,12 @@ impl HudPass {
         }
         self.pending = Some(out);
         platform
+    }
+
+    /// Whether the last `run_ui` pass looks different from the one before it, and whether egui wants another pass at
+    /// once.
+    pub fn ui_changed(&self) -> (bool, bool) {
+        (self.changed, self.busy)
     }
 
     /// Lays the HUD out (or takes the pass `run_ui` ran) and uploads what it needs; returns the primitives to draw and

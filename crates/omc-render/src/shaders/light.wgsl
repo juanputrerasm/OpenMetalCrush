@@ -30,25 +30,30 @@ fn ambient_light(n: vec3<f32>) -> vec3<f32> {
 // three.js's Lambert of a surface of colour `c` facing `n` at the scene's lights, the sun let through by `shadow`
 // (CSM: `directLight.color *= getShadow(...)`): each light's irradiance through the Lambert BRDF (c / pi).
 fn lambert(c: vec3<f32>, n: vec3<f32>, shadow: f32) -> vec3<f32> {
+    return lambert_ao(c, n, shadow, 1.0);
+}
+
+// `lambert` with the light with no direction let through by `ao` (view.wgsl `ambient_occlusion`).
+fn lambert_ao(c: vec3<f32>, n: vec3<f32>, shadow: f32, ao: f32) -> vec3<f32> {
 #ifdef NATURAL_LIGHT
     let direct = max(dot(n, view.sun.xyz), 0.0) * shadow;
-    return c * (ambient_light(n) + sun_light() * direct) / PI;
+    return c * (ambient_light(n) * ao + sun_light() * direct) / PI;
 #else
     let direct = max(dot(n, view.sun.xyz), 0.0) * view.sun.w * shadow;
-    return c * (view.light.x + direct) / PI;
+    return c * (view.light.x * ao + direct) / PI;
 #endif
 }
 
 // `lambert` with Community Patch 4's foliage (track-scene.js `foliage`, CP4_EXE_ANALYSIS.md 15.12): a translucency `t`
 // lights a face by `mix(I, max(I, I_back), t)`, the sun's cosine taken as `mix(max(n.l, 0), |n.l|, t)`, so a leaf lit
-// from behind glows instead of going dark. With `t` 0 it is `lambert`.
-fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32) -> vec3<f32> {
+// from behind glows instead of going dark. With `t` 0 it is `lambert_ao`.
+fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32, ao: f32) -> vec3<f32> {
     let nl = dot(n, view.sun.xyz);
     let cosine = mix(max(nl, 0.0), abs(nl), t);
 #ifdef NATURAL_LIGHT
-    return c * (ambient_light(n) + sun_light() * cosine * shadow) / PI;
+    return c * (ambient_light(n) * ao + sun_light() * cosine * shadow) / PI;
 #else
-    return c * (view.light.x + cosine * view.sun.w * shadow) / PI;
+    return c * (view.light.x * ao + cosine * view.sun.w * shadow) / PI;
 #endif
 }
 

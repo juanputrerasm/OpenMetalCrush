@@ -8384,6 +8384,10 @@
   "text": "Guardar y cerrar"
  },
  {
+  "tag": "Ray tracing",
+  "text": "Trazado de rayos"
+ },
+ {
   "tag": "Ray-traced shadows",
   "text": "Sombras con trazado de rayos"
  },
@@ -8398,5 +8402,29 @@
  {
   "tag": "Restart the game to use ray-traced shadows",
   "text": "Reinicia el juego para usar las sombras con trazado de rayos"
+ },
+ {
+  "tag": "Ray-traced global illumination",
+  "text": "Iluminación global con trazado de rayos"
+ },
+ {
+  "tag": "With Ray-traced shadows: sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. Costs many more rays. Not in OpenMTM2. From the next race",
+  "text": "Con Sombras con trazado de rayos: la luz del sol rebota una vez en lo cercano, así una pared iluminada o el suelo tiñe lo que tiene enfrente y un lado en sombra no queda plano. Cuesta muchos más rayos. No está en OpenMTM2. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced reflections",
+  "text": "Reflejos con trazado de rayos"
+ },
+ {
+  "tag": "With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race",
+  "text": "Con Sombras con trazado de rayos: la pintura brillante, los materiales brillantes de Community Patch 3 y los charcos de lluvia reflejan los camiones y el mundo a su alrededor, no solo el cielo. No está en OpenMTM2. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced ambient occlusion",
+  "text": "Oclusión ambiental con trazado de rayos"
+ },
+ {
+  "tag": "With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race",
+  "text": "Con Sombras con trazado de rayos: la luz del cielo se oscurece donde las cosas están cerca, debajo y entre los camiones, en los pasos de rueda y donde las paredes tocan el suelo. Cuesta más rayos. No está en OpenMTM2. Desde la próxima carrera"
  }
 ]

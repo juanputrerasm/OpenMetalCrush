@@ -92,6 +92,39 @@ pub fn gloss_light(scene: &LightScene, frame: &FrameLight, weather: i32) -> Glos
     }
 }
 
+/// The sun's (or the moon's) glint on shiny paint in a weather (OMC only): how strong it is against the sun's light and
+/// how tight (the power its lobe is raised to). Clear keeps a small hot point instead of OpenMTM2's broad round spot;
+/// an overcast weather hides the sun, so nothing glints; Dusk's low sun and Night's moon are smaller points still.
+pub fn sun_glint(weather: i32) -> (f32, f32) {
+    match weather {
+        0 => (0.6, 1200.0),
+        6 => (0.5, 4000.0),
+        7 => (0.4, 4000.0),
+        _ => (0.0, 1200.0),
+    }
+}
+
+/// How bright the sky dome is drawn in a weather (OMC only): Night's art darkened, the rest as painted.
+pub fn sky_shade(weather: i32) -> f32 {
+    match weather {
+        7 => 0.35,
+        _ => 1.0,
+    }
+}
+
+/// How a track's backdrop (the far scenery round the horizon) is drawn where the sun does not light it, in a weather,
+/// linear rgb (OMC only): Dusk's and Night's darkened, where the lit lamps leave the classic look's ground at full
+/// light; the rest as painted (an overcast weather's own light already shades it). Dusk's matches the far terrain
+/// under its low orange light (measured on TPARK: the backdrop at sRGB 57, 52, 49 against the terrain's 30, 23, 20 at
+/// 0.2 grey), so the far hills and the backdrop read as one.
+pub fn backdrop_shade(weather: i32) -> [f32; 3] {
+    match weather {
+        6 => [0.06, 0.045, 0.04],
+        7 => [0.06; 3],
+        _ => [1.0; 3],
+    }
+}
+
 /// How strongly each part of a truck shines (truck-object.js `userData.gloss`: render/gloss.js `GLOSS`): the body's
 /// paint, a tire (none: rubber is matt), the running gear (the axles).
 pub const GLOSS_BODY: f32 = PAINT.body as f32;
@@ -115,6 +148,12 @@ mod tests {
         let dusk = frame_light(&s, true, sun, &l);
         assert!((dusk.to_sun.y.asin().to_degrees() - 11.0).abs() < 1e-3);
         assert!(dusk.sun_light[0] > dusk.sun_light[2] * 2.0);
+        // No glint under a cloud, a smaller one at Dusk than in Clear; Night's sky darker.
+        assert_eq!(sun_glint(1).0, 0.0);
+        assert!(sun_glint(6).1 > sun_glint(0).1);
+        assert!(sky_shade(7) < sky_shade(0));
+        assert!(backdrop_shade(6)[0] < 0.1 && backdrop_shade(6)[2] < backdrop_shade(6)[0], "Dusk's dark and warm");
+        assert_eq!(backdrop_shade(0), [1.0; 3]);
         let rain = gloss_light(&s, &dusk, 4);
         assert_eq!(rain.zenith[3], 1.5);
         assert_eq!(gloss_light(&s, &dusk, 0).zenith[3], 1.0);

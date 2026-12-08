@@ -565,6 +565,15 @@ pub struct Settings {
     /// OMC only (user, 2026-12-07; not in OpenMTM2): the sun's shadows of solid things by ray queries where the graphics
     /// card has them (omc-render rt_shadows.rs); the cut-outs keep the shadow maps. Off by default; from the next start.
     pub rt_shadows: bool,
+    /// OMC only (user, 2026-12-07): with the ray-traced shadows, ambient occlusion by short rays (view.wgsl `rt_ao`). Off by
+    /// default.
+    pub rt_ao: bool,
+    /// OMC only (user, 2026-12-07): with the ray-traced shadows, one bounce of light off what is near (view.wgsl
+    /// `rt_bounce`). Off by default.
+    pub rt_gi: bool,
+    /// OMC only (user, 2026-12-07): with the ray-traced shadows, what glossy paint, Community Patch 3's shiny materials and
+    /// rain puddles mirror traced against the world (view.wgsl `rt_reflect`). Off by default.
+    pub rt_reflections: bool,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -755,6 +764,9 @@ impl Default for Settings {
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
             rt_shadows: false,
+            rt_ao: false,
+            rt_gi: false,
+            rt_reflections: false,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,

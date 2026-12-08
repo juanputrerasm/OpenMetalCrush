@@ -81,6 +81,7 @@ fn f32s(v: [f64; 3]) -> [f32; 3] {
 /// "Truck lamps" in a weather (truck-object.js `createRichLamps`'s `state`): how light it is (`daylight`, game/weather.js
 /// `light`) and how much there is in the air to show a beam (`air`, `beam_air`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// OMC: `air` is weighed by how dark it is (`beam_contrast`), so a beam is faint where the day still lights the air.
 pub struct RichLamps {
     pub daylight: f64,
     pub air: f64,
@@ -88,7 +89,8 @@ pub struct RichLamps {
 
 impl RichLamps {
     pub fn in_weather(weather: i32) -> RichLamps {
-        RichLamps { daylight: omc_rules::weather::weather_look(weather).light, air: tl::beam_air(weather) }
+        let daylight = omc_rules::weather::weather_look(weather).light;
+        RichLamps { daylight, air: tl::beam_air(weather) * tl::beam_contrast(daylight) }
     }
 }
 

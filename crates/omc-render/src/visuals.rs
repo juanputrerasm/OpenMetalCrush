@@ -45,12 +45,19 @@ pub struct RenderVisuals {
     /// `RT_SHADOWS`). The renderer clears it where the device has no ray queries (`Renderer::usable`), so a set never
     /// asks for shaders the device cannot run.
     pub rt_shadows: bool,
+    /// OMC only (settings `rtAo`): ray-traced ambient occlusion (view.wgsl's `RT_AO`), only with `rt_shadows`.
+    pub rt_ao: bool,
+    /// OMC only (settings `rtGi`, `rtReflections`): one bounce of light (view.wgsl's `RT_GI`) and traced reflections
+    /// (`RT_REFLECT`), only with `rt_shadows`. Any of the occlusion, the bounce and the reflections reads the surfaces the
+    /// rays hit (`RT_HIT`), the cut-outs' alpha too.
+    pub rt_gi: bool,
+    pub rt_reflections: bool,
 }
 
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false, rt_ao: false, rt_gi: false, rt_reflections: false }
     }
 }
 
@@ -72,6 +79,9 @@ impl RenderVisuals {
             weather: 0,
             // Drawn only in the enhanced look, where the sun casts at all.
             rt_shadows: settings.rt_shadows && enhanced,
+            rt_ao: settings.rt_ao && settings.rt_shadows && enhanced,
+            rt_gi: settings.rt_gi && settings.rt_shadows && enhanced,
+            rt_reflections: settings.rt_reflections && settings.rt_shadows && enhanced,
         }
     }
 
@@ -113,6 +123,18 @@ impl RenderVisuals {
         }
         if self.rt_shadows {
             d.push("RT_SHADOWS");
+            if self.rt_ao {
+                d.push("RT_AO");
+            }
+            if self.rt_ao || self.rt_gi || self.rt_reflections {
+                d.push("RT_HIT");
+            }
+            if self.rt_gi {
+                d.push("RT_GI");
+            }
+            if self.rt_reflections {
+                d.push("RT_REFLECT");
+            }
         }
         d
     }
@@ -143,6 +165,14 @@ mod tests {
         assert_eq!(RenderVisuals::from_settings(&s, true).defines(), ["RT_SHADOWS"]);
         assert!(RenderVisuals::from_settings(&s, false).defines().is_empty());
         assert!(!RenderVisuals::from_settings(&Settings::default(), true).rt_shadows, "off by default");
+        let ao = Settings { rt_shadows: true, rt_ao: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&ao, true).defines(), ["RT_SHADOWS", "RT_AO", "RT_HIT"]);
+        assert!(RenderVisuals::from_settings(&Settings { rt_ao: true, ..Default::default() }, true).defines().is_empty(), "the occlusion needs the shadows");
+        let both = Settings { rt_shadows: true, rt_gi: true, rt_reflections: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&both, true).defines(), ["RT_SHADOWS", "RT_HIT", "RT_GI", "RT_REFLECT"]);
+        let mirror = Settings { rt_shadows: true, rt_reflections: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&mirror, true).defines(), ["RT_SHADOWS", "RT_HIT", "RT_REFLECT"]);
+        assert!(RenderVisuals::from_settings(&Settings { rt_gi: true, rt_reflections: true, ..Default::default() }, true).defines().is_empty(), "both need the shadows");
     }
 
     #[test]
