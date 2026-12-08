@@ -65,6 +65,10 @@ place in the lights and the paint (`SkyTones`), at most white as a painted sky's
   width and height, each frame from a point of its own along the way, and gathered over the frames: last frame's
   picture taken to where the clouds now are and held to this frame's neighbours. A cut (the eye moving 300 ft in a
   frame or turning sharply) starts the picture again.
+- **With TAA.** The clouds are marched and laid on without TAA's shift of the camera, so TAA (and TAAU) takes the sky
+  with them in it from the frame before where each pixel's own place was, and by its way from the eye alone (taa.wgsl
+  `before`). Taken, as the world is, from where the shifted sample lies, the clouds' still picture moved with the
+  shift, by up to half a pixel from frame to frame, and their edges shimmered.
 - **The round picture.** The air with the clouds over it, 512 by 128 (one turn of the horizon across, straight up to
   the horizon down) and its smaller copies, made each frame. The water, the puddles, the waterfalls and Community
   Patch 3's shiny materials mirror it in the painted sky's place; the rear-view mirror, the water's mirrored picture

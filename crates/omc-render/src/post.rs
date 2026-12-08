@@ -213,6 +213,7 @@ pub struct PostUniform {
     pub proj: [f32; 16],
     pub extra: [f32; 4],
     pub out_texel: [f32; 4],
+    pub sky: [f32; 4],
 }
 
 /// A pass's own numbers (post.wgsl `Stage`).
@@ -697,15 +698,15 @@ impl Post {
     /// The frame's numbers (`settle`'s, the lens's, GTAO's, TAAU/RCAS's): `proj` the current projection, `taa` TAA's
     /// matrices this frame, `motion_valid` whether the dynamic motion vector target holds this frame's velocities.
     /// `view` is the camera's, for the ray-traced ambient occlusion's points in the world (`cam_world`) where TAA does
-    /// not give it.
-    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool) {
+    /// not give it. `unshifted_clouds`: the realistic sky's clouds, drawn without TAA's shift, are in the sky.
+    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool, unshifted_clouds: bool) {
         self.frame = self.frame.wrapping_add(1);
         let size = self.size();
         let out_size = self.output_size();
         let [glow_from, glow_width, corners, brightest] = lens_numbers();
         let clean = self.chain.lens && !self.chain.taa;
         let taa_clean = self.chain.lens;
-        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
+        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0, shift: [0.0; 2] });
         let render_scale = (size[0] as f32 / out_size[0].max(1) as f32).clamp(0.25, 1.0);
         let temporal_frame = if self.chain.taa { (self.frame % 64) as f32 } else { 0.0 };
         let u = PostUniform {
@@ -721,6 +722,7 @@ impl Post {
             proj: proj.to_cols_array(),
             extra: [self.sharpness, render_scale, temporal_frame, if motion_valid { 1.0 } else { 0.0 }],
             out_texel: [1.0 / out_size[0] as f32, 1.0 / out_size[1] as f32, out_size[0] as f32, out_size[1] as f32],
+            sky: [f.shift[0], f.shift[1], unshifted_clouds as u32 as f32, 0.0],
         };
         q.write_buffer(&self.pipes.post_buf, 0, bytemuck::bytes_of(&u));
     }

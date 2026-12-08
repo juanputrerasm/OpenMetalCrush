@@ -26,6 +26,9 @@ struct Post {
     proj: mat4x4<f32>,
     extra: vec4<f32>,
     out_texel: vec4<f32>,
+    // TAA and the realistic sky (taa.wgsl `before`): xy, this frame's shift, of the picture's width and height (aa.rs
+    // `TaaFrame::shift`); z, 1 where the sky has the realistic sky's clouds, drawn unshifted.
+    sky: vec4<f32>,
 };
 
 // One pass's own numbers (a blur's size and direction and its weights, the composite's factors).

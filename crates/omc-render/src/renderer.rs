@@ -4392,7 +4392,8 @@ impl Renderer {
         }
         // The passes over the finished picture, in order (`post`), into the window.
         if let Some(p) = self.post.as_mut().filter(|_| post_on) {
-            p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid);
+            let unshifted_clouds = f.layer.is_none() && self.real_sky.as_ref().is_some_and(|r| r.unshifted_clouds());
+            p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid, unshifted_clouds);
             let rays = self.track.as_ref().and_then(|t| t.rt_post.as_ref());
             stats.draw_calls += p.run(&mut encoder, &target, &hud_target, timer, rays);
         }

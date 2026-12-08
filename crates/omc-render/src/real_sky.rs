@@ -143,7 +143,8 @@ pub(crate) struct SkyFrame {
     pub to_sun: Vec3,
     pub eye: Vec3,
     pub forward: Vec3,
-    /// The eye's turn and lens, unshifted (the temporal anti-aliasing's shift is less than a pixel of the clouds').
+    /// The eye's turn and lens, unshifted (the temporal anti-aliasing's shift is less than a pixel of the clouds'; TAA
+    /// takes the sky with them in it from the frame before at the pixel's own place: `unshifted_clouds`).
     pub view: Mat4,
     pub proj: Mat4,
     /// The scene's picture, pixels.
@@ -438,6 +439,12 @@ impl RealSky {
 
     pub fn round_view(&self) -> &wgpu::TextureView {
         &self.round_array
+    }
+
+    /// The eye's own clouds are in this frame's sky, drawn without TAA's shift: TAA takes the sky from the frame before
+    /// where the pixel's own place was, else their steady picture moves with the shift (taa.wgsl `before`).
+    pub fn unshifted_clouds(&self) -> bool {
+        self.shown && self.eye_clouds
     }
 
     /// The sky's colours overhead and at the horizon as last drawn (linear), for the lights and the paint in the painted

@@ -9,6 +9,7 @@
 // own over the whole picture (post.rs `Chain::ao_in_taa`, an OpenMetalCrush desktop change for speed). Its filter is
 // some eight pixels wide, so over the 3x3 the pass reads it is the centre's: laid on the frame's light once it is
 // gathered, and the neighbourhood's bounds the frame before is held to scaled by its share of the light.
+// The sky with OpenMetalCrush's realistic sky's clouds in it is taken from the frame before as `before` says.
 #import omc::post::{post, Quad, quad, clean, t0, t1, t2, t3, linear_sampler, scene_depth, ao_seen, ao_share}
 
 @vertex
@@ -52,6 +53,19 @@ fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
 
 fn from_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+// The realistic sky's clouds are drawn without the shift (real_sky.rs), so where they are in the sky (`post.sky.z`) the
+// frame before is taken where the pixel's own place was (`post.sky.xy` from its centre), not where the shifted sample at
+// its centre lies: from there their steady picture moved with the shift, by up to half a pixel from frame to frame.
+// And as the sky is as far off as can be, it is found by its way from the eye alone, which the eye's own move does not
+// change.
+// Where the frame before saw the pixel's point `world` (scene), on its screen; `sky` for the sky with those clouds.
+fn before(world: vec3<f32>, sky: bool) -> vec4<f32> {
+    if sky {
+        return post.prev_view_proj * vec4<f32>(world - post.cam_world[3].xyz, 0.0);
+    }
+    return post.prev_view_proj * vec4<f32>(world, 1.0);
 }
 
 #ifdef TAAU
@@ -113,7 +127,10 @@ fn fs_main(q: Quad) -> Out {
     }
 
     let best_uv = (vec2<f32>(best_p) + 0.5) / in_size_f;
-    var view_h = post.inv_proj * vec4<f32>(best_uv.x * 2.0 - 1.0, 1.0 - best_uv.y * 2.0, best_d, 1.0);
+    // The sky all about the pixel (nothing drawn in its 3x3) with the realistic sky's clouds in it (`before`).
+    let sky = post.sky.z > 0.5 && best_d >= 1.0;
+    let at_uv = select(best_uv, q.uv + post.sky.xy, sky);
+    var view_h = post.inv_proj * vec4<f32>(at_uv.x * 2.0 - 1.0, 1.0 - at_uv.y * 2.0, best_d, 1.0);
     view_h /= view_h.w;
     let distance = -view_h.z;
 
@@ -165,7 +182,7 @@ fn fs_main(q: Quad) -> Out {
         }
         if !is_dynamic {
             let world = (post.cam_world * vec4<f32>(view_h.xyz, 1.0)).xyz;
-            let prev_clip = post.prev_view_proj * vec4<f32>(world, 1.0);
+            let prev_clip = before(world, sky);
             prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
             let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
             let kept = vec2<i32>(textureDimensions(t1));
@@ -207,13 +224,16 @@ fn fs_main(q: Quad) -> Out {
     current *= left;
     let shade = dot(left, vec3<f32>(0.25, 0.5, 0.25));
     let depth = textureLoad(scene_depth, p, 0);
-    var view_h = post.inv_proj * vec4<f32>(q.uv.x * 2.0 - 1.0, 1.0 - q.uv.y * 2.0, depth, 1.0);
+    // The sky with the realistic sky's clouds in it (`before`).
+    let sky = post.sky.z > 0.5 && depth >= 1.0;
+    let at_uv = select(q.uv, q.uv + post.sky.xy, sky);
+    var view_h = post.inv_proj * vec4<f32>(at_uv.x * 2.0 - 1.0, 1.0 - at_uv.y * 2.0, depth, 1.0);
     view_h /= view_h.w;
     let distance = -view_h.z;
     var keep = post.texel.z;
     if keep > 0.0 {
         let world = (post.cam_world * vec4<f32>(view_h.xyz, 1.0)).xyz;
-        let prev_clip = post.prev_view_proj * vec4<f32>(world, 1.0);
+        let prev_clip = before(world, sky);
         let prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
         let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
         let kept = vec2<i32>(textureDimensions(t1));
