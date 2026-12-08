@@ -3728,9 +3728,28 @@ impl Renderer {
                     (None, false) => continue,
                 };
                 let world = body.transform_point3(scene_local(centre));
-                let quad = crate::glow::lens_quad(world, half, right, up_axis, strength, layer, kind);
+                // With ray-traced lamp shadows, "Truck lamps"' lens as its lamp's light shows it (docs/RAY_TRACING.md,
+                // "Lamps"): a lamp with a beam its lit glass and glare, as wide as the lens its light leaves by (glow.rs
+                // `lamp_glare`), any other its bitmap's shape in its own colour (a kind with none, white, keeps its art's),
+                // each turned with its truck (`turned_with`).
+                let traced_lens = traced_lamps && l.rich;
+                let own_tone = l.tone != [1.0; 3];
+                let (kind, world, half, strength, array, layer) = match (l.beam.zip(lamp.beam), kind) {
+                    (Some(((_, dir, _), beam)), _) if traced_lens && own_tone => {
+                        let aim = body.transform_vector3(scene_local(dir));
+                        let g = crate::glow::lamp_glare(&beam, world, strength, Some(aim), eye);
+                        (crate::glow::LensKind::Glare(l.tone), g.centre, g.half, g.strength, 0, 0)
+                    }
+                    (_, crate::glow::LensKind::Bitmap) if traced_lens && own_tone => (crate::glow::LensKind::Toned(l.tone), world, half, strength, array, layer),
+                    _ => (kind, world, half, strength, array, layer),
+                };
+                let body_up = body.transform_vector3(Vec3::Y);
+                let turn = |r: Vec3, u: Vec3| if traced_lens { crate::glow::turned_with(r, u, body_up) } else { (r, u) };
+                let (lens_right, lens_up) = turn(right, up_axis);
+                let quad = crate::glow::lens_quad(world, half, lens_right, lens_up, strength, layer, kind);
                 crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
                 if let Some((mr, mu)) = mirror_axes {
+                    let (mr, mu) = turn(mr, mu);
                     let quad = crate::glow::lens_quad(world, half, mr, mu, strength, layer, kind);
                     crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, array, &quad);
                 }

@@ -10,7 +10,7 @@ next race. On a card that cannot trace, the switches are greyed out and the stor
 | Ray-traced sun shadows (`rtShadows`) | the sun's shadow, a ray to the sun from each point drawn | the shadow cascades (render/sun-shadows.js) |
 | Ray-traced reflections (`rtReflections`) | Reflective water and Rain puddles reflect what a ray meets | screen-space reflections (they are not drawn while this is on) |
 | Ray-traced ambient occlusion (`rtAmbientOcclusion`) | short rays from each point, at half size, kept from frame to frame with TAA, through GTAO's blur | GTAO's estimate from the depth buffer |
-| Ray-traced lamp shadows (`rtLampShadows`) | the trucks' lamps are lights, their beams the light the air scatters and what they light their own light, cut by what stands in it | the trucks' pools and the stylised beams, which cast nothing |
+| Ray-traced lamp shadows (`rtLampShadows`) | the trucks' lamps are lights, their beams the light the air scatters and what they light their own light, cut by what stands in it; their lenses that light's glass, turned with the truck | the trucks' pools and the stylised beams, which cast nothing, and the lens sprites upright on the screen |
 
 For a run only: `--rt all`, or any of `shadows`, `reflections`, `ao`, `lamps` comma separated (not stored).
 
@@ -89,6 +89,18 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
     spot lights, each reaching a point only along a clear ray; the game's own headlight pool stands inside its truck
     (truck_lights.rs `place_headlight_pools`), so a pool's ray leaves out the truck it stands in (renderer.rs
     `pool_owners`).
+  - Its lens, with "Truck lamps" (glow.rs `lamp_glare`, `turned_with`; glow.wgsl kinds 6 and 7). OpenMTM2 draws a lens
+    as a three.js sprite, upright on the screen, in the lamp's own bitmap and colours several times white
+    (truck-object.js `createRichLamps`); over a headlight's traced light its bitmap reads as a flare stuck on. Traced, a
+    lamp with a beam shows its lit glass, a disc within the lens its light leaves by, and a glare about it gone by three
+    lenses out, in its lamp's colour (a headlight's warm white). The glass fills far more of its quad than the lens's
+    bitmap, so it is drawn at about a third of the bitmap's glow, lest the lens's glow wash out the picture about it,
+    and up to twice that seen straight down its light, following its light across its beam. The glare is drawn two
+    lenses nearer the eye and smaller by as much, so the body before the lamp does not cut it. A lamp without a beam (a
+    tail, brake or reversing lamp) keeps its bitmap's shape lit in its lamp's colour, a tail lamp's red rather than the
+    art's pink; a kind with no colour of its own keeps its art's. Each still faces the camera but turns with its truck,
+    its up the truck's up as seen, so it rolls and tips as the truck does, as MTM2's own lens was a decal on the body
+    (MONSTER_EXE_ANALYSIS.md 11b). Without ray-traced lamp shadows, and in the base look, the lenses are OpenMTM2's.
 - **Beams' maps** (rt_beams.wgsl, rt.rs `trace_beams`): instead of a ray back to the lamp from each point its light
   reaches, a compute pass traces each beam's map once a frame, from its lens: 256 by 256 ways from the point its light
   comes from, spread evenly over its light's cone, each ray leaving the lens where its way crosses it and keeping how
