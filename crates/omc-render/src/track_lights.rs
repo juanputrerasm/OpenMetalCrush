@@ -35,7 +35,7 @@ pub(crate) fn append(frame: &LightsFrame, eye: Vec3, traced: bool, runs: &mut Ve
         let beam = Beam { length: c.length as f32, base: c.base as f32, rim: c.rim as f32, fuzz: None };
         let (at, dir) = (scene(c.head), scene(c.dir));
         if c.shaft && traced {
-            let strength = (c.intensity / SHAFT_INTENSITY) as f32 * crate::glow::lamp_strength(beam.length, HEADLIGHT_POOL as f32, 1.0);
+            let strength = (c.intensity / SHAFT_INTENSITY) as f32 * crate::glow::lamp_strength(&beam, HEADLIGHT_POOL as f32, 1.0);
             let light = [c.color[0] as f32 * strength, c.color[1] as f32 * strength, c.color[2] as f32 * strength];
             shafts.extend(crate::glow::lamp_shaft(&Mat4::IDENTITY, at, dir, &beam, eye, light));
             continue;

@@ -1,7 +1,8 @@
 // The lamps as lights, with ray-traced lamp shadows (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each
-// beam of the frame (rt.rs `BeamFrame`, `trace_beams`) is a spot light at its lamp, its light falling off as the
-// square of the distance, across its beam by `lamp_profile`, thinned by the air it crosses, and cut where its map by
-// rays (rt_beams.wgsl) says something stands in the way. The light in the air (glow.wgsl `fs_shaft`) is what the air
+// beam of the frame (rt.rs `BeamFrame`, `trace_beams`) is a spot light whose lamp is its lens, the light coming
+// through the lens from a point behind it (`lamp_back`), falling off as the square of the distance from there, across
+// its beam by `lamp_profile`, thinned by the air it crosses, and cut where its map by rays (rt_beams.wgsl) says
+// something stands in the way. The light in the air (glow.wgsl `fs_shaft`) is what the air
 // scatters of it toward the eye (`air_phase`); the light on what it falls on (light.wgsl `pools_light`) is
 // `lamps_light`. One lamp, one light: the beam in the air and the patch it throws on the ground are the same light.
 enable wgpu_ray_query;
@@ -9,9 +10,9 @@ enable wgpu_ray_query;
 #import omc::view::view
 
 // A beam (rt.rs `BeamFrame`): its lamp and its own frame's axes in the scene (the beam along `z`); its shape (how far
-// its light reaches, the lamp's radius, the radius its light fills at that reach, the spread of the ways its map holds:
-// glow.rs `lamp_shaft`, `shaft_frame`); its light (colour times strength, glow.rs `lamp_strength`; w 1 where it lights
-// what it falls on, 0 for a track light's, whose pool does).
+// its light reaches, its lens's radius, the radius its light fills at that reach, the spread of its light, which is
+// the spread of the ways its map holds: glow.rs `lamp_shaft`, `shaft_frame`); its light (colour times strength,
+// glow.rs `lamp_strength`; w 1 where it lights what it falls on, 0 for a track light's, whose pool does).
 struct Beam {
     lamp: vec4<f32>,
     x: vec4<f32>,
@@ -22,9 +23,9 @@ struct Beam {
 };
 
 // The beams' maps (rt.rs `BEAM_BINDING`): after a head of four words (how many beams are mapped this frame and how many
-// of them, the first, light what they fall on, u32s), each mapped beam's `LAMP_SIDE` texels square, how far from its
-// lamp its light gets along each way out of it, (x * spread, y * spread, 1) in the beam's frame with x and y spread
-// evenly over -1 to 1. Then the beams themselves.
+// of them, the first, light what they fall on, u32s), each mapped beam's `LAMP_SIDE` texels square, how far from where
+// its light comes from (`lamp_back`) it gets along each way out of there, (x * spread, y * spread, 1) in the beam's
+// frame with x and y spread evenly over -1 to 1. Then the beams themselves.
 @group(0) @binding(26) var<storage, read> lamp_maps: array<f32>;
 @group(0) @binding(27) var<storage, read> lamp_beams: array<Beam>;
 // rt.rs `BEAM_SIDE`, `BEAM_HEAD`, `BEAM_MAX`.
@@ -50,11 +51,12 @@ fn lamp_falloff(d: f32, reach: f32) -> f32 {
     return window * window * exp(-view.lamps_air.w * d);
 }
 
-// The square of a lamp's distance as its light falls off by it: the lamp is a disc of radius `lamp`, not a point, so
-// the light just before it stays finite.
-fn lamp_d2(d2: f32, lamp: f32) -> f32 {
-    let r = max(lamp, 0.25);
-    return d2 + r * r;
+// How far behind its lamp a beam's light comes from, feet (glow.rs `lamp_back`): its lamp is a lens of radius `lens`,
+// not a point, the light the cone of spread `spread` through it from a point that far back, so the beam leaves the lamp
+// as wide as the lens and its light there is finite. The points of a beam's frame its light is reckoned from are
+// moved back by it (z plus `lamp_back`).
+fn lamp_back(lens: f32, spread: f32) -> f32 {
+    return lens / max(spread, 1e-4);
 }
 
 // How much more strongly the air shows a lamp's light than its thinning of the light says (as engines give each light
@@ -80,7 +82,7 @@ fn lamp_count() -> u32 {
     return min(bitcast<u32>(lamp_maps[1]), min(bitcast<u32>(lamp_maps[0]), LAMP_MAX));
 }
 
-// The texel of beam `beam`'s map holding the way to the point `p` of its frame (in front of its lamp).
+// The texel of beam `beam`'s map holding the way to the point `p` of its frame, from where its light comes from.
 fn lamp_texel(beam: u32, p: vec3<f32>) -> vec2<f32> {
     let spread = lamp_beams[beam].shape.w;
     let s = clamp(p.xy / (max(p.z, 1e-4) * spread), vec2<f32>(-1.0), vec2<f32>(1.0));
@@ -88,15 +90,16 @@ fn lamp_texel(beam: u32, p: vec3<f32>) -> vec2<f32> {
     return clamp((s * 0.5 + 0.5) * side - 0.5, vec2<f32>(0.0), vec2<f32>(side - 1.0));
 }
 
-// Whether beam `beam`'s light reaches the point `p` of its frame `d` feet from its lamp, by the one texel nearest its
-// way: for the light in the air, whose points move from frame to frame for the temporal anti-aliasing to blend.
+// Whether beam `beam`'s light reaches the point `p` of its frame `d` feet from where it comes from (`lamp_back`), by
+// the one texel nearest its way: for the light in the air, whose points move from frame to frame for the temporal
+// anti-aliasing to blend.
 fn lamp_seen_near(beam: u32, p: vec3<f32>, d: f32) -> f32 {
     let i = vec2<u32>(lamp_texel(beam, p) + 0.5);
     return step(d, lamp_maps[LAMP_HEAD + beam * LAMP_SIDE * LAMP_SIDE + i.y * LAMP_SIDE + i.x]);
 }
 
-// How much of beam `beam`'s light reaches the point `p` of its frame (the lamp at its origin, in front of it) `d` feet
-// from its lamp, from its map: the four texels nearest its way, each lit where the point is nearer the lamp than what
+// How much of beam `beam`'s light reaches the point `p` of its frame (from where its light comes from, `lamp_back`)
+// `d` feet from there, from its map: the four texels nearest its way, each lit where the point is nearer than what
 // stops that way, by `bias` feet, blended by how near each is.
 fn lamp_seen(beam: u32, p: vec3<f32>, d: f32, bias: f32) -> f32 {
     let f = lamp_texel(beam, p);
@@ -127,25 +130,27 @@ fn lamps_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         if z <= 0.0 || z >= reach {
             continue;
         }
-        let p = vec3<f32>(dot(q, b.x.xyz), dot(q, b.y.xyz), z);
-        let widest = (b.shape.z - b.shape.y) / reach;
-        let u2 = dot(p.xy, p.xy) / (z * z * widest * widest);
+        // From where its light comes from, behind the lens.
+        let spread = b.shape.w;
+        let back = lamp_back(b.shape.y, spread);
+        let p = vec3<f32>(dot(q, b.x.xyz), dot(q, b.y.xyz), z + back);
+        let u2 = dot(p.xy, p.xy) / (p.z * p.z * spread * spread);
         if u2 >= 1.0 {
             continue;
         }
-        let d2 = dot(q, q);
+        let d2 = dot(p, p);
         let d = sqrt(d2);
-        let nl = -dot(n, q) / d;
+        let nl = -dot(n, q + b.z.xyz * back) / d;
         if nl <= 0.0 {
             continue;
         }
-        let texel = d * 2.0 * b.shape.w / f32(LAMP_SIDE);
+        let texel = d * 2.0 * spread / f32(LAMP_SIDE);
         let slant = sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.05);
         let seen = lamp_seen(i, p, d, 0.3 + 1.5 * texel * (1.0 + slant));
         if seen <= 0.0 {
             continue;
         }
-        sum += b.light.rgb * (lamp_profile(u2) * lamp_falloff(d, reach) * nl * seen / lamp_d2(d2, b.shape.y));
+        sum += b.light.rgb * (lamp_profile(u2) * lamp_falloff(d - back, reach) * nl * seen / d2);
     }
     return sum;
 }

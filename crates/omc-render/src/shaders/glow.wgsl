@@ -14,7 +14,7 @@ enable wgpu_ray_query;
 #import omc::view::view
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, rt_noise, RT_MASK_ALL}
-#import omc::lamps::{lamp_profile, lamp_falloff, lamp_d2, air_phase, lamp_seen_near, AIR_GLOW}
+#import omc::lamps::{lamp_profile, lamp_falloff, lamp_back, air_phase, lamp_seen_near, AIR_GLOW}
 #endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog between the eye and a lamp dims it (render/atmosphere.js `fogDims`, `setLightsInFog`).
@@ -210,18 +210,19 @@ fn scene_reach(frag: vec2<f32>, world: vec3<f32>) -> f32 {
     return ahead / max(dot(seen, view.forward.xyz), 1e-3);
 }
 
-// The stretch of the line from `eye` along `way` (the beam's frame) inside the cone the lamp's light fills, from the
-// lamp (its apex) out to `reach`, `widest` its slope: where the light is (lamps.wgsl `lamp_profile`), so that every
-// point `lamp_air` sums is lit. Empty where x > y.
-fn lamp_span(eye: vec3<f32>, way: vec3<f32>, widest: f32, reach: f32) -> vec2<f32> {
+// The stretch of the line from `eye` along `way` (the frame of the point the lamp's light comes from, lamps.wgsl
+// `lamp_back`) inside the cone its light fills from there, `widest` its slope, between `near` and `far` along it (the
+// lens and the light's reach): where the light is (lamps.wgsl `lamp_profile`), so that every point `lamp_air` sums is
+// lit. Empty where x > y.
+fn lamp_span(eye: vec3<f32>, way: vec3<f32>, widest: f32, near: f32, far: f32) -> vec2<f32> {
     var t0 = -1e9;
     var t1 = 1e9;
     if abs(way.z) > 1e-6 {
-        let a = -eye.z / way.z;
-        let b = (reach - eye.z) / way.z;
+        let a = (near - eye.z) / way.z;
+        let b = (far - eye.z) / way.z;
         t0 = min(a, b);
         t1 = max(a, b);
-    } else if eye.z < 0.0 || eye.z > reach {
+    } else if eye.z < near || eye.z > far {
         return vec2<f32>(1.0, 0.0);
     }
     // Inside where x^2 + y^2 <= (widest z)^2: qa t^2 + qb t + qc <= 0.
@@ -265,25 +266,31 @@ fn lamp_span(eye: vec3<f32>, way: vec3<f32>, widest: f32, reach: f32) -> vec2<f3
 // The light the air scatters toward the eye along the line of sight from `t0` to `t1` (from the eye `eye` along `way`,
 // in the beam's frame, whose feet are `scale` scene feet): at each point the lamp's light (lamps.wgsl) times what the
 // air scatters of it toward the eye (`air_phase`, `view.lamps_air.w`). The points are spread evenly in the angle they
-// make at the lamp (equi-angular sampling, Kulla and Fajardo 2012), which puts them where the light is strong and takes
-// out its falling off by the distance, so `LAMP_STEPS` points a pixel sum it smoothly; each pixel's are shifted from
-// frame to frame, for the temporal anti-aliasing to gather. With RT_BEAM_MAPPED a point's light is cut as its beam's
-// map says; without (the beams past rt.rs `BEAM_MAX`), by a ray back to the lamp.
+// make at where the light comes from (equi-angular sampling, Kulla and Fajardo 2012), which puts them where the light
+// is strong and takes out its falling off by the distance, so `LAMP_STEPS` points a pixel sum it smoothly; each
+// pixel's are shifted from frame to frame, for the temporal anti-aliasing to gather. With RT_BEAM_MAPPED a point's
+// light is cut as its beam's map says; without (the beams past rt.rs `BEAM_MAX`), by a ray back to the lamp.
 const LAMP_STEPS: i32 = 6;
+// The nearest a line of sight is taken to pass where a lamp's light comes from, feet, so a line through it still sums.
+const LAMP_NEAREST: f32 = 0.1;
 fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scale: f32) -> vec3<f32> {
     let reach = in.shape.x;
     let widest = (in.shape.z - in.shape.y) / reach;
-    // Only the stretch inside the light's own cone is summed (`lamp_span`): by the lamp the frustum drawn is wider.
-    let span = lamp_span(eye, way, widest, reach);
+    // The eye from where the light comes from, behind the lens (`lamp_back`): the frustum drawn is its cone.
+    let back = lamp_back(in.shape.y, widest);
+    let start = eye + vec3<f32>(0.0, 0.0, back);
+    // Only the stretch inside the light's own cone is summed (`lamp_span`): a steep line of sight through the frustum's
+    // end goes out of its side.
+    let span = lamp_span(start, way, widest, back, reach + back);
     let s0 = max(t0, span.x);
     let s1 = min(t1, span.y);
     if s1 <= s0 {
         return vec3<f32>(0.0);
     }
-    // Where the line passes nearest the lamp, and how near (the lamp a disc: `lamp_d2`).
-    let foot = -dot(eye, way);
-    let nearest = eye + way * foot;
-    let h = sqrt(lamp_d2(dot(nearest, nearest), in.shape.y));
+    // Where the line passes nearest where the light comes from, and how near (no nearer than `LAMP_NEAREST`).
+    let foot = -dot(start, way);
+    let nearest = start + way * foot;
+    let h = sqrt(dot(nearest, nearest) + LAMP_NEAREST * LAMP_NEAREST);
     let a0 = atan2(s0 - foot, h);
     let a1 = atan2(s1 - foot, h);
     let shift = rt_noise(in.clip.xy, view.rt.y * view.rt.x);
@@ -293,8 +300,8 @@ fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scal
     var sum = 0.0;
     for (var i = 0; i < LAMP_STEPS; i++) {
         let t = foot + h * tan(mix(a0, a1, (f32(i) + shift) / f32(LAMP_STEPS)));
-        let p = eye + way * t;
-        if p.z <= 0.0 {
+        let p = start + way * t;
+        if p.z <= back {
             continue;
         }
         let u2 = dot(p.xy, p.xy) / (p.z * p.z * widest * widest);
@@ -303,7 +310,7 @@ fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scal
         }
         let d = length(p);
         // The lamp's light goes out along p; what is scattered toward the eye goes back along the line of sight.
-        var lit = lamp_profile(u2) * lamp_falloff(d, reach) * air_phase(-dot(p, way) / d);
+        var lit = lamp_profile(u2) * lamp_falloff(d - back, reach) * air_phase(-dot(p, way) / d);
         if lit < 1e-6 {
             continue;
         }

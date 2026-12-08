@@ -37,7 +37,7 @@ pub const GEOM_GROUND: u32 = 4;
 /// The bindings the rays take (rt.wgsl), in the view's group or the ray-traced ambient occlusion's group 1.
 pub const FIRST_BINDING: u32 = 20;
 /// The beams' maps (rt_beams.wgsl, lamps.wgsl), the view's group's binding after the rays': for each beam of the frame,
-/// how far its lamp's light gets along each way out of the lamp, `BEAM_SIDE` texels square, for at most `BEAM_MAX` beams
+/// how far its lamp's light gets along each way it goes, `BEAM_SIDE` texels square, for at most `BEAM_MAX` beams
 /// (any further beam traces its own rays). A beam's light in the air reads its map at each of its steps instead of
 /// tracing a ray back to the lamp from each (at 4K, with six steps a point of the picture, those rays were most of a
 /// night's frame), and so does the light its lamp throws on what it falls on. The beams themselves (`BeamFrame`) are
@@ -50,9 +50,9 @@ pub const BEAM_MAX: usize = 64;
 const BEAM_HEAD: u64 = 4;
 
 /// A beam the maps are traced for (rt_beams.wgsl, lamps.wgsl `Beam`): its lamp and its own frame's axes in the scene
-/// (the beam along `z`); its shape (how far its light reaches, the lamp's radius, the radius its light fills at that
-/// reach, as glow.rs `lamp_shaft` makes it, and the slope of the widest way its map holds, glow.rs `shaft_frame`); its light
-/// (colour times strength; w 1 where it lights what it falls on: glow.rs `shaft_frame`).
+/// (the beam along `z`); its shape (how far its light reaches, its lens's radius, the radius its light fills at that
+/// reach, as glow.rs `lamp_shaft` makes it, and the slope of its light, the widest way its map holds, glow.rs
+/// `shaft_frame`); its light (colour times strength; w 1 where it lights what it falls on: glow.rs `shaft_frame`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BeamFrame {

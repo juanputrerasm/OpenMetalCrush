@@ -3611,7 +3611,7 @@ impl Renderer {
                         // A "Truck lamps" beam's strength is its level times the air (race_looks.rs); a base look's its
                         // level times its cone's opacity: either as that level of its lamp's light (glow.rs `lamp_shaft`).
                         let level = if l.rich { intensity as f64 / (omc_rules::truck_lights::SHAFT_INTENSITY * air) } else { intensity as f64 / omc_rules::truck_lights::BEAM_INTENSITY };
-                        let strength = level as f32 * crate::glow::lamp_strength(beam.length, pool_strength(l.rich), crate::glow::LAMP_SHARE);
+                        let strength = level as f32 * crate::glow::lamp_strength(&beam, pool_strength(l.rich), crate::glow::LAMP_SHARE);
                         shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * strength)));
                         truck_shafts += 1;
                     } else if l.rich {

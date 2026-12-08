@@ -62,24 +62,27 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   `Chain::ao_in_taa`) instead of by a pass of its own over the whole picture: on the frame's light once it is gathered,
   and on the bounds the frame before is held to.
 - **Lamps** (lamps.wgsl, glow.wgsl `lamp_air`, light.wgsl `pools_light`): each lamp with a beam, the base look's too,
-  is a light, as a real lamp is. A spot light at the lamp (glow.rs `lamp_shaft`): its light falls off as the square of
-  the distance (the lamp a disc of its own radius, so it stays finite just before it), across its beam as a bell that
-  is an eighth of its middle's at the drawn cone's edge and ends at 1.3 times that angle, out to twice the cone's length
-  as its pool reached (`POOL_REACH`), thinned by the air it crosses. A pair of headlights 0.6 of the cone's length ahead
-  light the ground as their truck's pool did (glow.rs `lamp_strength`, the pool's strength by daylight with "Truck
-  lamps"); nearer they light it more, farther less. The track lights' beams with "Truck lamps" are lights the same way,
-  as strong as their pools.
+  is a light, as a real lamp is. A spot light whose lamp is its lens, not a point (glow.rs `lamp_shaft`, `lamp_back`):
+  the lens is as wide as the drawn cone where it leaves the lamp (its radius at least 0.25 ft), and the light comes
+  through it from the point behind it where the cone through the lens comes to its point (some 4 ft behind a
+  headlight), so a beam leaves its lamp as wide as the lens. Its light falls off as the square of the distance from
+  that point, so it is finite at the lamp, across its beam as a bell that is an eighth of its middle's at the drawn
+  cone's edge and ends at 1.3 times that angle, out to twice the cone's length as its pool reached (`POOL_REACH`),
+  thinned by the air it crosses. A pair of headlights 0.6 of the cone's length ahead light the ground as their truck's
+  pool did (glow.rs `lamp_strength`, the pool's strength by daylight with "Truck lamps"); nearer they light it more,
+  farther less. The track lights' beams with "Truck lamps" are lights the same way, as strong as their pools.
   - In the air (glow.wgsl `lamp_air`): a beam is the light the air scatters toward the eye. It is summed along the line
-    of sight inside the light's own cone, six points a pixel spread evenly in the angle they make at the lamp
-    (equi-angular sampling, Kulla and Fajardo 2012), moved from frame to frame for the temporal anti-aliasing to
-    gather, each lit where its beam's map says, out to 1.5 times the cone's length, where the air's light is let down to
-    nothing (glow.rs `AIR_REACH`). The air sends most of the light on and some back (two Henyey-Greenstein
-    lobes), so a lamp facing the eye glows and a beam seen from behind is fainter. The line of sight stops where the
-    scene's depth says something stands, so a beam behind a truck or a wall is not seen through it. The air thins the
-    light by 0.012 a foot for each unit of the weather's air (`BEAM_AIR`, at least 0.25 times how dark the weather is:
-    a night's 0.006 a foot), and shows four times what that thinning scatters (lamps.wgsl `AIR_GLOW`, as engines give
-    each light a volumetric scattering intensity): the haze and dust lit about a race's trucks, without dimming the
-    light on the ground as that much air would.
+    of sight inside the light's own cone, six points a pixel spread evenly in the angle they make at the point the
+    light comes from (equi-angular sampling, Kulla and Fajardo 2012), moved from frame to frame for the temporal
+    anti-aliasing to gather, each lit where its beam's map says, out to 1.5 times the cone's length, where the air's
+    light is let down to nothing (glow.rs `AIR_REACH`). The air sends most of the light on and some back (two
+    Henyey-Greenstein lobes), so a lamp facing the eye glows and a beam seen from behind is fainter. The line of sight
+    stops where the scene's depth says something stands, so a beam behind a truck or a wall is not seen through it. The
+    air thins the light by 0.012 a foot for each unit of the weather's air (`BEAM_AIR`, at least 0.25 times how dark the
+    weather is: a night's 0.006 a foot), and shows four times what that thinning scatters (lamps.wgsl `AIR_GLOW`, as
+    engines give each light a volumetric scattering intensity): the haze and dust lit about a race's trucks, without
+    dimming the light on the ground as that much air would. Spread over the lens, the light by a lamp shows as a soft
+    beam as wide as the lamp, not a bright point.
   - On what it falls on (lamps.wgsl `lamps_light`): the trucks' lamps light each face with their own light, cut where
     their beams' maps say something stands between, in place of the trucks' headlight pools (but the cockpit's own
     truck's, whose lamps are not drawn from inside it). The gantry's light and the track lights' pools stay three.js's
@@ -87,11 +90,12 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
     (truck_lights.rs `place_headlight_pools`), so a pool's ray leaves out the truck it stands in (renderer.rs
     `pool_owners`).
 - **Beams' maps** (rt_beams.wgsl, rt.rs `trace_beams`): instead of a ray back to the lamp from each point its light
-  reaches, a compute pass traces each beam's map once a frame, from its lamp: 256 by 256 ways out of the lamp spread
-  evenly over its light's cone, each keeping how far the light gets along it before something stops it. A point of the
-  air is lit where it is nearer the lamp than what stops the way nearest its own (lamps.wgsl `lamp_seen_near`); a face
-  is blended over the four nearest ways, its own distance let by as far as a way spans across it at its slant, so it
-  does not shadow itself (`lamp_seen`). Up to 64 beams a frame are mapped (`BEAM_MAX`), the trucks' first; any past
+  reaches, a compute pass traces each beam's map once a frame, from its lens: 256 by 256 ways from the point its light
+  comes from, spread evenly over its light's cone, each ray leaving the lens where its way crosses it and keeping how
+  far the light gets along it before something stops it (the map's corners, outside the round cone, are not traced). A
+  point of the air is lit where it is nearer than what stops the way nearest its own (lamps.wgsl `lamp_seen_near`); a
+  face is blended over the four nearest ways, its own distance let by as far as a way spans across it at its slant, so
+  it does not shadow itself (`lamp_seen`). Up to 64 beams a frame are mapped (`BEAM_MAX`), the trucks' first; any past
   them trace their own rays for their light in the air, as the headset's beams do, and light nothing. The map does not
   depend on the eye, so the mirror's beams read the same maps.
 
@@ -104,12 +108,12 @@ GPU time a frame on a Radeon RX 9070 XT (Mesa RADV), 1280x720, Max preset, froze
 |---|---|---|---|
 | TPARK, clear | 0.22 ms | 0.37 ms | 0.09 ms |
 | SNAKE, clear | 0.25 ms | 0.39 ms | 0.09 ms |
-| ROCKQRY, dusk (beams) | 0.24 ms | 0.71 ms | 0.09 ms |
-| CRAZY98, night (beams) | 0.27 ms | 0.96 ms | 0.27 ms |
+| ROCKQRY, dusk (beams) | 0.25 ms | 0.66 ms | 0.09 ms |
+| CRAZY98, night (beams) | 0.28 ms | 0.92 ms | 0.27 ms |
 
 The moving scene is made again whole each frame (wgpu has no refit), and CRAZY98's keyframed models are built again as
-their poses change. The beams' maps (`rays`) take about 0.25 ms at night whatever the picture's size; the beams' light
-in the air reading them, about 0.05 ms at this size, 0.55 to 0.9 ms at 3840x2160; the lamps' light on the world,
+their poses change. The beams' maps (`rays`) take about 0.2 ms at night whatever the picture's size; the beams' light
+in the air reading them, about 0.06 ms at this size, 0.65 to 1 ms at 3840x2160; the lamps' light on the world,
 about 0.1 ms there. `--bench` gives each phase's time (`omc_render::timing::PASSES`).
 
 At 3840x2160 with every Enhanced part on (TAA with TAAU, GTAO, screen-space reflections, all four traced), an autopilot
@@ -117,14 +121,14 @@ race, frames a second:
 
 | Scene | Mean | 1% low |
 |---|---|---|
-| TPARK, clear | 518 | 473 |
-| SNAKE, clear | 489 | 455 |
-| ROCKQRY, dusk (beams) | 339 | 253 |
-| CRAZY98, night (beams) | 308 | 249 |
-| BAJA, rain | 473 | 379 |
-| ALASKA, snow | 431 | 379 |
-| AZTEC, fog | 512 | 453 |
-| AUSSIE, dust | 485 | 425 |
+| TPARK, clear | 519 | 456 |
+| SNAKE, clear | 488 | 453 |
+| ROCKQRY, dusk (beams) | 324 | 243 |
+| CRAZY98, night (beams) | 296 | 235 |
+| BAJA, rain | 473 | 377 |
+| ALASKA, snow | 430 | 379 |
+| AZTEC, fog | 511 | 436 |
+| AUSSIE, dust | 482 | 422 |
 
 ## Known limits
 

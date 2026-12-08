@@ -126,8 +126,8 @@ pub(crate) const SHAFT_VERTS: usize = BEAM_SIDES * 12;
 /// ring point (0, -radius at the lamp, 0), the lamp (0, 0, 0) and the end (0, 0, length) are its vertices 0, 6 and 9.
 /// The beam is a lamp's light in the air (`lamp_shaft`), whose light reaches on past it (`LAMP_REACH` against
 /// `AIR_REACH`). The ways its map holds (rt_beams.wgsl) are those its lamp's light goes along (lamps.wgsl), the cone
-/// from the lamp out to its end's radius less the lamp's. With `lights` its light lights what it falls on (lamps.wgsl
-/// `lamps_light`). For the beams' maps the rays trace (rt.rs `trace_beams`).
+/// through its lens (its radius at the lamp) from `lamp_back` behind it. With `lights` its light lights what it falls on
+/// (lamps.wgsl `lamps_light`). For the beams' maps the rays trace (rt.rs `trace_beams`).
 pub(crate) fn shaft_frame(v: &[ShaftVertex], lights: bool) -> crate::rt::BeamFrame {
     let lamp = Vec3::from(v[6].pos);
     let z = (Vec3::from(v[9].pos) - lamp).normalize_or(Vec3::Z);
@@ -153,23 +153,39 @@ const AIR_REACH: f32 = 1.5;
 const LAMP_AT: f32 = 0.6;
 /// The share of its truck's pool a headlight's light is: a pair of them light as one pool did.
 pub(crate) const LAMP_SHARE: f32 = 0.5;
+/// The least radius of a lamp's lens, feet: a headlight's glass is some inches across, though a cone may start at a point.
+const LAMP_LENS: f32 = 0.25;
 
-/// The strength of a lamp's light (lamps.wgsl, its light falling off as the square of the distance), its drawn cone
-/// `length` feet long, so that `LAMP_AT` along it, straight ahead, it gives `share` of what a pool of `strength`
-/// (renderer.rs `PoolLight`, which does not fall off) gave there.
-pub(crate) fn lamp_strength(length: f32, strength: f32, share: f32) -> f32 {
-    let at = LAMP_AT * length;
+/// A lamp's lens and the slope of its light (`lamp_shaft`): the lens as wide as its drawn cone where it leaves the lamp
+/// (no less than `LAMP_LENS`), the light going out `LAMP_OUTER` times as wide as the cone.
+fn lamp_lens(beam: &Beam) -> (f32, f32) {
+    let (len, base) = (beam.length.max(1e-3), beam.base.max(0.01));
+    (base.max(LAMP_LENS), (beam.rim.max(0.01) - base).max(0.01) / len * LAMP_OUTER)
+}
+
+/// How far behind its lamp a lamp's light comes from, feet (lamps.wgsl `lamp_back`): the lamp is its lens, not a point,
+/// its light the cone through the lens from a point that far back, so the beam leaves it as wide as the lens and its
+/// light by the lamp is finite.
+fn lamp_back(beam: &Beam) -> f32 {
+    let (lens, slope) = lamp_lens(beam);
+    lens / slope
+}
+
+/// The strength of a lamp's light (lamps.wgsl, its light falling off as the square of the distance from where it comes
+/// from, `lamp_back`), so that `LAMP_AT` along its drawn cone, straight ahead, it gives `share` of what a pool of
+/// `strength` (renderer.rs `PoolLight`, which does not fall off) gave there.
+pub(crate) fn lamp_strength(beam: &Beam, strength: f32, share: f32) -> f32 {
+    let at = LAMP_AT * beam.length.max(1e-3) + lamp_back(beam);
     share * strength * at * at
 }
 
-/// A beam as its lamp's light in the air (`shaft`, lamps.wgsl): the frustum its light fills, out to `AIR_REACH` times the
-/// drawn cone's length and as wide as it goes (`LAMP_OUTER` times the cone's slope), in `light` (its colour times
+/// A beam as its lamp's light in the air (`shaft`, lamps.wgsl): the frustum its light fills, from its lens (`lamp_lens`)
+/// out to `AIR_REACH` times the drawn cone's length and as wide as it goes, in `light` (its colour times
 /// `lamp_strength`).
 pub(crate) fn lamp_shaft(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, eye: Vec3, light: [f32; 3]) -> Vec<ShaftVertex> {
-    let (len, base) = (beam.length.max(1e-3), beam.base.max(0.01));
-    let reach = len * AIR_REACH;
-    let slope = (beam.rim.max(0.01) - base).max(0.01) / len * LAMP_OUTER;
-    shaft(body, at, dir, &Beam { length: reach, base, rim: base + reach * slope, fuzz: None }, eye, light)
+    let (lens, slope) = lamp_lens(beam);
+    let reach = beam.length.max(1e-3) * AIR_REACH;
+    shaft(body, at, dir, &Beam { length: reach, base: lens, rim: lens + reach * slope, fuzz: None }, eye, light)
 }
 
 /// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
@@ -268,17 +284,26 @@ mod tests {
         assert_eq!(shaft_frame(&v, false).light[3], 0.0);
     }
 
-    /// A lamp's light in the air is drawn half again its drawn cone's length and `LAMP_OUTER` as wide, from the same lamp;
-    /// a pair of them, 0.6 of the cone along, light as its truck's pool did.
+    /// A lamp's light in the air is drawn half again its drawn cone's length and `LAMP_OUTER` as wide, from its lens: the
+    /// cone through the lens from `lamp_back` behind it. A pair of them, 0.6 of the cone along, light as its truck's pool
+    /// did.
     #[test]
     fn a_lamps_light_reaches_past_its_drawn_cone() {
         let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
         let v = lamp_shaft(&Mat4::IDENTITY, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 0.0, -1.0), &beam, Vec3::new(0.0, 3.0, 20.0), [2.0; 3]);
         let [len, base, rim, _] = v[0].shape;
         assert_eq!((len, base), (112.5, 0.5));
-        assert!(((rim - base) / len - LAMP_OUTER * 9.5 / 75.0).abs() < 1e-6);
+        let slope = LAMP_OUTER * 9.5 / 75.0;
+        assert!(((rim - base) / len - slope).abs() < 1e-6);
         assert_eq!(v[0].tint, [2.0; 3]);
-        let s = lamp_strength(75.0, 2.4, LAMP_SHARE);
-        assert!((2.0 * s / (45.0f32 * 45.0) - 2.4).abs() < 1e-4);
+        let back = lamp_back(&beam);
+        assert!((back - 0.5 / slope).abs() < 1e-4 && (rim / (len + back) - base / back).abs() < 1e-5);
+        let s = lamp_strength(&beam, 2.4, LAMP_SHARE);
+        assert!((2.0 * s / (45.0 + back).powi(2) - 2.4).abs() < 1e-4);
+        // A cone from a point still leaves a lens.
+        let point = Beam { length: 40.0, base: 0.0, rim: 3.0, fuzz: None };
+        let v = lamp_shaft(&Mat4::IDENTITY, Vec3::ZERO, Vec3::Z, &point, Vec3::new(0.0, 3.0, 20.0), [1.0; 3]);
+        assert_eq!(v[0].shape[1], LAMP_LENS);
+        assert!((lamp_back(&point) - LAMP_LENS / (LAMP_OUTER * 2.99 / 40.0)).abs() < 1e-3);
     }
 }
