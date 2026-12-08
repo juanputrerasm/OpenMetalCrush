@@ -36,20 +36,23 @@ pub const GEOM_CUTOUT: u32 = 1;
 pub const GEOM_GROUND: u32 = 4;
 /// The bindings the rays take (rt.wgsl), in the view's group or the ray-traced ambient occlusion's group 1.
 pub const FIRST_BINDING: u32 = 20;
-/// The beams' maps (rt_beams.wgsl, glow.wgsl `RT_LAMP_SHADOWS`), the view's group's binding after the rays': for each
-/// beam of the frame, how far its lamp's light gets along each way out of the lamp across the beam, `BEAM_SIDE` texels
-/// square, for at most `BEAM_MAX` beams (any further beam traces its own rays, as before). A beam's light in the air
-/// reads its map at each of its steps instead of tracing a ray back to the lamp from each: at 4K, with up to ten steps
-/// a point of the picture, those rays were most of a night's frame.
+/// The beams' maps (rt_beams.wgsl, lamps.wgsl), the view's group's binding after the rays': for each beam of the frame,
+/// how far its lamp's light gets along each way out of the lamp, `BEAM_SIDE` texels square, for at most `BEAM_MAX` beams
+/// (any further beam traces its own rays). A beam's light in the air reads its map at each of its steps instead of
+/// tracing a ray back to the lamp from each (at 4K, with six steps a point of the picture, those rays were most of a
+/// night's frame), and so does the light its lamp throws on what it falls on. The beams themselves (`BeamFrame`) are
+/// the binding after.
 pub const BEAM_BINDING: u32 = FIRST_BINDING + 6;
 pub const BEAM_SIDE: u32 = 256;
 pub const BEAM_MAX: usize = 64;
-/// The words before the maps (glow.wgsl `RT_BEAM_HEAD`): the first is how many beams are mapped this frame.
+/// The words before the maps (lamps.wgsl `LAMP_HEAD`): how many beams are mapped this frame, and how many of them (the
+/// first) light what they fall on.
 const BEAM_HEAD: u64 = 4;
 
-/// A beam the maps are traced for (rt_beams.wgsl `Beam`): its lamp and its own frame's axes in the scene (the beam
-/// along `z`), and its shape (length, radius at the lamp and at its end, as glow.rs `shaft` makes it, and the spread
-/// of the ways its map holds, glow.rs `BEAM_SPREAD`).
+/// A beam the maps are traced for (rt_beams.wgsl, lamps.wgsl `Beam`): its lamp and its own frame's axes in the scene
+/// (the beam along `z`); its shape (how far its light reaches, the lamp's radius, the radius its light fills at that
+/// reach, as glow.rs `lamp_shaft` makes it, and the slope of the widest way its map holds, glow.rs `shaft_frame`); its light
+/// (colour times strength; w 1 where it lights what it falls on: glow.rs `shaft_frame`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BeamFrame {
@@ -58,6 +61,7 @@ pub struct BeamFrame {
     pub y: [f32; 4],
     pub z: [f32; 4],
     pub shape: [f32; 4],
+    pub light: [f32; 4],
 }
 /// A vertex's bytes (renderer.rs `Vertex`); its position is its first 12.
 const VERTEX_BYTES: u64 = 48;
@@ -102,14 +106,15 @@ pub fn layout_entries(visibility: wgpu::ShaderStages) -> Vec<wgpu::BindGroupLayo
     vec![entry(0, structure), entry(1, structure), entry(2, storage), entry(3, storage), entry(4, storage), entry(5, storage)]
 }
 
-/// The beams' maps' binding in the view's group (`BEAM_BINDING`), read by the beams' light (glow.wgsl).
-pub fn beam_layout_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding: BEAM_BINDING,
+/// The beams' maps' binding in the view's group and the beams' after it (`BEAM_BINDING`), read by the lamps' light
+/// (lamps.wgsl).
+pub fn beam_layout_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 2] {
+    [BEAM_BINDING, BEAM_BINDING + 1].map(|binding| wgpu::BindGroupLayoutEntry {
+        binding,
         visibility,
         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
         count: None,
-    }
+    })
 }
 
 /// The ray-traced ambient occlusion's group 1 (post.rs, gtao.wgsl `RT_IN_POST`).
@@ -428,6 +433,7 @@ impl<'a> RtBuilder<'a> {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let beam_records = d.create_buffer(&wgpu::BufferDescriptor { label: Some("rays: beams"), size: (BEAM_MAX * std::mem::size_of::<BeamFrame>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let triangles: u64 = models.iter().map(|m| m.triangles).sum();
         let summary = format!(
             "{} models of {} triangles, {} instances standing still and room for {} moving, art at {} texels",
@@ -441,6 +447,7 @@ impl<'a> RtBuilder<'a> {
             summary,
             bytes: triangles * BYTES_A_TRIANGLE + records.size() + (still_room + self.moving_room) as u64 * 64 + texels.buffer.size() + beam_map.size(),
             beam_map,
+            beam_records,
             beams: None,
             still,
             moving,
@@ -578,8 +585,9 @@ pub struct RtEmpty {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     texels: wgpu::Buffer,
-    /// The beams' maps' head alone: no beam mapped.
+    /// The beams' maps' head alone: no beam mapped; and one beam, never read.
     beam_map: wgpu::Buffer,
+    beam_records: wgpu::Buffer,
 }
 
 impl RtEmpty {
@@ -593,7 +601,8 @@ impl RtEmpty {
         use wgpu::util::DeviceExt;
         let texels = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rays: no texels"), contents: bytemuck::cast_slice(&[1u32, 0, 0, 0, u32::MAX]), usage: wgpu::BufferUsages::STORAGE });
         let beam_map = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rays: no beams"), contents: &[0u8; BEAM_HEAD as usize * 4], usage: wgpu::BufferUsages::STORAGE });
-        RtEmpty { tlas, records: buf("rays: no records", 16), vertices: buf("rays: no vertices", VERTEX_BYTES), indices: buf("rays: no indices", 12), texels, beam_map }
+        let beam_records = buf("rays: no beams", std::mem::size_of::<BeamFrame>() as u64);
+        RtEmpty { tlas, records: buf("rays: no records", 16), vertices: buf("rays: no vertices", VERTEX_BYTES), indices: buf("rays: no indices", 12), texels, beam_map, beam_records }
     }
 
     /// The rays' entries for it (`layout_entries`).
@@ -601,10 +610,11 @@ impl RtEmpty {
         entries(&self.tlas, &self.tlas, &self.records, &self.vertices, &self.indices, &self.texels)
     }
 
-    /// The view's group's entries for it: the rays' and the beams' maps.
+    /// The view's group's entries for it: the rays', the beams' maps and the beams.
     pub fn view_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
         let mut e = self.entries();
         e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING, resource: self.beam_map.as_entire_binding() });
+        e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING + 1, resource: self.beam_records.as_entire_binding() });
         e
     }
 }
@@ -636,8 +646,9 @@ pub struct RtScene {
     still_count: usize,
     moving_count: usize,
     first: bool,
-    /// The beams' maps (`BEAM_BINDING`) and the pass that traces them (`make_beams`, `trace_beams`).
+    /// The beams' maps (`BEAM_BINDING`), the frame's beams, and the pass that traces them (`make_beams`, `trace_beams`).
     beam_map: wgpu::Buffer,
+    beam_records: wgpu::Buffer,
     beams: Option<BeamPass>,
     /// The video memory it takes, about.
     pub bytes: u64,
@@ -645,11 +656,10 @@ pub struct RtScene {
     pub summary: String,
 }
 
-/// The pass that traces the beams' maps (rt_beams.wgsl): the frame's beams in `records`.
+/// The pass that traces the beams' maps (rt_beams.wgsl), of the frame's beams (`RtScene::beam_records`).
 struct BeamPass {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-    records: wgpu::Buffer,
 }
 
 /// What the scenes are made from this frame (renderer.rs `render`).
@@ -679,10 +689,11 @@ impl RtScene {
         entries(&self.still, &self.moving, &self.records, &self.vertices, &self.indices, &self.texels)
     }
 
-    /// The view's group's entries for it: the rays' and the beams' maps.
+    /// The view's group's entries for it: the rays', the beams' maps and the beams.
     pub fn view_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
         let mut e = self.entries();
         e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING, resource: self.beam_map.as_entire_binding() });
+        e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING + 1, resource: self.beam_records.as_entire_binding() });
         e
     }
 
@@ -702,12 +713,8 @@ impl RtScene {
             let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rays: beams"), entries: &entries });
             let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rays: beams"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
             let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("rays: beams"), layout: Some(&pl), module: &module, entry_point: Some("trace"), compilation_options: Default::default(), cache: crate::pipeline_cache::get(d) });
-            let records = d.create_buffer(&wgpu::BufferDescriptor { label: Some("rays: beams"), size: (BEAM_MAX * std::mem::size_of::<BeamFrame>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            let mut e = self.entries();
-            e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING, resource: self.beam_map.as_entire_binding() });
-            e.push(wgpu::BindGroupEntry { binding: BEAM_BINDING + 1, resource: records.as_entire_binding() });
-            let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rays: beams"), layout: &layout, entries: &e });
-            Ok(BeamPass { pipeline, group, records })
+            let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rays: beams"), layout: &layout, entries: &self.view_entries() });
+            Ok(BeamPass { pipeline, group })
         })();
         match built {
             Ok(p) => self.beams = Some(p),
@@ -720,14 +727,20 @@ impl RtScene {
     /// mapped: the first of `beams`.
     pub fn trace_beams(&self, q: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, beams: &[BeamFrame], timer: Option<&crate::timing::GpuTimer>) -> usize {
         let n = if self.beams.is_some() { beams.len().min(BEAM_MAX) } else { 0 };
-        q.write_buffer(&self.beam_map, 0, bytemuck::bytes_of(&(n as u32)));
+        let lighting = beams[..n].iter().take_while(|b| b.light[3] >= 0.5).count();
+        q.write_buffer(&self.beam_map, 0, bytemuck::cast_slice(&[n as u32, lighting as u32]));
         let Some(p) = self.beams.as_ref().filter(|_| n > 0) else { return 0 };
-        q.write_buffer(&p.records, 0, bytemuck::cast_slice(&beams[..n]));
+        q.write_buffer(&self.beam_records, 0, bytemuck::cast_slice(&beams[..n]));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rays: beams"), timestamp_writes: timer.and_then(|t| t.begin_compute(crate::timing::RAYS)) });
         pass.set_pipeline(&p.pipeline);
         pass.set_bind_group(0, &p.group, &[]);
         pass.dispatch_workgroups(BEAM_SIDE.div_ceil(8), BEAM_SIDE.div_ceil(8), n as u32);
         n
+    }
+
+    /// Whether the beams' maps are traced (`make_beams`): then the trucks' lamps can light what they fall on.
+    pub fn maps_beams(&self) -> bool {
+        self.beams.is_some()
     }
 
     /// How many instances each scene holds now (still, moving).

@@ -334,6 +334,7 @@ impl Renderer {
             // The headset traces no rays (renderer.rs `traces`).
             rt: [0.0; 4],
             pool_owner: [[0.0; 4]; POOL_LIGHTS],
+            lamps_air: [0.0; 4],
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
@@ -635,7 +636,7 @@ impl Renderer {
                     let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
                     crate::glow::push_run(&mut lens_runs, &mut lens_verts, 0, &quad);
                 }
-                crate::track_lights::append(&track_lights, eye, &mut beam_runs, &mut beam_verts, &mut shaft_verts);
+                crate::track_lights::append(&track_lights, eye, false, &mut beam_runs, &mut beam_verts, &mut shaft_verts);
             }
         }
         if !shaft_verts.is_empty() {
@@ -1002,7 +1003,7 @@ impl Renderer {
                 };
                 // No beams' maps in the headset: every beam traces its own rays.
                 let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, 0));
-                draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, &main_glow, None, &mut stats);
+                draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, None, &main_glow, None, &mut stats);
             }
             let more_after_classic = rich_particles || precip_after || has_overlays;
             if let (Some(t), true) = (self.track.as_ref(), classic_on || water_sprites) {

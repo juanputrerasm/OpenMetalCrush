@@ -8,12 +8,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The composable modules, each after those it imports: the curve, the view, the light, the paint, the post passes'.
-const MODULES: [(&str, &str); 13] = [
+const MODULES: [(&str, &str); 14] = [
     ("tone.wgsl", include_str!("shaders/tone.wgsl")),
     // Hardware ray tracing (rt.rs), imported under its switches by the view, the light, the water, the ground and the
     // ray-traced ambient occlusion.
     ("rt.wgsl", include_str!("shaders/rt.wgsl")),
     ("view.wgsl", include_str!("shaders/view.wgsl")),
+    ("lamps.wgsl", include_str!("shaders/lamps.wgsl")),
     // The fog as a volume (atmosphere.rs) and how it reaches the materials.
     ("atmosphere.wgsl", include_str!("shaders/atmosphere.wgsl")),
     ("fog.wgsl", include_str!("shaders/fog.wgsl")),
@@ -349,6 +350,8 @@ mod tests {
             (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS"]),
             (GLOW, &["RT_LAMP_SHADOWS"]),
             (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS", "RT_BEAM_MAPPED"]),
+            (GLOW, &["LINEAR_OUT", "VOLUMETRIC", "RT_LAMP_SHADOWS", "RT_BEAM_MAPPED", "SHAFT_DEPTH_MS"]),
+            (GLOW, &["LINEAR_OUT", "RT_LAMP_SHADOWS", "SHAFT_DEPTH_MS"]),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             s.composer

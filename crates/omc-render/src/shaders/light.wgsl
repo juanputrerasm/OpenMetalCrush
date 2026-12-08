@@ -8,8 +8,9 @@ enable wgpu_ray_query;
 #import omc::tone::tone_curve
 #ifdef RT_LAMP_SHADOWS
 // The lamps' shadows by rays (rt.wgsl, docs/RAY_TRACING.md), an OpenMetalCrush desktop addition: three.js's spot lights
-// here cast none.
+// here cast none. The trucks' lamps are lights of their own then (lamps.wgsl `lamps_light`), in place of their pools.
 #import omc::rt::{rt_blocked, RT_MASK_ALL}
+#import omc::lamps::lamps_light
 #endif
 
 const PI: f32 = 3.14159265;
@@ -109,6 +110,9 @@ fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 #endif
         sum += view.pool_colour[i].rgb * lit;
     }
+#ifdef RT_LAMP_SHADOWS
+    sum += lamps_light(world, n);
+#endif
     return sum;
 }
 
