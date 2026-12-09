@@ -286,6 +286,10 @@ pub struct MaterialQuery<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResolvedMaps {
     pub pack_index: Option<usize>,
+    /// The packs whose convention sidecar maps (`<STEM>_N.png` and the rest, named by no rule) may serve this
+    /// surface, lowest priority first: every pack except one whose rules name this texture only for other scopes,
+    /// tracks, trucks or models. So a truck's own pack does not lend its tire or running gear maps to other trucks.
+    pub sidecar_packs: Vec<usize>,
     pub normal_map: Option<String>,
     pub orm_map: Option<String>,
     pub roughness_map: Option<String>,
@@ -777,6 +781,17 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 impl MaterialTarget {
+    /// Whether this target names `texture` by its own pattern (a target with no texture pattern names none).
+    pub fn names_texture(&self, texture: Option<&str>) -> bool {
+        match (&self.texture, texture) {
+            (Some(p), Some(v)) => {
+                let stem = asset_stem(v);
+                glob_match(p, v) || (!stem.is_empty() && glob_match(p, &stem))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this target matches `q`.
     pub fn matches(&self, q: &MaterialQuery<'_>) -> bool {
         if !self.scope.matches(q.scope) {
@@ -862,10 +877,15 @@ impl MaterialLayerStack {
         }
         // Layer 2+: external user/community material layer packs in priority order.
         for (pack_idx, pack) in &self.packs {
+            let mut matched = false;
             for rule in &pack.rules {
                 if rule.target.matches(q) {
                     out.apply(&rule.layer, Some(*pack_idx));
+                    matched = true;
                 }
+            }
+            if matched || !pack.rules.iter().any(|rule| rule.target.names_texture(q.texture)) {
+                out.maps.sidecar_packs.push(*pack_idx);
             }
         }
         if !self.auto_synthesize {

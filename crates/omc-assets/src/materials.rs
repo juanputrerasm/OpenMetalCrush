@@ -14,7 +14,7 @@ use crate::image::{decode_true_color_texture, shrink_image, Image};
 use crate::render_data::RenderData;
 use omc_rules::materials::{
     asset_stem, tty_surface_kind, MaterialLayer, MaterialLayerStack, MaterialPackManifest, MaterialQuery, MaterialRule,
-    MaterialScope, MaterialTarget, ResolvedMaterial, SurfacePreset, UvRegionOverride,
+    MaterialScope, MaterialTarget, ResolvedMaps, ResolvedMaterial, SurfacePreset, UvRegionOverride,
 };
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -50,28 +50,10 @@ impl PackFile<'_> {
     }
 }
 
-/// The maps of a built-in pack, from its folder's `maps/`.
-macro_rules! built_in_maps {
-    ($dir:literal: $($name:literal),* $(,)?) => {
-        &[$((concat!("maps/", $name), include_bytes!(concat!("../../../assets/materials/", $dir, "/maps/", $name)) as &[u8])),*]
-    };
-}
-
-/// The material packs built into OpenMetalCrush (`assets/materials/`), loaded as if found on disk unless a pack of
-/// the same name is (`MaterialPackSet::discover`): each one's folder name, manifest and files (paths inside the pack).
-/// Original, clean-room art only: no game data.
-const BUILT_IN_PACKS: [(&str, &str, &[(&str, &[u8])]); 1] = [(
-    "snakebite-pbr",
-    include_str!("../../../assets/materials/snakebite-pbr/pack.json"),
-    built_in_maps!(
-        "snakebite-pbr":
-        "SNAKBIT1_N.png", "SNAKBIT1_ORM.png", "SNAKBIT1_E.png",
-        "SNAKBIT2_N.png", "SNAKBIT2_ORM.png", "SNAKBIT2_E.png",
-        "16GRYL1_N.png", "16GRYL1_ORM.png", "16GRYL2_N.png", "16GRYL2_ORM.png", "16GRYL3_N.png", "16GRYL3_ORM.png",
-        "NEWAXLE_N.png", "NEWAXLE_ORM.png", "BARDRV_N.png", "BARDRV_ORM.png",
-        "SHOCK2_N.png", "SHOCK2_ORM.png", "AXLEBAR2_N.png", "AXLEBAR2_ORM.png",
-    ),
-)];
+// The material packs built into OpenMetalCrush, every folder of `assets/materials/` with a `pack.json` (build.rs):
+// each one's folder name, manifest and files (paths inside the pack). Loaded as if found on disk unless a pack of the
+// same name is (`MaterialPackSet::discover`). Original, clean-room art only: no game data.
+include!(concat!(env!("OUT_DIR"), "/built_in_packs.rs"));
 
 /// One loaded material pack (manifest + where its sidecar maps are): a folder on disk, or built in.
 #[derive(Debug, Clone)]
@@ -85,6 +67,11 @@ pub struct LoadedMaterialPack {
 impl LoadedMaterialPack {
     /// The packs built into OpenMetalCrush (`BUILT_IN_PACKS`).
     pub fn built_in() -> Vec<Self> {
+        Self::built_in_named().into_iter().map(|(_, pack)| pack).collect()
+    }
+
+    /// The built-in packs that parse, each with its folder name.
+    fn built_in_named() -> Vec<(&'static str, Self)> {
         BUILT_IN_PACKS
             .iter()
             .filter_map(|&(dir, manifest, maps)| {
@@ -93,7 +80,7 @@ impl LoadedMaterialPack {
                     manifest.name = dir.to_string();
                 }
                 let files = maps.iter().map(|&(rel, bytes)| (rel.to_ascii_lowercase(), FileSource::Built(bytes))).collect();
-                Some(Self { root: PathBuf::from(format!("<built-in>/{dir}")), manifest, files })
+                Some((dir, Self { root: PathBuf::from(format!("<built-in>/{dir}")), manifest, files }))
             })
             .collect()
     }
@@ -262,14 +249,13 @@ impl MaterialPackSet {
         }
 
         // The built-in packs first, so a pack on disk of the same priority layers over them.
-        let built: Vec<LoadedMaterialPack> = LoadedMaterialPack::built_in()
+        let built: Vec<LoadedMaterialPack> = LoadedMaterialPack::built_in_named()
             .into_iter()
-            .zip(BUILT_IN_PACKS.iter().map(|&(dir, _, _)| dir))
-            .filter(|(pack, dir)| {
+            .filter(|(dir, pack)| {
                 let named = |name: &str| name.eq_ignore_ascii_case(dir) || name.eq_ignore_ascii_case(&pack.manifest.name);
                 !loaded.iter().any(|p| named(&p.manifest.name)) && (enabled_filter.is_empty() || enabled_filter.iter().any(|f| named(f)))
             })
-            .map(|(pack, _)| pack)
+            .map(|(_, pack)| pack)
             .collect();
         loaded.splice(0..0, built);
 
@@ -300,31 +286,19 @@ impl MaterialPackSet {
 
     /// Finds an explicit map path from `resolved.maps` or falls back to convention-based sidecar lookup across packs
     /// (highest priority first).
-    fn find_map(&self, explicit: Option<&str>, pack_index: Option<usize>, stem: &str, suffix: &str) -> Option<Image> {
+    /// An external map: the rule's explicit path in the pack that set it, else in another pack that may serve this
+    /// surface; or else the `<STEM><suffix>` sidecar of such a pack, highest priority first (`ResolvedMaps::sidecar_packs`).
+    fn find_map(&self, explicit: Option<&str>, maps: &ResolvedMaps, stem: &str, suffix: &str) -> Option<Image> {
+        let serving = || maps.sidecar_packs.iter().rev().filter_map(|&i| self.packs.get(i));
         if let Some(rel) = explicit {
-            if let Some(idx) = pack_index {
-                if let Some(file) = self.packs.get(idx).and_then(|p| p.resolve_file(rel)) {
-                    if let Some(img) = Self::load_pack_image(file) {
-                        return Some(img);
-                    }
-                }
-            }
-            for pack in self.packs.iter().rev() {
-                if let Some(file) = pack.resolve_file(rel) {
-                    if let Some(img) = Self::load_pack_image(file) {
-                        return Some(img);
-                    }
-                }
-            }
-        }
-        for pack in self.packs.iter().rev() {
-            if let Some(file) = pack.find_sidecar(stem, suffix) {
-                if let Some(img) = Self::load_pack_image(file) {
+            let own = maps.pack_index.and_then(|i| self.packs.get(i));
+            for pack in own.into_iter().chain(serving()) {
+                if let Some(img) = pack.resolve_file(rel).and_then(Self::load_pack_image) {
                     return Some(img);
                 }
             }
         }
-        None
+        serving().find_map(|pack| pack.find_sidecar(stem, suffix).and_then(Self::load_pack_image))
     }
 
     /// Resolves PBR maps for a single stock texture, combining (in order):
@@ -341,18 +315,18 @@ impl MaterialPackSet {
         cp3_ao: Option<(u32, u32, &[u8])>,
     ) -> SynthesizedPbrMaps {
         let rm = &resolved.maps;
-        let ext_normal = self.find_map(rm.normal_map.as_deref(), rm.pack_index, stem, "_N");
+        let ext_normal = self.find_map(rm.normal_map.as_deref(), rm, stem, "_N");
         let ext_height = if ext_normal.is_none() {
-            self.find_map(rm.height_map.as_deref(), rm.pack_index, stem, "_H")
+            self.find_map(rm.height_map.as_deref(), rm, stem, "_H")
         } else {
             None
         };
-        let ext_orm = self.find_map(rm.orm_map.as_deref(), rm.pack_index, stem, "_ORM");
-        let ext_rough = self.find_map(rm.roughness_map.as_deref(), rm.pack_index, stem, "_R");
-        let ext_metal = self.find_map(rm.metallic_map.as_deref(), rm.pack_index, stem, "_M");
-        let ext_ao = self.find_map(rm.ao_map.as_deref(), rm.pack_index, stem, "_AO");
-        let ext_clearcoat = self.find_map(rm.clearcoat_map.as_deref(), rm.pack_index, stem, "_C");
-        let ext_emissive = self.find_map(rm.emissive_map.as_deref(), rm.pack_index, stem, "_E");
+        let ext_orm = self.find_map(rm.orm_map.as_deref(), rm, stem, "_ORM");
+        let ext_rough = self.find_map(rm.roughness_map.as_deref(), rm, stem, "_R");
+        let ext_metal = self.find_map(rm.metallic_map.as_deref(), rm, stem, "_M");
+        let ext_ao = self.find_map(rm.ao_map.as_deref(), rm, stem, "_AO");
+        let ext_clearcoat = self.find_map(rm.clearcoat_map.as_deref(), rm, stem, "_C");
+        let ext_emissive = self.find_map(rm.emissive_map.as_deref(), rm, stem, "_E");
 
         let mut out = SynthesizedPbrMaps::default();
 
@@ -1228,6 +1202,113 @@ mod tests {
         assert!(!named[0].root.starts_with("<built-in>"));
         assert!(MaterialPackSet::discover(&[], &[], &["another-pack".into()], false).packs.is_empty());
         assert_eq!(MaterialPackSet::discover(&[], &[], &["snakebite-pbr".into()], false).packs.len(), 1);
+    }
+
+    /// Every pack built in (each folder of `assets/materials/` with a `pack.json`, build.rs) is sound: it parses under
+    /// a name no other pack has, every file of its `maps/` is built in, decodes and is used (named by a rule, or the
+    /// sidecar of a texture a rule names), every map a rule names is in the pack, a rule's normal, ORM and emissive maps
+    /// are one size, every normal points outward with unit length, and its maps stay within 4 MiB.
+    #[test]
+    fn every_built_in_pack_is_sound() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
+        let built = LoadedMaterialPack::built_in_named();
+        let mut dirs: Vec<PathBuf> =
+            std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|d| d.join("pack.json").is_file()).collect();
+        dirs.sort();
+        assert_eq!(dirs.len(), built.len(), "every pack folder is built in and parses");
+        let mut names = BTreeSet::new();
+        for dir in &dirs {
+            let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
+            let disk = LoadedMaterialPack::load_dir(dir).unwrap_or_else(|e| panic!("{e}"));
+            let (_, pack) = built.iter().find(|(d, _)| *d == folder).unwrap_or_else(|| panic!("{folder} not built in"));
+            assert!(names.insert(pack.manifest.name.to_ascii_lowercase()), "{folder}: pack name {:?} used twice", pack.manifest.name);
+            assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT, "{folder}");
+            assert!(!pack.manifest.rules.is_empty(), "{folder} has no rules");
+
+            let maps: Vec<&String> = disk.files.keys().filter(|k| k.starts_with("maps/")).collect();
+            assert_eq!(maps.len(), pack.files.len(), "{folder}: every map of the folder is built in");
+            let bytes: usize = pack.files.values().map(|f| if let FileSource::Built(b) = f { b.len() } else { 0 }).sum();
+            assert!(bytes <= 4 << 20, "{folder}: maps take {bytes} bytes, over 4 MiB");
+            let mut images = HashMap::new();
+            for rel in &maps {
+                let file = pack.resolve_file(rel).unwrap_or_else(|| panic!("{folder}/{rel} not built in"));
+                let img = MaterialPackSet::load_pack_image(file).unwrap_or_else(|| panic!("{folder}/{rel} does not decode"));
+                images.insert(rel.to_string(), img);
+            }
+
+            let mut used = BTreeSet::new();
+            for rule in &pack.manifest.rules {
+                let l = &rule.layer;
+                let mut size = |path: &Option<String>| {
+                    let path = path.as_ref()?;
+                    let key = sanitize_rel_path(path).filter(|k| images.contains_key(k));
+                    let key = key.unwrap_or_else(|| panic!("{folder}: rule {:?} names {path}, not in the pack", rule.name));
+                    let size = (images[&key].width, images[&key].height);
+                    used.insert(key);
+                    Some(size)
+                };
+                let sized = [size(&l.normal_map), size(&l.orm_map), size(&l.emissive_map)];
+                for path in [&l.roughness_map, &l.metallic_map, &l.ao_map, &l.clearcoat_map, &l.height_map] {
+                    size(path);
+                }
+                let sized: Vec<_> = sized.into_iter().flatten().collect();
+                assert!(sized.windows(2).all(|w| w[0] == w[1]), "{folder}: rule {:?} maps differ in size: {sized:?}", rule.name);
+            }
+            for rel in &maps {
+                if used.contains(rel.as_str()) {
+                    continue;
+                }
+                let name = Path::new(rel.as_str()).file_stem().unwrap().to_string_lossy().into_owned();
+                let sidecar = name.rsplit_once('_').filter(|(_, suffix)| ["n", "h", "orm", "ao", "r", "m", "c", "e"].contains(suffix));
+                let named = sidecar.is_some_and(|(stem, _)| pack.manifest.rules.iter().any(|r| r.target.names_texture(Some(stem))));
+                assert!(named, "{folder}/{rel} is used by no rule");
+            }
+            for (rel, img) in &images {
+                if !(rel.ends_with("_n.png") || rel.ends_with("_n.tga")) {
+                    continue;
+                }
+                for px in img.rgba.chunks_exact(4) {
+                    let [nx, ny, nz] = [px[0], px[1], px[2]].map(|c| c as f32 / 255.0 * 2.0 - 1.0);
+                    assert!(nz > 0.05, "{folder}/{rel}: a normal points inward ({nz})");
+                    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                    assert!((len - 1.0).abs() < 0.08, "{folder}/{rel}: a normal is not unit length ({len})");
+                }
+            }
+        }
+    }
+
+    /// A truck's own pack does not lend its sidecar maps to other trucks: a stem its rules name only for one truck
+    /// gets its maps on that truck alone, while a pack with no rule naming the stem still serves its sidecar.
+    #[test]
+    fn a_pack_lends_its_sidecars_only_where_its_rules_match() {
+        let tmp = std::env::temp_dir().join(format!("omc-sidecar-scope-{}", std::process::id()));
+        let maps_only = tmp.join("maps-only");
+        let truck_pack = tmp.join("truck-pack");
+        // A 1x1 uncompressed 32-bit TGA, top-left origin: a flat normal.
+        let tga = [&[0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28][..], &[255, 128, 128, 255]].concat();
+        for (dir, manifest, map) in [
+            (&maps_only, r#"{"format":"omc-material-layer","version":1,"name":"maps-only","rules":[]}"#, "OTHERTEX_N.tga"),
+            (
+                &truck_pack,
+                r#"{"format":"omc-material-layer","version":1,"name":"truck-pack","priority":25,"rules":[
+                    {"target":{"scope":"truck-tire","truck":"ONE","texture":"TIRETEX"},"layer":{"preset":"rubber"}}]}"#,
+                "TIRETEX_N.tga",
+            ),
+        ] {
+            std::fs::create_dir_all(dir.join("maps")).unwrap();
+            std::fs::write(dir.join("pack.json"), manifest).unwrap();
+            std::fs::write(dir.join("maps").join(map), &tga).unwrap();
+        }
+        let packs = vec![LoadedMaterialPack::load_dir(&maps_only).unwrap(), LoadedMaterialPack::load_dir(&truck_pack).unwrap()];
+        let set = MaterialPackSet::new(packs, false);
+        let normal = |truck: &str, texture: &str| {
+            let q = MaterialQuery { scope: MaterialScope::TruckTire, truck: Some(truck), texture: Some(texture), ..Default::default() };
+            set.build_pbr_maps(texture, None, &set.stack.resolve(&q), None, None).normal.is_some()
+        };
+        assert!(normal("ONE", "TIRETEX"));
+        assert!(!normal("TWO", "TIRETEX"), "the truck pack's tire map leaked to another truck");
+        assert!(normal("TWO", "OTHERTEX"), "a pack with no rule naming the stem serves its sidecar");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
