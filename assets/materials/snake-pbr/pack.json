@@ -3,12 +3,15 @@
   "version": 1,
   "name": "SNAKE Canyon Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Original clean-room PBR material layer for the stock canyon track SNAKE (Sidewinder Canyon): a parked motorhome with gelcoat paint, tinted glass in rubber gaskets, tyres, chrome hubcaps and ribbed siding, concrete and rusted pit wall blocks with their painted marks kept flat, flat printed arrow and checkpoint sign faces on weathered plywood backs, canvas tents, bleached bone, sandy sign mounds, and dusty canyon dirt, rock and planks. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "description": "Original clean-room PBR material layer for the stock canyon track SNAKE: a parked motorhome with gelcoat paint, tinted glass in rubber gaskets, tyres, chrome hubcaps and ribbed siding, concrete and rusted pit wall blocks with their painted marks kept flat, flat printed arrow and checkpoint sign faces on weathered plywood backs, sandy checkpoint mounds, canvas tents, bleached bone, and the ground: desert hardpan on the canyon floor, churned lanes, cracked silt in the dry washes, eroded sandstone banks and the plank bridges. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
   "priority": 20,
   "rules": [
     {
       "name": "SNAKE motorhome (gelcoat body, tinted glass in gaskets, tyres and chrome hubcaps, ribbed siding)",
-      "target": { "scope": "track-model", "texture": "SRV" },
+      "target": {
+        "scope": "track-model",
+        "texture": "SRV"
+      },
       "layer": {
         "preset": "automotive-paint",
         "clearcoatRoughness": 0.1,
@@ -23,7 +26,10 @@
     },
     {
       "name": "SNAKE pit block with painted lettering (concrete, lettering flat)",
-      "target": { "scope": "track-model", "texture": "PITSIGN1" },
+      "target": {
+        "scope": "track-model",
+        "texture": "PITSIGN1"
+      },
       "layer": {
         "preset": "concrete",
         "normalStrength": 1.0,
@@ -35,7 +41,10 @@
     },
     {
       "name": "SNAKE pit block rusted cladding",
-      "target": { "scope": "track-model", "texture": "PITSIGN2" },
+      "target": {
+        "scope": "track-model",
+        "texture": "PITSIGN2"
+      },
       "layer": {
         "preset": "rusted-metal",
         "normalStrength": 1.0,
@@ -47,7 +56,10 @@
     },
     {
       "name": "SNAKE pit block with a bevelled frame (painted mark flat)",
-      "target": { "scope": "track-model", "texture": "PITSIGN3" },
+      "target": {
+        "scope": "track-model",
+        "texture": "PITSIGN3"
+      },
       "layer": {
         "preset": "concrete",
         "normalStrength": 1.0,
@@ -59,7 +71,10 @@
     },
     {
       "name": "SNAKE pit block grimy concrete",
-      "target": { "scope": "track-model", "texture": "PITSIGN4" },
+      "target": {
+        "scope": "track-model",
+        "texture": "PITSIGN4"
+      },
       "layer": {
         "preset": "concrete",
         "normalStrength": 1.0,
@@ -71,7 +86,10 @@
     },
     {
       "name": "SNAKE arrow sign back (weathered plywood, steel edge strip)",
-      "target": { "scope": "track-model", "texture": "SN4ARW2" },
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4ARW2"
+      },
       "layer": {
         "preset": "wood",
         "normalStrength": 1.0,
@@ -83,7 +101,10 @@
     },
     {
       "name": "SNAKE arrow sign back, other hand (same plywood maps)",
-      "target": { "scope": "track-model", "texture": "SN4ARW22" },
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4ARW22"
+      },
       "layer": {
         "preset": "wood",
         "normalStrength": 1.0,
@@ -95,53 +116,929 @@
     },
     {
       "name": "SNAKE arrow sign faces (printed paint on board, kept flat)",
-      "target": { "scope": "track-model", "texture": "SN4ARW1" },
-      "layer": { "preset": "painted-metal", "roughness": 0.5, "metallic": 0.05, "clearcoat": 0.2, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4ARW1"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.5,
+        "clearcoat": 0.2,
+        "metallic": 0.05,
+        "clearcoatRoughness": 0.3,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.1,
+        "autoSynthesize": false
+      }
     },
     {
       "name": "SNAKE arrow sign faces, other hand (printed paint on board, kept flat)",
-      "target": { "scope": "track-model", "texture": "SN4ARW21" },
-      "layer": { "preset": "painted-metal", "roughness": 0.5, "metallic": 0.05, "clearcoat": 0.2, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4ARW21"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.5,
+        "clearcoat": 0.2,
+        "metallic": 0.05,
+        "clearcoatRoughness": 0.3,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.1,
+        "autoSynthesize": false
+      }
     },
     {
       "name": "SNAKE checkpoint number discs 1 to 5 (printed paint, kept flat)",
-      "target": { "scope": "track-model", "texture": "SN4CHK?1" },
-      "layer": { "preset": "painted-metal", "roughness": 0.48, "metallic": 0.05, "clearcoat": 0.25, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4CHK?1"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.48,
+        "clearcoat": 0.25,
+        "metallic": 0.05,
+        "clearcoatRoughness": 0.3,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.1,
+        "autoSynthesize": false
+      }
     },
     {
-      "name": "SNAKE checkpoint mounds 1 to 5 (packed sandy dirt)",
-      "target": { "scope": "track-model", "texture": "SN4CHK?2" },
-      "layer": { "preset": "sand", "roughness": 0.92, "normalStrength": 1.0, "wetRoughness": 0.4, "wetDarken": 0.36 }
+      "name": "SNAKE checkpoint mounds 1 to 5 (packed sandy earth, grit, pebbles)",
+      "target": {
+        "scope": "track-model",
+        "texture": "SN4CHK?2"
+      },
+      "layer": {
+        "preset": "sand",
+        "roughness": 0.92,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/SN4CHK2_N.png",
+        "ormMap": "maps/SN4CHK2_ORM.png"
+      }
     },
     {
       "name": "SNAKE pit tents (canvas)",
-      "target": { "scope": "track-model", "texture": "STENT?" },
-      "layer": { "preset": "fabric", "roughness": 0.9, "normalStrength": 0.8, "aoStrength": 0.7, "wetRoughness": 0.7, "wetDarken": 0.32 }
+      "target": {
+        "scope": "track-model",
+        "texture": "STENT?"
+      },
+      "layer": {
+        "preset": "fabric",
+        "roughness": 0.9,
+        "normalStrength": 0.8,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.7,
+        "wetDarken": 0.32
+      }
     },
     {
       "name": "SNAKE cattle skeleton (bleached bone)",
-      "target": { "scope": "track-model", "texture": "SKELTN?" },
-      "layer": { "preset": "generic", "roughness": 0.66, "metallic": 0.0, "clearcoat": 0.05, "normalStrength": 0.8, "aoStrength": 0.75, "wetRoughness": 0.45, "wetDarken": 0.18 }
+      "target": {
+        "scope": "track-model",
+        "texture": "SKELTN?"
+      },
+      "layer": {
+        "preset": "generic",
+        "roughness": 0.66,
+        "metallic": 0.0,
+        "clearcoat": 0.05,
+        "normalStrength": 0.8,
+        "aoStrength": 0.75,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.18
+      }
     },
     {
-      "name": "SNAKE terrain: dusty canyon dirt",
-      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "dirt" },
-      "layer": { "preset": "dirt", "roughness": 0.93, "normalStrength": 1.05, "aoStrength": 0.75, "wetRoughness": 0.38, "wetDarken": 0.4 }
+      "name": "SNAKE ground: dirt (the course's churned lanes)",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.93,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.4,
+        "autoSynthesize": false,
+        "normalMap": "maps/CHURN_N.png",
+        "ormMap": "maps/CHURN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
     },
     {
-      "name": "SNAKE terrain: default ground (canyon dirt)",
-      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "default" },
-      "layer": { "preset": "dirt", "roughness": 0.93, "normalStrength": 1.05, "aoStrength": 0.75, "wetRoughness": 0.38, "wetDarken": 0.4 }
+      "name": "SNAKE ground: default (the canyon floor's mixed tiles: hardpan)",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.38,
+        "autoSynthesize": false,
+        "normalMap": "maps/HARDPAN_N.png",
+        "ormMap": "maps/HARDPAN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
     },
     {
-      "name": "SNAKE terrain: sandstone canyon rock",
-      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "rock" },
-      "layer": { "preset": "rock", "roughness": 0.88, "normalStrength": 1.3, "aoStrength": 0.85, "wetRoughness": 0.36, "wetDarken": 0.3 }
+      "name": "SNAKE ground: rock (the trench banks' eroded sandstone)",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "surfaceKind": "rock"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/BANK_N.png",
+        "ormMap": "maps/BANK_ORM.png",
+        "mapSpace": "tile"
+      }
     },
     {
-      "name": "SNAKE terrain: weathered plank decking",
-      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "wood" },
-      "layer": { "preset": "wood", "roughness": 0.8, "normalStrength": 1.0, "aoStrength": 0.8, "wetRoughness": 0.42, "wetDarken": 0.32 }
+      "name": "SNAKE ground: wood (the plank bridges)",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "surfaceKind": "wood"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.84,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.32
+      }
+    },
+    {
+      "name": "SNAKE ground: the canyon floor (SN4DRC tiles): hardpan",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DRC*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.38,
+        "autoSynthesize": false,
+        "normalMap": "maps/HARDPAN_N.png",
+        "ormMap": "maps/HARDPAN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
+    },
+    {
+      "name": "SNAKE ground: the dry washes (SN4DRE tiles): cracked silt",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DRE*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.82,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.26,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/WASH_N.png",
+        "ormMap": "maps/WASH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "SNAKE ground: the dry washes (the SN4MA block): cracked silt",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4MA*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.82,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.26,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/WASH_N.png",
+        "ormMap": "maps/WASH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE126): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE126"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE127): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE127"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE130): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE130"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE131): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE131"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE144): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE144"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE145): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE145"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE148): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE148"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE149): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE149"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE162): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE162"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE163): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE163"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE166): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE166"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE167): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE167"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE180): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE180"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE181): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE181"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE184): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE184"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE185): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE185"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE138): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE138"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE139): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE139"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE142): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE142"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE143): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE143"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE156): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE156"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE157): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE157"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE160): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE160"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE161): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE161"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE174): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE174"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE175): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE175"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE178): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE178"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE179): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE179"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE192): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE192"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE193): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE193"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE196): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE196"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: the long trenches' banks (SN4DE197): rills down the fall line",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4DE197"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/RILLS_N.png",
+        "ormMap": "maps/RILLS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: west bridge deck (SN4BRD00): weathered timbers",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4BRD00"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.84,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_W_N.png",
+        "ormMap": "maps/DECK_W_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SNAKE ground: east bridge deck (SN4BRD01): weathered timbers",
+      "target": {
+        "scope": "terrain",
+        "track": "SNAKE",
+        "texture": "SN4BRD01"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.84,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_E_N.png",
+        "ormMap": "maps/DECK_E_ORM.png",
+        "mapSpace": "tile"
+      }
     }
   ]
 }

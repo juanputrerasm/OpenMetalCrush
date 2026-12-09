@@ -795,15 +795,22 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
         let pbr_dist = distance(view.eye.xyz, in.world);
         let pbr_fade = 1.0 - smoothstep(45.0, 260.0, pbr_dist);
+        // OMC only: snow lying on the ground hides the tile under it, its relief, its maps and its hollows' shade, as
+        // much as it covers it (the snow's own values take the rest, below).
+#ifdef GROUND_WEATHER
+        let bare = 1.0 - snow;
+#else
+        let bare = 1.0;
+#endif
         // OMC only: the slot's normal map in place of that relief, as strong as its normal strength and the relief
         // strength, faded toward flat as that is but over a distance that grows with its repeat (8 ft and under as the
         // relief; a tile's map over its 32 ft cell). Where a face takes a world map only in part, the relief has the rest.
         let has_map_n = (map_flags & 1u) != 0u;
-        let relief_w = select(1.0, 1.0 - map_up, has_map_n);
+        let relief_w = select(1.0, 1.0 - map_up, has_map_n) * bare;
         if has_map_n {
             let world_space = (map_flags & 4u) != 0u;
             let reach = max(select(32.0, map_feet, world_space) / 8.0, 1.0);
-            let map_s = g_nscale * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist)) * map_up;
+            let map_s = g_nscale * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist)) * map_up * bare;
             if map_s > 0.001 {
                 n = ground_map_normal(vec3<f32>(map_n.xy * map_s, max(map_n.z, 0.05)), n, world_space, wx, wy, across, down);
             }
@@ -819,12 +826,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             n = normalize(n + relief);
         }
         // Subtle cavity AO from tile luminance depressions.
-        var g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6);
+        var g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6 * bare);
         if (map_flags & 2u) != 0u {
             // OMC only: the slot's ORM map: its occlusion over that (by the slot's AO strength), and its roughness, metal
             // and clear coat in place of the slot's values, as much as the face takes the map. The weather below works on
             // them as on those.
-            g_ao *= mix(1.0, map_orm.r, g_ao_str * map_up);
+            g_ao *= mix(1.0, map_orm.r, g_ao_str * map_up * bare);
             g_rough = mix(g_rough, clamp(map_orm.g, 0.06, 1.0), map_up);
             g_metal = mix(g_metal, map_orm.b, map_up);
             g_coat = mix(g_coat, map_orm.a, map_up);

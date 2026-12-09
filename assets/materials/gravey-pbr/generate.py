@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Clean-room PBR maps for the stock graveyard track GRAVEY (brick gate columns, wrought iron gate and fence, stone
 mausoleum, sandstone tomb, obelisk spire, granite headstones, lacquered coffins, checkpoint markers and dead trees; the
-textures live in JUNK.POD).
+textures live in JUNK.POD), and its ground: dead turf, the gravelled lanes and the turned soil of the trench banks.
 
 Every map is built from coordinates, procedural shapes and seeded noise (docs/PBR_MATERIALS.md). No game file is read:
 the rectangles, polygons and lines below were measured by eye on the stock sheets, in their own 256x256 pixels.
-Inscriptions, numbers and carved ornaments stay flat so the stock art reads as painted.
+Inscriptions, numbers and carved ornaments stay flat so the stock art reads as painted. The ground's maps were judged
+by eye in renders at game distance; pack.json's terrain rules name the tiles and kinds they go on.
 
     python3 assets/materials/gravey-pbr/generate.py
 """
@@ -14,6 +15,7 @@ import os
 import sys
 
 import numpy as np
+from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -377,12 +379,275 @@ def headstone():
     return s.save(MAPS, "HSTONE", strength=2.0, wrap=True)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The ground. Heights are in feet, so `save_ground` turns them into normals at their true slope times a relief factor
+# (each map's own, set by eye in renders at game distance). A world map lies with its +X along game +X and its top
+# toward game +Z, and repeats every `feet`; a tile map covers the 64x64 tile as its diffuse does (texel 0 at its left
+# edge), of which a cell shows texels 2 to 62 (60 texels over 32 ft).
+
+CELL_FT = 32.0
+SHOWN = 60  # texels of a tile a cell shows
+
+
+def unit(f):
+    f = f - f.mean()
+    return f / (f.std() + 1e-9)
+
+
+def wnoise(n, cells, octaves, seed, cells_y=None):
+    """Tileable fbm on an n x n map, zero mean and unit deviation."""
+    return unit(pg.fbm(n, n, cells, cells_y or cells, octaves, seed))
+
+
+def cavity_ao(height, radius, depth, amount, wrap=True, floor=0.3):
+    """Occlusion where the ground lies below its surroundings (`radius` map pixels): `amount` at `depth` feet down."""
+    blur = pg.box_blur(height, radius, wrap)
+    return np.clip(1.0 - amount * np.clip((blur - height) / depth, 0.0, 1.0), floor, 1.0)
+
+
+def save_rgb(path, rgba):
+    """An RGB PNG (the alpha a ground map does not need costs bytes; the engine reads it as opaque)."""
+    Image.fromarray(np.ascontiguousarray(rgba[..., :3]), mode="RGB").save(path, optimize=True)
+
+
+def save_ground(stem, height, ao, rough, ppf, wrap=True, relief=1.0, metal=None):
+    """`<stem>_N.png` at `relief` times the true slope (`ppf` map pixels a foot; pbrgen's Scharr step spans two
+    pixels) and `<stem>_ORM.png`, both RGB: with no alpha the ORM leaves the clear coat at the rule's value. Relief of
+    an inch or two would barely shade at game distance under the painted art, so the ground's maps lean their slopes
+    up. Occlusion, roughness and metal go in 1/127 steps, finer than shows under the art, which keeps the maps small."""
+    os.makedirs(MAPS, exist_ok=True)
+    save_rgb(os.path.join(MAPS, f"{stem}_N.png"), pg.height_to_normal(height, 0.5 * ppf * relief, wrap))
+    zero = np.zeros_like(ao)
+    step = lambda v: np.round(np.clip(v, 0.0, 1.0) * 127.0) / 127.0  # noqa: E731
+    save_rgb(os.path.join(MAPS, f"{stem}_ORM.png"),
+             pg.pack_orm(step(ao), step(rough), zero if metal is None else step(metal), zero))
+    return [f"{stem}_N.png", f"{stem}_ORM.png"]
+
+
+def lattice(seed, cells_x, cells_y):
+    return np.random.default_rng(seed).random((cells_y, cells_x)).astype(np.float32)
+
+
+def pnoise_at(u, v, cells_u, cells_v, seed, octaves=1):
+    """Smooth value noise in [0, 1] at (u, v), periodic with period 1 in both, `cells_u` x `cells_v` lattice cells over
+    a period (doubling with each octave)."""
+    acc = np.zeros_like(u, dtype=np.float32)
+    amp, norm = 1.0, 0.0
+    for o in range(octaves):
+        cu, cv = int(cells_u * 2 ** o), int(cells_v * 2 ** o)
+        g = lattice(seed + 31 * o, cu, cv)
+        x, y = (u % 1.0) * cu, (v % 1.0) * cv
+        x0, y0 = np.floor(x).astype(np.int32), np.floor(y).astype(np.int32)
+        tx, ty = x - x0, y - y0
+        tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+        x0, y0 = x0 % cu, y0 % cv
+        x1, y1 = (x0 + 1) % cu, (y0 + 1) % cv
+        a = g[y0, x0] * (1 - tx) + g[y0, x1] * tx
+        b = g[y1, x0] * (1 - tx) + g[y1, x1] * tx
+        acc += amp * (a * (1 - ty) + b * ty)
+        norm += amp
+        amp *= 0.5
+    return acc / norm
+
+
+def map_uv(n):
+    u = (np.arange(n, dtype=np.float32) + 0.5) / n
+    return np.meshgrid(u, u)
+
+
+def streaks(n, p, q, across_px, along_px, seed, octaves=2):
+    """Tileable streaks along the whole-number direction (p, q) (image x right, y down), `across_px` map pixels from
+    streak to streak and about `along_px` long: zero mean, unit deviation."""
+    xx, yy = map_uv(n)
+    ln = float(np.hypot(p, q))
+    a = xx * p + yy * q
+    c = -xx * q + yy * p
+    cells_c = max(2, int(round(n / (across_px * ln))))
+    cells_a = max(2, int(round(n / (along_px * ln))))
+    return unit(pnoise_at(a, c, cells_a, cells_c, seed, octaves))
+
+
+def worley_at(u, v, cells, seed, jitter=0.85):
+    """Tileable cellular noise at (u, v) (period 1, `cells` x `cells` jittered sites): (F1, F2) in cell widths and the
+    nearest site's index."""
+    rng = np.random.default_rng(seed)
+    px = np.arange(cells)[None, :] + 0.5 + (rng.random((cells, cells)) - 0.5) * jitter
+    py = np.arange(cells)[:, None] + 0.5 + (rng.random((cells, cells)) - 0.5) * jitter
+    xx, yy = (u % 1.0) * cells, (v % 1.0) * cells
+    ci, cj = np.floor(xx).astype(np.int32), np.floor(yy).astype(np.int32)
+    f1 = np.full(u.shape, 1e9, np.float32)
+    f2 = np.full(u.shape, 1e9, np.float32)
+    idx = np.zeros(u.shape, np.int32)
+    for dj in (-1, 0, 1):
+        for di in (-1, 0, 1):
+            gi, gj = ci + di, cj + dj
+            wi, wj = gi % cells, gj % cells
+            dd = np.hypot(xx - (px[wj, wi] + (gi - wi)), yy - (py[wj, wi] + (gj - wj)))
+            closer = dd < f1
+            f2 = np.where(closer, f1, np.minimum(f2, dd))
+            idx = np.where(closer, wj * cells + wi, idx)
+            f1 = np.where(closer, dd, f1)
+    return f1, f2, idx
+
+
+def worley(n, cells, seed, jitter=0.85, warp=0.0, warp_cells=4, warp_seed=0):
+    """`worley_at` over an n x n map, its coordinates pushed about by up to `warp` cells (irregular cells)."""
+    u, v = map_uv(n)
+    if warp:
+        u = u + warp / cells * (pnoise_at(u, v, warp_cells, warp_cells, warp_seed, 3) - 0.5) * 2.0
+        v = v + warp / cells * (pnoise_at(u, v, warp_cells, warp_cells, warp_seed + 7, 3) - 0.5) * 2.0
+    return worley_at(u, v, cells, seed, jitter)
+
+
+def stones(n, ppf, count, radius_ft, seed, density=None, flat=0.45, embed=0.5, wrap=True, rng_rough=(0.72, 0.82),
+           lobes=(0.12, 0.07), elong=(0.55, 0.4)):
+    """Stones set in the ground: returns (height above the ground, roughness, mask). Each is a flattish dome with an
+    irregular outline (`radius_ft` (median, spread) lognormal), placed where `density` (0..1) lets it."""
+    rng = np.random.default_rng(seed)
+    top = np.full((n, n), -1.0, np.float32)
+    rough = np.zeros((n, n), np.float32)
+    placed = 0
+    tries = 0
+    while placed < count and tries < count * 20:
+        tries += 1
+        cx, cy = rng.random(2) * n
+        if density is not None and rng.random() > density[int(cy) % n, int(cx) % n]:
+            continue
+        r_ft = float(np.clip(radius_ft[0] * np.exp(rng.normal(0.0, radius_ft[1])), max(radius_ft[0] * 0.5, 1.8 / ppf),
+                             radius_ft[0] * 3.5))
+        r = r_ft * ppf
+        a = r * (0.75 + 0.25 * rng.random())
+        b = a * (elong[0] + elong[1] * rng.random())
+        th = rng.random() * np.pi
+        ext = int(np.ceil(a * 1.3)) + 2
+        icx, icy = int(np.floor(cx)), int(np.floor(cy))
+        ys = np.arange(icy - ext, icy + ext + 1)
+        xs = np.arange(icx - ext, icx + ext + 1)
+        gx, gy = np.meshgrid(xs + 0.5 - cx, ys + 0.5 - cy)
+        lx = gx * np.cos(th) + gy * np.sin(th)
+        ly = -gx * np.sin(th) + gy * np.cos(th)
+        ang = np.arctan2(ly, lx)
+        p1, p2 = rng.random(2) * 2 * np.pi
+        edge = 1.0 + lobes[0] * np.sin(3 * ang + p1) + lobes[1] * np.sin(5 * ang + p2)
+        q = (lx / a) ** 2 + (ly / b) ** 2
+        q = q / (edge * edge)
+        rho = np.sqrt(q)
+        dome = pg.smoothstep(1.0, 1.0 - flat, rho) * (1.0 - 0.3 * q)
+        tilt = (rng.random() - 0.5) * 0.3 * (lx / a)
+        h = np.where(q < 1.0, r_ft * embed * (dome + tilt * dome), -1.0).astype(np.float32)
+        if wrap:
+            iy, ix = np.ix_(ys % n, xs % n)
+        else:
+            keep_y, keep_x = (ys >= 0) & (ys < n), (xs >= 0) & (xs < n)
+            h = h[np.ix_(keep_y, keep_x)]
+            iy, ix = np.ix_(ys[keep_y], xs[keep_x])
+        cur = top[iy, ix]
+        win = h > cur
+        top[iy, ix] = np.where(win, h, cur)
+        rough[iy, ix] = np.where(win, rng_rough[0] + (rng_rough[1] - rng_rough[0]) * rng.random(), rough[iy, ix])
+        placed += 1
+    mask = (top > 0.0).astype(np.float32)
+    return np.maximum(top, 0.0), rough, mask
+
+
+def shown(n):
+    """The map pixels over the 60 texels a cell shows, on an n x n tile map."""
+    return SHOWN * n // 64
+
+
+def tile_wrap(f, n):
+    """An n x n tile map from a field `f` drawn periodic over the 60 texels a cell shows (shown(n) pixels square), its
+    origin at texel 2, so a tile meets its own copies and its turned neighbours where its art does."""
+    idx = (np.arange(n) - 2 * (n // 64)) % f.shape[0]
+    return f[np.ix_(idx, idx)]
+
+
+DIRS = [(1, 0), (2, 1), (1, 1), (1, 2), (0, 1), (-1, 2), (-1, 1), (-2, 1)]
+
+
+def matted(n, across_px, along_px, seed, field_cells=3, sigma=0.32):
+    """Blades lying matted, combed one way in a patch and another way in the next: streaks along eight whole-number
+    directions blended by a smooth field of angles. Zero mean, about unit deviation."""
+    u, v = map_uv(n)
+    theta = np.pi * (pnoise_at(u, v, field_cells, field_cells, seed, 3) * 2.0 % 1.0)
+    acc = np.zeros((n, n), np.float32)
+    wsum = np.zeros((n, n), np.float32)
+    for k, (p, q) in enumerate(DIRS):
+        phi = np.arctan2(q, p) % np.pi
+        d = (theta - phi + 0.5 * np.pi) % np.pi - 0.5 * np.pi
+        w = np.exp(-(d / sigma) ** 2)
+        acc += w * streaks(n, p, q, across_px, along_px, seed + 10 + k)
+        wsum += w
+    return unit(acc / np.maximum(wsum, 1e-6))
+
+
+def turf(n=512, feet=16.0):
+    """Graveyard turf: dead grass in soft tussocks, combed one way in a patch and another in the next, over lumpy
+    loam with bare earth between."""
+    ppf = n / feet
+    cover = pg.smoothstep(-0.6, 0.7, wnoise(n, 5, 3, 1101) + 0.5 * wnoise(n, 16, 2, 1109))
+    f1, f2, idx = worley(n, 24, 1102, 0.9, warp=0.6, warp_cells=8, warp_seed=1110)
+    lift = np.random.default_rng(1103).random(24 * 24).astype(np.float32)[idx]
+    tuss = np.exp(-(f1 / 0.5) ** 2) * (0.5 + 0.5 * lift)
+    blades = matted(n, 3.0, 12.0, 1104, field_cells=8, sigma=0.4)
+    fine = wnoise(n, 96, 2, 1105)
+    mat = cover * (0.03 * tuss + 0.008 * blades * (0.6 + 0.4 * tuss) + 0.003 * fine)
+    hummock = pg.smoothstep(-0.4, 1.6, wnoise(n, 12, 2, 1112))
+    base = 0.06 * hummock + 0.035 * wnoise(n, 4, 3, 1106) + 0.01 * wnoise(n, 14, 2, 1107)
+    crumb = 0.004 * wnoise(n, 48, 2, 1111) * (1.0 - cover)
+    h = base + mat + crumb
+    ao = cavity_ao(h, 5, 0.03, 0.3, floor=0.7)
+    rough = 0.94 - 0.05 * cover * tuss
+    return save_ground("TURF", h, ao, rough, ppf, relief=2.0)
+
+
+def path(n=512, feet=16.0):
+    """The paths: earth packed hard by the trucks and gravel pressed into it, a few bigger stones."""
+    ppf = n / feet
+    base = 0.035 * wnoise(n, 6, 3, 1201) + 0.008 * wnoise(n, 20, 2, 1202)
+    dens = np.clip(0.35 + 0.65 * pg.smoothstep(-1.0, 1.0, wnoise(n, 6, 3, 1203)), 0, 1)
+    g, grough, gmask = stones(n, ppf, 900, (0.05, 0.3), 1204, dens, embed=0.4, rng_rough=(0.6, 0.72))
+    m, mrough, mmask = stones(n, ppf, 300, (0.09, 0.3), 1207, dens, embed=0.35, rng_rough=(0.6, 0.72))
+    g = np.maximum(g, m)
+    grough = np.where(m >= g, mrough, grough)
+    gmask = np.maximum(gmask, mmask)
+    b, brough, bmask = stones(n, ppf, 120, (0.16, 0.3), 1205, None, embed=0.4, rng_rough=(0.62, 0.74))
+    win = b > g
+    top = np.maximum(g, b)
+    srough = np.where(win, brough, grough)
+    smask = np.maximum(gmask, bmask)
+    h = base + 0.25 * top + 0.003 * wnoise(n, 64, 2, 1206)
+    ao = cavity_ao(base, 6, 0.03, 0.3, floor=0.6)
+    rough = 0.86 * (1 - smask) + srough * smask
+    return save_ground("PATH", h, ao, rough, ppf, relief=3.0)
+
+
+def soil(n=512):
+    """Freshly turned grave soil on the trench's banks (a tile map, for they are steep): crumbly clods of loam of every
+    size heaped loose, dark gaps between them."""
+    p = shown(n)
+    ppf = p / CELL_FT
+    base = 0.05 * wnoise(p, 8, 3, 1305) - 0.04
+    big, brough, bmask = stones(p, ppf, 900, (0.22, 0.35), 1301, None, flat=0.8, embed=0.55, rng_rough=(0.9, 0.96),
+                                lobes=(0.18, 0.1), elong=(0.6, 0.35))
+    mid, mrough, mmask = stones(p, ppf, 6000, (0.1, 0.45), 1302, None, flat=0.8, embed=0.6, rng_rough=(0.9, 0.96),
+                                lobes=(0.2, 0.12), elong=(0.55, 0.4))
+    top = np.maximum(big, mid)
+    cl = np.maximum(bmask, mmask)
+    crumb = 0.008 * wnoise(p, 80, 3, 1304) * (0.4 + 0.6 * cl)
+    h = np.maximum(base, base * 0.3 + top) + crumb
+    ao = cavity_ao(h, 4, 0.05, 0.6, floor=0.35)
+    rough = 0.95 - 0.02 * cl
+    h, ao, rough = (tile_wrap(f, n) for f in (h, ao, rough))
+    return save_ground("SOIL", h, ao, rough, ppf, wrap=False, relief=2.0)
+
+
 def main():
     os.makedirs(MAPS, exist_ok=True)
     for f in os.listdir(MAPS):
         os.remove(os.path.join(MAPS, f))
     written = []
-    for fn in (column, mausoleum, tomb, spire, coffin, marker, fence, gate, dead_tree, headstone):
+    for fn in (column, mausoleum, tomb, spire, coffin, marker, fence, gate, dead_tree, headstone, turf, path, soil):
         written += fn()
     print("\n".join(written))
 

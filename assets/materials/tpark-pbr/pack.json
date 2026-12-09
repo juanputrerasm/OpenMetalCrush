@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Thunder Park Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Clean-room PBR material layer for the stock Thunder Park track (TPARK.SIT): a barn-red plank barn with a cedar shake roof, the old tower's iron-banded staves, lap siding, rubble stone and shingles, weathered split-rail fences, painted checkpoint boards with bolts, creosoted utility poles, flat reflective crossing signs on galvanized pipe, and terrain tuned for dry pasture and a dirt track that turns to mud in the rain. Every map is procedural; contains zero game data.",
+  "description": "Clean-room PBR material layer for the stock Thunder Park track (TPARK.SIT): a barn-red plank barn with a cedar shake roof, the old tower's iron-banded staves, lap siding, rubble stone and shingles, weathered split-rail fences, painted checkpoint boards with bolts, creosoted utility poles, flat reflective crossing signs on galvanized pipe; world-space ground maps for the tussocky pasture, the farm dirt crossed by old tire tracks and the gravel lane's crushed stone, and tile maps for the railroad's ballast, ties, plates and rails and the bridge's concrete deck and kerb. Every map is procedural; contains zero game data.",
   "priority": 20,
   "rules": [
     {
@@ -429,7 +429,7 @@
       }
     },
     {
-      "name": "Thunder Park pasture: dry grass",
+      "name": "Thunder Park ground: pasture (grass): tussocky grass",
       "target": {
         "scope": "terrain",
         "track": "TPARK",
@@ -437,14 +437,20 @@
       },
       "layer": {
         "preset": "grass",
-        "roughness": 0.92,
-        "normalStrength": 0.85,
-        "wetRoughness": 0.55,
-        "wetDarken": 0.24
+        "roughness": 0.9,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/PASTURE_N.png",
+        "ormMap": "maps/PASTURE_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
       }
     },
     {
-      "name": "Thunder Park dirt track: packed farm dirt that turns to slick mud",
+      "name": "Thunder Park ground: the dirt track and the fields (dirt): packed farm soil and old tire tracks, slick when wet",
       "target": {
         "scope": "terrain",
         "track": "TPARK",
@@ -452,40 +458,322 @@
       },
       "layer": {
         "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.05,
-        "wetRoughness": 0.38,
-        "wetDarken": 0.36
+        "roughness": 0.88,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/FARMDIRT_N.png",
+        "ormMap": "maps/FARMDIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
       }
     },
     {
-      "name": "Thunder Park default ground: dirt",
-      "target": {
-        "scope": "terrain",
-        "track": "TPARK",
-        "surfaceKind": "default"
-      },
-      "layer": {
-        "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.0,
-        "wetRoughness": 0.4,
-        "wetDarken": 0.34
-      }
-    },
-    {
-      "name": "Thunder Park crossing: weathered concrete",
+      "name": "Thunder Park ground: the gravel lane (cement): crushed stone rolled into fines",
       "target": {
         "scope": "terrain",
         "track": "TPARK",
         "surfaceKind": "cement"
       },
       "layer": {
-        "preset": "concrete",
+        "preset": "rock",
         "roughness": 0.82,
-        "normalStrength": 0.9,
+        "normalStrength": 1.6,
+        "aoStrength": 0.85,
         "wetRoughness": 0.34,
-        "wetDarken": 0.28
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/GRAVEL_N.png",
+        "ormMap": "maps/GRAVEL_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
+      }
+    },
+    {
+      "name": "Thunder Park ground: default (the grass tiles of no kind)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.9,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/PASTURE_N.png",
+        "ormMap": "maps/PASTURE_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
+      }
+    },
+    {
+      "name": "Thunder Park ground: railroad crossing, dirt and ballast (TP8RR*)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8RR*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/FARMDIRT_N.png",
+        "ormMap": "maps/FARMDIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
+    },
+    {
+      "name": "Thunder Park ground: railroad crossing, dirt and ballast (TP8BBQ*)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8BBQ*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/FARMDIRT_N.png",
+        "ormMap": "maps/FARMDIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
+    },
+    {
+      "name": "Thunder Park ground: dirt and grass (TP8NN*)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8NN*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/FARMDIRT_N.png",
+        "ormMap": "maps/FARMDIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
+    },
+    {
+      "name": "Thunder Park ground: dirt with gravel patches (TP8QT*)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8QT*"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/FARMDIRT_N.png",
+        "ormMap": "maps/FARMDIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
+      }
+    },
+    {
+      "name": "Thunder Park ground: railroad (TP8TK00): ballast, timber ties, steel tie plates and rails",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8TK00"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.84,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.24,
+        "autoSynthesize": false,
+        "normalMap": "maps/RAILS_N.png",
+        "ormMap": "maps/RAILS_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge deck (TP8BG00): concrete, stone kerb at the left",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8BG00"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_L_N.png",
+        "ormMap": "maps/DECK_L_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge deck (TP8BG01): concrete, stone kerb at the right",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8BG01"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_R_N.png",
+        "ormMap": "maps/DECK_R_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge end (TP8ZG00): the course's dirt over the deck",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8ZG00"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_END_SL_N.png",
+        "ormMap": "maps/DECK_END_SL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge end (TP8ZG01): the course's dirt over the deck",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8ZG01"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_END_SR_N.png",
+        "ormMap": "maps/DECK_END_SR_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge end (TP8XG00): the course's dirt over the deck",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8XG00"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_END_NL_N.png",
+        "ormMap": "maps/DECK_END_NL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge end (TP8XG01): the course's dirt over the deck",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8XG01"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/DECK_END_NR_N.png",
+        "ormMap": "maps/DECK_END_NR_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Thunder Park ground: bridge wall (TP8BR00): dry-laid stone, relief from its own art",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "TP8BR00"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "normalStrength": 1.1,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.3
+      }
+    },
+    {
+      "name": "Thunder Park ground: ground box undersides (MARKMTLX)",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "texture": "MARKMTLX"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.86,
+        "metallic": 0.0,
+        "normalStrength": 0.8,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.25
       }
     }
   ]

@@ -3,7 +3,7 @@
   "version": 1,
   "name": "WAR Arena Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Original clean-room PBR material layer for the stock arena track WAR: cast concrete walls with panel joints and recessed vents, steel porthole hatches with rusted spoked covers, riveted steel straps, bevelled number plaques kept flat where the numbers are painted, flaking rusted plates with flanged lightening holes, a louvred pump house with a rusted corrugated sheet, weathered stake logs with painted bands, and packed arena dirt. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "description": "Original clean-room PBR material layer for the stock arena track WAR: cast concrete walls with panel joints and recessed vents, steel porthole hatches with rusted spoked covers, riveted steel straps, bevelled number plaques kept flat where the numbers are painted, flaking rusted plates with flanged lightening holes, a louvred pump house with a rusted corrugated sheet, weathered stake logs with painted bands, and the arena's dried mud, crazed into curled plates and split by cracks (one world map over all the ground). Maps are built from math and seeded noise only and contain zero copyrighted game data.",
   "priority": 20,
   "rules": [
     {
@@ -119,27 +119,37 @@
       }
     },
     {
-      "name": "WAR terrain: packed, damp arena dirt",
+      "name": "WAR terrain: packed arena dirt (the crazed crust's world map, on the tops of the boxes)",
       "target": { "scope": "terrain", "track": "WAR", "surfaceKind": "dirt" },
       "layer": {
         "preset": "dirt",
         "roughness": 0.88,
-        "normalStrength": 1.1,
+        "normalStrength": 1.4,
         "aoStrength": 0.78,
         "wetRoughness": 0.34,
-        "wetDarken": 0.36
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/ARENA_N.png",
+        "ormMap": "maps/ARENA_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     },
     {
-      "name": "WAR terrain: default ground (arena dirt)",
+      "name": "WAR terrain: default ground, all of the arena (dried mud crazed into plates about 1.3 ft across, deeper cracks between 5 ft blocks, dusty patches, grit and small stones; world map every 16 ft)",
       "target": { "scope": "terrain", "track": "WAR", "surfaceKind": "default" },
       "layer": {
         "preset": "dirt",
         "roughness": 0.88,
-        "normalStrength": 1.1,
+        "normalStrength": 1.4,
         "aoStrength": 0.78,
         "wetRoughness": 0.34,
-        "wetDarken": 0.36
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/ARENA_N.png",
+        "ormMap": "maps/ARENA_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     }
   ]

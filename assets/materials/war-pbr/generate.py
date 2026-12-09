@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Clean-room PBR maps for the stock arena track WAR (its checkpoint arches, pump house, pipes, ramps, guard arches and
-spike stakes; the textures live in SNAKE.POD).
+spike stakes; the textures live in SNAKE.POD), and one world map for the arena's ground (ARENA, 16 feet a repeat):
+the dried mud's own fine crazing, under the big cracks and scorch marks the stock tiles paint. pack.json is written by
+hand.
 
 Every map is built from coordinates, procedural shapes and seeded noise (docs/PBR_MATERIALS.md). No game file is read:
 the rectangles and ellipses below were measured by eye on the stock sheets, in their own 256x256 pixels.
@@ -324,6 +326,112 @@ def lenspik2():
     return s.save(MAPS, "LENSPIK2", strength=2.2)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The arena floor: one world map for all of WAR's ground (every tile is of the default kind), the dried mud's own fine
+# crazing under the big cracks and scorch marks the stock tiles paint.
+
+
+def sstep(e0, e1, x):
+    """Smoothstep whose edges may be arrays."""
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def wnoise(n, cells, octaves, seed):
+    """Tileable fbm on an n x n world map, zero mean and unit deviation."""
+    f = pg.fbm(n, n, cells, cells, octaves, seed)
+    f = f - f.mean()
+    return f / (f.std() + 1e-9)
+
+
+def cavity_ao(height, radius, depth, amount, floor=0.3):
+    """Occlusion where the ground lies below its surroundings (`radius` map pixels): `amount` at `depth` feet down."""
+    blur = pg.box_blur(height, radius, True)
+    return np.clip(1.0 - amount * np.clip((blur - height) / depth, 0.0, 1.0), floor, 1.0)
+
+
+def save_ground(stem, height, ao, rough, ppf, relief=1.0):
+    """`<stem>_N.png` at `relief` times the true slope (`ppf` map pixels a foot; pbrgen's Scharr step spans two
+    pixels) and `<stem>_ORM.png` (no metal, no clear coat), occlusion and roughness in 1/127 steps."""
+    pg.save_rgba(os.path.join(MAPS, f"{stem}_N.png"), pg.height_to_normal(height, 0.5 * ppf * relief, True))
+    zero = np.zeros_like(ao)
+    step = lambda v: np.round(np.clip(v, 0.0, 1.0) * 127.0) / 127.0  # noqa: E731
+    pg.save_rgba(os.path.join(MAPS, f"{stem}_ORM.png"), pg.pack_orm(step(ao), step(rough), zero, zero))
+    return [f"{stem}_N.png", f"{stem}_ORM.png"]
+
+
+def crazing(n, cells, seed, warp):
+    """A tileable network of shrinkage cracks: a jittered-grid Voronoi of `cells` x `cells` plates over the map, its
+    coordinates pushed about by `warp` (two fields, in plates) so the cracks wander. Returns the distance to the
+    nearest crack (in plates, about) and each pixel's plate index."""
+    rng = np.random.default_rng(seed)
+    pts = (rng.random((cells, cells, 2)) * 0.9 + 0.05).astype(np.float32)
+    u = (np.arange(n, dtype=np.float32) + 0.5) / n * cells
+    gx, gy = np.meshgrid(u, u)
+    gx, gy = gx + warp[0], gy + warp[1]
+    bx, by = np.floor(gx).astype(np.int32), np.floor(gy).astype(np.int32)
+    f1 = np.full((n, n), 1e9, np.float32)
+    f2 = np.full((n, n), 1e9, np.float32)
+    idx = np.zeros((n, n), np.int32)
+    for dj in (-1, 0, 1):
+        for di in (-1, 0, 1):
+            cx, cy = bx + di, by + dj
+            mx, my = cx % cells, cy % cells
+            d = np.hypot(gx - (cx + pts[my, mx, 0]), gy - (cy + pts[my, mx, 1]))
+            closer = d < f1
+            f2 = np.where(closer, f1, np.minimum(f2, d))
+            idx = np.where(closer, my * cells + mx, idx)
+            f1 = np.where(closer, d, f1)
+    return 0.5 * (f2 - f1), idx
+
+
+def pebbles(n, ppf, count, radius_ft, seed):
+    """Small stones and clods lying on the crust: low domes, `radius_ft` (median, spread) lognormal."""
+    rng = np.random.default_rng(seed)
+    top = np.zeros((n, n), np.float32)
+    for _ in range(count):
+        cx, cy = rng.random(2) * n
+        r = max(1.5, radius_ft[0] * np.exp(rng.normal(0.0, radius_ft[1])) * ppf)
+        ext = int(np.ceil(r)) + 2
+        ys = np.arange(int(cy) - ext, int(cy) + ext + 1)
+        xs = np.arange(int(cx) - ext, int(cx) + ext + 1)
+        gx, gy = np.meshgrid(xs + 0.5 - cx, ys + 0.5 - cy)
+        q = (gx / r) ** 2 + (gy / (r * (0.6 + 0.4 * rng.random()))) ** 2
+        h = 0.45 * (r / ppf) * np.clip(1.0 - q, 0.0, 1.0) ** 0.6
+        iy, ix = np.ix_(ys % n, xs % n)
+        top[iy, ix] = np.maximum(top[iy, ix], h)
+    return top
+
+
+def arena(n=512, feet=16.0):
+    """The arena's dried mud: a crust crazed into plates about 1.3 feet across, their edges curled up a little and
+    split by hairline cracks, cut by deeper cracks between blocks about 5 feet across; dusty patches where the crust
+    has been ground to powder and the cracks fill in; grit, clods and small stones over it all."""
+    ppf = n / feet
+    fine_cells, big_cells = 12, 3
+    warp1 = (0.12 * wnoise(n, 8, 2, 951), 0.12 * wnoise(n, 8, 2, 952))
+    edge1, plate1 = crazing(n, fine_cells, 953, warp1)
+    warp2 = (0.1 * wnoise(n, 4, 2, 954), 0.1 * wnoise(n, 4, 2, 955))
+    edge2, plate2 = crazing(n, big_cells, 956, warp2)
+    e1 = edge1 * feet / fine_cells  # feet to the nearest crack
+    e2 = edge2 * feet / big_cells
+    crust = sstep(-1.0, 0.5, wnoise(n, 4, 3, 957))  # 0 in the dusty patches, 1 on whole crust
+    rng = np.random.default_rng(958)
+    tilt1 = rng.normal(0.0, 0.02, fine_cells * fine_cells).astype(np.float32)[plate1]
+    tilt2 = rng.normal(0.0, 0.025, big_cells * big_cells).astype(np.float32)[plate2]
+    w1 = 0.035 + 0.02 * sstep(-1.0, 1.0, wnoise(n, 16, 2, 959))
+    crack1 = sstep(w1, w1 * 0.3, e1) * crust
+    crack2 = sstep(0.09, 0.03, e2) * (0.4 + 0.6 * crust)
+    curl = 0.05 * sstep(0.4, 0.05, e1) * crust
+    form = 0.03 * wnoise(n, 3, 3, 960) + tilt2 + tilt1 * crust
+    h = form + curl - 0.09 * crack1 - 0.15 * crack2
+    h += (0.003 + 0.003 * (1.0 - crust)) * wnoise(n, 48, 2, 961)
+    h = np.maximum(h, form + pebbles(n, ppf, 700, (0.05, 0.4), 962) * (1.0 - 0.6 * crack1))
+    ao = cavity_ao(h, 3, 0.05, 0.55)
+    rough = 0.9 + 0.05 * np.maximum(crack1, crack2) - 0.04 * crust * (1.0 - crack1)
+    return save_ground("ARENA", h, ao, rough, ppf, relief=2.0)
+
+
 def main():
     os.makedirs(MAPS, exist_ok=True)
     for f in os.listdir(MAPS):
@@ -337,6 +445,7 @@ def main():
     written += grdarc1()
     written += lenspik()
     written += lenspik2()
+    written += arena()
     print("\n".join(written))
 
 

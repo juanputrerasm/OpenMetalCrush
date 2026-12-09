@@ -3,7 +3,7 @@
   "version": 1,
   "name": "GRAVEY Graveyard Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Original clean-room PBR material layer for the stock graveyard track GRAVEY: dark old brick gate columns with limestone caps, rusted wrought iron railings and gate with round bars, spear tips and finials, a dressed stone mausoleum with iron double doors, a weathered sandstone tomb and limestone obelisk with mouldings (inscriptions, numbers and carvings kept flat), polished marble, speckled granite headstones, lacquered wood coffins with brass handles and trim, iron checkpoint markers on marble posts, dry grey bark on the dead trees, and damp graveyard earth and grass. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "description": "Original clean-room PBR material layer for the stock graveyard track GRAVEY: dark old brick gate columns with limestone caps, rusted wrought iron railings and gate with round bars, spear tips and finials, a dressed stone mausoleum with iron double doors, a weathered sandstone tomb and limestone obelisk with mouldings (inscriptions, numbers and carvings kept flat), polished marble, speckled granite headstones, lacquered wood coffins with brass handles and trim, iron checkpoint markers on marble posts, dry grey bark on the dead trees, and the ground: dead turf matted in tussocks over lumpy loam, packed-earth lanes with gravel pressed in, and crumbly clods of turned soil on the trench banks. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
   "priority": 20,
   "rules": [
     {
@@ -166,17 +166,159 @@
     {
       "name": "GRAVEY terrain: damp graveyard earth",
       "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "dirt" },
-      "layer": { "preset": "dirt", "roughness": 0.9, "normalStrength": 1.1, "aoStrength": 0.78, "wetRoughness": 0.34, "wetDarken": 0.4 }
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.1,
+        "aoStrength": 0.78,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.4
+      }
     },
     {
       "name": "GRAVEY terrain: default ground (graveyard earth)",
       "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "default" },
-      "layer": { "preset": "dirt", "roughness": 0.9, "normalStrength": 1.1, "aoStrength": 0.78, "wetRoughness": 0.34, "wetDarken": 0.4 }
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.1,
+        "aoStrength": 0.78,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.4
+      }
     },
     {
-      "name": "GRAVEY terrain: dry graveyard grass",
+      "name": "GRAVEY terrain: dead turf matted in tussocks (world map)",
       "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "grass" },
-      "layer": { "preset": "grass", "roughness": 0.92, "normalStrength": 0.9, "wetRoughness": 0.5, "wetDarken": 0.26 }
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.92,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TURF_N.png",
+        "ormMap": "maps/TURF_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "GRAVEY terrain: gravelled packed-earth lanes (world map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "dirt", "texture": "GY8CR*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/PATH_N.png",
+        "ormMap": "maps/PATH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "GRAVEY terrain: gravelled packed-earth lanes, default kind (world map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "default", "texture": "GY8CR*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/PATH_N.png",
+        "ormMap": "maps/PATH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "GRAVEY terrain: grass tile of the lanes (world map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "texture": "GY8CR25" },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.92,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TURF_N.png",
+        "ormMap": "maps/TURF_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "GRAVEY terrain: grave plots (world map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "texture": "8GDAS*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/PATH_N.png",
+        "ormMap": "maps/PATH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "GRAVEY terrain: turned grave soil (tile map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "dirt", "texture": "8GDGR*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.94,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.4,
+        "autoSynthesize": false,
+        "normalMap": "maps/SOIL_N.png",
+        "ormMap": "maps/SOIL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "GRAVEY terrain: turned soil of the trench banks GYMD (tile map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "texture": "GYMD*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.94,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.4,
+        "autoSynthesize": false,
+        "normalMap": "maps/SOIL_N.png",
+        "ormMap": "maps/SOIL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "GRAVEY terrain: turned soil of the trench edges GYEDG (tile map)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "texture": "GYEDG*" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.94,
+        "normalStrength": 1.0,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.4,
+        "autoSynthesize": false,
+        "normalMap": "maps/SOIL_N.png",
+        "ormMap": "maps/SOIL_ORM.png",
+        "mapSpace": "tile"
+      }
     }
   ]
 }

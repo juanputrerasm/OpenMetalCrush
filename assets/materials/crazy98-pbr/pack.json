@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Crazy 98 Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Clean-room PBR material layer for the stock Crazy '98 track (CRAZY98.SIT): the grandstand's painted concrete, standing-seam steel roof and truss, the glazed footbridge, both billboards' board posts, lattice skirts and ribbed steel (printed faces flat), cloth flag checkpoints on galvanized poles, striped barricade boards, board-formed concrete struts, the robot dinosaur's scaled blue steel plates, ribbed chest, bolt, teeth, eyes and crawler tracks with the glossy red car in its jaws, flat road signs, and terrain tuned for the lawn, the racing dirt and the paved start. Every map is procedural; contains zero game data.",
+  "description": "Clean-room PBR material layer for the stock Crazy '98 track (CRAZY98.SIT): the grandstand's painted concrete, standing-seam steel roof and truss, the glazed footbridge, both billboards' board posts, lattice skirts and ribbed steel (printed faces flat), cloth flag checkpoints on galvanized poles, striped barricade boards, board-formed concrete struts, the robot dinosaur's scaled blue steel plates, ribbed chest, bolt, teeth, eyes and crawler tracks with the glossy red car in its jaws, flat road signs, and the ground: dense lawn mown short that glitters when wet, dark asphalt with its aggregate a little proud, racing dirt churned into clods, and cast concrete faces on the ramps and the bridge. Every map is procedural; contains zero game data.",
   "priority": 20,
   "rules": [
     {
@@ -1002,7 +1002,7 @@
       }
     },
     {
-      "name": "Crazy '98 paved start: asphalt",
+      "name": "Crazy '98 paved course: dark asphalt, aggregate a little proud (world map)",
       "target": {
         "scope": "terrain",
         "track": "CRAZY98",
@@ -1010,14 +1010,20 @@
       },
       "layer": {
         "preset": "asphalt",
-        "roughness": 0.74,
-        "normalStrength": 0.9,
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.7,
         "wetRoughness": 0.24,
-        "wetDarken": 0.32
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/ASPHALT_N.png",
+        "ormMap": "maps/ASPHALT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
       }
     },
     {
-      "name": "Crazy '98 lawn: watered grass",
+      "name": "Crazy '98 lawn: dense grass mown short (world map)",
       "target": {
         "scope": "terrain",
         "track": "CRAZY98",
@@ -1025,14 +1031,20 @@
       },
       "layer": {
         "preset": "grass",
-        "roughness": 0.88,
-        "normalStrength": 0.8,
-        "wetRoughness": 0.5,
-        "wetDarken": 0.2
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/LAWN_N.png",
+        "ormMap": "maps/LAWN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     },
     {
-      "name": "Crazy '98 racing dirt: loamy dirt that turns to mud",
+      "name": "Crazy '98 racing dirt: churned loam in clods (world map)",
       "target": {
         "scope": "terrain",
         "track": "CRAZY98",
@@ -1040,25 +1052,77 @@
       },
       "layer": {
         "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.05,
+        "roughness": 0.94,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
         "wetRoughness": 0.36,
-        "wetDarken": 0.38
+        "wetDarken": 0.38,
+        "autoSynthesize": false,
+        "normalMap": "maps/CLODS_N.png",
+        "ormMap": "maps/CLODS_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     },
     {
-      "name": "Crazy '98 default ground: dirt",
+      "name": "Crazy '98 default ground: the lawn's ragged edge, mostly grass (world map)",
       "target": {
         "scope": "terrain",
         "track": "CRAZY98",
         "surfaceKind": "default"
       },
       "layer": {
-        "preset": "dirt",
+        "preset": "grass",
         "roughness": 0.9,
         "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/LAWN_N.png",
+        "ormMap": "maps/LAWN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "Crazy '98 ramps: cast concrete faces (tile map)",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "texture": "C8BR*"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
         "wetRoughness": 0.4,
-        "wetDarken": 0.34
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/CONCRETE_N.png",
+        "ormMap": "maps/CONCRETE_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "Crazy '98 bridge: cast concrete faces (tile map)",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "texture": "CBBRG*"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.88,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/CONCRETE_N.png",
+        "ormMap": "maps/CONCRETE_ORM.png",
+        "mapSpace": "tile"
       }
     }
   ]

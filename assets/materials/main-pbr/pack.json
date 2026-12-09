@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Mayan Island Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Clean-room PBR material layer for the stock Mayan Island track (MAIN.SIT): the shipwreck's rusted, mossy riveted hull with torn holes, its deck, hatch and skylights, barnacled rock and flaking rust; bamboo-framed woven checkpoint banners (printed faces flat); the voodoo totem's carved faces kept flat; foliage rules for the ferns and palms; and terrain tuned for the jungle path, the cliffs and the grass. Every map is procedural; contains zero game data.",
+  "description": "Clean-room PBR material layer for the stock Mayan Island track (MAIN.SIT): the shipwreck's rusted, mossy riveted hull with torn holes, its deck, hatch and skylights, barnacled rock and flaking rust; bamboo-framed woven checkpoint banners (printed faces flat); the voodoo totem's carved faces kept flat; foliage rules for the ferns and palms; and world-space ground maps: lush jungle grass, the course's rocky dirt with pebbles and old tire tracks, and the island's jointed, pitted volcanic rock. Every map is procedural; contains zero game data.",
   "priority": 20,
   "rules": [
     {
@@ -293,7 +293,28 @@
       }
     },
     {
-      "name": "Mayan Island path: rocky jungle dirt that turns to mud",
+      "name": "Mayan Island ground: jungle grass (grass): lush tussocks",
+      "target": {
+        "scope": "terrain",
+        "track": "MAIN",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.88,
+        "normalStrength": 1.3,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.48,
+        "wetDarken": 0.22,
+        "autoSynthesize": false,
+        "normalMap": "maps/JUNGLE_N.png",
+        "ormMap": "maps/JUNGLE_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
+      }
+    },
+    {
+      "name": "Mayan Island ground: the course (dirt): rocky jungle dirt, pebbles and old tire tracks, mud when wet",
       "target": {
         "scope": "terrain",
         "track": "MAIN",
@@ -301,14 +322,20 @@
       },
       "layer": {
         "preset": "dirt",
-        "roughness": 0.92,
-        "normalStrength": 1.1,
-        "wetRoughness": 0.5,
-        "wetDarken": 0.38
+        "roughness": 0.9,
+        "normalStrength": 1.6,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.38,
+        "autoSynthesize": false,
+        "normalMap": "maps/PATH_N.png",
+        "ormMap": "maps/PATH_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     },
     {
-      "name": "Mayan Island cliffs: weathered volcanic rock, steep enough to shed water",
+      "name": "Mayan Island ground: the island's rock (rock): jointed, pitted volcanic rock",
       "target": {
         "scope": "terrain",
         "track": "MAIN",
@@ -317,39 +344,36 @@
       "layer": {
         "preset": "rock",
         "roughness": 0.88,
-        "normalStrength": 1.25,
-        "wetRoughness": 0.6,
-        "wetDarken": 0.32
+        "normalStrength": 1.5,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.32,
+        "autoSynthesize": false,
+        "normalMap": "maps/ROCK_N.png",
+        "ormMap": "maps/ROCK_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 32
       }
     },
     {
-      "name": "Mayan Island grass: lush jungle grass",
-      "target": {
-        "scope": "terrain",
-        "track": "MAIN",
-        "surfaceKind": "grass"
-      },
-      "layer": {
-        "preset": "grass",
-        "roughness": 0.86,
-        "normalStrength": 0.85,
-        "wetRoughness": 0.48,
-        "wetDarken": 0.22
-      }
-    },
-    {
-      "name": "Mayan Island default ground: dirt",
+      "name": "Mayan Island ground: default (the grass tiles of no kind)",
       "target": {
         "scope": "terrain",
         "track": "MAIN",
         "surfaceKind": "default"
       },
       "layer": {
-        "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.0,
-        "wetRoughness": 0.4,
-        "wetDarken": 0.34
+        "preset": "grass",
+        "roughness": 0.88,
+        "normalStrength": 1.3,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.48,
+        "wetDarken": 0.22,
+        "autoSynthesize": false,
+        "normalMap": "maps/JUNGLE_N.png",
+        "ormMap": "maps/JUNGLE_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
       }
     }
   ]

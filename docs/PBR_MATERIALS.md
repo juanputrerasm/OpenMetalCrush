@@ -68,7 +68,7 @@ pixels. Together they cover every stock truck and every stock track:
 | `stock-running-gear-pbr`, `stock-tires-pbr` | 15 | every truck's axle housing, driveshaft, shocks and 4-link bars; all 72 tire textures (tread, wheel and sidewall of the 8, 10 and 16 sizes of every tire set) |
 | `stock-track-shared-pbr` | 15 | the 23 textures several stock tracks share: start gantry, trailers and tanks, machinery, cones, portable toilets, hay, the cow, the Summit arena walls |
 | one per truck: `bearfoot-pbr`, `bigfoot-pbr`, `boogey-pbr`, `bulldzr-pbr`, `crusher-pbr`, `digger-pbr`, `execute-pbr`, `firestn-pbr`, `hitman-pbr`, `hogan-pbr`, `monster-pbr`, `nitemare-pbr`, `outsdr-pbr`, `overkill-pbr`, `rampage-pbr`, `samson-pbr`, `snakebite-pbr`, `stallion-pbr`, `stinger-pbr`, `wildfoot-pbr` | 25 | the truck's two body sheets: paint, glass in gaskets, trim, grilles, wheel wells, and night-only lamps; lettering, logos and murals stay flat |
-| one per track: `alaska-pbr`, `aussie-pbr`, `aztec-pbr`, `baja-pbr`, `crazy98-pbr`, `gravey-pbr`, `junk-pbr`, `main-pbr`, `rockqry-pbr`, `snake-pbr`, `summit-pbr` (Summit Rumble 1 to 3), `tpark-pbr`, `war-pbr` | 20 | the track's model textures (maps for the large and prominent ones, scalar rules for the rest; printed faces stay flat) and terrain rules for each of its ground kinds: scalar, except `baja-pbr`, whose ground (sand ripples, the driven course and its ruts, desert pavement, the plank bridge) has terrain maps |
+| one per track: `alaska-pbr`, `aussie-pbr`, `aztec-pbr`, `baja-pbr`, `crazy98-pbr`, `gravey-pbr`, `junk-pbr`, `main-pbr`, `rockqry-pbr`, `snake-pbr`, `summit-pbr` (Summit Rumble 1 to 3), `tpark-pbr`, `war-pbr` | 20 | the track's model textures (maps for the large and prominent ones, scalar rules for the rest; printed faces stay flat) and its ground: terrain maps on every track for the ground most of it is (among them sand ripples, desert pavement and gibber stones, cracked mud and hardpan, crushed rock, rubble and talus, turf and tussocks, churned mud with old tire tracks, asphalt, rails on their sleepers, plank, concrete and steel decks, Aztec masonry, arena vinyl and grates), and scalar rules where a map would fight the painted art (tiles half grass and half rock, painted cracks, letters and masonry, cobbles) |
 
 Try one with:
 
@@ -162,6 +162,9 @@ How they are drawn:
 - The ORM's occlusion darkens the ground's ambient light, scaled by `aoStrength`; its roughness, metallic and
   clearcoat take the place of the rule's. An ORM with no alpha (or alpha 255 everywhere) leaves clearcoat at the
   rule's value. Rain, puddles and snow then work on them as on any ground.
+- Snow lying on the ground hides what is under it as much as it covers it: the map's normal and occlusion, the relief
+  drawn from the tile's colours and its cavity shade give way to the snow's own surface, so cracks and stones do not
+  show through a snowfield.
 - A slot no map reaches is shaded as before. A box face takes its slot's maps as a cell does: a tile map on every
   face, top, walls and underside, and a world map only where the face looks up enough (the tops).
 
@@ -394,7 +397,15 @@ and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, be
   256x256 map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no
   detail. Terrain maps are the exception (see "Terrain maps").
 - A world terrain map is projected straight down, so it gives way on steep slopes, cliffs and box walls instead of
-  stretching: those need a tile map.
+  stretching: those need a tile map. Between about 40 and 63 degrees it is partly stretched as it gives way.
+- A ground tile takes one material: a tile painted half grass and half rock cannot take two maps, one for each part.
+- A terrain map's normal takes the place of the relief drawn from the tile's colours, not added to it, so a tile
+  whose painted art carries its own relief (cracks, letters, irregular stones) loses that relief under a map.
+- Rules compose field by field and no value clears a field: a later rule cannot take away a map an earlier rule gave
+  (target the ground by texture rather than by kind to leave some of it without).
+- The clear coat rain lays on ground that faces up cannot be turned off or roughened by a rule, so grass still has a
+  wet sheen in the rain (its relief breaks it into glints). A texture used both above and below water takes the same
+  maps in both.
 - Placed models the SIT marks as not colliding (box types 6 and 7, or a priority above the detail level) are drawn
   by `omc-render` `forest.rs`, which has no PBR variant: no pack reaches them (the start gantry's `STLITE` on every
   track, WAR's checkpoint arches and spike stakes, GRAVEY's mausoleum, JUNK's banners, and others).

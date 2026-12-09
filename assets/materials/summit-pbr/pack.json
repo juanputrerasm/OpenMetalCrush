@@ -3,11 +3,11 @@
   "version": 1,
   "name": "Summit Rumble Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "Original clean-room PBR material layer for the three stock Summit Rumble arenas: scalar terrain rules for the stadium's packed dirt and concrete walls, the open bowl's cracked dirt, concrete and rusted steel ramps, and the hill arena's grass, rock and painted pen walls. No maps; contains zero copyrighted game data.",
+  "description": "Clean-room PBR material layer for the three stock Summit Rumble arenas: world-space ground maps for the stadium's churned dark soil, the bowl's lawn, the hill arena's tundra grass and rocky soil; tile maps for the show platforms' printed vinyl mats (print flat) and steel grates, and the bowl's rusty steel box ramps and cast panels; the bowl's painted cracked mud keeps its own relief. Every map is procedural; contains zero game data.",
   "priority": 20,
   "rules": [
     {
-      "name": "SUMMIT1 terrain (cement): cast concrete arena walls",
+      "name": "SUMMIT1 ground: concrete pads (cement)",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT1",
@@ -15,14 +15,16 @@
       },
       "layer": {
         "preset": "concrete",
-        "roughness": 0.8,
-        "normalStrength": 0.8,
-        "wetRoughness": 0.4,
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "normalStrength": 0.7,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
         "wetDarken": 0.25
       }
     },
     {
-      "name": "SUMMIT1 terrain (dirt): packed arena dirt",
+      "name": "SUMMIT1 ground: the floor (dirt): dark loose soil churned by the trucks",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT1",
@@ -30,29 +32,97 @@
       },
       "layer": {
         "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.1,
+        "roughness": 0.92,
+        "normalStrength": 1.8,
+        "aoStrength": 0.8,
         "wetRoughness": 0.34,
-        "wetDarken": 0.36
+        "wetDarken": 0.36,
+        "autoSynthesize": false,
+        "normalMap": "maps/ARENADIRT_N.png",
+        "ormMap": "maps/ARENADIRT_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
       }
     },
     {
-      "name": "SUMMIT1 terrain (default): packed arena dirt",
+      "name": "SUMMIT1 ground: arena walls (13CROAD): dark cast concrete",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT1",
-        "surfaceKind": "default"
+        "texture": "13CROAD"
       },
       "layer": {
-        "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.1,
-        "wetRoughness": 0.34,
-        "wetDarken": 0.36
+        "preset": "concrete",
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "normalStrength": 0.7,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.25
       }
     },
     {
-      "name": "SUMMIT2 terrain (cement): dark concrete ramps and walls",
+      "name": "SUMMIT1 ground: hazard stripes (8RKS00): painted steel, the paint kept flat",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "texture": "8RKS00"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "clearcoat": 0.1,
+        "normalStrength": 0.3,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.08
+      }
+    },
+    {
+      "name": "SUMMIT1 ground: show platform mats (RMAT*): printed vinyl over a woven scrim, the print flat",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "texture": "RMAT*"
+      },
+      "layer": {
+        "preset": "plastic",
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.12,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/VINYL_N.png",
+        "ormMap": "maps/VINYL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT1 ground: show platform corners (8GRATE): round painted steel bars in a frame over a dark hollow",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "texture": "8GRATE"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "normalStrength": 1.4,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.1,
+        "autoSynthesize": false,
+        "normalMap": "maps/GRATE_N.png",
+        "ormMap": "maps/GRATE_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT2 ground: concrete pads (cement)",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT2",
@@ -60,14 +130,16 @@
       },
       "layer": {
         "preset": "concrete",
-        "roughness": 0.78,
-        "normalStrength": 0.85,
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "normalStrength": 0.7,
+        "aoStrength": 0.8,
         "wetRoughness": 0.36,
-        "wetDarken": 0.26
+        "wetDarken": 0.25
       }
     },
     {
-      "name": "SUMMIT2 terrain (dirt): sun-baked cracked dirt",
+      "name": "SUMMIT2 ground: sun-baked cracked mud (dirt): relief from its own painted cracks",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT2",
@@ -76,13 +148,13 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.93,
-        "normalStrength": 1.2,
+        "normalStrength": 1.4,
         "wetRoughness": 0.36,
         "wetDarken": 0.34
       }
     },
     {
-      "name": "SUMMIT2 terrain (default): sun-baked cracked dirt",
+      "name": "SUMMIT2 ground: the few tiles of no kind: cracked mud",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT2",
@@ -91,13 +163,13 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.93,
-        "normalStrength": 1.2,
+        "normalStrength": 1.4,
         "wetRoughness": 0.36,
         "wetDarken": 0.34
       }
     },
     {
-      "name": "SUMMIT2 terrain (grass): dry grass",
+      "name": "SUMMIT2 ground: lawn (grass): short close grass",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT2",
@@ -105,14 +177,20 @@
       },
       "layer": {
         "preset": "grass",
-        "roughness": 0.9,
-        "normalStrength": 0.8,
-        "wetRoughness": 0.52,
-        "wetDarken": 0.2
+        "roughness": 0.88,
+        "normalStrength": 1.3,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.48,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/LAWN_N.png",
+        "ormMap": "maps/LAWN_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
       }
     },
     {
-      "name": "SUMMIT2 terrain (metal): rusted steel ramp decks, printed face kept flat",
+      "name": "SUMMIT2 ground: rusted steel deck plates (metal): the printed face kept flat",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT2",
@@ -128,37 +206,150 @@
       }
     },
     {
-      "name": "SUMMIT3 terrain (cement): painted concrete pen walls",
+      "name": "SUMMIT2 ground: box ramp walls (S2CB100): rust-patched steel plate with a drain hole",
       "target": {
         "scope": "terrain",
-        "track": "SUMMIT3",
-        "surfaceKind": "cement"
+        "track": "SUMMIT2",
+        "texture": "S2CB100"
       },
       "layer": {
-        "preset": "concrete",
-        "roughness": 0.72,
-        "normalStrength": 0.6,
-        "wetRoughness": 0.32,
-        "wetDarken": 0.22
+        "preset": "rusted-metal",
+        "roughness": 0.6,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/STEELBOX_H_N.png",
+        "ormMap": "maps/STEELBOX_H_ORM.png",
+        "mapSpace": "tile"
       }
     },
     {
-      "name": "SUMMIT3 terrain (default): dry hillside soil",
+      "name": "SUMMIT2 ground: box ramp walls (S2CB300): rust-patched steel plate with a drain hole",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "texture": "S2CB300"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.6,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/STEELBOX_H_N.png",
+        "ormMap": "maps/STEELBOX_H_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT2 ground: box ramp walls (S2CB400): rust-patched steel plate with a drain hole",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "texture": "S2CB400"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.6,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/STEELBOX_H_N.png",
+        "ormMap": "maps/STEELBOX_H_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT2 ground: box ramp steel (S2CB200): rust-patched steel plate",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "texture": "S2CB200"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.6,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/STEELBOX_N.png",
+        "ormMap": "maps/STEELBOX_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT2 ground: box ramp steel (S2CT*): rust-patched steel plate",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "texture": "S2CT*"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.6,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.2,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/STEELBOX_N.png",
+        "ormMap": "maps/STEELBOX_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT2 ground: cast steel panels (AZ8BB00): four to a tile, pitted",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "texture": "AZ8BB00"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.65,
+        "metallic": 0.5,
+        "normalStrength": 1.2,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.22,
+        "wetDarken": 0.14,
+        "autoSynthesize": false,
+        "normalMap": "maps/PANEL_N.png",
+        "ormMap": "maps/PANEL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT3 ground: pen walls and roof (the textures of no kind): cast concrete",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT3",
         "surfaceKind": "default"
       },
       "layer": {
-        "preset": "dirt",
-        "roughness": 0.9,
-        "normalStrength": 1.0,
-        "wetRoughness": 0.34,
-        "wetDarken": 0.34
+        "preset": "concrete",
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "normalStrength": 0.7,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.25
       }
     },
     {
-      "name": "SUMMIT3 terrain (grass): tundra grass",
+      "name": "SUMMIT3 ground: tundra grass (grass)",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT3",
@@ -167,13 +358,19 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.9,
-        "normalStrength": 0.85,
+        "normalStrength": 1.5,
+        "aoStrength": 0.7,
         "wetRoughness": 0.5,
-        "wetDarken": 0.22
+        "wetDarken": 0.22,
+        "autoSynthesize": false,
+        "normalMap": "maps/TUNDRA_N.png",
+        "ormMap": "maps/TUNDRA_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 8
       }
     },
     {
-      "name": "SUMMIT3 terrain (rock): bare rocky hillside",
+      "name": "SUMMIT3 ground: rocky hillsides (rock): stony soil, broken stones half buried",
       "target": {
         "scope": "terrain",
         "track": "SUMMIT3",
@@ -181,10 +378,54 @@
       },
       "layer": {
         "preset": "rock",
-        "roughness": 0.86,
-        "normalStrength": 1.2,
+        "roughness": 0.88,
+        "normalStrength": 1.3,
+        "aoStrength": 0.6,
         "wetRoughness": 0.36,
-        "wetDarken": 0.3
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/ROCKSOIL_N.png",
+        "ormMap": "maps/ROCKSOIL_ORM.png",
+        "mapSpace": "world",
+        "mapFeet": 16
+      }
+    },
+    {
+      "name": "SUMMIT3 ground: show platform mats (ZZ8MT*): printed vinyl over a woven scrim, the print flat",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "texture": "ZZ8MT*"
+      },
+      "layer": {
+        "preset": "plastic",
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.12,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/VINYL_N.png",
+        "ormMap": "maps/VINYL_ORM.png",
+        "mapSpace": "tile"
+      }
+    },
+    {
+      "name": "SUMMIT3 ground: show platform skirt (ZZSKRT00): white woven fabric",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "texture": "ZZSKRT00"
+      },
+      "layer": {
+        "preset": "fabric",
+        "roughness": 0.85,
+        "metallic": 0.0,
+        "normalStrength": 0.6,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.2
       }
     }
   ]
