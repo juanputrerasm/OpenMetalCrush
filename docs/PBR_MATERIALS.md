@@ -43,25 +43,36 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
 2. **Built-in semantic stem rules (Layer 1)**:
    - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`).
 3. **External Material Layer Packs (Layer 2+)**:
+   - The packs built into OpenMetalCrush: every folder of `assets/materials/` with a `pack.json` (see "Built-in packs").
    - Discovered automatically from `<config>/materials/<pack>/`, `<exe>/materials/<pack>/`, `<install>/materials/<pack>/`, and any `--material-pack <dir>` paths.
    - Sorted by manifest `priority` (ascending, so higher priority wins).
 
 ## Authoring a separate Material Layer Pack
 
 A pack is a plain directory containing `pack.json` (or `materials.json`) and an optional `maps/` subfolder of
-original PNG or TGA material textures. Two clean-room examples ship in the repository:
+original PNG or TGA material textures. `docs/examples/material-pack/pack.json` is a minimal starter manifest showing
+scalar rules, wildcards, and UV-region overrides; the built-in packs below are complete examples.
 
-- `docs/examples/material-pack/pack.json`: minimal starter manifest showing scalar rules, wildcards, and UV-region overrides.
-- `assets/materials/snakebite-pbr/`: complete clean-room PBR layer pack for the stock Snake Bite truck
-  (`TRUCK\SNAKEBIT.TRK`), covering all 9 truck textures (body sheets, chevron tires, alloy turbine wheels, axle housing,
-  driveshaft, chrome shocks, and 4-link bars) with 20 procedurally generated `_N`, `_ORM`, and Dusk/Night `_E` maps and
-  the reproducible `generate.py` generator script (zero copyrighted pixels). It is built into the binary
-  (`omc-assets` `materials.rs` `BUILT_IN_PACKS`), so it is on whenever PBR material layers are, with no folder to
-  install; a pack of the same name found on disk takes its place, and `pbrPacks` filters it as any other. Try it with:
+### Built-in packs
 
-  ```
-  openmetalcrush --track TPARK --truck SNAKEBIT.TRK --pbr
-  ```
+Every folder of `assets/materials/` with a `pack.json` is built into the binary (`omc-assets` `build.rs`,
+`BUILT_IN_PACKS`), so it is on whenever PBR material layers are, with no folder to install; a pack of the same name
+found on disk takes its place, and `pbrPacks` filters them as any other. Each is clean-room: a `pack.json`, original
+maps made by its own `generate.py` (with `pbrgen.py`) from measured regions, shapes and seeded noise, and zero game
+pixels. Together they cover every stock truck and every stock track:
+
+| Packs | Priority | Covers |
+|---|---|---|
+| `stock-running-gear-pbr`, `stock-tires-pbr` | 15 | every truck's axle housing, driveshaft, shocks and 4-link bars; all 72 tire textures (tread, wheel and sidewall of the 8, 10 and 16 sizes of every tire set) |
+| `stock-track-shared-pbr` | 15 | the 23 textures several stock tracks share: start gantry, trailers and tanks, machinery, cones, portable toilets, hay, the cow, the Summit arena walls |
+| one per truck: `bearfoot-pbr`, `bigfoot-pbr`, `boogey-pbr`, `bulldzr-pbr`, `crusher-pbr`, `digger-pbr`, `execute-pbr`, `firestn-pbr`, `hitman-pbr`, `hogan-pbr`, `monster-pbr`, `nitemare-pbr`, `outsdr-pbr`, `overkill-pbr`, `rampage-pbr`, `samson-pbr`, `snakebite-pbr`, `stallion-pbr`, `stinger-pbr`, `wildfoot-pbr` | 25 | the truck's two body sheets: paint, glass in gaskets, trim, grilles, wheel wells, and night-only lamps; lettering, logos and murals stay flat |
+| one per track: `alaska-pbr`, `aussie-pbr`, `aztec-pbr`, `baja-pbr`, `crazy98-pbr`, `gravey-pbr`, `junk-pbr`, `main-pbr`, `rockqry-pbr`, `snake-pbr`, `summit-pbr` (Summit Rumble 1 to 3), `tpark-pbr`, `war-pbr` | 20 | the track's model textures (maps for the large and prominent ones, scalar rules for the rest; printed faces stay flat) and scalar terrain rules for each of its ground kinds |
+
+Try one with:
+
+```
+openmetalcrush --track TPARK --truck SNAKEBIT.TRK --pbr
+```
 
 ### Target filters (`target`)
 
@@ -89,6 +100,11 @@ referenced explicitly in a rule's `layer`:
 | `<STEM>_M.png` | `metallicMap` | Grayscale metallic (overrides ORM B) |
 | `<STEM>_C.png` | `clearcoatMap` | Grayscale clearcoat mask (overrides ORM A) |
 | `<STEM>_E.png` | `emissiveMap` | sRGB emissive RGB (optionally modulated by Dusk/Night when `emissiveNightOnly: true`) |
+
+A map a rule names explicitly is looked up in that rule's pack first. A map named by the stem alone serves the
+texture from any pack, highest priority first, except a pack whose rules name that texture but only for other
+scopes, tracks, trucks or models (`omc-rules` `ResolvedMaps::sidecar_packs`): a truck's own pack does not lend its
+tire or running gear maps to the other trucks on the same tires, while a pack of maps with no rules serves them all.
 
 Legacy Community Patch 3 `_N` (green-down, shine mask in alpha) and `_AO` maps already present in add-on PODs
 are automatically bridged into the PBR pipeline when no external pack overrides them.
@@ -126,9 +142,13 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    pixel coordinates). Never copy extracted game files, raw textures, or diffuse screenshots into the repo.
 
 3. **Generate original maps procedurally (`generate.py`)**:
-   Write a self-contained generator script (see `assets/materials/snakebite-pbr/generate.py`) that builds 100%
-   original maps from pure math and procedural noise (reading zero game files) at 2x to 4x stock resolution
-   (e.g. 512x512 for body sheets, 256x256 for tires and running gear):
+   Write a generator script (see `assets/materials/snakebite-pbr/generate.py`) that builds 100% original maps
+   from pure math and procedural noise (reading zero game files). Maps are drawn at the stock texture's size (see
+   "Known limits"), so a map larger than that only helps if that limit is lifted. `assets/materials/pbrgen.py`
+   holds the shared helpers the built-in packs use (a `Surface` painted region by region, masks in stock texture
+   pixels, seeded tileable noise, profiles for seams, rivets, corrugation, bricks and planks, and the encodings
+   below); a pack's `generate.py` imports it from the parent folder. Measured regions are numbers in the script,
+   never pixels read from the stock art:
    - **Normal maps (`_N.png`)**: OpenGL tangent-space RGBA8 (`+X` right, `+Y` up, `+Z` outward). Because image
      row `y` increases downward, a positive vertical height gradient `gy = dH/dy` maps to `ny = +gy` (and
      `nx = -gx`). Use `wrap=True` for tiling textures (treads, shafts, bars) and `wrap=False` for UV atlases.
@@ -137,11 +157,18 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
      `"emissiveNightOnly": true` and `"emissiveStrength"` in `pack.json`.
 
 4. **Material calibration guidelines**:
-   - **Paint and decals**: Automotive clearcoat (`0.85` to `0.98`) with moderate metallic flake (`0.18` to `0.38`)
-     gives strong sky reflections. Keep sculpted body relief subtle (beveled plateau profiles rather than steep
-     spheres) and taper relief smoothly over text and sponsor logos so decals remain legible.
+   - **Paint and decals**: The trucks of the late 1990s were painted fiberglass: a solid gloss colour under a
+     deep clear coat (`metallic 0.02-0.04`, `roughness 0.16-0.22`, `clearcoat 0.95`), with murals, fades, flames
+     and scales airbrushed under the clear, so the art is the same material as the paint. Give a metallic paint
+     (`metallic 0.10-0.12`, `roughness 0.18-0.22`) only to a truck known to have one. Names and sponsor marks
+     were vinyl on top of the clear (`metallic 0`, `roughness 0.28-0.34`, `clearcoat 0.45-0.6`). Printed wraps
+     came in the mid to late 2000s. Paint and decals are flat: raise only bodywork the model really has (panel
+     seams, door lines, a sculpted head or fin), never relief that follows the artwork.
+   - **Silver and tubes**: Most silver bumpers, grilles and trim were painted (`metallic 0.45-0.55`, `roughness
+     0.28-0.34`, `clearcoat 0.85`), and the tube chassis and roll bars painted steel (`metallic 0.05`, `roughness
+     0.32-0.40`, `clearcoat 0.6`). Real chrome was mostly the shocks and exhaust stacks.
    - **Glass and chrome**: Smooth tinted glass (`roughness 0.05-0.08`, `metallic 0.04`, `clearcoat 0.98`);
-     chrome rollbars, bumpers, shocks, and trim (`roughness 0.10-0.16`, `metallic 0.94-0.98`, `clearcoat 0.0-0.10`).
+     real chrome shocks, stacks and trim (`roughness 0.10-0.16`, `metallic 0.94-0.98`, `clearcoat 0.0-0.10`).
    - **Tires and shadowed alloy wheels**: Keep rubber strictly matte (`roughness 0.84-0.95`, `metallic 0.0`,
      `clearcoat 0.0`). For wheel rims tucked inside dark wheel wells, avoid overly dark mirror-metal values;
      brushed alloy (`roughness 0.24-0.30`, `metallic 0.72-0.82`, `clearcoat 0.20-0.25`) reads clearly in shadow.
@@ -155,20 +182,26 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    ```
    openmetalcrush --install "<MTM2_DIR>" --track TPARK --truck <TRUCK>.TRK \
      --weather 0 --view 6 --size 1280x720 --graphics max --realistic-sky --rt all \
-     --pbr --material-pack docs/examples/<pack-dir> \
+     --pbr --material-pack assets/materials/<pack-dir> \
      --settle 0.1 --bench 0.1 --freeze --shot /tmp/side_pbr.bmp
    ```
 
    Useful camera views and weather checks:
    - `--view 6` (Chase Left), `--view 7` (Chase Right), `--view 5` (Chase Front), `--view 1` (Chase Near / Rear)
    - `--weather 0` (Clear daylight), `--weather 7` (Night, for emissives and headlight specular), `--weather 4` (Rain)
-   - Render the same views without `--pbr` as a stock baseline before tuning relief, roughness, and glow strength.
+   - `--autopilot --settle 30` (or any number of seconds) drives the course before the shot, to see a track's
+     models away from the start
+   - Render the same views without `--pbr` as a stock baseline, and with `--pbr` alone (the in-memory synthesis
+     the pack has to beat), before tuning relief, roughness, and glow strength.
 
 6. **Validate and audit clean-room compliance**:
-   - Add a unit test in `crates/omc-assets/src/materials.rs` (following
-     `shipped_snakebite_pbr_pack_resolves_and_decodes_all_maps`) that loads the pack directory, resolves every
-     target texture stem, verifies `_N`/`_ORM`/`_E` dimensions, and asserts every normal pixel points outward
-     (`nz > 0`) with unit length.
+   - `python3 assets/materials/pbrgen.py check assets/materials/<pack>` runs the checks of
+     `every_built_in_pack_is_sound` (below) without a build.
+   - A folder of `assets/materials/` with a `pack.json` is built in by `omc-assets` `build.rs`, and
+     `every_built_in_pack_is_sound` checks it: its name is no other pack's, every file of its `maps/` is built in,
+     decodes and is used (named by a rule, or the sidecar of a texture a rule names), every map a rule names is in
+     the pack, a rule's normal, ORM and emissive maps are one size, every normal points outward with unit length,
+     and its maps take 4 MiB at most (every built-in pack is in the binary).
    - Run `cargo check --workspace --tests`, `cargo test -p omc-assets --lib materials`, and verify `git status`
      contains only `pack.json`, `generate.py`, and original material maps (zero game files).
 
@@ -205,3 +238,16 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
 - **Terrain PBR**: `ground.wgsl` (`GROUND_PBR`) reads per-slot PBR properties packed into rows 1 and 2 of the
   ground tile `place` table (zero extra bind group slots), applies distance-faded micro-relief normals, and
   blends cleanly with Smooth terrain, Ground detail, Rain puddles, Snow cover, and Reflective water beds.
+
+## Known limits
+
+- A pack map is drawn at the size of the stock texture it serves: `track_scene.rs` (`pbr_image_layer`) resamples
+  it into the stock texture's array layer. A 512x512 map on a 256x256 truck sheet is drawn at 256, and a 256x256
+  map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no detail.
+- Placed models the SIT marks as not colliding (box types 6 and 7, or a priority above the detail level) are drawn
+  by `omc-render` `forest.rs`, which has no PBR variant: no pack reaches them (the start gantry's `STLITE` on every
+  track, WAR's checkpoint arches and spike stakes, GRAVEY's mausoleum, JUNK's banners, and others).
+- An emissive map glows at night only when its alpha is over one half, whatever the rule's `emissiveNightOnly`, and
+  `emissiveStrength` scales only the rule's `emissiveColor`, not the map.
+- With no pack for a truck, the in-memory synthesis raises painted lettering and murals into relief and can turn
+  white or beige paint into chrome; the built-in truck packs replace it on the stock trucks.

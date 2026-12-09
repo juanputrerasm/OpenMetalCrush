@@ -1,0 +1,356 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Mayan Island Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Clean-room PBR material layer for the stock Mayan Island track (MAIN.SIT): the shipwreck's rusted, mossy riveted hull with torn holes, its deck, hatch and skylights, barnacled rock and flaking rust; bamboo-framed woven checkpoint banners (printed faces flat); the voodoo totem's carved faces kept flat; foliage rules for the ferns and palms; and terrain tuned for the jungle path, the cliffs and the grass. Every map is procedural; contains zero game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "Shipwreck hull: rusted mossy riveted plates, torn holes, pillar, barnacled rock, flaking rust",
+      "target": {
+        "scope": "track-model",
+        "texture": "SHPWREK1"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.82,
+        "metallic": 0.28,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.24,
+        "autoSynthesize": false,
+        "normalMap": "maps/SHPWREK1_N.png",
+        "ormMap": "maps/SHPWREK1_ORM.png"
+      }
+    },
+    {
+      "name": "Shipwreck hull and deck: torn plates, gunwale, planking, hatch, skylights, portholes",
+      "target": {
+        "scope": "track-model",
+        "texture": "SHPWREK2"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.82,
+        "metallic": 0.28,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.24,
+        "autoSynthesize": false,
+        "normalMap": "maps/SHPWREK2_N.png",
+        "ormMap": "maps/SHPWREK2_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint banner 1: bamboo poles with nodes, woven mat (printed face flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "ISBAN1"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.7,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "normalMap": "maps/ISBAN_N.png",
+        "ormMap": "maps/ISBAN_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint banner 2: bamboo poles with nodes, woven mat (printed face flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "ISBAN2"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.7,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "normalMap": "maps/ISBAN_N.png",
+        "ormMap": "maps/ISBAN_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint banner 3: bamboo poles with nodes, woven mat (printed face flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "ISBAN3"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.7,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "normalMap": "maps/ISBAN_N.png",
+        "ormMap": "maps/ISBAN_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint banner 4: bamboo poles with nodes, woven mat (printed face flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "ISBAN4"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.7,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "normalMap": "maps/ISBAN_N.png",
+        "ormMap": "maps/ISBAN_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint banner 5: bamboo poles with nodes, woven mat (printed face flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "ISBAN5"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.7,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "normalMap": "maps/ISBAN_N.png",
+        "ormMap": "maps/ISBAN_ORM.png"
+      }
+    },
+    {
+      "name": "Voodoo totem: painted carved wood mask and bone skull kept flat, weathered plank, carved panel",
+      "target": {
+        "scope": "track-model",
+        "texture": "VUDUMASK"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.72,
+        "normalStrength": 0.0,
+        "aoStrength": 0.6,
+        "reflectance": 0.45,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.25,
+        "autoSynthesize": false,
+        "regions": [
+          {
+            "rect": [
+              0.0,
+              0.0,
+              0.5,
+              1.0
+            ],
+            "roughness": 0.66,
+            "metallic": 0.0,
+            "clearcoat": 0.12
+          },
+          {
+            "rect": [
+              0.5078,
+              0.0,
+              1.0,
+              0.6953
+            ],
+            "roughness": 0.6,
+            "metallic": 0.0,
+            "clearcoat": 0.08
+          },
+          {
+            "rect": [
+              0.5078,
+              0.7031,
+              0.7109,
+              1.0
+            ],
+            "roughness": 0.86,
+            "metallic": 0.0,
+            "clearcoat": 0.0
+          },
+          {
+            "rect": [
+              0.7188,
+              0.7031,
+              1.0,
+              1.0
+            ],
+            "roughness": 0.7,
+            "metallic": 0.0,
+            "clearcoat": 0.05
+          }
+        ]
+      }
+    },
+    {
+      "name": "Fern: waxy fronds",
+      "target": {
+        "scope": "track-model",
+        "texture": "IS8FRN"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Palm 1: waxy fronds and fibrous trunk",
+      "target": {
+        "scope": "track-model",
+        "texture": "NISTR1"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Palm 2: waxy fronds and fibrous trunk",
+      "target": {
+        "scope": "track-model",
+        "texture": "NISTR2"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Palm 3: waxy fronds and fibrous trunk",
+      "target": {
+        "scope": "track-model",
+        "texture": "NISTR3"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Palm 4: waxy fronds and fibrous trunk",
+      "target": {
+        "scope": "track-model",
+        "texture": "NISTR4"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Palm 6: waxy fronds and fibrous trunk",
+      "target": {
+        "scope": "track-model",
+        "texture": "NISTR6"
+      },
+      "layer": {
+        "preset": "foliage",
+        "roughness": 0.7,
+        "normalStrength": 0.5,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12
+      }
+    },
+    {
+      "name": "Mayan Island path: rocky jungle dirt that turns to mud",
+      "target": {
+        "scope": "terrain",
+        "track": "MAIN",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.92,
+        "normalStrength": 1.1,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.38
+      }
+    },
+    {
+      "name": "Mayan Island cliffs: weathered volcanic rock, steep enough to shed water",
+      "target": {
+        "scope": "terrain",
+        "track": "MAIN",
+        "surfaceKind": "rock"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.88,
+        "normalStrength": 1.25,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.32
+      }
+    },
+    {
+      "name": "Mayan Island grass: lush jungle grass",
+      "target": {
+        "scope": "terrain",
+        "track": "MAIN",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.86,
+        "normalStrength": 0.85,
+        "wetRoughness": 0.48,
+        "wetDarken": 0.22
+      }
+    },
+    {
+      "name": "Mayan Island default ground: dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "MAIN",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.34
+      }
+    }
+  ]
+}

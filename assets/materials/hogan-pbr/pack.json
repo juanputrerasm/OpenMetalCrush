@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Hogan Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Hogan truck body (HOGAN.TRK), matched to the 1996-98 truck: solid gloss black paint under a deep clear coat with a creased hood and deck and beaded side trim, the airbrushed lightning kept flat under the clear, the sponsor sticker clusters on the side panels as flat, slightly less glossy vinyl, glossy tinted glass in rubber gaskets, recessed wheel wells with painted tube crossmembers and polished chrome shocks, a vent grille, a polished exhaust stack, silver painted plates, painted roll bar lattices, and faint night-only tail lamps (the real truck showed none). The sculpted arms and the side panels carry artwork of a person and stay plain flat paint, as do all lettering, logos and the belt artwork. Tires and running gear are left to the shared packs. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Hogan body sheet 1 (rear panel and lamps, front fascia, arms, vent, turned well, lattice, rear glass, stack)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "HOGAN",
+        "texture": "HOGAN1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/HOGAN1_N.png",
+        "ormMap": "maps/HOGAN1_ORM.png",
+        "emissiveMap": "maps/HOGAN1_E.png"
+      }
+    },
+    {
+      "name": "Hogan body sheet 2 (both body sides with wells, side panels, hood and deck, side window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "HOGAN",
+        "texture": "HOGAN2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/HOGAN2_N.png",
+        "ormMap": "maps/HOGAN2_ORM.png"
+      }
+    }
+  ]
+}

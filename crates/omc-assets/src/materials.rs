@@ -1316,22 +1316,21 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials/snakebite-pbr");
         let pack = LoadedMaterialPack::load_dir(&dir).expect("snakebite-pbr pack must parse");
         assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT);
-        assert_eq!(pack.manifest.rules.len(), 9);
+        assert_eq!(pack.manifest.rules.len(), 2);
 
         let stack = MaterialLayerStack::new(vec![pack.manifest.clone()], false);
         let set = MaterialPackSet { packs: vec![pack], stack, warnings: Vec::new() };
 
-        let cases = [
-            (MaterialScope::TruckBody, "SNAKBIT1", true),
-            (MaterialScope::TruckBody, "SNAKBIT2", true),
-            (MaterialScope::TruckTire, "16GRYL1", false),
-            (MaterialScope::TruckTire, "16GRYL2", false),
-            (MaterialScope::TruckTire, "16GRYL3", false),
-            (MaterialScope::TruckAxle, "NEWAXLE", false),
-            (MaterialScope::TruckDriveshaft, "BARDRV", false),
-            (MaterialScope::TruckSuspension, "SHOCK2", false),
-            (MaterialScope::TruckSuspension, "AXLEBAR2", false),
-        ];
+        // The body sheets only: the tail and marker lamps are on sheet 1. The truck's tires and running gear are
+        // the shared packs'.
+        let cases = [(MaterialScope::TruckBody, "SNAKBIT1", true), (MaterialScope::TruckBody, "SNAKBIT2", false)];
+        let tire = set.stack.resolve(&MaterialQuery {
+            scope: MaterialScope::TruckTire,
+            truck: Some("SNAKEBIT"),
+            texture: Some("16GRYL1"),
+            ..Default::default()
+        });
+        assert!(set.build_pbr_maps("16GRYL1", None, &tire, None, None).normal.is_none(), "tires are not this pack's");
 
         for (scope, stem, expect_emissive) in cases {
             let resolved = set.stack.resolve(&MaterialQuery {

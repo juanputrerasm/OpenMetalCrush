@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Executioner Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Executioner truck (EXECUTE.TRK) body: solid gloss white and red paint under a deep clear coat (masked-paint checkers stay flat), satin vinyl decals for the name lettering and sponsor marks, tailgate creases and seams, tinted glass in rubber gaskets, wheel arches with lips, matte wells and polished shocks with chrome shafts, a gloss white painted bumper, a painted grille panel with a black moulded grille and night-only quad headlights, roof lamp lenses with a warm night glow, fluted night-only tail lamps, painted steel skirts with open V frames, a painted steel bed frame lattice and a grained vinyl tonneau cover. Contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Executioner body sheet 1 (tailgate, cab and bed side, windshield, rear window, grille, roof lamps)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "EXECUTE",
+        "texture": "EXECUTE1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/EXECUTE1_N.png",
+        "ormMap": "maps/EXECUTE1_ORM.png",
+        "emissiveMap": "maps/EXECUTE1_E.png"
+      }
+    },
+    {
+      "name": "Executioner body sheet 2 (skirt, cab and bed side, front bumper, tonneau, hood)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "EXECUTE",
+        "texture": "EXECUTE2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/EXECUTE2_N.png",
+        "ormMap": "maps/EXECUTE2_ORM.png"
+      }
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Bear Foot Clean-Room PBR Body Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Bear Foot truck body (BEARFOOT.TRK), tuned to photos of the real truck of 1996 to 1999: solid gloss red clearcoat paint with the airbrushed bear flat under the clear; the name and sponsor marks as vinyl, a touch less glossy; real chrome shocks and bumper edge strip, with the rest of the front bumper in the body's gloss paint as the stock art paints it; the crosshair grille under its black cover with a silver painted surround; a silver painted rear step bumper; painted steel skid plate, bars and tube frame; door, bed and tailgate shut lines, tinted glass in rubber gaskets, matte painted wheel wells, a black vinyl bed cover, and headlamps, amber corner lamps and tail lamps that glow only at dusk and night. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Bear Foot body sheet 1 (left cab, bed sides, front bumper, grille, headlamps, rear window, bed cover, skid plate)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BEARFOOT",
+        "texture": "BEARFOO1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BEARFOO1_N.png",
+        "ormMap": "maps/BEARFOO1_ORM.png",
+        "emissiveMap": "maps/BEARFOO1_E.png"
+      }
+    },
+    {
+      "name": "Bear Foot body sheet 2 (right cab, tailgate, tail lamps, rear step bumper, windshield, hood, tube frame)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BEARFOOT",
+        "texture": "BEARFOO2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BEARFOO2_N.png",
+        "ormMap": "maps/BEARFOO2_ORM.png",
+        "emissiveMap": "maps/BEARFOO2_E.png"
+      }
+    }
+  ]
+}

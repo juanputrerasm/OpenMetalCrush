@@ -1,23 +1,41 @@
 #!/usr/bin/env python3
-"""Clean-room procedural PBR material map generator for the Snake Bite monster truck.
+"""Clean-room procedural PBR material map generator for the Snake Bite monster truck's two body sheets.
 
-Generates 100% original tangent-space normal maps (_N.png, OpenGL +Y up), packed
-linear ORM+Clearcoat maps (_ORM.png: R=AO, G=Roughness, B=Metallic, A=Clearcoat),
-and night-only emissive maps (_E.png) from pure mathematical geometry and surface
-procedural noise. Reads zero copyrighted game files or pixels.
+Generates original tangent-space normal maps (_N.png, OpenGL +Y up), packed linear ORM+Clearcoat maps
+(_ORM.png: R=AO, G=Roughness, B=Metallic, A=Clearcoat) and a night-only emissive map (SNAKBIT1_E.png) from
+mathematical geometry and procedural noise. Reads no game file and no game pixel. Region coordinates are measured
+by eye on the 256x256 stock sheets.
+
+The materials follow the real truck as period photos show it (1996 green design, 1997 photos):
+  - hand-sculpted fiberglass body under SOLID gloss paint (green fading from bright to dark, a yellow belly band)
+    and a deep clear coat. The scales on the head, hood and cab and the belly segments are airbrushed under the
+    clear, so that paint is flat: no scale relief. The snake head shape is the game model's, so no relief either.
+  - sponsor marks are vinyl decals on top of the clear (a touch less glossy than the paint, flat);
+  - the eye is a glossy red dome and the fang a moulded white part, both with gentle relief and no glow;
+  - no headlights: the auxiliary lamp block is a dark housing and lens; only the red tail and marker lamps glow
+    at night;
+  - the roll bar, truss and frame are painted steel; the shocks are chrome; glass, gaskets, wheel wells and the
+    grained black vinyl bed cover keep their own materials.
+
+The tires and running gear are not in this pack: the shared stock-tires-pbr and stock-running-gear-pbr packs serve
+Snake Bite like every other stock truck.
 
 Run from this directory:
     python3 generate.py
 """
 
 import json
-import math
 import os
 import numpy as np
 from PIL import Image, ImageDraw
 
 OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 MAPS_DIR = os.path.join(OUT_DIR, "maps")
+
+# Finishes as (roughness, metallic, clearcoat), docs/PBR_MATERIALS.md and the era recipe.
+PAINT = (0.18, 0.03, 0.95)  # solid gloss paint under a deep clear coat; only the roughness carries faint noise
+VINYL = (0.31, 0.0, 0.5)  # vinyl decals and sponsor stickers on top of the clear
+STEEL = (0.36, 0.05, 0.6)  # painted steel tubes: roll bar, truss and frame
 
 
 def smoothstep(e0, e1, x):
@@ -127,20 +145,45 @@ def box_blur(arr, radius=2):
     return out
 
 
-def reptile_scales(xx, yy, cell_x=14.0, cell_y=11.0, tilt=0.0):
-    """Sleek overlapping sculpted fiberglass reptile armor scales (flat plateau with crisp beveled edges)."""
-    ux = xx + yy * tilt
-    uy = yy
-    row = np.floor(uy / cell_y)
-    fx = ((ux / cell_x) + 0.5 * (row % 2)) % 1.0 - 0.5
-    fy = (uy / cell_y) % 1.0 - 0.5
-    # Pointed hexagonal/shield scale footprint with flat sculpted top and crisp edge bevel (not bubbly spheres).
-    r = np.sqrt((fx * 2.0) ** 2 + (fy * 1.9 + np.abs(fx) * 0.35) ** 2)
-    plateau = smoothstep(1.02, 0.62, r)
-    slope = (0.5 - fy) * 0.16 * smoothstep(1.0, 0.75, r)
-    height = plateau * 0.34 + slope
-    crease = smoothstep(0.98, 0.72, r)
-    return height, crease
+def paint_base(size, seed):
+    """Solid gloss paint over the whole sheet: flat, one metallic value, faint roughness noise only."""
+    flake = fbm(size, size, 64, 64, octaves=2, seed=seed)
+    height = np.zeros((size, size), dtype=np.float32)
+    ao = np.full((size, size), 0.96, dtype=np.float32)
+    rough = PAINT[0] + (flake - 0.5) * 0.04
+    metal = np.full((size, size), PAINT[1], dtype=np.float32)
+    cc = np.full((size, size), PAINT[2], dtype=np.float32)
+    emissive = np.zeros((size, size, 4), dtype=np.uint8)
+    return height, ao, rough, metal, cc, emissive
+
+
+def decal_mask(size, boxes=(), ovals=(), polys=()):
+    """Vinyl decal areas (256x256 coordinates): boxes and ovals as (x0, y0, x1, y1), polygons as point lists."""
+    scale = size / 256.0
+    img = Image.new("L", (size, size), 0)
+    d = ImageDraw.Draw(img)
+    for x0, y0, x1, y1 in boxes:
+        d.rectangle([x0 * scale, y0 * scale, x1 * scale, y1 * scale], fill=255)
+    for x0, y0, x1, y1 in ovals:
+        d.ellipse([x0 * scale, y0 * scale, x1 * scale, y1 * scale], fill=255)
+    for pts in polys:
+        d.polygon([(x * scale, y * scale) for x, y in pts], fill=255)
+    return box_blur(np.asarray(img, dtype=np.float32) / 255.0, 1)
+
+
+def apply_vinyl(height, rough, metal, cc, mask):
+    """Flat vinyl on top of the clear coat."""
+    height = height * (1.0 - mask)
+    rough = rough * (1.0 - mask) + VINYL[0] * mask
+    metal = metal * (1.0 - mask) + VINYL[1] * mask
+    cc = cc * (1.0 - mask) + VINYL[2] * mask
+    return height, rough, metal, cc
+
+
+def door_seams(height, ao, xx, yy, xs):
+    """Panel gaps of the doors (x positions), down from the window line to the rocker."""
+    seam = sum(np.exp(-((xx - x) / 1.1) ** 2) for x in xs) * ((yy >= 44.0) & (yy <= 112.0))
+    return height - seam * 0.35, ao * (1.0 - 0.35 * seam)
 
 
 def paint_wheel_well_and_shocks(
@@ -166,14 +209,15 @@ def paint_wheel_well_and_shocks(
     metal = metal * (1.0 - m_arch) + 0.06 * m_arch
     cc = cc * (1.0 - m_arch)
 
-    # Tubular steel chassis cross-frame inside lower arch.
+    # Painted tubular steel chassis cross-frame inside the lower arch.
     frame_y = 0.5 * (shock_y0 + shock_y1) + 6.0
     in_frame = in_arch & (np.abs(yy - frame_y) < 3.0) & (np.abs(dx) < 0.72)
     mf = box_blur(in_frame.astype(np.float32), 1)
     cyl_f = np.sqrt(np.clip(1.0 - ((yy - frame_y) / 3.0) ** 2, 0.0, 1.0))
     height += cyl_f * 0.30 * mf
-    metal = metal * (1.0 - mf) + 0.72 * mf
-    rough = rough * (1.0 - mf) + 0.42 * mf
+    rough = rough * (1.0 - mf) + STEEL[0] * mf
+    metal = metal * (1.0 - mf) + STEEL[1] * mf
+    cc = cc * (1.0 - mf) + STEEL[2] * mf
     ao = ao * (1.0 - mf) + 0.62 * mf
 
     # Four vertical coilover shock cylinders (satin upper bodies, mirror chrome lower shafts).
@@ -211,40 +255,36 @@ def paint_window(height, ao, rough, metal, cc, mask_glass, mask_gasket):
 
 
 def generate_snakbit1(size=512):
-    """Generates SNAKBIT1_N.png, SNAKBIT1_ORM.png, SNAKBIT1_E.png (left body, rear tailgate, rear cab window)."""
+    """Generates SNAKBIT1_N.png, SNAKBIT1_ORM.png, SNAKBIT1_E.png (left body, hood, tailgate, rear cab window)."""
     coords = np.linspace(0.0, 256.0, size, endpoint=False, dtype=np.float32) + (128.0 / size)
     xx, yy = np.meshgrid(coords, coords)
 
-    # Base automotive metallic emerald/gold clearcoat paint.
-    flake = fbm(size, size, 64, 64, octaves=2, seed=101)
-    height = (flake - 0.5) * 0.04
-    ao = np.full((size, size), 0.96, dtype=np.float32)
-    rough = 0.21 + (flake - 0.5) * 0.04
-    metal = 0.34 + (flake - 0.5) * 0.06
-    cc = np.full((size, size), 0.94, dtype=np.float32)
-    emissive = np.zeros((size, size, 4), dtype=np.uint8)
+    # Solid gloss paint everywhere: the green fade, the yellow belly band and the airbrushed scales on the cab,
+    # fender and hood (x 203..256, y 117..198) are all the same flat paint.
+    height, ao, rough, metal, cc, emissive = paint_base(size, 101)
 
-    # 1. Left side cab/fender sculpted reptile scales (strongest on sculpted mid-body, subtle on hood/decal zones).
-    scales_h, scales_c = reptile_scales(xx, yy, cell_x=17.0, cell_y=13.0, tilt=0.14)
-    scale_zone = ((xx >= 92.0) & (xx < 233.0) & (yy >= 44.0) & (yy <= 92.0)).astype(np.float32)
-    scale_zone += 0.35 * ((xx < 92.0) & (yy >= 34.0) & (yy <= 64.0)).astype(np.float32)
-    scale_zone = np.clip(box_blur(scale_zone, 4), 0.0, 1.0)
-    height += scales_h * 0.34 * scale_zone
-    ao *= 1.0 - 0.16 * (1.0 - scales_c) * scale_zone
-    rough += 0.04 * (1.0 - scales_c) * scale_zone
+    # Vinyl sponsor decals: Deflecta-Shield strip, small oval badge by the window, the small white logo on the
+    # fender, Firestone on the belly band; on the bed side TrailMaster, the contingency patch, Microsoft, Smittybilt,
+    # Amoco, MAC Tools and the oval badge; the tailgate's oval emblem (flat, no relief).
+    decals = decal_mask(
+        size,
+        boxes=[
+            (150, 73, 171, 82),
+            (149, 98, 226, 113),
+            (8, 158, 45, 167),
+            (127, 149, 160, 159),
+            (136, 159, 164, 167),
+            (147, 171, 183, 179),
+            (184, 166, 201, 182),
+            (180, 144, 198, 158),
+        ],
+        ovals=[(220, 16, 233, 24), (181, 131, 197, 139), (70, 205, 124, 225)],
+        polys=[[(4, 57), (85, 50), (86, 59), (4, 66)]],
+    )
+    height, rough, metal, cc = apply_vinyl(height, rough, metal, cc, decals)
 
-    # Lower gold belly scute vertical ribs (x: 0..233, y: 74..115).
-    belly_zone = box_blur(((xx < 233.0) & (yy >= 76.0) & (yy <= 115.0)).astype(np.float32), 2)
-    scute_phase = np.abs(((xx / 13.5) % 1.0) - 0.5) * 2.0
-    scute_groove = 1.0 - smoothstep(0.75, 1.0, scute_phase)
-    height += scute_groove * 0.22 * belly_zone
-    metal = metal * (1.0 - belly_zone) + 0.42 * belly_zone
-    ao *= 1.0 - 0.14 * (1.0 - scute_groove) * belly_zone
-
-    # Door seam crease (x ~ 142 and x ~ 222).
-    door_seam = (np.exp(-((xx - 144.0) / 1.1) ** 2) + np.exp(-((xx - 224.0) / 1.1) ** 2)) * ((yy >= 44.0) & (yy <= 112.0))
-    height -= door_seam * 0.35
-    ao *= 1.0 - 0.35 * door_seam
+    # Door panel gaps, ahead of and behind the driver side window.
+    height, ao = door_seams(height, ao, xx, yy, (144.0, 224.0))
 
     # Driver side window (x: 151..219, y: 7..45).
     win_outer = poly_mask(size, [(147, 31), (176, 4), (221, 5), (222, 48), (150, 48)])
@@ -262,7 +302,7 @@ def generate_snakbit1(size=512):
         height, ao, rough, metal, cc, xx, yy, 82.0, 67.0, 115.0, 60.0, shocks_fl, 72.0, 113.0, 99.0
     )
 
-    # 2. Top-right metallic rollbar/truss bracket (x: 234..256, y: 0..80).
+    # Painted steel roll bar truss (x: 234..256, y: 0..80): two rails and X braces in recessed pockets.
     in_truss = (xx >= 234.0) & (yy <= 80.0)
     mt = box_blur(in_truss.astype(np.float32), 1)
     brush = fbm(size, size, 12, 96, octaves=2, seed=202)
@@ -270,24 +310,23 @@ def generate_snakbit1(size=512):
     xbrace_box1 = (xx >= 237.5) & (xx <= 252.5) & (yy >= 7.0) & (yy <= 24.0)
     xbrace_box2 = (xx >= 237.5) & (xx <= 252.5) & (yy >= 55.0) & (yy <= 73.0)
     in_pocket = xbrace_box1 | xbrace_box2
-    # X-diagonals inside pockets.
     u1 = (xx - 245.0) / 7.5
     v1 = (yy - 15.5) / 8.5
     v2 = (yy - 64.0) / 9.0
     xbar = (xbrace_box1 & (np.minimum(np.abs(u1 - v1), np.abs(u1 + v1)) < 0.22)) | (
         xbrace_box2 & (np.minimum(np.abs(u1 - v2), np.abs(u1 + v2)) < 0.22)
     )
-    truss_h = 0.35 * rail.astype(np.float32) - 0.38 * in_pocket.astype(np.float32) + 0.55 * xbar.astype(np.float32) + (brush - 0.5) * 0.08
+    truss_h = 0.35 * rail.astype(np.float32) - 0.38 * in_pocket.astype(np.float32) + 0.55 * xbar.astype(np.float32)
     height = height * (1.0 - mt) + truss_h * mt
-    metal = metal * (1.0 - mt) + 0.88 * mt
-    rough = rough * (1.0 - mt) + (0.26 + 0.14 * (brush - 0.5)) * mt
-    cc = cc * (1.0 - mt) + 0.06 * mt
+    rough = rough * (1.0 - mt) + (STEEL[0] + 0.06 * (brush - 0.5)) * mt
+    metal = metal * (1.0 - mt) + STEEL[1] * mt
+    cc = cc * (1.0 - mt) + STEEL[2] * mt
     ao = ao * (1.0 - mt) + (0.86 - 0.42 * in_pocket.astype(np.float32) + 0.32 * xbar.astype(np.float32)) * mt
 
-    # 3. Left rear bed side (x: 0..202, y: 117..189).
+    # Left rear bed side (x: 0..202, y: 117..189): the bed rail and the beltline crease.
     bed_rail = np.exp(-((yy - 120.5) / 1.4) ** 2) * (xx <= 202.0)
     beltline = np.exp(-((yy - 165.0) / 1.4) ** 2) * (xx <= 202.0)
-    height += (bed_rail * 0.25 - beltline * 0.18)
+    height += bed_rail * 0.25 - beltline * 0.18
     # Rear left wheel well and 4 shocks.
     shocks_rl = [
         (77.5, 3.8, 152.0, 184.0),
@@ -299,30 +338,12 @@ def generate_snakbit1(size=512):
         height, ao, rough, metal, cc, xx, yy, 88.0, 146.0, 189.0, 64.0, shocks_rl, 150.0, 188.0, 174.0
     )
 
-    # 4. Middle-right sculpted hood/snout reptile plates (x: 203..256, y: 117..198).
-    hood_zone = box_blur(((xx >= 203.0) & (yy >= 117.0) & (yy <= 198.0)).astype(np.float32), 2)
-    h_sc, h_cr = reptile_scales(xx, yy, cell_x=15.0, cell_y=13.5, tilt=0.04)
-    height = height * (1.0 - hood_zone) + (h_sc * 0.42) * hood_zone
-    ao = ao * (1.0 - hood_zone) + (0.78 + 0.20 * h_cr) * hood_zone
-    rough = rough * (1.0 - hood_zone) + (0.21 + 0.08 * (1.0 - h_cr)) * hood_zone
-    metal = metal * (1.0 - hood_zone) + 0.34 * hood_zone
-    cc = cc * (1.0 - hood_zone) + 0.94 * hood_zone
-
-    # 5. Tailgate (x: 0..202, y: 190..256).
+    # Tailgate (x: 0..202, y: 190..256): top and bottom edges and the side gaps.
     tg_top = np.exp(-((yy - 199.5) / 1.5) ** 2) * (xx <= 202.0)
     tg_bot = np.exp(-((yy - 235.5) / 1.5) ** 2) * (xx <= 202.0)
     tg_seam = (np.exp(-((xx - 17.5) / 1.1) ** 2) + np.exp(-((xx - 185.0) / 1.1) ** 2)) * (yy >= 191.0)
     height += tg_top * 0.26 - tg_bot * 0.20 - tg_seam * 0.32
     ao *= 1.0 - 0.30 * tg_seam
-
-    # Tailgate Ford oval badge (cx: 97, cy: 215, rx: 27, ry: 10).
-    oval_r = np.sqrt(((xx - 97.0) / 27.0) ** 2 + ((yy - 215.0) / 10.0) ** 2)
-    in_badge = smoothstep(1.04, 0.92, oval_r)
-    badge_ring = smoothstep(1.05, 0.98, oval_r) * smoothstep(0.84, 0.92, oval_r)
-    height += in_badge * (0.28 + 0.18 * np.sqrt(np.clip(1.0 - oval_r * oval_r, 0.0, 1.0)))
-    rough = rough * (1.0 - in_badge) + 0.08 * in_badge
-    cc = cc * (1.0 - in_badge) + 1.0 * in_badge
-    metal = metal * (1.0 - badge_ring) + 0.95 * badge_ring
 
     # Left & Right slatted red taillights (x: 2..15 & 187..201, y: 204..242).
     for tx0, tx1 in [(2.0, 15.0), (187.5, 200.5)]:
@@ -347,7 +368,7 @@ def generate_snakbit1(size=512):
         emissive[rev_lens, 2] = 75
         emissive[rev_lens, 3] = 255
 
-    # 6. Bottom-right rear cab window + red marker lamp (x: 203..256, y: 199..256).
+    # Bottom-right rear cab window + red marker lamp (x: 203..256, y: 199..256).
     rw_outer = poly_mask(size, [(203, 199), (255, 199), (255, 255), (203, 255)])
     rw_inner = poly_mask(size, [(209, 206), (235, 211), (244, 219), (247, 255), (209, 255)])
     height, ao, rough, metal, cc = paint_window(height, ao, rough, metal, cc, rw_inner, rw_outer)
@@ -364,39 +385,37 @@ def generate_snakbit1(size=512):
 
 
 def generate_snakbit2(size=512):
-    """Generates SNAKBIT2_N.png, SNAKBIT2_ORM.png, SNAKBIT2_E.png (right body, front nose, windshield, tonneau, KC lamps)."""
+    """Generates SNAKBIT2_N.png and SNAKBIT2_ORM.png (right body, eye, nose, windshield, bed cover, lamp block).
+    Nothing on this sheet glows: the eye is a red dome and the truck had no headlights."""
     coords = np.linspace(0.0, 256.0, size, endpoint=False, dtype=np.float32) + (128.0 / size)
     xx, yy = np.meshgrid(coords, coords)
 
-    flake = fbm(size, size, 64, 64, octaves=2, seed=303)
-    height = (flake - 0.5) * 0.04
-    ao = np.full((size, size), 0.96, dtype=np.float32)
-    rough = 0.21 + (flake - 0.5) * 0.04
-    metal = 0.34 + (flake - 0.5) * 0.06
-    cc = np.full((size, size), 0.94, dtype=np.float32)
-    emissive = np.zeros((size, size, 4), dtype=np.uint8)
+    # Solid gloss paint, flat, as on sheet 1: also the painted gill vents (x 231..256, y 53..90) and the nose.
+    height, ao, rough, metal, cc, _ = paint_base(size, 303)
 
-    # 1. Right side cab/fender sculpted reptile scales (mirror of left side).
-    scales_h, scales_c = reptile_scales(xx, yy, cell_x=17.0, cell_y=13.0, tilt=-0.14)
-    scale_zone = ((xx <= 140.0) & (yy >= 44.0) & (yy <= 92.0)).astype(np.float32)
-    scale_zone += 0.35 * ((xx > 140.0) & (xx <= 230.0) & (yy >= 34.0) & (yy <= 64.0)).astype(np.float32)
-    scale_zone = np.clip(box_blur(scale_zone, 4), 0.0, 1.0)
-    height += scales_h * 0.34 * scale_zone
-    ao *= 1.0 - 0.16 * (1.0 - scales_c) * scale_zone
-    rough += 0.04 * (1.0 - scales_c) * scale_zone
+    # Vinyl sponsor decals, the mirror of sheet 1's: small oval badge, the small white logo, Firestone,
+    # Deflecta-Shield; on the bed side the oval badge, MAC Tools, the contingency patch, Microsoft, Amoco,
+    # Smittybilt and TrailMaster.
+    decals = decal_mask(
+        size,
+        boxes=[
+            (61, 71, 78, 81),
+            (6, 97, 75, 112),
+            (5, 143, 25, 156),
+            (50, 150, 76, 159),
+            (37, 158, 65, 165),
+            (2, 166, 19, 182),
+            (19, 171, 58, 179),
+            (165, 155, 197, 164),
+        ],
+        ovals=[(1, 16, 13, 23), (6, 130, 23, 138)],
+        polys=[[(146, 50), (227, 57), (227, 66), (146, 58)]],
+    )
+    height, rough, metal, cc = apply_vinyl(height, rough, metal, cc, decals)
 
-    # Lower gold belly scutes (x: 0..230, y: 76..115).
-    belly_zone = box_blur(((xx <= 230.0) & (yy >= 76.0) & (yy <= 115.0)).astype(np.float32), 2)
-    scute_phase = np.abs(((xx / 13.5) % 1.0) - 0.5) * 2.0
-    scute_groove = 1.0 - smoothstep(0.75, 1.0, scute_phase)
-    height += scute_groove * 0.22 * belly_zone
-    metal = metal * (1.0 - belly_zone) + 0.42 * belly_zone
-    ao *= 1.0 - 0.14 * (1.0 - scute_groove) * belly_zone
-
-    # Door seam crease (x ~ 112 and x ~ 14).
-    door_seam = (np.exp(-((xx - 112.0) / 1.1) ** 2) + np.exp(-((xx - 14.0) / 1.1) ** 2)) * ((yy >= 44.0) & (yy <= 112.0))
-    height -= door_seam * 0.35
-    ao *= 1.0 - 0.35 * door_seam
+    # Door panel gaps, behind and ahead of the passenger side window (the front is to the right on this sheet:
+    # the front gap sits just ahead of the front wheel arch, as on sheet 1).
+    height, ao = door_seams(height, ao, xx, yy, (10.0, 89.0))
 
     # Passenger side window (x: 15..80, y: 7..45).
     win_outer = poly_mask(size, [(12, 5), (56, 5), (84, 31), (82, 48), (12, 47)])
@@ -414,45 +433,28 @@ def generate_snakbit2(size=512):
         height, ao, rough, metal, cc, xx, yy, 152.0, 67.0, 115.0, 60.0, shocks_fr, 72.0, 113.0, 99.0
     )
 
-    # 2. Top-right sculpted red reptile eye jewel (x: 231..256, y: 0..52).
+    # The eye (x: 231..256, y: 0..52): a glossy red dome, a lens or a painted moulding, with a gentle rim.
     in_eye_box = (xx >= 231.0) & (yy <= 52.0)
     md = box_blur(in_eye_box.astype(np.float32), 1)
     dr = np.sqrt(((xx - 243.5) / 11.0) ** 2 + ((yy - 26.0) / 23.0) ** 2)
-    eye_dome = np.sqrt(np.clip(1.0 - dr * dr, 0.0, 1.0)) * 0.45
-    rim_bevel = np.exp(-((dr - 0.96) / 0.07) ** 2) * 0.28
+    eye_dome = np.sqrt(np.clip(1.0 - dr * dr, 0.0, 1.0)) * 0.22
+    rim_bevel = np.exp(-((dr - 0.96) / 0.07) ** 2) * 0.10
     height = height * (1.0 - md) + (eye_dome + rim_bevel) * md
-    metal = metal * (1.0 - md) + 0.15 * md
-    rough = rough * (1.0 - md) + 0.05 * md
+    rough = rough * (1.0 - md) + 0.06 * md
+    metal = metal * (1.0 - md) + 0.03 * md
     cc = cc * (1.0 - md) + 1.00 * md
-    # Subtle crimson glint on Snake Bite's eyes at Dusk/Night.
-    eye_glow = smoothstep(0.95, 0.20, dr) * in_eye_box
-    emissive[in_eye_box, 0] = np.clip(190.0 * eye_glow[in_eye_box], 0, 255).astype(np.uint8)
-    emissive[in_eye_box, 1] = np.clip(18.0 * eye_glow[in_eye_box], 0, 255).astype(np.uint8)
-    emissive[in_eye_box, 2] = np.clip(10.0 * eye_glow[in_eye_box], 0, 255).astype(np.uint8)
-    emissive[in_eye_box, 3] = 255
 
-    # Upper-right gill vents (x: 231..256, y: 53..90).
-    in_gill = (xx >= 231.0) & (yy >= 53.0) & (yy <= 90.0)
-    slits = np.zeros_like(height)
-    for gy in [60.0, 67.0, 74.0, 81.0]:
-        slits += np.exp(-((yy - gy) / 1.3) ** 2) * ((xx >= 236.0) & (xx <= 248.0))
-    height -= slits * 0.40 * in_gill
-    ao *= 1.0 - 0.45 * np.clip(slits, 0.0, 1.0) * in_gill
-
-    # White snake fang (x: 231..244, y: 91..103).
+    # The white fang (x: 231..244, y: 91..103): a moulded part in the same gloss paint, gently rounded.
     in_fang = (xx >= 231.0) & (xx <= 244.0) & (yy >= 91.0) & (yy <= 103.0)
     mf = box_blur(in_fang.astype(np.float32), 1)
     fu = (xx - 237.5) / 6.0
-    fang_cyl = np.sqrt(np.clip(1.0 - fu * fu, 0.0, 1.0)) * 0.45
+    fang_cyl = np.sqrt(np.clip(1.0 - fu * fu, 0.0, 1.0)) * 0.22
     height = height * (1.0 - mf) + fang_cyl * mf
-    rough = rough * (1.0 - mf) + 0.14 * mf
-    metal = metal * (1.0 - mf)
-    cc = cc * (1.0 - mf) + 0.92 * mf
 
-    # 3. Right rear bed side (x: 0..204, y: 117..189).
+    # Right rear bed side (x: 0..204, y: 117..189).
     bed_rail = np.exp(-((yy - 120.5) / 1.4) ** 2) * (xx <= 204.0)
     beltline = np.exp(-((yy - 165.0) / 1.4) ** 2) * (xx <= 204.0)
-    height += (bed_rail * 0.25 - beltline * 0.18)
+    height += bed_rail * 0.25 - beltline * 0.18
     shocks_rr = [
         (97.5, 3.8, 152.0, 184.0),
         (106.5, 4.5, 150.0, 188.0),
@@ -463,22 +465,22 @@ def generate_snakbit2(size=512):
         height, ao, rough, metal, cc, xx, yy, 118.0, 146.0, 189.0, 64.0, shocks_rr, 150.0, 188.0, 174.0
     )
 
-    # 4. Chrome rollbar / truss strip (x: 205..214, y: 117..179).
+    # Painted steel roll bar strip (x: 205..214, y: 117..179), a round tube.
     in_bar = (xx >= 205.0) & (xx <= 214.0) & (yy >= 117.0) & (yy <= 179.0)
     mb = box_blur(in_bar.astype(np.float32), 1)
     bu = (xx - 209.5) / 4.5
     bar_cyl = np.sqrt(np.clip(1.0 - bu * bu, 0.0, 1.0)) * 0.55
     height = height * (1.0 - mb) + bar_cyl * mb
-    metal = metal * (1.0 - mb) + 0.94 * mb
-    rough = rough * (1.0 - mb) + 0.16 * mb
-    cc = cc * (1.0 - mb)
+    rough = rough * (1.0 - mb) + STEEL[0] * mb
+    metal = metal * (1.0 - mb) + STEEL[1] * mb
+    cc = cc * (1.0 - mb) + STEEL[2] * mb
 
-    # 5. Front windshield half (x: 215..256, y: 117..196).
+    # Front windshield half (x: 215..256, y: 117..196).
     ws_outer = poly_mask(size, [(215, 117), (255, 130), (255, 196), (215, 196)])
     ws_inner = poly_mask(size, [(218, 123), (250, 136), (253, 196), (221, 196)])
     height, ao, rough, metal, cc = paint_window(height, ao, rough, metal, cc, ws_inner, ws_outer)
 
-    # 6. Lower-left gunmetal tubular V-brace frame (x: 0..161, y: 189..218).
+    # Lower-left painted steel tubular V-brace frame (x: 0..161, y: 189..218) with open triangles.
     in_fr = (xx <= 161.0) & (yy >= 189.0) & (yy <= 218.0)
     mfr = box_blur(in_fr.astype(np.float32), 1)
     tri_l = poly_mask(size, [(44, 196), (79, 196), (79, 211)])
@@ -487,27 +489,22 @@ def generate_snakbit2(size=512):
     top_rail = np.exp(-((yy - 192.5) / 2.2) ** 2) * 0.35
     fr_h = top_rail - 0.55 * cutout
     height = height * (1.0 - mfr) + fr_h * mfr
-    metal = metal * (1.0 - mfr) + (0.68 * (1.0 - cutout)) * mfr
-    rough = rough * (1.0 - mfr) + (0.38 * (1.0 - cutout) + 0.92 * cutout) * mfr
+    rough = rough * (1.0 - mfr) + (STEEL[0] * (1.0 - cutout) + 0.92 * cutout) * mfr
+    metal = metal * (1.0 - mfr) + (STEEL[1] * (1.0 - cutout)) * mfr
+    cc = cc * (1.0 - mfr) + STEEL[2] * (1.0 - cutout) * mfr
     ao = ao * (1.0 - mfr) + (0.85 * (1.0 - cutout) + 0.28 * cutout) * mfr
-    cc = cc * (1.0 - mfr) + 0.08 * (1.0 - cutout) * mfr
 
-    # 7. Front nose & open black snake mouth (x: 0..123, y: 219..256).
-    in_nose = (xx <= 123.0) & (yy >= 219.0)
-    mn = box_blur(in_nose.astype(np.float32), 1)
-    n_sc, n_cr = reptile_scales(xx, yy, cell_x=12.0, cell_y=10.0, tilt=0.0)
+    # Front nose (x: 0..123, y: 219..256): gloss paint around the open mouth, whose dark inside is matte. The
+    # mouth's shape is the model's, so it takes no relief.
     mouth_hole = poly_mask(size, [(15, 246), (22, 229), (101, 229), (108, 246)])
     mh = box_blur(mouth_hole, 1)
-    # Fine honeycomb grille texture inside the mouth cavity.
-    mesh_pat = (np.sin(xx * 2.4) * np.sin(yy * 2.4)) * 0.14
-    nose_h = (n_sc * 0.45) * (1.0 - mh) + (-0.50 + mesh_pat) * mh
-    height = height * (1.0 - mn) + nose_h * mn
-    ao = ao * (1.0 - mn) + ((0.76 + 0.22 * n_cr) * (1.0 - mh) + 0.26 * mh) * mn
-    rough = rough * (1.0 - mn) + (0.24 * (1.0 - mh) + 0.92 * mh) * mn
-    metal = metal * (1.0 - mn) + (0.38 * (1.0 - mh) + 0.04 * mh) * mn
-    cc = cc * (1.0 - mn) + (0.94 * (1.0 - mh)) * mn
+    ao = ao * (1.0 - mh) + 0.26 * mh
+    rough = rough * (1.0 - mh) + 0.92 * mh
+    metal = metal * (1.0 - mh) + 0.04 * mh
+    cc = cc * (1.0 - mh)
 
-    # 8. KC HiLiTES auxiliary roof/bumper lamps (x: 124..161, y: 219..246).
+    # Auxiliary lamp block (x: 124..161, y: 219..246): a lamp housing with a glossy lens cover. It does not glow:
+    # the real truck had no working headlights.
     in_kc = (xx >= 124.0) & (xx <= 161.0) & (yy >= 219.0) & (yy <= 246.0)
     mkc = box_blur(in_kc.astype(np.float32), 1)
     kr = np.sqrt(((xx - 142.5) / 17.0) ** 2 + ((yy - 232.5) / 13.0) ** 2)
@@ -516,20 +513,13 @@ def generate_snakbit2(size=512):
     rough = rough * (1.0 - mkc) + 0.12 * mkc
     metal = metal * (1.0 - mkc) + 0.04 * mkc
     cc = cc * (1.0 - mkc) + 0.94 * mkc
-    # Warm halogen glow at Dusk/Night.
-    kc_glow = smoothstep(1.05, 0.15, kr) * in_kc
-    emissive[in_kc, 0] = np.clip(245.0 * kc_glow[in_kc], 0, 255).astype(np.uint8)
-    emissive[in_kc, 1] = np.clip(218.0 * kc_glow[in_kc], 0, 255).astype(np.uint8)
-    emissive[in_kc, 2] = np.clip(155.0 * kc_glow[in_kc], 0, 255).astype(np.uint8)
-    emissive[in_kc, 3] = 255
 
-    # 9. Black grained vinyl tonneau bed cover with chrome perimeter snaps (x: 162..256, y: 197..256).
+    # Black grained vinyl tonneau bed cover with chrome perimeter snaps (x: 162..256, y: 197..256).
     in_ton = (xx >= 162.0) & (yy >= 197.0)
     mton = box_blur(in_ton.astype(np.float32), 1)
     leather = fbm(size, size, 96, 96, octaves=3, seed=404)
-    # Corner fabric tension folds + leather pebble grain.
     ton_h = (leather - 0.5) * 0.24
-    # Raised perimeter snap buttons every ~6.5px around all four edges.
+    # Raised perimeter snap buttons every ~6.2px around all four edges.
     snaps = np.zeros_like(height)
     for sx in np.arange(166.0, 254.0, 6.2):
         for sy in [199.5, 253.5]:
@@ -540,7 +530,7 @@ def generate_snakbit2(size=512):
             r2 = (xx - sx) ** 2 + (yy - sy) ** 2
             snaps = np.maximum(snaps, np.clip(1.0 - r2 / 2.6, 0.0, 1.0))
     ton_h += snaps * 0.42
-    # Slightly glossier vinyl print zone for center Ford script (x: 205..223, y: 203..249).
+    # Slightly glossier printed zone for the centre script (x: 205..223, y: 203..249).
     in_print = box_blur(((xx >= 204.0) & (xx <= 223.0) & (yy >= 202.0) & (yy <= 250.0)).astype(np.float32), 2)
     ton_rough = 0.82 + (leather - 0.5) * 0.10 - 0.34 * in_print
     ton_rough = ton_rough * (1.0 - snaps) + 0.16 * snaps
@@ -555,152 +545,28 @@ def generate_snakbit2(size=512):
 
     save_rgba(os.path.join(MAPS_DIR, "SNAKBIT2_N.png"), height_to_normal(height, strength=2.6, wrap=False))
     save_rgba(os.path.join(MAPS_DIR, "SNAKBIT2_ORM.png"), pack_orm(ao, rough, metal, cc))
-    save_rgba(os.path.join(MAPS_DIR, "SNAKBIT2_E.png"), emissive)
 
 
-def generate_tires(size=256):
-    """Generates clean-room PBR maps for 16GRYL1 (chevron tread), 16GRYL2 (alloy wheel + bead), 16GRYL3 (sidewall)."""
-    u = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32) + (0.5 / size)
-    uu, vv = np.meshgrid(u, u)
-    grain = fbm(size, size, 48, 48, octaves=3, seed=505)
-
-    # 16GRYL1: Deep V-chevron monster truck terra-tire tread (4 repeating chevrons along V).
-    # Symmetric V pointing downward with alternating staggered lug tips at center.
-    side_dist = np.abs(uu - 0.5)
-    chevron_phase = (vv * 4.0 + side_dist * 2.2) % 1.0
-    lug = smoothstep(0.14, 0.28, chevron_phase) * smoothstep(0.86, 0.72, chevron_phase)
-    # Narrow center gap between left and right chevron halves.
-    center_gap = smoothstep(0.015, 0.055, side_dist)
-    lug *= 0.35 + 0.65 * center_gap
-    tread_h = lug * 0.92 + (grain - 0.5) * 0.14
-    tread_ao = 0.36 + 0.62 * lug
-    tread_rough = 0.95 - 0.13 * lug + (grain - 0.5) * 0.06
-    tread_metal = np.zeros_like(tread_h)
-    tread_cc = np.zeros_like(tread_h)
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL1_N.png"), height_to_normal(tread_h, strength=5.0, wrap=True))
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL1_ORM.png"), pack_orm(tread_ao, tread_rough, tread_metal, tread_cc))
-
-    # 16GRYL2: Sculpted 5-spoke turbine alloy wheel + chrome planetary hex hub + matte rubber outer bead.
-    dx = uu - 0.5
-    dy = vv - 0.5
-    r = np.sqrt(dx * dx + dy * dy)
-    ang = np.arctan2(dy, dx)
-
-    in_rim = smoothstep(0.40, 0.37, r)
-    in_hub = smoothstep(0.175, 0.155, r)
-    # 5 curved turbine vent cutouts in r in [0.22, 0.35].
-    swirl_ang = ang + (r - 0.22) * 3.8
-    spoke_wave = np.cos(swirl_ang * 5.0)
-    vent_radial = smoothstep(0.20, 0.23, r) * smoothstep(0.36, 0.33, r)
-    vent = smoothstep(0.18, 0.45, -spoke_wave) * vent_radial
-
-    # Dish curvature + raised outer rim flange + recessed vents + raised planetary hex ring + 6 lug bolts.
-    flange = np.exp(-((r - 0.375) / 0.018) ** 2) * 0.38
-    dish = (0.35 * smoothstep(0.17, 0.37, r)) * in_rim
-    hex_r = r * np.cos((ang % (math.pi / 3.0)) - math.pi / 6.0)
-    hex_ring = np.exp(-((hex_r - 0.105) / 0.014) ** 2) * 0.42
-    center_cap = smoothstep(0.068, 0.052, r) * 0.32
-    bolts = np.zeros_like(r)
-    for k in range(6):
-        ba = k * (math.pi / 3.0) + math.pi / 6.0
-        bx = 0.5 + 0.088 * math.cos(ba)
-        by = 0.5 + 0.088 * math.sin(ba)
-        br2 = (uu - bx) ** 2 + (vv - by) ** 2
-        bolts = np.maximum(bolts, np.clip(1.0 - br2 / (0.016 ** 2), 0.0, 1.0))
-
-    wheel_h = (
-        (grain - 0.5) * 0.10 * (1.0 - in_rim)
-        + flange
-        + dish * (1.0 - vent)
-        - 0.65 * vent
-        + hex_ring
-        + center_cap
-        + bolts * 0.40
-    )
-    # Rubber outer ring vs brushed satin alloy wheel vs chrome center hub (tuned to read cleanly inside wheel arches).
-    wheel_metal = np.clip(0.76 * in_rim * (1.0 - vent) + 0.16 * in_hub, 0.0, 0.92)
-    wheel_rough = (
-        0.87 * (1.0 - in_rim)
-        + (0.26 + 0.05 * (grain - 0.5)) * in_rim * (1.0 - in_hub) * (1.0 - vent)
-        + 0.16 * in_hub
-        + 0.88 * vent
-    )
-    wheel_ao = np.clip(0.95 * (1.0 - vent) + 0.32 * vent - 0.14 * np.exp(-((r - 0.168) / 0.015) ** 2), 0.28, 1.0)
-    wheel_cc = 0.24 * in_rim * (1.0 - vent)
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL2_N.png"), height_to_normal(wheel_h, strength=4.2, wrap=False))
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL2_ORM.png"), pack_orm(wheel_ao, wheel_rough, wheel_metal, wheel_cc))
-
-    # 16GRYL3: Molded rubber tire sidewall with raised shoulder ring + metallic rim barrel strip on right edge (u >= 0.91).
-    in_strip = smoothstep(0.90, 0.92, uu)
-    r_sw = np.sqrt((uu / 0.91 - 0.5) ** 2 + (vv - 0.5) ** 2)
-    rib = np.exp(-((r_sw - 0.29) / 0.032) ** 2) * 0.38 + np.exp(-((r_sw - 0.44) / 0.035) ** 2) * 0.25
-    radial_sipes = np.sin(np.arctan2(vv - 0.5, uu / 0.91 - 0.5) * 36.0) * 0.06 * smoothstep(0.32, 0.44, r_sw)
-    sw_h = ((rib + radial_sipes + (grain - 0.5) * 0.14) * (1.0 - in_strip)) + (grain - 0.5) * 0.06 * in_strip
-    sw_ao = (0.76 + 0.20 * smoothstep(0.22, 0.34, r_sw)) * (1.0 - in_strip) + 0.90 * in_strip
-    sw_rough = (0.87 + (grain - 0.5) * 0.06) * (1.0 - in_strip) + 0.24 * in_strip
-    sw_metal = 0.90 * in_strip
-    sw_cc = np.zeros_like(sw_h)
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL3_N.png"), height_to_normal(sw_h, strength=3.4, wrap=False))
-    save_rgba(os.path.join(MAPS_DIR, "16GRYL3_ORM.png"), pack_orm(sw_ao, sw_rough, sw_metal, sw_cc))
-
-
-def generate_running_gear(size=256):
-    """Generates clean-room PBR maps for NEWAXLE, BARDRV, SHOCK2, and AXLEBAR2."""
-    u = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32) + (0.5 / size)
-    uu, vv = np.meshgrid(u, u)
-    cast = fbm(size, size, 40, 40, octaves=3, seed=606)
-
-    # NEWAXLE: Cast-iron differential pumpkin + twin horizontal axle tubes + differential cover bolts.
-    dr = np.sqrt(((uu - 0.5) / 0.13) ** 2 + ((vv - 0.5) / 0.36) ** 2)
-    pumpkin = np.sqrt(np.clip(1.0 - dr * dr, 0.0, 1.0)) * 0.85
-    tube_u = np.sqrt(np.clip(1.0 - ((vv - 0.36) / 0.08) ** 2, 0.0, 1.0)) * 0.45
-    tube_l = np.sqrt(np.clip(1.0 - ((vv - 0.64) / 0.08) ** 2, 0.0, 1.0)) * 0.45
-    bolts = np.zeros_like(dr)
-    for k in range(10):
-        a = k * (2.0 * math.pi / 10.0)
-        bx = 0.5 + 0.105 * math.cos(a)
-        by = 0.5 + 0.29 * math.sin(a)
-        bolts = np.maximum(bolts, np.clip(1.0 - ((uu - bx) ** 2 + (vv - by) ** 2) / (0.014 ** 2), 0.0, 1.0))
-    axle_h = np.maximum(pumpkin, np.maximum(tube_u, tube_l)) + bolts * 0.25 + (cast - 0.5) * 0.12
-    axle_ao = 0.55 + 0.42 * np.clip(axle_h, 0.0, 1.0)
-    axle_rough = 0.38 + (cast - 0.5) * 0.16
-    axle_metal = np.full((size, size), 0.82, dtype=np.float32)
-    axle_cc = np.full((size, size), 0.12, dtype=np.float32)
-    save_rgba(os.path.join(MAPS_DIR, "NEWAXLE_N.png"), height_to_normal(axle_h, strength=3.2, wrap=False))
-    save_rgba(os.path.join(MAPS_DIR, "NEWAXLE_ORM.png"), pack_orm(axle_ao, axle_rough, axle_metal, axle_cc))
-
-    # BARDRV: Heavy steel driveshaft with lathe-turned micro-grooves and oil/grime roughness variation.
-    grime = fbm(size, size, 10, 10, octaves=3, seed=707)
-    lathe = np.sin(vv * 180.0) * 0.05
-    drv_h = lathe + (cast - 0.5) * 0.12
-    drv_ao = 0.72 + 0.24 * (1.0 - grime)
-    drv_rough = 0.28 + 0.42 * grime
-    drv_metal = 0.86 - 0.32 * grime
-    drv_cc = np.full((size, size), 0.06, dtype=np.float32)
-    save_rgba(os.path.join(MAPS_DIR, "BARDRV_N.png"), height_to_normal(drv_h, strength=2.6, wrap=True))
-    save_rgba(os.path.join(MAPS_DIR, "BARDRV_ORM.png"), pack_orm(drv_ao, drv_rough, drv_metal, drv_cc))
-
-    # SHOCK2: Mirror-polished chrome hydraulic shock cylinder with bottom collar rings.
-    cyl = np.sqrt(np.clip(1.0 - ((uu - 0.5) * 1.9) ** 2, 0.0, 1.0)) * 0.65
-    collar = np.exp(-((vv - 0.90) / 0.025) ** 2) * 0.30
-    sh_h = cyl + collar + (fbm(size, size, 8, 64, octaves=2, seed=808) - 0.5) * 0.02
-    sh_ao = 0.75 + 0.25 * cyl
-    sh_rough = np.where(vv > 0.92, 0.48, 0.11).astype(np.float32)
-    sh_metal = np.where(vv > 0.92, 0.60, 0.97).astype(np.float32)
-    sh_cc = np.zeros_like(sh_h)
-    save_rgba(os.path.join(MAPS_DIR, "SHOCK2_N.png"), height_to_normal(sh_h, strength=2.4, wrap=False))
-    save_rgba(os.path.join(MAPS_DIR, "SHOCK2_ORM.png"), pack_orm(sh_ao, sh_rough, sh_metal, sh_cc))
-
-    # AXLEBAR2: Brushed tubular steel 4-link suspension bar.
-    streak = fbm(size, size, 12, 72, octaves=2, seed=909)
-    bar_cyl = np.sqrt(np.clip(1.0 - ((uu - 0.5) * 1.85) ** 2, 0.0, 1.0)) * 0.55
-    bar_h = bar_cyl + (streak - 0.5) * 0.06
-    bar_ao = 0.72 + 0.26 * bar_cyl
-    bar_rough = 0.25 + (streak - 0.5) * 0.08
-    bar_metal = np.full((size, size), 0.90, dtype=np.float32)
-    bar_cc = np.full((size, size), 0.08, dtype=np.float32)
-    save_rgba(os.path.join(MAPS_DIR, "AXLEBAR2_N.png"), height_to_normal(bar_h, strength=2.4, wrap=False))
-    save_rgba(os.path.join(MAPS_DIR, "AXLEBAR2_ORM.png"), pack_orm(bar_ao, bar_rough, bar_metal, bar_cc))
+def body_layer(stem, emissive):
+    layer = {
+        "preset": "automotive-paint",
+        "roughness": PAINT[0],
+        "metallic": PAINT[1],
+        "clearcoat": PAINT[2],
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.80,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+    }
+    if emissive:
+        layer["emissiveNightOnly"] = True
+    layer["autoSynthesize"] = False
+    layer["normalMap"] = f"maps/{stem}_N.png"
+    layer["ormMap"] = f"maps/{stem}_ORM.png"
+    if emissive:
+        layer["emissiveMap"] = f"maps/{stem}_E.png"
+    return layer
 
 
 def write_manifest():
@@ -710,165 +576,24 @@ def write_manifest():
         "name": "Snake Bite Clean-Room PBR Layer",
         "author": "OpenMetalCrush",
         "description": (
-            "100% original clean-room PBR material layer for the stock Snake Bite truck "
-            "(SNAKEBIT.TRK): sculpted 3D reptile scales, emerald/gold metallic clearcoat paint, "
-            "glossy tinted glass with rubber gaskets, matte wheel wells with chrome coilover shocks, "
-            "grained black vinyl tonneau cover with chrome snaps, glowing night-only taillights and KC lamps, "
-            "deep chevron rubber tires, machined turbine alloy wheels, and chrome/steel running gear. "
-            "Contains zero copyrighted game data."
+            "Original clean-room PBR material layer for the stock Snake Bite truck (SNAKEBIT.TRK), as the real 1997 "
+            "truck was: solid gloss green and yellow paint under a deep clear coat, its airbrushed scales flat, "
+            "vinyl sponsor decals, a glossy red eye dome and a moulded white fang, glossy tinted glass in rubber "
+            "gaskets, a painted steel roll bar and frame, matte wheel wells with chrome shocks, a grained black vinyl "
+            "bed cover, and night-only tail and marker lamps (no headlights). Its tires and running gear come from "
+            "the shared stock packs. Built from math alone; contains no game data."
         ),
         "priority": 25,
         "rules": [
             {
-                "name": "Snake Bite body sheet 1 (left side, hood scales, tailgate, rear cab window)",
+                "name": "Snake Bite body sheet 1 (left side, hood, tailgate, rear cab window)",
                 "target": {"scope": "truck-body", "truck": "SNAKEBIT", "texture": "SNAKBIT1"},
-                "layer": {
-                    "preset": "automotive-paint",
-                    "roughness": 0.22,
-                    "metallic": 0.34,
-                    "clearcoat": 0.94,
-                    "clearcoatRoughness": 0.05,
-                    "normalStrength": 0.92,
-                    "aoStrength": 0.80,
-                    "wetRoughness": 0.25,
-                    "wetDarken": 0.04,
-                    "emissiveNightOnly": True,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/SNAKBIT1_N.png",
-                    "ormMap": "maps/SNAKBIT1_ORM.png",
-                    "emissiveMap": "maps/SNAKBIT1_E.png",
-                },
+                "layer": body_layer("SNAKBIT1", True),
             },
             {
-                "name": "Snake Bite body sheet 2 (right side, nose, windshield, tonneau, KC lamps)",
+                "name": "Snake Bite body sheet 2 (right side, eye, nose, windshield, bed cover, lamp block)",
                 "target": {"scope": "truck-body", "truck": "SNAKEBIT", "texture": "SNAKBIT2"},
-                "layer": {
-                    "preset": "automotive-paint",
-                    "roughness": 0.22,
-                    "metallic": 0.34,
-                    "clearcoat": 0.94,
-                    "clearcoatRoughness": 0.05,
-                    "normalStrength": 0.92,
-                    "aoStrength": 0.80,
-                    "wetRoughness": 0.25,
-                    "wetDarken": 0.04,
-                    "emissiveNightOnly": True,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/SNAKBIT2_N.png",
-                    "ormMap": "maps/SNAKBIT2_ORM.png",
-                    "emissiveMap": "maps/SNAKBIT2_E.png",
-                },
-            },
-            {
-                "name": "Snake Bite chevron rubber tire tread",
-                "target": {"scope": "truck-tire", "truck": "SNAKEBIT", "texture": "16GRYL1"},
-                "layer": {
-                    "preset": "rubber",
-                    "roughness": 0.88,
-                    "metallic": 0.0,
-                    "clearcoat": 0.0,
-                    "normalStrength": 1.35,
-                    "aoStrength": 0.90,
-                    "wetRoughness": 0.42,
-                    "wetDarken": 0.18,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/16GRYL1_N.png",
-                    "ormMap": "maps/16GRYL1_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite turbine alloy wheel rim and chrome planetary hub",
-                "target": {"scope": "truck-tire", "truck": "SNAKEBIT", "texture": "16GRYL2"},
-                "layer": {
-                    "preset": "brushed-metal",
-                    "roughness": 0.22,
-                    "metallic": 0.92,
-                    "clearcoat": 0.12,
-                    "normalStrength": 1.25,
-                    "aoStrength": 0.88,
-                    "wetRoughness": 0.40,
-                    "wetDarken": 0.05,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/16GRYL2_N.png",
-                    "ormMap": "maps/16GRYL2_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite molded rubber tire sidewall",
-                "target": {"scope": "truck-tire", "truck": "SNAKEBIT", "texture": "16GRYL3"},
-                "layer": {
-                    "preset": "rubber",
-                    "roughness": 0.86,
-                    "metallic": 0.0,
-                    "clearcoat": 0.0,
-                    "normalStrength": 1.15,
-                    "aoStrength": 0.80,
-                    "wetRoughness": 0.46,
-                    "wetDarken": 0.16,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/16GRYL3_N.png",
-                    "ormMap": "maps/16GRYL3_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite cast-iron and steel differential axle",
-                "target": {"scope": "truck-axle", "truck": "SNAKEBIT", "texture": "NEWAXLE"},
-                "layer": {
-                    "preset": "brushed-metal",
-                    "roughness": 0.38,
-                    "metallic": 0.82,
-                    "clearcoat": 0.12,
-                    "normalStrength": 1.10,
-                    "aoStrength": 0.85,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/NEWAXLE_N.png",
-                    "ormMap": "maps/NEWAXLE_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite steel driveshaft",
-                "target": {"scope": "truck-driveshaft", "truck": "SNAKEBIT", "texture": "BARDRV"},
-                "layer": {
-                    "preset": "brushed-metal",
-                    "roughness": 0.42,
-                    "metallic": 0.78,
-                    "clearcoat": 0.06,
-                    "normalStrength": 0.95,
-                    "aoStrength": 0.80,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/BARDRV_N.png",
-                    "ormMap": "maps/BARDRV_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite chrome hydraulic shock absorbers",
-                "target": {"scope": "truck-suspension", "truck": "SNAKEBIT", "texture": "SHOCK2"},
-                "layer": {
-                    "preset": "chrome",
-                    "roughness": 0.12,
-                    "metallic": 0.97,
-                    "clearcoat": 0.0,
-                    "normalStrength": 1.0,
-                    "aoStrength": 0.75,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/SHOCK2_N.png",
-                    "ormMap": "maps/SHOCK2_ORM.png",
-                },
-            },
-            {
-                "name": "Snake Bite brushed tubular steel 4-link axle bars",
-                "target": {"scope": "truck-suspension", "truck": "SNAKEBIT", "texture": "AXLEBAR2"},
-                "layer": {
-                    "preset": "brushed-metal",
-                    "roughness": 0.25,
-                    "metallic": 0.90,
-                    "clearcoat": 0.08,
-                    "normalStrength": 1.0,
-                    "aoStrength": 0.75,
-                    "autoSynthesize": False,
-                    "normalMap": "maps/AXLEBAR2_N.png",
-                    "ormMap": "maps/AXLEBAR2_ORM.png",
-                },
+                "layer": body_layer("SNAKBIT2", False),
             },
         ],
     }
@@ -879,10 +604,11 @@ def write_manifest():
 
 def main():
     os.makedirs(MAPS_DIR, exist_ok=True)
+    for fn in os.listdir(MAPS_DIR):
+        if fn.lower().endswith(".png"):
+            os.remove(os.path.join(MAPS_DIR, fn))
     generate_snakbit1(512)
     generate_snakbit2(512)
-    generate_tires(256)
-    generate_running_gear(256)
     write_manifest()
     files = sorted(os.listdir(MAPS_DIR))
     total = sum(os.path.getsize(os.path.join(MAPS_DIR, fn)) for fn in files)

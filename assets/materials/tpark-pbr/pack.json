@@ -1,0 +1,492 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Thunder Park Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Clean-room PBR material layer for the stock Thunder Park track (TPARK.SIT): a barn-red plank barn with a cedar shake roof, the old tower's iron-banded staves, lap siding, rubble stone and shingles, weathered split-rail fences, painted checkpoint boards with bolts, creosoted utility poles, flat reflective crossing signs on galvanized pipe, and terrain tuned for dry pasture and a dirt track that turns to mud in the rain. Every map is procedural; contains zero game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "Barn: barn-red board and batten walls, cedar shake roof, braced hay door, loft and side windows",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP8BRN"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.28,
+        "autoSynthesize": false,
+        "normalMap": "maps/TP8BRN_N.png",
+        "ormMap": "maps/TP8BRN_ORM.png"
+      }
+    },
+    {
+      "name": "Old tower: iron-banded staves, lap siding, rubble stone and wood shingles",
+      "target": {
+        "scope": "track-model",
+        "texture": "OWTOWER"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/OWTOWER_N.png",
+        "ormMap": "maps/OWTOWER_ORM.png"
+      }
+    },
+    {
+      "name": "Split-rail fence: weathered checked rails",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP8RF"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TP8RF_N.png",
+        "ormMap": "maps/TP8RF_ORM.png"
+      }
+    },
+    {
+      "name": "Split-rail fence post: weathered checked wood",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP8RFP"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TP8RF_N.png",
+        "ormMap": "maps/TP8RF_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 1: painted board, bevelled rim, bolts",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK11"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK11_N.png",
+        "ormMap": "maps/FRCHK11_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 1 post wood",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK12"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.82,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK12_N.png",
+        "ormMap": "maps/FRCHK12_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 2: painted board and grain strip",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK21"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK21_N.png",
+        "ormMap": "maps/FRCHK21_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 2: second painted face",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK22"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK22_N.png",
+        "ormMap": "maps/FRCHK22_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 3: painted board and grain strip",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK31"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK21_N.png",
+        "ormMap": "maps/FRCHK21_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 3: second painted face",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK32"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK22_N.png",
+        "ormMap": "maps/FRCHK22_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 4: painted board and grain strip",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK41"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK21_N.png",
+        "ormMap": "maps/FRCHK21_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 4: second painted face",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK42"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK22_N.png",
+        "ormMap": "maps/FRCHK22_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 5: painted board and grain strip",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK51"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK21_N.png",
+        "ormMap": "maps/FRCHK21_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint sign 5: second painted face",
+      "target": {
+        "scope": "track-model",
+        "texture": "FRCHK52"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "clearcoat": 0.18,
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/FRCHK22_N.png",
+        "ormMap": "maps/FRCHK22_ORM.png"
+      }
+    },
+    {
+      "name": "Utility pole: creosoted wood with checks",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP4POLE"
+      },
+      "layer": {
+        "preset": "wood",
+        "roughness": 0.78,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.4,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TP4POLE_N.png",
+        "ormMap": "maps/TP4POLE_ORM.png"
+      }
+    },
+    {
+      "name": "Crossing sign back: plain painted sheet",
+      "target": {
+        "scope": "track-model",
+        "texture": "RR5"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Crossing sign edge: plain painted sheet",
+      "target": {
+        "scope": "track-model",
+        "texture": "RR6"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Crossbuck face: reflective sheeting on metal, printed (flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "RR7"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Advance warning disc: reflective sheeting on metal, printed (flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "RR8"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Crossing sign pole: galvanized steel pipe",
+      "target": {
+        "scope": "track-model",
+        "texture": "RR9"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.4,
+        "metallic": 0.82,
+        "clearcoat": 0.0,
+        "normalStrength": 0.0,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.02,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Start pole: spangled galvanized steel",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP4R1"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.46,
+        "metallic": 0.74,
+        "clearcoat": 0.0,
+        "normalStrength": 0.2,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.03
+      }
+    },
+    {
+      "name": "Start pole (shaded side): spangled galvanized steel",
+      "target": {
+        "scope": "track-model",
+        "texture": "TP4R2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.46,
+        "metallic": 0.74,
+        "clearcoat": 0.0,
+        "normalStrength": 0.2,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.03
+      }
+    },
+    {
+      "name": "Thunder Park pasture: dry grass",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.92,
+        "normalStrength": 0.85,
+        "wetRoughness": 0.55,
+        "wetDarken": 0.24
+      }
+    },
+    {
+      "name": "Thunder Park dirt track: packed farm dirt that turns to slick mud",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.05,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.36
+      }
+    },
+    {
+      "name": "Thunder Park default ground: dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.34
+      }
+    },
+    {
+      "name": "Thunder Park crossing: weathered concrete",
+      "target": {
+        "scope": "terrain",
+        "track": "TPARK",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.82,
+        "normalStrength": 0.9,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.28
+      }
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Stock Running Gear Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR maps for the running gear all stock trucks share: the axle housing with round steel tubes and a cast differential under a bolted cover, a driveshaft whose hexagon facets shade as a round tube, polished chrome shock absorbers and brushed steel four-link bars. Built from math alone; contains no game data.",
+  "priority": 15,
+  "rules": [
+    {
+      "name": "Axle housing: steel tubes, cast differential with a bolted cover",
+      "target": {
+        "scope": "truck-axle",
+        "texture": "NEWAXLE"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.4,
+        "metallic": 0.6,
+        "clearcoat": 0.08,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/NEWAXLE_N.png",
+        "ormMap": "maps/NEWAXLE_ORM.png"
+      }
+    },
+    {
+      "name": "Driveshaft: rounded steel tube with welded yokes and grime",
+      "target": {
+        "scope": "truck-driveshaft",
+        "texture": "BARDRV"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.44,
+        "metallic": 0.68,
+        "clearcoat": 0.06,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/BARDRV_N.png",
+        "ormMap": "maps/BARDRV_ORM.png"
+      }
+    },
+    {
+      "name": "Shock absorbers: polished chrome bodies",
+      "target": {
+        "scope": "truck-suspension",
+        "texture": "SHOCK2"
+      },
+      "layer": {
+        "preset": "chrome",
+        "roughness": 0.12,
+        "metallic": 0.96,
+        "clearcoat": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.0,
+        "autoSynthesize": false,
+        "normalMap": "maps/SHOCK2_N.png",
+        "ormMap": "maps/SHOCK2_ORM.png"
+      }
+    },
+    {
+      "name": "Four-link bars: brushed steel tubes",
+      "target": {
+        "scope": "truck-suspension",
+        "texture": "AXLEBAR2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.3,
+        "metallic": 0.78,
+        "clearcoat": 0.08,
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/AXLEBAR2_N.png",
+        "ormMap": "maps/AXLEBAR2_ORM.png"
+      }
+    }
+  ]
+}

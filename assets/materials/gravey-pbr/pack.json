@@ -1,0 +1,182 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "GRAVEY Graveyard Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock graveyard track GRAVEY: dark old brick gate columns with limestone caps, rusted wrought iron railings and gate with round bars, spear tips and finials, a dressed stone mausoleum with iron double doors, a weathered sandstone tomb and limestone obelisk with mouldings (inscriptions, numbers and carvings kept flat), polished marble, speckled granite headstones, lacquered wood coffins with brass handles and trim, iron checkpoint markers on marble posts, dry grey bark on the dead trees, and damp graveyard earth and grass. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "GRAVEY gate columns (old brick with course joints, limestone cap)",
+      "target": { "scope": "track-model", "texture": "GYCOLM" },
+      "layer": {
+        "preset": "brick",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYCOLM_N.png",
+        "ormMap": "maps/GYCOLM_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY mausoleum (dressed stone, pediment, pilasters, iron doors)",
+      "target": { "scope": "track-model", "texture": "GYMOS" },
+      "layer": {
+        "preset": "rock",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYMOS_N.png",
+        "ormMap": "maps/GYMOS_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY tomb (weathered sandstone, mouldings, flat inscription, sunken plaque)",
+      "target": { "scope": "track-model", "texture": "TOMB1" },
+      "layer": {
+        "preset": "rock",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/TOMB1_N.png",
+        "ormMap": "maps/TOMB1_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY spire (limestone obelisk base mouldings, marble shaft)",
+      "target": { "scope": "track-model", "texture": "SPIRE" },
+      "layer": {
+        "preset": "rock",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.24,
+        "autoSynthesize": false,
+        "normalMap": "maps/SPIRE_N.png",
+        "ormMap": "maps/SPIRE_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY headstones (speckled granite)",
+      "target": { "scope": "track-model", "texture": "HSTONE" },
+      "layer": {
+        "preset": "rock",
+        "clearcoatRoughness": 0.3,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.22,
+        "autoSynthesize": false,
+        "normalMap": "maps/HSTONE_N.png",
+        "ormMap": "maps/HSTONE_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY coffins (lacquered dark wood, hexagonal lid mouldings, brass handles and trim)",
+      "target": { "scope": "track-model", "texture": "COFFIN" },
+      "layer": {
+        "preset": "wood",
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/COFFIN_N.png",
+        "ormMap": "maps/COFFIN_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY checkpoint markers 1 to 5 (iron sign with the number kept flat, sword guard, marble post, stone base)",
+      "target": { "scope": "track-model", "texture": "GYCHK?" },
+      "layer": {
+        "preset": "painted-metal",
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYCHK_N.png",
+        "ormMap": "maps/GYCHK_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY iron railing (round bars, spear tips, finials, rails)",
+      "target": { "scope": "track-model", "texture": "GYFENC" },
+      "layer": {
+        "preset": "rusted-metal",
+        "normalStrength": 1.0,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYFENC_N.png",
+        "ormMap": "maps/GYFENC_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY mausoleum gate (the same iron railing art as the fence)",
+      "target": { "scope": "track-model", "texture": "GYMOGT" },
+      "layer": {
+        "preset": "rusted-metal",
+        "normalStrength": 1.0,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYFENC_N.png",
+        "ormMap": "maps/GYFENC_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY entrance gate (wrought iron leaf with curved top rail)",
+      "target": { "scope": "track-model", "texture": "GYGATE" },
+      "layer": {
+        "preset": "rusted-metal",
+        "normalStrength": 1.0,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/GYGATE_N.png",
+        "ormMap": "maps/GYGATE_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY dead trees (dry grey bark)",
+      "target": { "scope": "track-model", "texture": "DTREE*" },
+      "layer": {
+        "preset": "wood",
+        "normalStrength": 0.8,
+        "aoStrength": 0.6,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/DTREE_N.png",
+        "ormMap": "maps/DTREE_ORM.png"
+      }
+    },
+    {
+      "name": "GRAVEY terrain: damp graveyard earth",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "dirt" },
+      "layer": { "preset": "dirt", "roughness": 0.9, "normalStrength": 1.1, "aoStrength": 0.78, "wetRoughness": 0.34, "wetDarken": 0.4 }
+    },
+    {
+      "name": "GRAVEY terrain: default ground (graveyard earth)",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "default" },
+      "layer": { "preset": "dirt", "roughness": 0.9, "normalStrength": 1.1, "aoStrength": 0.78, "wetRoughness": 0.34, "wetDarken": 0.4 }
+    },
+    {
+      "name": "GRAVEY terrain: dry graveyard grass",
+      "target": { "scope": "terrain", "track": "GRAVEY", "surfaceKind": "grass" },
+      "layer": { "preset": "grass", "roughness": 0.92, "normalStrength": 0.9, "wetRoughness": 0.5, "wetDarken": 0.26 }
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "SNAKE Canyon Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock canyon track SNAKE (Sidewinder Canyon): a parked motorhome with gelcoat paint, tinted glass in rubber gaskets, tyres, chrome hubcaps and ribbed siding, concrete and rusted pit wall blocks with their painted marks kept flat, flat printed arrow and checkpoint sign faces on weathered plywood backs, canvas tents, bleached bone, sandy sign mounds, and dusty canyon dirt, rock and planks. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "SNAKE motorhome (gelcoat body, tinted glass in gaskets, tyres and chrome hubcaps, ribbed siding)",
+      "target": { "scope": "track-model", "texture": "SRV" },
+      "layer": {
+        "preset": "automotive-paint",
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/SRV_N.png",
+        "ormMap": "maps/SRV_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE pit block with painted lettering (concrete, lettering flat)",
+      "target": { "scope": "track-model", "texture": "PITSIGN1" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/PITSIGN1_N.png",
+        "ormMap": "maps/PITSIGN1_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE pit block rusted cladding",
+      "target": { "scope": "track-model", "texture": "PITSIGN2" },
+      "layer": {
+        "preset": "rusted-metal",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/PITSIGN2_N.png",
+        "ormMap": "maps/PITSIGN2_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE pit block with a bevelled frame (painted mark flat)",
+      "target": { "scope": "track-model", "texture": "PITSIGN3" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/PITSIGN3_N.png",
+        "ormMap": "maps/PITSIGN3_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE pit block grimy concrete",
+      "target": { "scope": "track-model", "texture": "PITSIGN4" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/PITSIGN4_N.png",
+        "ormMap": "maps/PITSIGN4_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE arrow sign back (weathered plywood, steel edge strip)",
+      "target": { "scope": "track-model", "texture": "SN4ARW2" },
+      "layer": {
+        "preset": "wood",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/SN4ARW2_N.png",
+        "ormMap": "maps/SN4ARW2_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE arrow sign back, other hand (same plywood maps)",
+      "target": { "scope": "track-model", "texture": "SN4ARW22" },
+      "layer": {
+        "preset": "wood",
+        "normalStrength": 1.0,
+        "aoStrength": 0.75,
+        "autoSynthesize": false,
+        "normalMap": "maps/SN4ARW2_N.png",
+        "ormMap": "maps/SN4ARW2_ORM.png"
+      }
+    },
+    {
+      "name": "SNAKE arrow sign faces (printed paint on board, kept flat)",
+      "target": { "scope": "track-model", "texture": "SN4ARW1" },
+      "layer": { "preset": "painted-metal", "roughness": 0.5, "metallic": 0.05, "clearcoat": 0.2, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+    },
+    {
+      "name": "SNAKE arrow sign faces, other hand (printed paint on board, kept flat)",
+      "target": { "scope": "track-model", "texture": "SN4ARW21" },
+      "layer": { "preset": "painted-metal", "roughness": 0.5, "metallic": 0.05, "clearcoat": 0.2, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+    },
+    {
+      "name": "SNAKE checkpoint number discs 1 to 5 (printed paint, kept flat)",
+      "target": { "scope": "track-model", "texture": "SN4CHK?1" },
+      "layer": { "preset": "painted-metal", "roughness": 0.48, "metallic": 0.05, "clearcoat": 0.25, "clearcoatRoughness": 0.3, "wetRoughness": 0.45, "wetDarken": 0.1, "autoSynthesize": false }
+    },
+    {
+      "name": "SNAKE checkpoint mounds 1 to 5 (packed sandy dirt)",
+      "target": { "scope": "track-model", "texture": "SN4CHK?2" },
+      "layer": { "preset": "sand", "roughness": 0.92, "normalStrength": 1.0, "wetRoughness": 0.4, "wetDarken": 0.36 }
+    },
+    {
+      "name": "SNAKE pit tents (canvas)",
+      "target": { "scope": "track-model", "texture": "STENT?" },
+      "layer": { "preset": "fabric", "roughness": 0.9, "normalStrength": 0.8, "aoStrength": 0.7, "wetRoughness": 0.7, "wetDarken": 0.32 }
+    },
+    {
+      "name": "SNAKE cattle skeleton (bleached bone)",
+      "target": { "scope": "track-model", "texture": "SKELTN?" },
+      "layer": { "preset": "generic", "roughness": 0.66, "metallic": 0.0, "clearcoat": 0.05, "normalStrength": 0.8, "aoStrength": 0.75, "wetRoughness": 0.45, "wetDarken": 0.18 }
+    },
+    {
+      "name": "SNAKE terrain: dusty canyon dirt",
+      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "dirt" },
+      "layer": { "preset": "dirt", "roughness": 0.93, "normalStrength": 1.05, "aoStrength": 0.75, "wetRoughness": 0.38, "wetDarken": 0.4 }
+    },
+    {
+      "name": "SNAKE terrain: default ground (canyon dirt)",
+      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "default" },
+      "layer": { "preset": "dirt", "roughness": 0.93, "normalStrength": 1.05, "aoStrength": 0.75, "wetRoughness": 0.38, "wetDarken": 0.4 }
+    },
+    {
+      "name": "SNAKE terrain: sandstone canyon rock",
+      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "rock" },
+      "layer": { "preset": "rock", "roughness": 0.88, "normalStrength": 1.3, "aoStrength": 0.85, "wetRoughness": 0.36, "wetDarken": 0.3 }
+    },
+    {
+      "name": "SNAKE terrain: weathered plank decking",
+      "target": { "scope": "terrain", "track": "SNAKE", "surfaceKind": "wood" },
+      "layer": { "preset": "wood", "roughness": 0.8, "normalStrength": 1.0, "aoStrength": 0.8, "wetRoughness": 0.42, "wetDarken": 0.32 }
+    }
+  ]
+}

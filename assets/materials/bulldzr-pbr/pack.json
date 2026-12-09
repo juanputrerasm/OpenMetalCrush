@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Bulldozer Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Bulldozer truck (BULLDZR.TRK) body: solid gloss hide-coloured paint under a deep clear coat (the airbrushed fur shading, face and mouth stay flat), satin vinyl name decals on the bed sides and tailgate, tinted glass in rubber gaskets, gloss cream horns, rear wheel arches with lips, matte wells, painted steel frame tubes and polished shocks with chrome shafts, painted steel skirts with open V frames and a painted bumper bar, a tailgate with a crease, handle recess and night-only fluted tail lamps (no lamps on the sculpted front), and a grained vinyl tonneau cover. Contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Bulldozer body sheet 1 (cab and fender side, roof, hood, skirt, horns)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BULLDZR",
+        "texture": "BULLDZR1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.06,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/BULLDZR1_N.png",
+        "ormMap": "maps/BULLDZR1_ORM.png"
+      }
+    },
+    {
+      "name": "Bulldozer body sheet 2 (bed sides, windows, front lip and bumper, tailgate, tonneau)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BULLDZR",
+        "texture": "BULLDZR2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.06,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BULLDZR2_N.png",
+        "ormMap": "maps/BULLDZR2_ORM.png",
+        "emissiveMap": "maps/BULLDZR2_E.png"
+      }
+    }
+  ]
+}

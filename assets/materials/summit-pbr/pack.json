@@ -1,0 +1,191 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Summit Rumble Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the three stock Summit Rumble arenas: scalar terrain rules for the stadium's packed dirt and concrete walls, the open bowl's cracked dirt, concrete and rusted steel ramps, and the hill arena's grass, rock and painted pen walls. No maps; contains zero copyrighted game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "SUMMIT1 terrain (cement): cast concrete arena walls",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "normalStrength": 0.8,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.25
+      }
+    },
+    {
+      "name": "SUMMIT1 terrain (dirt): packed arena dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.1,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.36
+      }
+    },
+    {
+      "name": "SUMMIT1 terrain (default): packed arena dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT1",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.1,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.36
+      }
+    },
+    {
+      "name": "SUMMIT2 terrain (cement): dark concrete ramps and walls",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.78,
+        "normalStrength": 0.85,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.26
+      }
+    },
+    {
+      "name": "SUMMIT2 terrain (dirt): sun-baked cracked dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.93,
+        "normalStrength": 1.2,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.34
+      }
+    },
+    {
+      "name": "SUMMIT2 terrain (default): sun-baked cracked dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.93,
+        "normalStrength": 1.2,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.34
+      }
+    },
+    {
+      "name": "SUMMIT2 terrain (grass): dry grass",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.9,
+        "normalStrength": 0.8,
+        "wetRoughness": 0.52,
+        "wetDarken": 0.2
+      }
+    },
+    {
+      "name": "SUMMIT2 terrain (metal): rusted steel ramp decks, printed face kept flat",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT2",
+        "surfaceKind": "metal"
+      },
+      "layer": {
+        "preset": "rusted-metal",
+        "roughness": 0.7,
+        "metallic": 0.45,
+        "normalStrength": 0.4,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.22
+      }
+    },
+    {
+      "name": "SUMMIT3 terrain (cement): painted concrete pen walls",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.72,
+        "normalStrength": 0.6,
+        "wetRoughness": 0.32,
+        "wetDarken": 0.22
+      }
+    },
+    {
+      "name": "SUMMIT3 terrain (default): dry hillside soil",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.34
+      }
+    },
+    {
+      "name": "SUMMIT3 terrain (grass): tundra grass",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.9,
+        "normalStrength": 0.85,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.22
+      }
+    },
+    {
+      "name": "SUMMIT3 terrain (rock): bare rocky hillside",
+      "target": {
+        "scope": "terrain",
+        "track": "SUMMIT3",
+        "surfaceKind": "rock"
+      },
+      "layer": {
+        "preset": "rock",
+        "roughness": 0.86,
+        "normalStrength": 1.2,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.3
+      }
+    }
+  ]
+}

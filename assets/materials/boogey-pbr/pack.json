@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Boogey Van Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Boogey Van truck (BOOGEY.TRK) body: solid gloss paint under a deep clear coat (the logo panels and hood eyes are airbrushed under the clear and stay flat), door seams and a belt-line crease, tinted glazing in rubber gaskets, a ribbed roof, a black grille in a painted silver surround, a painted silver rear handle, a painted steel push bar with a rubber strip, painted steel frame tubes, matte wheel wells with chrome shocks, and night-only clear headlamps, amber markers and tail lamps. Contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Boogey Van body sheet 1 (side, wheel wells, hood, rear doors)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BOOGEY",
+        "texture": "BOOGEY1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BOOGEY1_N.png",
+        "ormMap": "maps/BOOGEY1_ORM.png",
+        "emissiveMap": "maps/BOOGEY1_E.png"
+      }
+    },
+    {
+      "name": "Boogey Van body sheet 2 (side, skirt, grille, windshield, push bar, roof)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BOOGEY",
+        "texture": "BOOGEY2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BOOGEY2_N.png",
+        "ormMap": "maps/BOOGEY2_ORM.png",
+        "emissiveMap": "maps/BOOGEY2_E.png"
+      }
+    }
+  ]
+}

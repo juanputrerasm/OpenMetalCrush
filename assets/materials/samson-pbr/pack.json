@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Samson Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Samson truck body (SAMSON.TRK): solid gloss blue paint under a deep clear coat, vinyl name panels on the bed sides and a vinyl sticker cluster on the tailgate, tinted glass in rubber gaskets, the production chrome grille band with black slots, quad headlamps and amber corner lamps, painted front and rear bumpers, matte wheel wells with chrome shocks, a satin hard bed cover, a painted steel frame with an open tube truss and silver rods, and red tail lamps in silver bezels; lamps glow only at dusk and night. The airbrushed shading, arms, chains and key band stay flat paint. Built from procedural shapes and noise only; contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Samson body sheet 1 (cab and fender side, right bed side, bed cover, front bumper, grille and headlamps, roof)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "SAMSON",
+        "texture": "SAMSON1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAMSON1_N.png",
+        "ormMap": "maps/SAMSON1_ORM.png",
+        "emissiveMap": "maps/SAMSON1_E.png"
+      }
+    },
+    {
+      "name": "Samson body sheet 2 (left bed side, fender arm, hood, rear bumper, tailgate and tail lamps, windshield, rear window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "SAMSON",
+        "texture": "SAMSON2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAMSON2_N.png",
+        "ormMap": "maps/SAMSON2_ORM.png",
+        "emissiveMap": "maps/SAMSON2_E.png"
+      }
+    }
+  ]
+}

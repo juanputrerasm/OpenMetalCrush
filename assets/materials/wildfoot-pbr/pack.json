@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Wildfoot Clean-Room PBR Body Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Wildfoot truck body (WILDFOOT.TRK), tuned to photos of the real truck of 1996 to 1999: solid gloss teal, white and yellow clearcoat paint with the airbrushed name and pinstripes flat under the clear; sponsor marks as vinyl, a touch less glossy; a white painted front bumper with covered fog lamps; real chrome shocks; door, bed and tailgate shut lines, tinted glass in rubber gaskets, matte painted wheel wells, an egg crate grille, painted steel chassis rails and X braced tube panels, a black vinyl bed cover, and headlamps, tail lamps and a cab marker that glow only at dusk and night. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Wildfoot body sheet 1 (front bumper, left cab, left bed side, grille, windshield half, chassis rail, bed cover)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "WILDFOOT",
+        "texture": "WILDFOO1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/WILDFOO1_N.png",
+        "ormMap": "maps/WILDFOO1_ORM.png"
+      }
+    },
+    {
+      "name": "Wildfoot body sheet 2 (right cab, right bed side, tailgate, headlamps, hood strip, rear window, chassis rail)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "WILDFOOT",
+        "texture": "WILDFOO2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/WILDFOO2_N.png",
+        "ormMap": "maps/WILDFOO2_ORM.png",
+        "emissiveMap": "maps/WILDFOO2_E.png"
+      }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Grave Digger Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Grave Digger truck (DIGGER.TRK) body: solid gloss black paint under a deep clear coat (the airbrushed murals, flames, name and slogan stay flat paint), open side windows as matte dark holes with a painted bar across, a clear glazed windshield in a rubber gasket, red-lensed sealed-beam headlamps in silver rims that glow red at night, a painted silver hood strip and grille bars, green painted steel tube frames, skirt and rear roll cage over dark open recesses (no bumper), and wheel wells with diagonal shocks on chrome shafts. Contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Grave Digger body sheet 1 (side, frame panels, front end, hood)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "DIGGER",
+        "texture": "DIGGER1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/DIGGER1_N.png",
+        "ormMap": "maps/DIGGER1_ORM.png",
+        "emissiveMap": "maps/DIGGER1_E.png"
+      }
+    },
+    {
+      "name": "Grave Digger body sheet 2 (side, windshield, wheel wells, open rear with roll cage)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "DIGGER",
+        "texture": "DIGGER2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/DIGGER2_N.png",
+        "ormMap": "maps/DIGGER2_ORM.png"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1065 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Crazy 98 Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Clean-room PBR material layer for the stock Crazy '98 track (CRAZY98.SIT): the grandstand's painted concrete, standing-seam steel roof and truss, the glazed footbridge, both billboards' board posts, lattice skirts and ribbed steel (printed faces flat), cloth flag checkpoints on galvanized poles, striped barricade boards, board-formed concrete struts, the robot dinosaur's scaled blue steel plates, ribbed chest, bolt, teeth, eyes and crawler tracks with the glossy red car in its jaws, flat road signs, and terrain tuned for the lawn, the racing dirt and the paved start. Every map is procedural; contains zero game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "Grandstand: painted concrete wall, standing-seam steel roof, flat crowd panel, steel truss",
+      "target": {
+        "scope": "track-model",
+        "texture": "MTMSTAND"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.8,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "reflectance": 0.45,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.2,
+        "autoSynthesize": false,
+        "normalMap": "maps/MTMSTAND_N.png",
+        "ormMap": "maps/MTMSTAND_ORM.png"
+      }
+    },
+    {
+      "name": "Footbridge: glass in aluminium frames, steel cladding, stair treads, concrete beam, girders, plank deck and grass",
+      "target": {
+        "scope": "track-model",
+        "texture": "OVERP"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.5,
+        "metallic": 0.3,
+        "clearcoat": 0.2,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.1,
+        "autoSynthesize": false,
+        "normalMap": "maps/OVERP_N.png",
+        "ormMap": "maps/OVERP_ORM.png"
+      }
+    },
+    {
+      "name": "Billboard (red and yellow): flat printed face, board posts, lattice skirt, ribbed steel, dark wood",
+      "target": {
+        "scope": "track-model",
+        "texture": "WCWBILL"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.66,
+        "clearcoat": 0.04,
+        "reflectance": 0.4,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.15,
+        "autoSynthesize": false,
+        "normalMap": "maps/WCWBILL_N.png",
+        "ormMap": "maps/WCWBILL_ORM.png"
+      }
+    },
+    {
+      "name": "Billboard (black and white): flat printed face, board posts, lattice skirt, ribbed steel, dark wood",
+      "target": {
+        "scope": "track-model",
+        "texture": "NWOBILL"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.66,
+        "clearcoat": 0.04,
+        "reflectance": 0.4,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.15,
+        "autoSynthesize": false,
+        "normalMap": "maps/NWOBILL_N.png",
+        "ormMap": "maps/NWOBILL_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 1 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK1L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 1 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK1R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 2 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK2L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 2 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK2R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 3 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK3L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 3 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK3R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 4 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK4L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 4 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK4R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 5 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK5L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 5 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK5R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 6 flag (L): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK6L"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Checkpoint 6 flag (R): printed cloth on a galvanized pole",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8CHEK6R"
+      },
+      "layer": {
+        "preset": "fabric",
+        "normalStrength": 0.9,
+        "aoStrength": 0.7,
+        "wetRoughness": 0.6,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8CHEK_N.png",
+        "ormMap": "maps/C8CHEK_ORM.png"
+      }
+    },
+    {
+      "name": "Barricade boards (C8ROCLD1): painted striped planks",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8ROCLD1"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.55,
+        "clearcoat": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8ROCL_N.png",
+        "ormMap": "maps/C8ROCL_ORM.png"
+      }
+    },
+    {
+      "name": "Barricade boards (C8ROCLD3): painted striped planks",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8ROCLD3"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.55,
+        "clearcoat": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8ROCL_N.png",
+        "ormMap": "maps/C8ROCL_ORM.png"
+      }
+    },
+    {
+      "name": "Barricade boards (C8ROCLON): painted striped planks",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8ROCLON"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "metallic": 0.0,
+        "roughness": 0.55,
+        "clearcoat": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "reflectance": 0.45,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.12,
+        "autoSynthesize": false,
+        "normalMap": "maps/C8ROCL_N.png",
+        "ormMap": "maps/C8ROCL_ORM.png"
+      }
+    },
+    {
+      "name": "Concrete strut: board-formed concrete with a ledge",
+      "target": {
+        "scope": "track-model",
+        "texture": "STRUT"
+      },
+      "layer": {
+        "preset": "concrete",
+        "roughness": 0.86,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.3,
+        "autoSynthesize": false,
+        "normalMap": "maps/STRUT_N.png",
+        "ormMap": "maps/STRUT_ORM.png"
+      }
+    },
+    {
+      "name": "Road construction sign: reflective sheeting on metal, printed (flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8NURCA"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Road closed sign: reflective sheeting on metal, printed (flat)",
+      "target": {
+        "scope": "track-model",
+        "texture": "C8ROCLOS"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.4,
+        "metallic": 0.12,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.2,
+        "normalStrength": 0.0,
+        "aoStrength": 0.5,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.04,
+        "autoSynthesize": false
+      }
+    },
+    {
+      "name": "Robot dinosaur arm plates: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURARM1"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURARM1_N.png",
+        "ormMap": "maps/SAURARM1_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur arm plates: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURARM2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURARM1_N.png",
+        "ormMap": "maps/SAURARM1_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur jaw: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURJAW"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURJAW_N.png",
+        "ormMap": "maps/SAURJAW_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur snout: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURNOSE"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURNOSE_N.png",
+        "ormMap": "maps/SAURNOSE_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur body hull: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURHULL"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURHULL_N.png",
+        "ormMap": "maps/SAURHULL_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur back: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURBACK"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURBACK_N.png",
+        "ormMap": "maps/SAURBACK_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur head: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURHEDB"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURHEDB_N.png",
+        "ormMap": "maps/SAURHEDB_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur legs: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURLEGS"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURLEGS_N.png",
+        "ormMap": "maps/SAURLEGS_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur claws: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURCLAW"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURCLAW_N.png",
+        "ormMap": "maps/SAURCLAW_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur scaled skin: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURGREN"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURGREN_N.png",
+        "ormMap": "maps/SAURGREN_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur tail: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURTRAK"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURTRAK_N.png",
+        "ormMap": "maps/SAURTRAK_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur side profile: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURSIDE"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURSIDE_N.png",
+        "ormMap": "maps/SAURSIDE_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur fine scales: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURSCAL"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURSCAL_N.png",
+        "ormMap": "maps/SAURSCAL_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur dorsal fins: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURFINS"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURFINS_N.png",
+        "ormMap": "maps/SAURFINS_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur upper jaw and palate: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURUPPR"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURUPPR_N.png",
+        "ormMap": "maps/SAURUPPR_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur lower jaw and mouth: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURLOWR"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURLOWR_N.png",
+        "ormMap": "maps/SAURLOWR_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur ribbed chest: blue painted steel plates, scaled skin, beaded seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURCHST"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURCHST_N.png",
+        "ormMap": "maps/SAURCHST_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur neck bolt: machined steel nut and shank",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURBOLT"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.88,
+        "clearcoat": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.03,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURBOLT_N.png",
+        "ormMap": "maps/SAURBOLT_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur teeth: polished steel spikes",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAURTOOH"
+      },
+      "layer": {
+        "preset": "chrome",
+        "roughness": 0.22,
+        "metallic": 0.9,
+        "normalStrength": 1.0,
+        "aoStrength": 0.7,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAURTOOH_N.png",
+        "ormMap": "maps/SAURTOOH_ORM.png"
+      }
+    },
+    {
+      "name": "Robot dinosaur eyes: glass slot in a steel rim",
+      "target": {
+        "scope": "track-model",
+        "texture": "SAUREYES"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.38,
+        "metallic": 0.32,
+        "clearcoat": 0.5,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.3,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SAUREYES_N.png",
+        "ormMap": "maps/SAUREYES_ORM.png"
+      }
+    },
+    {
+      "name": "Crawler track (fine): worn steel shoes",
+      "target": {
+        "scope": "track-model",
+        "texture": "DOZRTRAK"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.55,
+        "metallic": 0.7,
+        "clearcoat": 0.0,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/DOZRTRAK_N.png",
+        "ormMap": "maps/DOZRTRAK_ORM.png"
+      }
+    },
+    {
+      "name": "Crawler track: worn steel shoes with grousers",
+      "target": {
+        "scope": "track-model",
+        "texture": "DOZRTRK1"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.55,
+        "metallic": 0.7,
+        "clearcoat": 0.0,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/DOZRTRK1_N.png",
+        "ormMap": "maps/DOZRTRK1_ORM.png"
+      }
+    },
+    {
+      "name": "Crawler track (second side): worn steel shoes with grousers",
+      "target": {
+        "scope": "track-model",
+        "texture": "DOZRTRK2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.55,
+        "metallic": 0.7,
+        "clearcoat": 0.0,
+        "normalStrength": 1.1,
+        "aoStrength": 0.85,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.08,
+        "autoSynthesize": false,
+        "normalMap": "maps/DOZRTRK1_N.png",
+        "ormMap": "maps/DOZRTRK1_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, side: glossy paint, side glass, wheel wells, door seams",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYSIDE"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.26,
+        "metallic": 0.22,
+        "clearcoat": 0.88,
+        "clearcoatRoughness": 0.07,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.28,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYSIDE_N.png",
+        "ormMap": "maps/DAYSIDE_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, roof: glossy paint and sunroof glass",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYTOP"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.26,
+        "metallic": 0.22,
+        "clearcoat": 0.88,
+        "clearcoatRoughness": 0.07,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.28,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYTOP_N.png",
+        "ormMap": "maps/DAYTOP_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, front: grille, headlamps, bumper openings",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYGRILL"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.26,
+        "metallic": 0.22,
+        "clearcoat": 0.88,
+        "clearcoatRoughness": 0.07,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.28,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYGRILL_N.png",
+        "ormMap": "maps/DAYGRILL_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, rear: tail lamp lenses, plate recess, chrome strips",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYBACK"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.26,
+        "metallic": 0.22,
+        "clearcoat": 0.88,
+        "clearcoatRoughness": 0.07,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.28,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYBACK_N.png",
+        "ormMap": "maps/DAYBACK_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, underside: steel chassis rails",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYBOT"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.72,
+        "metallic": 0.35,
+        "clearcoat": 0.0,
+        "normalStrength": 1.0,
+        "aoStrength": 0.85,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYBOT_N.png",
+        "ormMap": "maps/DAYBOT_ORM.png"
+      }
+    },
+    {
+      "name": "Car in the jaws, windscreen: glass",
+      "target": {
+        "scope": "track-model",
+        "texture": "DAYWIND"
+      },
+      "layer": {
+        "preset": "glass",
+        "normalStrength": 0.6,
+        "autoSynthesize": false,
+        "normalMap": "maps/DAYWIND_N.png",
+        "ormMap": "maps/DAYWIND_ORM.png"
+      }
+    },
+    {
+      "name": "Crazy '98 paved start: asphalt",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "surfaceKind": "cement"
+      },
+      "layer": {
+        "preset": "asphalt",
+        "roughness": 0.74,
+        "normalStrength": 0.9,
+        "wetRoughness": 0.24,
+        "wetDarken": 0.32
+      }
+    },
+    {
+      "name": "Crazy '98 lawn: watered grass",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "surfaceKind": "grass"
+      },
+      "layer": {
+        "preset": "grass",
+        "roughness": 0.88,
+        "normalStrength": 0.8,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.2
+      }
+    },
+    {
+      "name": "Crazy '98 racing dirt: loamy dirt that turns to mud",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "surfaceKind": "dirt"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.05,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.38
+      }
+    },
+    {
+      "name": "Crazy '98 default ground: dirt",
+      "target": {
+        "scope": "terrain",
+        "track": "CRAZY98",
+        "surfaceKind": "default"
+      },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.9,
+        "normalStrength": 1.0,
+        "wetRoughness": 0.4,
+        "wetDarken": 0.34
+      }
+    }
+  ]
+}

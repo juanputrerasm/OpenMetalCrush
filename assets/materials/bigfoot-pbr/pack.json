@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Bigfoot Clean-Room PBR Body Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Bigfoot truck body (BIGFOOT.TRK), tuned to photos of the real truck of 1996 to 1999: gloss blue clearcoat paint, possibly pearl, with airbrushed art flat under the clear; vinyl lettering and sponsor stickers a touch less glossy; real chrome shocks; the front bumper in the body's paint and a dark egg crate grille, as the stock art paints them; door and bed shut lines, tinted glass in rubber gaskets, matte painted wheel wells, painted steel chassis rails and X braced tube panels, a black vinyl bed cover, and headlamps, tail lamps and a cab marker that glow only at dusk and night. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Bigfoot body sheet 1 (tailgate, bed sides, hood, chassis rail, bed cover, rear window, roof lamps)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BIGFOOT",
+        "texture": "BIGFOOT1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BIGFOOT1_N.png",
+        "ormMap": "maps/BIGFOOT1_ORM.png",
+        "emissiveMap": "maps/BIGFOOT1_E.png"
+      }
+    },
+    {
+      "name": "Bigfoot body sheet 2 (cab sides, front fenders, windshield, front bumper, grille, headlamp, chassis rail)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "BIGFOOT",
+        "texture": "BIGFOOT2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BIGFOOT2_N.png",
+        "ormMap": "maps/BIGFOOT2_ORM.png",
+        "emissiveMap": "maps/BIGFOOT2_E.png"
+      }
+    }
+  ]
+}

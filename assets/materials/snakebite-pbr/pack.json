@@ -3,11 +3,11 @@
   "version": 1,
   "name": "Snake Bite Clean-Room PBR Layer",
   "author": "OpenMetalCrush",
-  "description": "100% original clean-room PBR material layer for the stock Snake Bite truck (SNAKEBIT.TRK): sculpted 3D reptile scales, emerald/gold metallic clearcoat paint, glossy tinted glass with rubber gaskets, matte wheel wells with chrome coilover shocks, grained black vinyl tonneau cover with chrome snaps, glowing night-only taillights and KC lamps, deep chevron rubber tires, machined turbine alloy wheels, and chrome/steel running gear. Contains zero copyrighted game data.",
+  "description": "Original clean-room PBR material layer for the stock Snake Bite truck (SNAKEBIT.TRK), as the real 1997 truck was: solid gloss green and yellow paint under a deep clear coat, its airbrushed scales flat, vinyl sponsor decals, a glossy red eye dome and a moulded white fang, glossy tinted glass in rubber gaskets, a painted steel roll bar and frame, matte wheel wells with chrome shocks, a grained black vinyl bed cover, and night-only tail and marker lamps (no headlights). Its tires and running gear come from the shared stock packs. Built from math alone; contains no game data.",
   "priority": 25,
   "rules": [
     {
-      "name": "Snake Bite body sheet 1 (left side, hood scales, tailgate, rear cab window)",
+      "name": "Snake Bite body sheet 1 (left side, hood, tailgate, rear cab window)",
       "target": {
         "scope": "truck-body",
         "truck": "SNAKEBIT",
@@ -15,9 +15,9 @@
       },
       "layer": {
         "preset": "automotive-paint",
-        "roughness": 0.22,
-        "metallic": 0.34,
-        "clearcoat": 0.94,
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
         "clearcoatRoughness": 0.05,
         "normalStrength": 0.92,
         "aoStrength": 0.8,
@@ -31,7 +31,7 @@
       }
     },
     {
-      "name": "Snake Bite body sheet 2 (right side, nose, windshield, tonneau, KC lamps)",
+      "name": "Snake Bite body sheet 2 (right side, eye, nose, windshield, bed cover, lamp block)",
       "target": {
         "scope": "truck-body",
         "truck": "SNAKEBIT",
@@ -39,158 +39,17 @@
       },
       "layer": {
         "preset": "automotive-paint",
-        "roughness": 0.22,
-        "metallic": 0.34,
-        "clearcoat": 0.94,
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
         "clearcoatRoughness": 0.05,
         "normalStrength": 0.92,
         "aoStrength": 0.8,
         "wetRoughness": 0.25,
         "wetDarken": 0.04,
-        "emissiveNightOnly": true,
         "autoSynthesize": false,
         "normalMap": "maps/SNAKBIT2_N.png",
-        "ormMap": "maps/SNAKBIT2_ORM.png",
-        "emissiveMap": "maps/SNAKBIT2_E.png"
-      }
-    },
-    {
-      "name": "Snake Bite chevron rubber tire tread",
-      "target": {
-        "scope": "truck-tire",
-        "truck": "SNAKEBIT",
-        "texture": "16GRYL1"
-      },
-      "layer": {
-        "preset": "rubber",
-        "roughness": 0.88,
-        "metallic": 0.0,
-        "clearcoat": 0.0,
-        "normalStrength": 1.35,
-        "aoStrength": 0.9,
-        "wetRoughness": 0.42,
-        "wetDarken": 0.18,
-        "autoSynthesize": false,
-        "normalMap": "maps/16GRYL1_N.png",
-        "ormMap": "maps/16GRYL1_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite turbine alloy wheel rim and chrome planetary hub",
-      "target": {
-        "scope": "truck-tire",
-        "truck": "SNAKEBIT",
-        "texture": "16GRYL2"
-      },
-      "layer": {
-        "preset": "brushed-metal",
-        "roughness": 0.22,
-        "metallic": 0.92,
-        "clearcoat": 0.12,
-        "normalStrength": 1.25,
-        "aoStrength": 0.88,
-        "wetRoughness": 0.4,
-        "wetDarken": 0.05,
-        "autoSynthesize": false,
-        "normalMap": "maps/16GRYL2_N.png",
-        "ormMap": "maps/16GRYL2_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite molded rubber tire sidewall",
-      "target": {
-        "scope": "truck-tire",
-        "truck": "SNAKEBIT",
-        "texture": "16GRYL3"
-      },
-      "layer": {
-        "preset": "rubber",
-        "roughness": 0.86,
-        "metallic": 0.0,
-        "clearcoat": 0.0,
-        "normalStrength": 1.15,
-        "aoStrength": 0.8,
-        "wetRoughness": 0.46,
-        "wetDarken": 0.16,
-        "autoSynthesize": false,
-        "normalMap": "maps/16GRYL3_N.png",
-        "ormMap": "maps/16GRYL3_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite cast-iron and steel differential axle",
-      "target": {
-        "scope": "truck-axle",
-        "truck": "SNAKEBIT",
-        "texture": "NEWAXLE"
-      },
-      "layer": {
-        "preset": "brushed-metal",
-        "roughness": 0.38,
-        "metallic": 0.82,
-        "clearcoat": 0.12,
-        "normalStrength": 1.1,
-        "aoStrength": 0.85,
-        "autoSynthesize": false,
-        "normalMap": "maps/NEWAXLE_N.png",
-        "ormMap": "maps/NEWAXLE_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite steel driveshaft",
-      "target": {
-        "scope": "truck-driveshaft",
-        "truck": "SNAKEBIT",
-        "texture": "BARDRV"
-      },
-      "layer": {
-        "preset": "brushed-metal",
-        "roughness": 0.42,
-        "metallic": 0.78,
-        "clearcoat": 0.06,
-        "normalStrength": 0.95,
-        "aoStrength": 0.8,
-        "autoSynthesize": false,
-        "normalMap": "maps/BARDRV_N.png",
-        "ormMap": "maps/BARDRV_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite chrome hydraulic shock absorbers",
-      "target": {
-        "scope": "truck-suspension",
-        "truck": "SNAKEBIT",
-        "texture": "SHOCK2"
-      },
-      "layer": {
-        "preset": "chrome",
-        "roughness": 0.12,
-        "metallic": 0.97,
-        "clearcoat": 0.0,
-        "normalStrength": 1.0,
-        "aoStrength": 0.75,
-        "autoSynthesize": false,
-        "normalMap": "maps/SHOCK2_N.png",
-        "ormMap": "maps/SHOCK2_ORM.png"
-      }
-    },
-    {
-      "name": "Snake Bite brushed tubular steel 4-link axle bars",
-      "target": {
-        "scope": "truck-suspension",
-        "truck": "SNAKEBIT",
-        "texture": "AXLEBAR2"
-      },
-      "layer": {
-        "preset": "brushed-metal",
-        "roughness": 0.25,
-        "metallic": 0.9,
-        "clearcoat": 0.08,
-        "normalStrength": 1.0,
-        "aoStrength": 0.75,
-        "autoSynthesize": false,
-        "normalMap": "maps/AXLEBAR2_N.png",
-        "ormMap": "maps/AXLEBAR2_ORM.png"
+        "ormMap": "maps/SNAKBIT2_ORM.png"
       }
     }
   ]

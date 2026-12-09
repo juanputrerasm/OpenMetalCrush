@@ -1,0 +1,146 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "WAR Arena Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock arena track WAR: cast concrete walls with panel joints and recessed vents, steel porthole hatches with rusted spoked covers, riveted steel straps, bevelled number plaques kept flat where the numbers are painted, flaking rusted plates with flanged lightening holes, a louvred pump house with a rusted corrugated sheet, weathered stake logs with painted bands, and packed arena dirt. Maps are built from math and seeded noise only and contain zero copyrighted game data.",
+  "priority": 20,
+  "rules": [
+    {
+      "name": "WAR checkpoint arches 1, 2, 3 and 5 (concrete wall, porthole hatch, rust strips, riveted plate, number plaque)",
+      "target": { "scope": "track-model", "texture": "TCHEK?" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/TCHEK_N.png",
+        "ormMap": "maps/TCHEK_ORM.png"
+      }
+    },
+    {
+      "name": "WAR checkpoint arch 4 (concrete wall, holed rust plate, two number plaques)",
+      "target": { "scope": "track-model", "texture": "TCHEK4A" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/TCHEK4A_N.png",
+        "ormMap": "maps/TCHEK4A_ORM.png"
+      }
+    },
+    {
+      "name": "WAR pump house (concrete walls, louvred vents, conduit, rusted hatch and corrugated sheet)",
+      "target": { "scope": "track-model", "texture": "PMPHAUS2" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/PMPHAUS2_N.png",
+        "ormMap": "maps/PMPHAUS2_ORM.png"
+      }
+    },
+    {
+      "name": "WAR pipes (grimy concrete panels with vents and a rusted foot)",
+      "target": { "scope": "track-model", "texture": "PIPE" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.38,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/PIPE_N.png",
+        "ormMap": "maps/PIPE_ORM.png"
+      }
+    },
+    {
+      "name": "WAR tooth ramps (tyre-worn concrete slab with a joint and anchor holes)",
+      "target": { "scope": "track-model", "texture": "TOOTH" },
+      "layer": {
+        "preset": "concrete",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.36,
+        "wetDarken": 0.28,
+        "autoSynthesize": false,
+        "normalMap": "maps/TOOTH_N.png",
+        "ormMap": "maps/TOOTH_ORM.png"
+      }
+    },
+    {
+      "name": "WAR guard arches (flaking rusted steel with flanged lightening holes)",
+      "target": { "scope": "track-model", "texture": "GRDARC1" },
+      "layer": {
+        "preset": "rusted-metal",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.22,
+        "autoSynthesize": false,
+        "normalMap": "maps/GRDARC1_N.png",
+        "ormMap": "maps/GRDARC1_ORM.png"
+      }
+    },
+    {
+      "name": "WAR spike stakes (weathered stake log with painted bands, concrete base slab)",
+      "target": { "scope": "track-model", "texture": "LENSPIK" },
+      "layer": {
+        "preset": "wood",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/LENSPIK_N.png",
+        "ormMap": "maps/LENSPIK_ORM.png"
+      }
+    },
+    {
+      "name": "WAR spike stakes, second set (two stake logs, one painted white, concrete base slab)",
+      "target": { "scope": "track-model", "texture": "LENSPIK2" },
+      "layer": {
+        "preset": "wood",
+        "normalStrength": 1.0,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.26,
+        "autoSynthesize": false,
+        "normalMap": "maps/LENSPIK2_N.png",
+        "ormMap": "maps/LENSPIK2_ORM.png"
+      }
+    },
+    {
+      "name": "WAR terrain: packed, damp arena dirt",
+      "target": { "scope": "terrain", "track": "WAR", "surfaceKind": "dirt" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.1,
+        "aoStrength": 0.78,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.36
+      }
+    },
+    {
+      "name": "WAR terrain: default ground (arena dirt)",
+      "target": { "scope": "terrain", "track": "WAR", "surfaceKind": "default" },
+      "layer": {
+        "preset": "dirt",
+        "roughness": 0.88,
+        "normalStrength": 1.1,
+        "aoStrength": 0.78,
+        "wetRoughness": 0.34,
+        "wetDarken": 0.36
+      }
+    }
+  ]
+}

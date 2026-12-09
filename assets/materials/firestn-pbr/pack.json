@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Firestone Clean-Room PBR Body Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Firestone truck body (FIRESTN.TRK), tuned to photos of the real Firestone Wilderness of 1998: solid gloss red clearcoat paint with the airbrushed pine tree band and fades flat under the clear; the Firestone script, the name and the contingency decals as vinyl, a touch less glossy; real chrome shocks; door, bed and hood shut lines, tinted glass in rubber gaskets, matte painted wheel wells, an egg crate grille, a front bumper with covered fog lamps, painted steel chassis rails and X braced roll bar panels, a black vinyl bed cover, and headlamps, amber corner lamps, tail lamps and a third brake lamp that glow only at dusk and night. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Firestone body sheet 1 (cab sides, front fenders, windshield, chassis rail, bed cover, headlamp, roll bar)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "FIRESTN",
+        "texture": "FIRESTN1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/FIRESTN1_N.png",
+        "ormMap": "maps/FIRESTN1_ORM.png",
+        "emissiveMap": "maps/FIRESTN1_E.png"
+      }
+    },
+    {
+      "name": "Firestone body sheet 2 (bed sides, hood, front bumper, tailgate, headlamp, grille, rear window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "FIRESTN",
+        "texture": "FIRESTN2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/FIRESTN2_N.png",
+        "ormMap": "maps/FIRESTN2_ORM.png",
+        "emissiveMap": "maps/FIRESTN2_E.png"
+      }
+    }
+  ]
+}

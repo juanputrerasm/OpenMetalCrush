@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Stinger Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Stinger truck body (STINGER.TRK): deep gloss purple paint with a fine metallic flake under a deep clear coat on the cab, fenders and tail, vinyl sticker clusters on the skirts and vinyl plates on the painted front bumper, tinted glass in rubber gaskets, a black mesh grille, matte wheel wells with chrome shocks, a painted steel rear panel and black vents, and headlamps in painted silver bezels with a modest glow only at dusk and night. The airbrushed portraits, lettering, fade and pictures stay flat paint. Built from procedural shapes and noise only; contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Stinger body sheet 1 (cab and front fender sides, rear lower side panel, tail top, headlamp)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "STINGER",
+        "texture": "STINGER1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/STINGER1_N.png",
+        "ormMap": "maps/STINGER1_ORM.png",
+        "emissiveMap": "maps/STINGER1_E.png"
+      }
+    },
+    {
+      "name": "Stinger body sheet 2 (front bumper, tail sides and face, roof, windshield, skirts, rear panel, hood, grille)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "STINGER",
+        "texture": "STINGER2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/STINGER2_N.png",
+        "ormMap": "maps/STINGER2_ORM.png"
+      }
+    }
+  ]
+}
