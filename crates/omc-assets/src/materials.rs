@@ -594,6 +594,23 @@ fn scharr_grad(field: &[f32], w: usize, h: usize, x: usize, y: usize, step: usiz
     (gx, gy)
 }
 
+/// True where a pixel lies in a gap at most about three pixels wide between brighter neutral (grey, silver or
+/// white) pixels on both sides, across or along the sheet: the slots of a grille or a vent. Broad black paint and
+/// lines between coloured art and paint, such as lettering outlines, are not gaps.
+fn neutral_gap(lum: &[f32], sat: &[f32], w: usize, h: usize, x: usize, y: usize) -> bool {
+    let c = lum[y * w + x];
+    let at = |dx: isize, dy: isize| {
+        let xx = (x as isize + dx).rem_euclid(w as isize) as usize;
+        let yy = (y as isize + dy).rem_euclid(h as isize) as usize;
+        yy * w + xx
+    };
+    let lit_side = |sx: isize, sy: isize| {
+        let brightest = (1..=3).map(|d| at(sx * d, sy * d)).fold(at(sx, sy), |a, b| if lum[b] > lum[a] { b } else { a });
+        lum[brightest] - c > 0.08 && sat[brightest] < 0.25
+    };
+    (lit_side(-1, 0) && lit_side(1, 0)) || (lit_side(0, -1) && lit_side(0, 1))
+}
+
 /// Deterministic micro-grain hash for procedural material micro-normals.
 #[inline]
 fn hash2(x: usize, y: usize) -> f32 {
@@ -676,10 +693,25 @@ fn synthesize_from_diffuse(orig_w: u32, orig_h: u32, orig_rgba: &[u8], resolved:
     let mut orm_rgba = vec![0u8; n * 4];
     let preset = resolved.preset;
     let detail_amp = resolved.detail_strength;
+
+    // Painted truck bodies and scenery vehicles: murals, fades and lettering were airbrushed under the clear coat
+    // or are vinyl on top of it, so the art is not shape. Their relief comes only from grille and vent slots,
+    // which sink in.
+    let paint = preset == SurfacePreset::AutomotivePaint;
+    let gaps: Vec<f32> = if paint {
+        (0..n)
+            .map(|i| if val[i] < 0.09 && neutral_gap(&lum, &sat, w, h, i % w, i / w) { -1.0 } else { 0.0 })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let relief: &[f32] = if paint { &gaps } else { &smooth };
+
     let base_slope = match preset {
         SurfacePreset::Glass => 0.35,
         SurfacePreset::Chrome => 0.75,
-        SurfacePreset::AutomotivePaint | SurfacePreset::Plastic => 1.25,
+        SurfacePreset::AutomotivePaint => 0.45,
+        SurfacePreset::Plastic => 1.25,
         SurfacePreset::Rubber | SurfacePreset::Brick | SurfacePreset::Rock | SurfacePreset::RustedMetal => 2.8,
         SurfacePreset::Wood | SurfacePreset::Concrete | SurfacePreset::Asphalt | SurfacePreset::Dirt => 2.2,
         _ => 1.6,
@@ -690,11 +722,12 @@ fn synthesize_from_diffuse(orig_w: u32, orig_h: u32, orig_rgba: &[u8], resolved:
         for x in 0..w {
             let u_norm = (x as f32 + 0.5) / w as f32;
             let idx = y * w + x;
-            let (gx1, gy1) = scharr_grad(&smooth, w, h, x, y, 1);
-            let (gx2, gy2) = scharr_grad(&smooth, w, h, x, y, 2.min(w.min(h).max(1)));
+            let (gx1, gy1) = scharr_grad(relief, w, h, x, y, 1);
+            let (gx2, gy2) = scharr_grad(relief, w, h, x, y, 2.min(w.min(h).max(1)));
             let mut gx = (gx1 * 0.65 + gx2 * 0.35) * base_slope;
             let mut gy = (gy1 * 0.65 + gy2 * 0.35) * base_slope;
-            let grad_mag = gx1.hypot(gy1);
+            let grad_mag = if paint { scharr_grad(&smooth, w, h, x, y, 1) } else { (gx1, gy1) };
+            let grad_mag = grad_mag.0.hypot(grad_mag.1);
 
             // Subtle material-specific micro-normal relief.
             if detail_amp > 0.01 {
@@ -749,18 +782,12 @@ fn synthesize_from_diffuse(orig_w: u32, orig_h: u32, orig_rgba: &[u8], resolved:
             // Smart pixel-driven material segmentation per semantic preset.
             match preset {
                 SurfacePreset::AutomotivePaint => {
-                    if v < 0.09 {
-                        // Grilles, wheel wells, dark gaps: matte, non-glossy, deeper AO.
+                    if gaps[idx] < 0.0 {
+                        // Grille and vent slots: matte, non-glossy, deeper AO.
                         rough = 0.84;
                         metal = 0.04;
                         cc = 0.0;
                         ao = ao.min(0.45);
-                    } else if s < 0.16 && v > 0.72 {
-                        // Bright neutral metallic highlights: chrome bumpers, headers, trim.
-                        let t = ((v - 0.72) / 0.20).clamp(0.0, 1.0);
-                        metal = lerp(metal, 0.92, t);
-                        rough = lerp(rough, 0.16, t);
-                        cc = lerp(cc, 0.08, t);
                     } else if s < 0.22 && l > 0.09 && l < 0.34 && grad_mag < 0.10 {
                         // Dark smooth neutral panes: windshields and side windows on single-sheet truck skins.
                         let t = (1.0 - (grad_mag / 0.10)).clamp(0.0, 1.0);
@@ -768,10 +795,9 @@ fn synthesize_from_diffuse(orig_w: u32, orig_h: u32, orig_rgba: &[u8], resolved:
                         metal = lerp(metal, 0.04, t);
                         cc = lerp(cc, 0.98, t);
                     } else {
-                        // Painted body panels: subtle roughness breakup along seams/decals, strong clearcoat.
-                        rough = (rough + grad_mag * 0.25).clamp(0.14, 0.72);
-                        metal = (metal * (0.65 + 0.55 * s)).clamp(0.0, 0.55);
-                        cc = (cc * (1.0 - grad_mag * 0.45)).clamp(0.35, 1.0);
+                        // Paint, including white, black and the art on it: one even gloss layer at the rule's
+                        // values. A white panel is paint, not chrome; an outline is not a crevice.
+                        ao = 1.0;
                     }
                 }
                 SurfacePreset::Rubber => {
@@ -1042,64 +1068,87 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
 mod tests {
     use super::*;
 
-    fn synthetic_truck_skin(w: u32, h: u32) -> Vec<u8> {
-        // Four quadrants: top-left saturated red paint, top-right bright chrome bumper,
-        // bottom-left dark neutral windshield glass, bottom-right deep dark grille.
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
+    /// A 96x64 truck sheet in six 32x32 cells. Top: red paint carrying yellow lettering with a thin black outline,
+    /// white paint, black paint. Bottom: tinted glass, a grille (2 px black slots between 3 px grey bars), blue paint.
+    fn synthetic_truck_skin() -> Vec<u8> {
+        let (w, h) = (96usize, 64usize);
+        let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
             for x in 0..w {
-                let o = ((y * w + x) * 4) as usize;
-                let px = match (x >= w / 2, y >= h / 2) {
-                    (false, false) => [210, 30, 30, 255],   // red paint
-                    (true, false) => [230, 232, 235, 255],  // bright chrome
-                    (false, true) => [48, 52, 56, 255],     // tinted glass
-                    (true, true) => [10, 10, 12, 255],      // dark grille
+                let (lx, cell) = (x % 32, (x / 32, y / 32));
+                let px = match cell {
+                    (0, 0) if (8..12).contains(&lx) || (20..24).contains(&lx) => [255, 220, 0, 255], // lettering
+                    (0, 0) if (12..14).contains(&lx) => [8, 8, 8, 255],                              // its outline
+                    (0, 0) => [210, 30, 30, 255],                                                     // red paint
+                    (1, 0) => [230, 232, 235, 255],                                                   // white paint
+                    (2, 0) => [10, 10, 12, 255],                                                      // black paint
+                    (0, 1) => [48, 52, 56, 255],                                                      // tinted glass
+                    (1, 1) if lx % 5 < 2 => [10, 10, 12, 255],                                        // grille slot
+                    (1, 1) => [150, 150, 155, 255],                                                   // grille bar
+                    _ => [30, 60, 200, 255],                                                          // blue paint
                 };
-                rgba[o..o + 4].copy_from_slice(&px);
+                rgba[(y * w + x) * 4..][..4].copy_from_slice(&px);
             }
         }
         rgba
     }
 
     #[test]
-    fn synthesizer_segments_truck_paint_chrome_glass_and_grille_and_keeps_valid_normals() {
-        let skin = synthetic_truck_skin(64, 64);
+    fn synthesizer_keeps_truck_paint_flat_and_glossy_and_finds_glass_and_grille_slots() {
+        let skin = synthetic_truck_skin();
         let set = MaterialPackSet::default();
         let resolved = set.stack.resolve(&MaterialQuery { scope: MaterialScope::TruckBody, texture: Some("BFBODY.RAW"), ..Default::default() });
-        let maps = set.build_pbr_maps("BFBODY", Some((64, 64, &skin)), &resolved, None, None);
+        let maps = set.build_pbr_maps("BFBODY", Some((96, 64, &skin)), &resolved, None, None);
         let normal = maps.normal.expect("synthesized normal");
         let orm = maps.orm.expect("synthesized orm");
-        assert_eq!((normal.width, normal.height), (64, 64));
-        assert_eq!((orm.width, orm.height), (64, 64));
+        assert_eq!((normal.width, normal.height), (96, 64));
+        assert_eq!((orm.width, orm.height), (96, 64));
 
-        // Every synthesized normal must point out of the surface (nz > 0 -> b > 128) and be roughly unit length.
-        for px in normal.rgba.chunks_exact(4) {
-            let nx = px[0] as f32 / 255.0 * 2.0 - 1.0;
-            let ny = px[1] as f32 / 255.0 * 2.0 - 1.0;
-            let nz = px[2] as f32 / 255.0 * 2.0 - 1.0;
-            assert!(nz > 0.1, "normal z must point outward: {nz}");
-            let len = (nx * nx + ny * ny + nz * nz).sqrt();
-            assert!((len - 1.0).abs() < 0.05, "normal should be unit length: {len}");
+        let n_at = |x: usize, y: usize| -> [f32; 3] {
+            let o = (y * 96 + x) * 4;
+            [0, 1, 2].map(|c| normal.rgba[o + c] as f32 / 255.0 * 2.0 - 1.0)
+        };
+        // Every synthesized normal must point out of the surface and be roughly unit length.
+        for y in 0..64 {
+            for x in 0..96 {
+                let [nx, ny, nz] = n_at(x, y);
+                assert!(nz > 0.1, "normal z must point outward: {nz}");
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                assert!((len - 1.0).abs() < 0.05, "normal should be unit length: {len}");
+            }
         }
+        // The lettering and its outline are paint, not shape: no relief follows them.
+        for y in 4..28 {
+            for x in 2..30 {
+                let [nx, ny, _] = n_at(x, y);
+                assert!(nx.abs() < 0.03 && ny.abs() < 0.03, "painted art must stay flat at ({x},{y}): {nx},{ny}");
+            }
+        }
+        // The grille's slots sink in.
+        assert!((34..62).any(|x| n_at(x, 48)[0].abs() > 0.1), "grille slots should have relief");
 
         let sample = |x: usize, y: usize| -> [u8; 4] {
-            let o = (y * 64 + x) * 4;
+            let o = (y * 96 + x) * 4;
             [orm.rgba[o], orm.rgba[o + 1], orm.rgba[o + 2], orm.rgba[o + 3]]
         };
-        let paint = sample(16, 16);
-        let chrome = sample(48, 16);
+        let red = sample(4, 16);
+        assert!(red[0] == 255 && red[1] < 70 && red[2] < 20 && red[3] > 220, "solid gloss paint: {red:?}");
+        // Lettering, outline, white, black and blue paint are the same gloss layer as the red, with no AO.
+        for (what, x, y) in [("lettering", 10, 16), ("outline", 12, 16), ("outline", 13, 16), ("white", 48, 16), ("black", 80, 16), ("blue", 80, 48)] {
+            let px = sample(x, y);
+            assert_eq!(px, red, "{what} should be the same paint as the red: {px:?} vs {red:?}");
+        }
         let glass = sample(16, 48);
-        let grille = sample(48, 48);
-
-        assert!(chrome[2] > 200 && chrome[1] < 60, "chrome should be high metallic, low roughness: {chrome:?}");
         assert!(glass[1] < 35 && glass[3] > 220, "glass should be smooth with strong clearcoat: {glass:?}");
-        assert!(grille[1] > 180 && grille[3] < 20, "grille should be rough with no clearcoat: {grille:?}");
-        assert!(paint[3] > 180 && paint[2] < 150, "paint should have strong clearcoat and moderate metallic: {paint:?}");
+        let slot = sample(42, 48);
+        assert!(slot[1] > 180 && slot[3] < 20 && slot[0] < 130, "a grille slot should be rough and occluded: {slot:?}");
+        let bar = sample(45, 48);
+        assert_eq!(bar, red, "a grille bar is paint: {bar:?}");
     }
 
     #[test]
     fn uv_region_overrides_rasterize_cleanly_over_orm_and_emissive() {
-        let skin = synthetic_truck_skin(32, 32);
+        let skin = synthetic_truck_skin();
         let pack = MaterialPackManifest::parse_json(
             r#"{
                 "format": "omc-material-layer",
@@ -1124,11 +1173,11 @@ mod tests {
         let stack = MaterialLayerStack::new(vec![pack], true);
         let set = MaterialPackSet { packs: Vec::new(), stack, warnings: Vec::new() };
         let resolved = set.stack.resolve(&MaterialQuery { scope: MaterialScope::TruckBody, texture: Some("TESTSKIN.RAW"), ..Default::default() });
-        let maps = set.build_pbr_maps("TESTSKIN", Some((32, 32, &skin)), &resolved, None, None);
+        let maps = set.build_pbr_maps("TESTSKIN", Some((96, 64, &skin)), &resolved, None, None);
         let em = maps.emissive.expect("emissive map created by UV region");
         // Pixel (2, 2) is inside [0, 0, 0.25, 0.25]; pixel (20, 20) is outside.
-        let inside = &em.rgba[(2 * 32 + 2) * 4..(2 * 32 + 2) * 4 + 4];
-        let outside = &em.rgba[(20 * 32 + 20) * 4..(20 * 32 + 20) * 4 + 4];
+        let inside = &em.rgba[(2 * 96 + 2) * 4..(2 * 96 + 2) * 4 + 4];
+        let outside = &em.rgba[(20 * 96 + 20) * 4..(20 * 96 + 20) * 4 + 4];
         assert!(inside[0] > 200 && inside[3] == 255, "inside region should emit at night: {inside:?}");
         assert_eq!(outside, &[0, 0, 0, 0], "outside region should stay dark");
     }

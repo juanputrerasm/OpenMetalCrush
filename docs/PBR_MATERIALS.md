@@ -35,7 +35,8 @@ For a run only (not stored):
 clean-room rules. Any omitted field in a higher layer preserves the value from lower layers:
 
 1. **Scope and terrain baseline (Layer 0)**:
-   - `truck-body`: automotive clearcoat paint (low base roughness, metallic flake, high clearcoat)
+   - `truck-body`: solid gloss paint under a deep clear coat (low roughness, almost no metal, high clearcoat),
+     as the trucks of the late 1990s were painted
    - `truck-tire`: matte vulcanized rubber (high roughness, zero metallic/clearcoat, strong tread relief)
    - `truck-axle`, `truck-driveshaft`, `truck-suspension`: brushed painted steel
    - `truck-cockpit`: matte vinyl/plastic interior
@@ -213,11 +214,16 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   8-bit palette dithering before multi-scale Scharr gradients and material-specific micro-normal grain
   (brushed metal streaks, wood striations, rubber/asphalt/rock grit) build outward unit normals.
 - **Cavity ambient occlusion**: compares local luminance against a broad neighborhood to darken panel seams,
-  grilles, wheel arches, tire grooves, and mortar joints.
-- **Semantic pixel segmentation**: on stock truck bodies, saturated paint gets clearcoat automotive finish,
-  bright neutral trim becomes metallic chrome, dark smooth neutral panes become glossy tinted glass, and deep
-  dark grilles stay matte; on tires, bright neutral centers become metallic wheel rims while sidewalls and
-  treads remain matte rubber.
+  grilles, wheel arches, tire grooves, and mortar joints (not on painted bodies, below).
+- **Painted bodies stay flat**: on truck bodies and scenery vehicles (`automotive-paint`) the colours of the sheet
+  are art, not shape. The paint, the murals and lettering on it, white and black included, are one even gloss
+  layer at the rule's values, with no relief and no cavity AO. Only near-black slots at most about three pixels wide
+  between grey, silver or white pixels (grille and vent slots) sink in, turn matte and take AO, and dark smooth
+  neutral panes become glossy tinted glass. A pixel cannot show whether silver is chrome or paint, so nothing is
+  made chrome: a pack's region or map does that.
+- **Semantic pixel segmentation** elsewhere: on tires, bright neutral centers become metallic wheel rims while
+  sidewalls and treads remain matte rubber; building facades find glossy windows; metals turn rougher where
+  grimy.
 
 ## Shading and integration
 
@@ -249,5 +255,6 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   track, WAR's checkpoint arches and spike stakes, GRAVEY's mausoleum, JUNK's banners, and others).
 - An emissive map glows at night only when its alpha is over one half, whatever the rule's `emissiveNightOnly`, and
   `emissiveStrength` scales only the rule's `emissiveColor`, not the map.
-- With no pack for a truck, the in-memory synthesis raises painted lettering and murals into relief and can turn
-  white or beige paint into chrome; the built-in truck packs replace it on the stock trucks.
+- With no pack for a truck, the in-memory synthesis gives its body flat paint, glass and grille slots only: no
+  chrome, no lamp glow, no sculpted bodywork. A thin near-black line between grey or white pixels reads as a slot
+  even when it is painted.

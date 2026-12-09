@@ -353,9 +353,11 @@ impl ResolvedMaterial {
         match preset {
             SurfacePreset::Generic => {}
             SurfacePreset::AutomotivePaint => {
-                m.roughness = 0.30;
-                m.metallic = 0.22;
-                m.clearcoat = 0.88;
+                // Solid gloss colour under a deep clear coat, as monster truck bodies of the late 1990s were
+                // painted; a metallic paint is a pack's choice.
+                m.roughness = 0.22;
+                m.metallic = 0.04;
+                m.clearcoat = 0.92;
                 m.clearcoat_roughness = 0.07;
                 m.normal_strength = 0.75;
                 m.ao_strength = 0.70;
