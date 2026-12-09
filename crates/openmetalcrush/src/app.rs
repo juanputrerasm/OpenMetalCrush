@@ -2284,13 +2284,15 @@ impl App {
                 bodies: Some(&self.body_dents),
             };
             let still = self.paused || self.frozen;
-            fx.race_frame(&rf, if still { 0.0 } else { dt }, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), &mut self.hits_seen);
+            let fx_dt = if still { 0.0 } else { dt };
+            fx.race_frame(&rf, fx_dt, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), &mut self.hits_seen);
             // The extension mode's sparks (combat-scene.js `effects.touch`): every hit and a bare axle end dragging.
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);
             }
             run.renderer.upload_particles(&fx.pool);
-            run.renderer.update_ruts(&mut fx.ring, self.weather == 5);
+            // The ploughed snow's map is drawn about the eye (tire-effects.js `ruts.update`'s `eye: listener`).
+            run.renderer.update_ruts(&mut fx.ring, self.weather == 5, camera.position, fx_dt);
             run.renderer.mark_ice(&fx.ice_strikes, &fx.ice_drags);
         }
         if let Some(fx) = self.classic.as_mut().filter(|_| !fly_by) {

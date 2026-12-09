@@ -834,8 +834,11 @@ impl ReplayView {
             if let Some(fx) = self.effects.as_mut() {
                 fx.ground = s.fx_ground;
                 fx.frame(fx_dt, &trucks, s.flags, s.terrain, &crate::race_effects::eye_of(&camera, size.0 as f64 / size.1.max(1) as f64));
-                // A replay's trucks mark the ice as the race's did (tire-effects.js `hullOnIce`).
-                fx.hulls_on_ice(poses.iter().enumerate().map(|(i, p)| p.as_ref().and_then(|p| s.trucks.get(self.slot_models.get(i).copied().unwrap_or(0)).map(|m| (p, m)))), fx_dt, s.terrain);
+                // A replay's trucks leave hollows in the snow and mark the ice as the race's did (tire-effects.js
+                // `pressBody`, `hullOnIce`).
+                let drawn = || poses.iter().enumerate().map(|(i, p)| p.as_ref().and_then(|p| s.trucks.get(self.slot_models.get(i).copied().unwrap_or(0)).map(|m| (p, m))));
+                fx.press_bodies(drawn(), fx_dt, s.flags.tracks, s.terrain);
+                fx.hulls_on_ice(drawn(), fx_dt, s.terrain);
             }
             if let Some(fx) = self.classic.as_mut() {
                 fx.frame(fx_dt, &trucks, s.flags, s.terrain, camera.position, 1.0);
@@ -862,7 +865,7 @@ impl ReplayView {
             }
             if let Some(fx) = self.effects.as_mut() {
                 s.renderer.upload_particles(&fx.pool);
-                s.renderer.update_film_ruts(&mut fx.ring, weather == 5);
+                s.renderer.update_film_ruts(&mut fx.ring, weather == 5, camera.position, fx_dt);
                 s.renderer.mark_ice(&fx.ice_strikes, &fx.ice_drags);
             }
             if let Some(fx) = self.classic.as_mut() {

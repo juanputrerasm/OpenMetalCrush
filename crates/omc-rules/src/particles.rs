@@ -730,6 +730,48 @@ pub struct PloughRule {
 }
 pub const PLOUGH: PloughRule = PloughRule { packed_ft: 0.06, packed: 0.12, berm: 0.7, berm_ft: 0.9, wall_lean: 0.35, lip_ft: 0.2 };
 
+/// The ploughed snow is drawn from one map of it (`PLOUGH_MAP`, render/tire-tracks.js `createPloughMap`), so that ruts
+/// that cross or run side by side make one surface: `side` points a side, `texel_ft` feet apart, about the eye. In it a
+/// ridge is heaped in clumps from `clumps[0]` to `clumps[1]` of its height, and a rut's rim stands in from its edge by
+/// `rim_ft` and up to `ragged_ft` more, ragged along the way. A rut's wall is the tire's rounded shoulder: never narrower
+/// than `shoulder_ft`, however shallow. The eye's line into a rut is followed down through the map in `steps` and found
+/// to within `refine` halvings more, for at most `reach_ft`; where the map ends, `edge` of the way in from either side,
+/// each rut is drawn by itself again, its walls lit as leaning `wall_lit` up for each foot across: what the map's slope
+/// makes of a wall, taken as it is across more than the wall's width. The map is drawn again when a piece of rut is
+/// laid, when the eye has gone `redraw_ft` from where it was drawn about, and every `redraw_s` besides (the snow
+/// deepens).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PloughMapRule {
+    pub side: u32,
+    pub texel_ft: f64,
+    pub clumps: [f64; 2],
+    pub rim_ft: f64,
+    pub ragged_ft: f64,
+    pub shoulder_ft: f64,
+    pub steps: u32,
+    pub refine: u32,
+    pub reach_ft: f64,
+    pub edge: f64,
+    pub redraw_ft: f64,
+    pub redraw_s: f64,
+    pub wall_lit: f64,
+}
+pub const PLOUGH_MAP: PloughMapRule = PloughMapRule {
+    side: 2048,
+    texel_ft: 0.25,
+    clumps: [0.65, 1.35],
+    rim_ft: 0.1,
+    ragged_ft: 0.3,
+    shoulder_ft: 0.4,
+    steps: 14,
+    refine: 5,
+    reach_ft: 10.0,
+    edge: 0.06,
+    redraw_ft: 16.0,
+    redraw_s: 0.25,
+    wall_lit: 0.7,
+};
+
 /// What a tire pressing `press` hard leaves in snow `snow_ft` deep (`snowTrench`): the packed floor over the bare
 /// ground, the ridges over the snow, the trench's depth under the ridges' tops.
 pub fn snow_trench(snow_ft: f64, press: f64) -> (f64, f64, f64) {
@@ -1037,6 +1079,49 @@ mod tests {
         assert!((1.0 - RUT.earth[0]).powi(8) > 0.1);
         assert_eq!(snow_trench(0.0, 1.0), (0.0, 0.0, 0.0));
         assert!(snow_trench(0.6, 0.5).1 < snow_trench(0.6, 1.0).1);
+        // Deep snow is drawn from one map of it about the eye, 512 ft square, a point every quarter foot; a rut's wall is
+        // never narrower than the tire's shoulder; the map is drawn again when a rut is laid, the eye has gone 16 ft, or
+        // 0.25 s on.
+        assert_eq!(PLOUGH_MAP.side as f64 * PLOUGH_MAP.texel_ft, 512.0);
+        assert_eq!(PLOUGH_MAP.texel_ft, 0.25);
+        assert_eq!(PLOUGH_MAP.shoulder_ft, 0.4);
+        const { assert!(PLOUGH_MAP.shoulder_ft > PLOUGH_MAP.texel_ft, "a wall spans more than one of the map's points") };
+        assert_eq!([PLOUGH_MAP.redraw_ft, PLOUGH_MAP.redraw_s], [16.0, 0.25]);
+        assert_eq!([PLOUGH_MAP.steps, PLOUGH_MAP.refine], [14, 5]);
+        // In the map a ridge is heaped in clumps about its height, the highest no more than two fifths over it.
+        const { assert!(PLOUGH_MAP.clumps[1] < 1.4) };
+        // Beyond the map a rut's wall is lit as the map's slope would have it: leaning 0.7 up for each foot across.
+        assert_eq!(PLOUGH_MAP.wall_lit, 0.7);
+    }
+
+    /// tests/particles.test.mjs, "a tire ploughs deep snow: it packs a floor, pushes ridges up either side, and leaves a
+    /// trench between them".
+    #[test]
+    fn a_tire_ploughs_deep_snow_into_a_trench_between_two_ridges() {
+        use crate::snow_cover::SNOW_MAX_FT;
+        // In the deepest snow: the floor packed to a few inches, ridges near half a foot, a trench most of a foot deep.
+        let (floor, berm, deep) = snow_trench(SNOW_MAX_FT, 1.0);
+        assert!(floor > 0.05 && floor < 0.25, "floor {floor}");
+        assert!(berm > 0.3 && berm < SNOW_MAX_FT, "ridges {berm}");
+        assert!((deep - (SNOW_MAX_FT + berm - floor)).abs() < 1e-9);
+        // The ridges are what the tire moved, less what it packed and what flew.
+        assert!(berm < SNOW_MAX_FT - floor);
+        // Thin snow is pressed flat: no ridges to speak of. None at all, none of it.
+        assert!(snow_trench(0.05, 1.0).1 < 0.01);
+        assert_eq!(snow_trench(0.0, 1.0), (0.0, 0.0, 0.0));
+        // A tire that presses less heaps less.
+        assert!(snow_trench(0.6, 0.5).1 < snow_trench(0.6, 1.0).1);
+        // The ridges are under a foot wide either side of a track 2.7 ft wide, and its walls lean out a third of a foot for
+        // each foot up.
+        const { assert!(PLOUGH.berm_ft > 0.5 && PLOUGH.berm_ft < 1.2) };
+        const { assert!(PLOUGH.wall_lean > 0.0 && PLOUGH.wall_lean < 1.0) };
+        // A ridge's crest stands at the trench's rim, and its inner face comes down to the snow 0.2 ft in from there. The
+        // lid over the trench lies on the snow between the two inner faces: narrower than the rut, and wider than the
+        // trench's floor however ragged its rim.
+        assert_eq!(PLOUGH.lip_ft, 0.2);
+        let lid_ft = TRACK_WIDTH_FT / 2.0 - PLOUGH_MAP.rim_ft - PLOUGH.lip_ft;
+        assert!((lid_ft - 1.05).abs() < 1e-9);
+        assert!(lid_ft < TRACK_WIDTH_FT / 2.0 && lid_ft - PLOUGH_MAP.ragged_ft - PLOUGH_MAP.shoulder_ft > 0.0);
     }
 
     #[test]

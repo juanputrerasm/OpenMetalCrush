@@ -320,6 +320,10 @@ mod tests {
             (TRACKS, &[]),
             (TRACKS, &["NATURAL_LIGHT"]),
             (TRACKS, &["NATURAL_LIGHT", "TRACK_POOLS"]),
+            // The ploughed snow by the ground's snow line, lit by the lights on the ground, through the fog's volume.
+            (TRACKS, &["NATURAL_LIGHT", "TRACK_SNOW_LINE"]),
+            (TRACKS, &["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_SNOW_LINE", "POOLS", "VOLUMETRIC"]),
+            (TRACKS, &["TRACK_SNOW_LINE", "VOLUMETRIC", "RT_SHADOWS"]),
             (CLASSIC_EFFECTS, &[]),
             (CLASSIC_EFFECTS, &["LINEAR_OUT"]),
             (WORLD, &["VOLUMETRIC"]),

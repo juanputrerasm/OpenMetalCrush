@@ -1,8 +1,8 @@
 //! A truck's body in the snow (docs/VISUALS.md, "Crashes in the snow"), ported from OpenMTM2 `src/game/snow-scour.js`
 //! (`SCOUR`, `SCOUR_POOL`, `bodyInSnow`, `convexHull`, `scourShape`, `alignScour`, `scourLidFt`, `scourLid`,
 //! `scourSteps`): the part of the hull under the snow's surface, the hollow round it in plan, and a drag laid as one
-//! hollow a step. Pure. OpenMTM2 draws the hollows with the ruts' ploughed snow (render/tire-tracks.js), which OMC does
-//! not draw yet; these are the rules it will draw by.
+//! hollow a step. Pure. The hollows are drawn with the ruts' ploughed snow (render/tire-tracks.js: omc-render
+//! `tire_tracks`, `ploughed_snow` for how a patch is laid).
 
 /// The hollows' measures (`SCOUR`).
 #[derive(Debug, Clone, Copy, PartialEq)]

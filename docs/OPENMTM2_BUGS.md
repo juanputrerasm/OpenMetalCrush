@@ -419,6 +419,19 @@ fixes are done.
 - **OMC:** already changed (a player's report, 2026-12-03): `omc-rules` `camera_rig::CameraRig::new`, test
   `the_short_cycles_view_is_kept_for_the_next_race`. OpenMTM2 is to follow.
 
+### A sliding tire's snow rut is laid brighter than the snow, in blocks
+
+- **OpenMTM2:** `src/render/tire-tracks.js` (the rut's colour: `trackCover *= trackPress`, then `trackOutput`), with
+  `trackPress` from `src/render/tire-effects.js` (`1 + RUT.slideDeeper * sliding` on soft ground, `slideDeeper` 0.5
+  in `src/game/particles.js`).
+- **What happens:** a tire sliding on snow presses up to 1.5, and the rut's cover of its own lit colour is multiplied
+  by it with no limit. Over 1 the rut is drawn up to half again as bright as it is lit, with a negative alpha that
+  takes the snow under it away (the scene is drawn into half floats under lens effects and anti-aliasing, so nothing
+  clamps it). The press is a piece's own, so ploughed snow where trucks slid shows as bright and dark rectangles a
+  piece long. Fix: `trackCover = min( trackCover * trackPress, 1.0 )`. The darkening beside it is already held to 0.9.
+- **OMC:** copied (2026-12-08): `tracks.wgsl` `fs_main` (`cover *= press`). Checked with the clamp in a test build:
+  the rectangles go and the ruts read as packed snow.
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

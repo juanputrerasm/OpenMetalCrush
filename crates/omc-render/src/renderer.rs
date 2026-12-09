@@ -596,6 +596,9 @@ struct Track {
     light_scene: Option<crate::light_rig::LightScene>,
     /// The ground casts into the kept copies (Natural light).
     ground_casts: bool,
+    /// The level's own colour (`meanTone`, scene.rs `GroundWeather::ground_tone`), where a hollow in the snow goes down
+    /// to the ground (tire_tracks.rs).
+    ground_tone: [f32; 3],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     instances: wgpu::Buffer,
@@ -2844,6 +2847,7 @@ impl Renderer {
             lamp_colours: scene.lamp_colours,
             light_scene: (self.visuals.light || self.visuals.on.gloss || self.visuals.pbr).then(|| crate::light_rig::LightScene::new(scene)),
             ground_casts: !ground_casters.is_empty(),
+            ground_tone: scene.ground_weather.ground_tone,
             sun: [sun.x, sun.y, sun.z],
             object_draws,
             shadows: track_shadows,
@@ -4060,8 +4064,9 @@ impl Renderer {
                 draw_world(&w, &mut pass, &mut stats);
                 // The ruts in the mirror too, after what is seen through (tire-tracks.js `TRACK_ORDER`).
                 if let Some(r) = self.ruts.as_ref() {
-                    stats.triangles += r.draw(&mut pass, &t.static_group);
-                    stats.draw_calls += 1;
+                    let (triangles, draws) = r.draw(&mut pass, &t.static_group);
+                    stats.triangles += triangles;
+                    stats.draw_calls += draws;
                 }
                 // What the extension mode draws, in the mirror as race.js `renderMirror` draws the one scene again.
                 if let Some(x) = self.extension.as_ref() {
@@ -4306,8 +4311,9 @@ impl Renderer {
                 stats.triangles = stats.triangles.saturating_sub(w.occlusion.map_or(0, |o| o.0.left_triangles));
                 // The ruts, after what is seen through (tire-tracks.js `TRACK_ORDER`), with "Rich particles".
                 if let Some(r) = self.ruts.as_ref().filter(|_| f.layer.is_none()) {
-                    stats.triangles += r.draw(&mut pass, &t.static_group);
-                    stats.draw_calls += 1;
+                    let (triangles, draws) = r.draw(&mut pass, &t.static_group);
+                    stats.triangles += triangles;
+                    stats.draw_calls += draws;
                 }
                 // 4x4 Evolution's and MTM1's tire debris (evo-particles.js, mtm1-particles.js), after them.
                 if let Some(d) = self.debris.as_ref().filter(|_| f.layer.is_none()) {

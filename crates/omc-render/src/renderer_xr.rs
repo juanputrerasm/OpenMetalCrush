@@ -934,8 +934,9 @@ impl Renderer {
                         };
                         draw_world(&w, &mut pass, &mut stats);
                         if let Some(r) = self.ruts.as_ref() {
-                            stats.triangles += r.draw(&mut pass, &t.static_group);
-                            stats.draw_calls += 1;
+                            let (triangles, draws) = r.draw(&mut pass, &t.static_group);
+                            stats.triangles += triangles;
+                            stats.draw_calls += draws;
                         }
                         if let Some(d) = self.debris.as_ref() {
                             stats.draw_calls += d.draw(&mut pass, &t.static_group);

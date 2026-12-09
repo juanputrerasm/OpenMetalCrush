@@ -7,7 +7,7 @@
 use super::*;
 use crate::particle_pool::ParticlePool;
 use crate::particles::{ParticleTarget, Particles};
-use crate::tire_tracks::{RutRing, Ruts};
+use crate::tire_tracks::{RutFrame, RutInputs, RutRing, Ruts};
 
 impl Renderer {
     /// Makes the particles' and the ruts' pipelines for the loaded track while "Rich particles" is on (and `wanted`: not
@@ -38,9 +38,24 @@ impl Renderer {
             Err(e) => eprintln!("rich particles: {e}"),
         }
         let key = &self.pipelines.set.key;
-        // A rut goes under the puddles where the ground draws them (tire-tracks.js `pools`).
-        let pools = self.track.as_ref().and_then(|t| t.ground.as_ref()).and_then(|g| g.pools());
-        match Ruts::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, &defines, key.format, key.samples, tread, pools) {
+        // The snow's grain and line read the noises the scenery shares (ground.rs `SharedNoise`), made here if nothing
+        // else has asked for them.
+        if self.shared_noise.is_none() {
+            self.shared_noise = Some(crate::ground::SharedNoise::new(&self.device, &self.queue));
+        }
+        let noise = self.shared_noise.as_ref().expect("made");
+        let track = self.track.as_ref();
+        let ground = track.and_then(|t| t.ground.as_ref());
+        let inputs = RutInputs {
+            cloud: &noise.cloud,
+            detail: &noise.detail,
+            // A rut goes under the puddles where the ground draws them (tire-tracks.js `pools`), and ploughed snow goes by
+            // where it draws the snow (`snowLine`).
+            puddles: ground.and_then(|g| g.pools()).map(|(puddles, _)| puddles),
+            snow_line: ground.is_some_and(|g| g.key().snow),
+            ground_tone: track.map_or([0.0; 3], |t| t.ground_tone),
+        };
+        match Ruts::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, &defines, key.format, key.samples, tread, inputs) {
             Ok(r) => self.ruts = Some(r),
             Err(e) => eprintln!("rich particles' tracks: {e}"),
         }
@@ -95,21 +110,24 @@ impl Renderer {
         }
     }
 
-    /// The ruts laid since the last frame, for the next `render`; `ice` whether the level's water is ice.
-    pub fn update_ruts(&mut self, ring: &mut RutRing, ice: bool) {
-        self.update_ruts_of(ring, ice, false);
+    /// The ruts laid since the last frame, for the next `render`, `dt` seconds on (tire-tracks.js `update`): `ice`
+    /// whether the level's water is ice; `eye` where the eye is (game feet), which the ploughed snow's map is drawn about.
+    pub fn update_ruts(&mut self, ring: &mut RutRing, ice: bool, eye: [f64; 3], dt: f64) {
+        self.update_ruts_of(ring, ice, eye, dt, false);
     }
 
     /// A replay's ruts laid since the last frame, into the film's own ring (`film_rings`).
-    pub fn update_film_ruts(&mut self, ring: &mut RutRing, ice: bool) {
-        self.update_ruts_of(ring, ice, true);
+    pub fn update_film_ruts(&mut self, ring: &mut RutRing, ice: bool, eye: [f64; 3], dt: f64) {
+        self.update_ruts_of(ring, ice, eye, dt, true);
     }
 
-    fn update_ruts_of(&mut self, ring: &mut RutRing, ice: bool, film: bool) {
-        // How full the puddles a rut goes under are (the ground's `uGfx.y`).
-        let filled = self.track.as_ref().and_then(|t| t.ground.as_ref()).map_or(0.0, |g| g.clock().uniform()[1]);
+    fn update_ruts_of(&mut self, ring: &mut RutRing, ice: bool, eye: [f64; 3], dt: f64, film: bool) {
+        // How full the puddles a rut goes under are, and how much of the snow is down (the ground's `uGfx.y`, `uGfx.z`).
+        let gfx = self.track.as_ref().and_then(|t| t.ground.as_ref()).map_or([0.0; 4], |g| g.clock().uniform());
+        // A headset draws the map less often (`lite`).
+        let f = RutFrame { ice, filled: gfx[1], snow_down: gfx[2], eye: Some(eye), dt, lite: self.xr.is_some() };
         if let Some(r) = self.ruts.as_mut() {
-            r.update(&self.queue, ring, ice, filled, film);
+            r.update(&self.device, &self.queue, ring, &f, film);
         }
     }
 
