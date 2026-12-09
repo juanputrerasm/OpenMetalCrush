@@ -301,6 +301,99 @@ impl MaterialPackSet {
         serving().find_map(|pack| pack.find_sidecar(stem, suffix).and_then(Self::load_pack_image))
     }
 
+    /// Which file `find_map` would read, without reading it: its pack (in `packs`) and its path there.
+    fn locate_map(&self, explicit: Option<&str>, maps: &ResolvedMaps, stem: &str, suffix: &str) -> Option<(usize, String)> {
+        let is_image = |file: &PackFile<'_>| Path::new(file.rel).extension().is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("tga"));
+        let serving = || maps.sidecar_packs.iter().rev().filter_map(|&i| self.packs.get(i).map(|p| (i, p)));
+        if let Some(rel) = explicit {
+            let own = maps.pack_index.and_then(|i| self.packs.get(i).map(|p| (i, p)));
+            for (i, pack) in own.into_iter().chain(serving()) {
+                if let Some(file) = pack.resolve_file(rel).filter(is_image) {
+                    return Some((i, file.rel.to_string()));
+                }
+            }
+        }
+        serving().find_map(|(i, pack)| pack.find_sidecar(stem, suffix).filter(is_image).map(|file| (i, file.rel.to_string())))
+    }
+
+    /// The normal and ORM maps the packs give the ground's textures (terrain rules' `normalMap`, `ormMap` and the rest,
+    /// or the sidecars of a texture's stem): `slots` each slot's texture stem (empty where unknown) and its resolved
+    /// material. A slot gets maps only where a pack has a file for it; the same files make one pair, loaded once (in
+    /// parallel). Every map is drawn at one square side: the largest present, a power of two, at most
+    /// `TERRAIN_MAP_MAX_SIDE`, smaller where the pairs would take more than `TERRAIN_MAP_BUDGET`, and at most
+    /// `TERRAIN_MAP_MAX_PAIRS` pairs (a slot past them keeps its scalars). Terrain maps keep their own resolution, not
+    /// the stock tile's.
+    pub fn build_terrain_maps(&self, slots: &[(&str, &ResolvedMaterial)]) -> TerrainMapSet {
+        // What makes a slot's maps: the files found for it and, where an ORM is made, the values it starts from.
+        let keys: Vec<Option<String>> = slots
+            .iter()
+            .map(|&(stem, res)| {
+                let m = &res.maps;
+                let normal = self.locate_map(m.normal_map.as_deref(), m, stem, "_N");
+                let height = if normal.is_none() { self.locate_map(m.height_map.as_deref(), m, stem, "_H") } else { None };
+                let orm = [(m.orm_map.as_deref(), "_ORM"), (m.roughness_map.as_deref(), "_R"), (m.metallic_map.as_deref(), "_M"), (m.ao_map.as_deref(), "_AO"), (m.clearcoat_map.as_deref(), "_C")]
+                    .map(|(explicit, suffix)| self.locate_map(explicit, m, stem, suffix));
+                if normal.is_none() && height.is_none() && orm.iter().all(Option::is_none) {
+                    return None;
+                }
+                let base = (orm.iter().any(Option::is_some) || !res.regions.is_empty())
+                    .then(|| ([res.roughness, res.metallic, res.clearcoat].map(to_byte), format!("{:?}", res.regions)));
+                Some(format!("{normal:?}|{height:?}|{orm:?}|{base:?}"))
+            })
+            .collect();
+        let mut unique: Vec<&str> = Vec::new();
+        let mut first: Vec<usize> = Vec::new();
+        let mut slot_pair: Vec<Option<usize>> = Vec::with_capacity(slots.len());
+        for (s, key) in keys.iter().enumerate() {
+            slot_pair.push(key.as_deref().and_then(|k| match unique.iter().position(|u| *u == k) {
+                Some(i) => Some(i),
+                None if unique.len() < TERRAIN_MAP_MAX_PAIRS => {
+                    unique.push(k);
+                    first.push(s);
+                    Some(unique.len() - 1)
+                }
+                None => {
+                    eprintln!("materials: terrain slot {s} ({}) has maps past the {TERRAIN_MAP_MAX_PAIRS} pairs the ground holds", slots[s].0);
+                    None
+                }
+            }));
+        }
+        let built: Vec<SynthesizedPbrMaps> = first
+            .par_iter()
+            .map(|&s| {
+                let (stem, res) = slots[s];
+                self.build_pbr_maps(stem, None, res, None, None)
+            })
+            .collect();
+        // A pair that came out empty (its files did not decode) is left out, and its slots get nothing.
+        let mut kept = vec![None; built.len()];
+        let built: Vec<SynthesizedPbrMaps> = built
+            .into_iter()
+            .enumerate()
+            .filter(|(_, m)| m.normal.is_some() || m.orm.is_some())
+            .enumerate()
+            .map(|(to, (from, m))| {
+                kept[from] = Some(to);
+                m
+            })
+            .collect();
+        let widest = built.iter().flat_map(|m| [m.normal.as_ref(), m.orm.as_ref()]).flatten().map(|i| i.width.max(i.height)).max().unwrap_or(1);
+        let mut side = widest.next_power_of_two().clamp(1, TERRAIN_MAP_MAX_SIDE);
+        let bytes = |side: u32| built.len() as u64 * 2 * side as u64 * side as u64 * 4 * 4 / 3;
+        while side > 64 && bytes(side) > TERRAIN_MAP_BUDGET {
+            side /= 2;
+        }
+        let pairs: Vec<TerrainMapPair> = built
+            .into_par_iter()
+            .map(|m| TerrainMapPair {
+                normal: m.normal.map(|n| resample_wrapped(&n, side, true).rgba),
+                orm: m.orm.map(|o| resample_wrapped(&o, side, false).rgba),
+            })
+            .collect();
+        let slots = slot_pair.into_iter().map(|p| p.and_then(|i| kept[i])).collect();
+        TerrainMapSet { side, pairs, slots }
+    }
+
     /// Resolves PBR maps for a single stock texture, combining (in order):
     /// 1. Procedural in-memory synthesis from the stock texture pixels (if `resolved.auto_synthesize`),
     /// 2. Authored CP3 `_N` / `_AO` maps if provided,
@@ -486,6 +579,70 @@ pub struct SynthesizedPbrMaps {
     pub emissive: Option<PbrImage>,
     /// True if `normal` came from a legacy CP3 `_N` map whose alpha encodes an inverted shine mask.
     pub has_cp3_shine_mask: bool,
+}
+
+/// The widest side a terrain map is drawn at, texels.
+pub const TERRAIN_MAP_MAX_SIDE: u32 = 1024;
+/// The most unique terrain map pairs a track's ground holds: two layers each in an array of at most 256 (wgpu's default
+/// `max_texture_array_layers`).
+pub const TERRAIN_MAP_MAX_PAIRS: usize = 128;
+/// What the terrain maps may take with their smaller copies before their side is halved, bytes.
+pub const TERRAIN_MAP_BUDGET: u64 = 256 << 20;
+
+/// The ground's terrain maps (`MaterialPackSet::build_terrain_maps`).
+#[derive(Debug, Clone, Default)]
+pub struct TerrainMapSet {
+    /// Every map's side, texels (square).
+    pub side: u32,
+    pub pairs: Vec<TerrainMapPair>,
+    /// Each slot's pair in `pairs`, or None.
+    pub slots: Vec<Option<usize>>,
+}
+
+/// One unique pair of terrain maps, each `side` squared RGBA8, linear: the tangent-space normal (OpenGL +Y up) and the
+/// ORM (R occlusion, G roughness, B metallic, A clearcoat), either None where the packs give none.
+#[derive(Debug, Clone, Default)]
+pub struct TerrainMapPair {
+    pub normal: Option<Vec<u8>>,
+    pub orm: Option<Vec<u8>>,
+}
+
+/// `src` resampled bilinearly to `side` squared, wrapping at its edges (a terrain map repeats); a normal map's texels
+/// put back to unit length.
+fn resample_wrapped(src: &PbrImage, side: u32, normal: bool) -> PbrImage {
+    let (sw, sh, n) = (src.width as usize, src.height as usize, side as usize);
+    if sw == n && sh == n && !normal {
+        return src.clone();
+    }
+    let mut out = vec![0u8; n * n * 4];
+    for y in 0..n {
+        let fy = (y as f32 + 0.5) * sh as f32 / n as f32 - 0.5;
+        let (y0, ty) = (fy.floor(), fy - fy.floor());
+        let (y0, y1) = ((y0 as isize).rem_euclid(sh as isize) as usize, (y0 as isize + 1).rem_euclid(sh as isize) as usize);
+        for x in 0..n {
+            let fx = (x as f32 + 0.5) * sw as f32 / n as f32 - 0.5;
+            let (x0, tx) = (fx.floor(), fx - fx.floor());
+            let (x0, x1) = ((x0 as isize).rem_euclid(sw as isize) as usize, (x0 as isize + 1).rem_euclid(sw as isize) as usize);
+            let mut px = [0f32; 4];
+            for (c, v) in px.iter_mut().enumerate() {
+                let at = |xx: usize, yy: usize| src.rgba[(yy * sw + xx) * 4 + c] as f32;
+                *v = (at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx) * (1.0 - ty) + (at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx) * ty;
+            }
+            if normal {
+                let [nx, ny, nz] = [px[0], px[1], px[2]].map(|v| v / 255.0 * 2.0 - 1.0);
+                let nz = nz.max(0.01);
+                let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                for (c, v) in [nx, ny, nz].into_iter().enumerate() {
+                    px[c] = (v * inv * 0.5 + 0.5) * 255.0;
+                }
+            }
+            let o = (y * n + x) * 4;
+            for c in 0..4 {
+                out[o + c] = px[c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    PbrImage { width: side, height: side, rgba: out }
 }
 
 struct SynthPair {
@@ -1031,8 +1188,11 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
         }
     }
 
-    // 3. Terrain surface kinds present on this track.
-    for &tty in &r.terrain.atlas.slot_values {
+    // 3. Terrain: each surface kind on this track with its values, then each ground texture of that kind by its stem,
+    // whose rule a pack can give maps or values of its own (an empty layer changes nothing).
+    let atlas = &r.terrain.atlas;
+    let mut seen_stem = BTreeSet::new();
+    for &tty in &atlas.slot_values {
         let kind = tty_surface_kind(tty).to_string();
         if !seen_tty.insert(kind.clone()) {
             continue;
@@ -1041,7 +1201,7 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
         let res = stack.resolve(&q);
         rules.push(MaterialRule {
             name: format!("Terrain ({kind})"),
-            target: MaterialTarget { scope: MaterialScope::Terrain, track: Some(track_stem.clone()), surface_kind: Some(kind), ..Default::default() },
+            target: MaterialTarget { scope: MaterialScope::Terrain, track: Some(track_stem.clone()), surface_kind: Some(kind.clone()), ..Default::default() },
             layer: MaterialLayer {
                 preset: Some(res.preset),
                 roughness: Some(res.roughness),
@@ -1052,6 +1212,17 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
                 ..Default::default()
             },
         });
+        for (slot, &value) in atlas.slot_values.iter().enumerate() {
+            let stem = atlas.slot_names.get(slot).map(|n| asset_stem(n)).unwrap_or_default();
+            if tty_surface_kind(value) != kind || stem.is_empty() || !seen_stem.insert(stem.clone()) {
+                continue;
+            }
+            rules.push(MaterialRule {
+                name: format!("Terrain texture {stem} ({kind}, .TTY {value}, slot {slot})"),
+                target: MaterialTarget { scope: MaterialScope::Terrain, track: Some(track_stem.clone()), texture: Some(stem), ..Default::default() },
+                layer: MaterialLayer::default(),
+            });
+        }
     }
 
     MaterialPackManifest {
@@ -1256,7 +1427,8 @@ mod tests {
     /// Every pack built in (each folder of `assets/materials/` with a `pack.json`, build.rs) is sound: it parses under
     /// a name no other pack has, every file of its `maps/` is built in, decodes and is used (named by a rule, or the
     /// sidecar of a texture a rule names), every map a rule names is in the pack, a rule's normal, ORM and emissive maps
-    /// are one size, every normal points outward with unit length, and its maps stay within 4 MiB.
+    /// are one size (and square for a terrain rule), every normal (a `_N` map or one a rule names as its `normalMap`)
+    /// points outward with unit length, a `mapFeet` is a length, and its maps stay within 4 MiB.
     #[test]
     fn every_built_in_pack_is_sound() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
@@ -1286,8 +1458,12 @@ mod tests {
             }
 
             let mut used = BTreeSet::new();
+            let mut normals = BTreeSet::new();
             for rule in &pack.manifest.rules {
                 let l = &rule.layer;
+                if let Some(key) = l.normal_map.as_deref().and_then(sanitize_rel_path) {
+                    normals.insert(key);
+                }
                 let mut size = |path: &Option<String>| {
                     let path = path.as_ref()?;
                     let key = sanitize_rel_path(path).filter(|k| images.contains_key(k));
@@ -1302,6 +1478,13 @@ mod tests {
                 }
                 let sized: Vec<_> = sized.into_iter().flatten().collect();
                 assert!(sized.windows(2).all(|w| w[0] == w[1]), "{folder}: rule {:?} maps differ in size: {sized:?}", rule.name);
+                // A terrain map repeats over a square (the tile, or `mapFeet` each way): it is square too.
+                if rule.target.scope == MaterialScope::Terrain {
+                    assert!(sized.iter().all(|(w, h)| w == h), "{folder}: terrain rule {:?} maps are not square: {sized:?}", rule.name);
+                }
+                if let Some(feet) = l.map_feet {
+                    assert!(feet.is_finite() && feet > 0.0, "{folder}: rule {:?} mapFeet {feet} is not a length", rule.name);
+                }
             }
             for rel in &maps {
                 if used.contains(rel.as_str()) {
@@ -1313,7 +1496,7 @@ mod tests {
                 assert!(named, "{folder}/{rel} is used by no rule");
             }
             for (rel, img) in &images {
-                if !(rel.ends_with("_n.png") || rel.ends_with("_n.tga")) {
+                if !(rel.ends_with("_n.png") || rel.ends_with("_n.tga") || normals.contains(rel.as_str())) {
                     continue;
                 }
                 for px in img.rgba.chunks_exact(4) {

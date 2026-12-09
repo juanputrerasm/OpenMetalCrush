@@ -6,7 +6,9 @@
 //  - GROUND_DETAIL, "Ground detail" (render/ground-detail.js `createGroundDetail`): the grain, the cliffs and the
 //    patches;
 //  - GROUND_WET, "Rain puddles", and GROUND_SNOW, "Snow cover" (render/ground-surface.js): the ground in the weather;
-//  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover.
+//  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover;
+//  - GROUND_PBR, PBR material layers (an OpenMetalCrush desktop addition with no OpenMTM2 counterpart,
+//    docs/PBR_MATERIALS.md): each slot's physical values, and the terrain maps a pack gives its texture.
 // Without the three switches this is the Off preset's ground.
 #import omc::view::{view, fog_mix, view_depth, sun_shadow}
 #ifdef REALISTIC_SKY
@@ -99,6 +101,11 @@ struct Ground {
 @group(1) @binding(14) var tiles2: texture_2d_array<f32>;
 @group(1) @binding(15) var tiles3: texture_2d_array<f32>;
 @group(1) @binding(16) var place: texture_2d<f32>;
+#ifdef GROUND_PBR
+// OMC only: the terrain maps (ground.rs `upload_terrain_maps`), a pair a map: the normal at layer 2i, the ORM at 2i + 1.
+// Row 3 of `place` says which pair a slot reads and how it lies.
+@group(1) @binding(17) var terrain_maps: texture_2d_array<f32>;
+#endif
 
 const SNOW_DEPTH_SCALE_FT: f32 = 2.0;
 
@@ -367,6 +374,30 @@ fn glints(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, world: vec3<f32>, snow: f
 #endif
 
 #ifdef GROUND_PBR
+// OMC only: a terrain map's normal `m` (tangent space, OpenGL +Y up, its slope already scaled) turned onto the ground of
+// normal `n`. Over the world its +X lies along scene +x (game +X) and its +Y along scene -z (game +Z). Over the tile it
+// lies along the tile's own texels, however the cell turns and mirrors the tile: from how the point's place (`q0`, `q1`)
+// and its texel coordinate in the tile (`st0`, `st1`, rows running down) change across the screen. Either frame is made
+// orthonormal about `n`, keeping the way the tile's is handed.
+fn ground_map_normal(m: vec3<f32>, n: vec3<f32>, world_space: bool, q0: vec3<f32>, q1: vec3<f32>, st0: vec2<f32>, st1: vec2<f32>) -> vec3<f32> {
+    var t = vec3<f32>(1.0, 0.0, 0.0);
+    var up = vec3<f32>(0.0, 0.0, -1.0);
+    if !world_space {
+        let q1perp = cross(q1, n);
+        let q0perp = cross(n, q0);
+        t = q1perp * st0.x + q0perp * st1.x;
+        up = -(q1perp * st0.y + q0perp * st1.y);
+    }
+    let along = t - n * dot(n, t);
+    let along_len = length(along);
+    if along_len < 1e-6 {
+        return n;
+    }
+    let tt = along / along_len;
+    let across = cross(n, tt) * select(-1.0, 1.0, dot(cross(n, tt), up) >= 0.0);
+    return normalize(tt * m.x + across * m.y + n * m.z);
+}
+
 // Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur for terrain IBL.
 fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let mip = clamp(roughness * 5.0, 0.0, 5.0);
@@ -410,6 +441,37 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let pbr_ldx = dpdx(pbr_luma);
     let pbr_ldy = dpdy(pbr_luma);
     let pbr_noise_slope = textureSampleGrad(detail_noise, detail_sampler, in.world.xz / 14.0, wx.xz / 14.0, wy.xz / 14.0).gb - 0.5;
+    // OMC only: the slot's terrain maps (row 3 of `place`, ground.rs): r its pair, g which it has (1 the normal, 2 the
+    // ORM) and 4 laid over the world, b and a the feet a world map repeats over in 64ths. Read with explicit gradients,
+    // the tile's or the world's, so they may be read in a branch. The ground boxes' faces take them as the ground does.
+    var map_flags = 0u;
+    var map_n = vec3<f32>(0.0, 0.0, 1.0);
+    var map_orm = vec4<f32>(1.0);
+    var map_feet = 32.0;
+    // How much of a world map a face takes: laid over the world from above, it stretches up a steep slope or a box's
+    // wall, and there it gives way to the slot's values. A tile's map lies on any face.
+    var map_up = 1.0;
+    let map_at = floor(textureLoad(place, vec2<i32>(i32(slot + 0.5), 3), 0) * 255.0 + 0.5);
+    map_flags = u32(map_at.g);
+    if (map_flags & 3u) != 0u {
+        map_feet = max((map_at.b + map_at.a * 256.0) / 64.0, 0.015625);
+        var map_uv = local;
+        var map_dx = across;
+        var map_dy = down;
+        if (map_flags & 4u) != 0u {
+            map_uv = fract(in.world.xz / map_feet);
+            map_dx = wx.xz / map_feet * mip_scale;
+            map_dy = wy.xz / map_feet * mip_scale;
+            map_up = smoothstep(0.45, 0.75, abs(normalize(in.normal).y));
+        }
+        let pair = i32(map_at.r) * 2;
+        if (map_flags & 1u) != 0u {
+            map_n = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair, map_dx, map_dy).xyz * 2.0 - 1.0;
+        }
+        if (map_flags & 2u) != 0u {
+            map_orm = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair + 1, map_dx, map_dy);
+        }
+    }
 #endif
 #ifdef GROUND_DETAIL
     // "Ground detail" (ground-detail.js `MAP`): the grain, the cliffs, the patches.
@@ -635,19 +697,42 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let g_ao_str = pbr_row2.b;
         let g_f0 = 0.16 * pbr_row2.a * pbr_row2.a;
         // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
-        let pbr_fade = 1.0 - smoothstep(45.0, 260.0, distance(view.eye.xyz, in.world));
-        if g_nscale > 0.01 && pbr_fade > 0.005 {
-            let ns = pbr_noise_slope * (0.42 * g_nscale * pbr_fade);
+        let pbr_dist = distance(view.eye.xyz, in.world);
+        let pbr_fade = 1.0 - smoothstep(45.0, 260.0, pbr_dist);
+        // OMC only: the slot's normal map in place of that relief, as strong as its normal strength and the relief
+        // strength, faded toward flat as that is but over a distance that grows with its repeat (8 ft and under as the
+        // relief; a tile's map over its 32 ft cell). Where a face takes a world map only in part, the relief has the rest.
+        let has_map_n = (map_flags & 1u) != 0u;
+        let relief_w = select(1.0, 1.0 - map_up, has_map_n);
+        if has_map_n {
+            let world_space = (map_flags & 4u) != 0u;
+            let reach = max(select(32.0, map_feet, world_space) / 8.0, 1.0);
+            let map_s = g_nscale * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist)) * map_up;
+            if map_s > 0.001 {
+                n = ground_map_normal(vec3<f32>(map_n.xy * map_s, max(map_n.z, 0.05)), n, world_space, wx, wy, across, down);
+            }
+        }
+        if relief_w > 0.005 && g_nscale > 0.01 && pbr_fade > 0.005 {
+            let ns = pbr_noise_slope * (0.42 * g_nscale * pbr_fade * relief_w);
             let wx_len = max(length(wx), 1e-4);
             let wy_len = max(length(wy), 1e-4);
             let tx = wx / wx_len;
             let ty = wy / wy_len;
             let bump_t = clamp(pbr_ldx * 3.5, -0.5, 0.5) * tx + clamp(pbr_ldy * 3.5, -0.5, 0.5) * ty;
-            let relief = vec3<f32>(-ns.x, 0.0, ns.y) - bump_t * (0.35 * g_nscale * pbr_fade);
+            let relief = vec3<f32>(-ns.x, 0.0, ns.y) - bump_t * (0.35 * g_nscale * pbr_fade * relief_w);
             n = normalize(n + relief);
         }
         // Subtle cavity AO from tile luminance depressions.
-        let g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6);
+        var g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6);
+        if (map_flags & 2u) != 0u {
+            // OMC only: the slot's ORM map: its occlusion over that (by the slot's AO strength), and its roughness, metal
+            // and clear coat in place of the slot's values, as much as the face takes the map. The weather below works on
+            // them as on those.
+            g_ao *= mix(1.0, map_orm.r, g_ao_str * map_up);
+            g_rough = mix(g_rough, clamp(map_orm.g, 0.06, 1.0), map_up);
+            g_metal = mix(g_metal, map_orm.b, map_up);
+            g_coat = mix(g_coat, map_orm.a, map_up);
+        }
 #ifdef GROUND_WEATHER
         let albedo_lit = rgb * (1.0 - mirrored_a);
         // Snow overrides the underlying tile's PBR properties.

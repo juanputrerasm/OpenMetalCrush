@@ -12,8 +12,8 @@
 use openphotex::model::bin::mrglmat;
 use omc_assets::materials::{MaterialPackSet, PbrImage, SynthesizedPbrMaps};
 use omc_assets::render_data::{Mesh, Model, ModelMesh, RenderData, TextureId, TruckRender};
-use omc_render::{Beam, CockpitModel, GroundSlotPbr, Lighting, Material, MeshPart, PbrMaterial, PlacedModel, Placement, SceneMesh, Sky, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
-use omc_rules::materials::{asset_stem, MaterialQuery, MaterialScope, ResolvedMaterial};
+use omc_render::{Beam, CockpitModel, GroundPbrMaps, GroundSlotMap, GroundSlotPbr, Lighting, Material, MeshPart, PbrMaterial, PlacedModel, Placement, SceneMesh, Sky, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
+use omc_rules::materials::{asset_stem, MapSpace, MaterialQuery, MaterialScope, ResolvedMaterial};
 use std::collections::HashMap;
 
 /// The look (Options, Display: `settings.look`).
@@ -897,6 +897,58 @@ fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey,
     keys.into_iter().zip(resolved_list).zip(maps).map(|((k, res), m)| (k, (res, m))).collect()
 }
 
+/// Each ground slot's PBR values and terrain maps (PBR material layers, an OpenMetalCrush desktop addition with no
+/// OpenMTM2 counterpart: docs/PBR_MATERIALS.md "Terrain maps"): the slot resolved by its `.TTY` kind and its texture's
+/// stem, and the normal and ORM maps the packs give that texture, each unique pair once, at their own resolution (not the
+/// stock tile's). A slot without maps keeps its values alone, as before terrain took maps.
+fn ground_slots_pbr(a: &omc_assets::render_data::Atlas, pb: &PbrAdapt<'_>) -> (Vec<GroundSlotPbr>, Option<GroundPbrMaps>) {
+    let slots = a.slots as usize;
+    let stems: Vec<String> = (0..slots).map(|s| a.slot_names.get(s).map(|n| asset_stem(n)).unwrap_or_default()).collect();
+    let resolved: Vec<ResolvedMaterial> = (0..slots)
+        .map(|s| {
+            let q = MaterialQuery {
+                scope: MaterialScope::Terrain,
+                track: pb.track,
+                texture: Some(stems[s].as_str()).filter(|t| !t.is_empty()),
+                tty_value: Some(a.slot_values.get(s).copied().unwrap_or(0)),
+                ..Default::default()
+            };
+            pb.packs.stack.resolve(&q)
+        })
+        .collect();
+    let jobs: Vec<(&str, &ResolvedMaterial)> = stems.iter().map(String::as_str).zip(&resolved).collect();
+    let maps = pb.packs.build_terrain_maps(&jobs);
+    let pbr_slots = resolved
+        .iter()
+        .zip(&maps.slots)
+        .map(|(res, pair)| GroundSlotPbr {
+            roughness: res.roughness,
+            metallic: res.metallic,
+            clearcoat: res.clearcoat,
+            normal_strength: res.normal_strength,
+            wet_roughness: res.wet_roughness,
+            wet_darken: res.wet_darken,
+            ao_strength: res.ao_strength,
+            reflectance: res.reflectance,
+            map: pair.map(|i| GroundSlotMap {
+                pair: i as u32,
+                normal: maps.pairs[i].normal.is_some(),
+                orm: maps.pairs[i].orm.is_some(),
+                world: res.map_space == MapSpace::World,
+                feet: res.map_feet,
+            }),
+        })
+        .collect();
+    // Two layers a pair: where a pair has only one of the two, the other is a flat normal or a plain ORM, never read.
+    let texels = (maps.side * maps.side) as usize;
+    let layers: Vec<Vec<u8>> = maps
+        .pairs
+        .into_iter()
+        .flat_map(|p| [p.normal.unwrap_or_else(|| [128, 128, 255, 255].repeat(texels)), p.orm.unwrap_or_else(|| [255, 255, 0, 0].repeat(texels))])
+        .collect();
+    (pbr_slots, (!layers.is_empty()).then_some(GroundPbrMaps { side: maps.side, layers }))
+}
+
 /// `adapt_with` plus optional physically based material layers (`pbr`, docs/PBR_MATERIALS.md).
 pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64, pbr: Option<&PbrAdapt<'_>>) -> Adapted {
     let pbr = pbr.filter(|_| look != Look::Classic);
@@ -954,30 +1006,9 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
     // How the ground's tiles lie in the atlas and what ground each is, for its tiles' stack (render/ground-detail.js).
     if r.terrain.atlas.width > 0 && r.terrain.atlas.tile_side > 0 {
         let a = &r.terrain.atlas;
-        let pbr_slots = match pbr {
-            Some(pb) => (0..a.slots as usize)
-                .map(|s| {
-                    let tty = a.slot_values.get(s).copied().unwrap_or(0);
-                    let q = MaterialQuery {
-                        scope: MaterialScope::Terrain,
-                        track: pb.track,
-                        tty_value: Some(tty),
-                        ..Default::default()
-                    };
-                    let res = pb.packs.stack.resolve(&q);
-                    GroundSlotPbr {
-                        roughness: res.roughness,
-                        metallic: res.metallic,
-                        clearcoat: res.clearcoat,
-                        normal_strength: res.normal_strength,
-                        wet_roughness: res.wet_roughness,
-                        wet_darken: res.wet_darken,
-                        ao_strength: res.ao_strength,
-                        reflectance: res.reflectance,
-                    }
-                })
-                .collect(),
-            None => Vec::new(),
+        let (pbr_slots, pbr_maps) = match pbr {
+            Some(pb) => ground_slots_pbr(a, pb),
+            None => (Vec::new(), None),
         };
         scene.ground_tiles = Some(omc_render::GroundTiles {
             width: a.width,
@@ -987,6 +1018,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             slots: a.slots,
             slot_values: a.slot_values.iter().map(|&v| v.max(0) as u32).collect(),
             pbr_slots,
+            pbr_maps,
             stacks: None,
         });
     }
@@ -1671,5 +1703,66 @@ mod tests {
         let gt = adapted.scene.ground_tiles.expect("ground tiles");
         assert_eq!(gt.pbr_slots.len(), 2);
         assert!(gt.pbr_slots[0].roughness < gt.pbr_slots[1].roughness, "asphalt/cement smoother than grass");
+        assert!(gt.pbr_maps.is_none() && gt.pbr_slots.iter().all(|s| s.map.is_none()), "no pack, no terrain maps");
+    }
+
+    /// Terrain maps (docs/PBR_MATERIALS.md): a pack's world-space maps on a surface kind and tile-space normal map on one
+    /// texture stem reach the slots they name, the same files once, at their own size, and the other slots keep their
+    /// values alone.
+    #[test]
+    fn terrain_rules_give_their_slots_maps_and_leave_the_rest_alone() {
+        use omc_assets::materials::LoadedMaterialPack;
+        // An uncompressed 32-bit TGA, top-left origin, `side` square of one BGRA texel.
+        let tga = |side: u8, bgra: [u8; 4]| [&[0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, side, 0, side, 0, 32, 0x28][..], &bgra.repeat(side as usize * side as usize)].concat();
+        let dir = std::env::temp_dir().join(format!("omc-terrain-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            r#"{"format":"omc-material-layer","version":1,"name":"terrain-test","rules":[
+                {"target":{"scope":"terrain","track":"TESTTRK","surfaceKind":"sand"},
+                 "layer":{"normalMap":"maps/ripple_n.tga","ormMap":"maps/ripple_orm.tga","mapSpace":"world","mapFeet":8}},
+                {"target":{"scope":"terrain","track":"TESTTRK","texture":"GRAVA"},"layer":{"normalMap":"maps/arrow_n.tga"}}]}"#,
+        )
+        .unwrap();
+        // A tilted normal (x +0.6) and an ORM of AO 1, roughness 0.5: 8 x 8; the arrow's normal 4 x 4.
+        std::fs::write(dir.join("maps/ripple_n.tga"), tga(8, [218, 128, 205, 255])).unwrap();
+        std::fs::write(dir.join("maps/ripple_orm.tga"), tga(8, [0, 128, 255, 255])).unwrap();
+        std::fs::write(dir.join("maps/arrow_n.tga"), tga(4, [255, 128, 128, 255])).unwrap();
+        let packs = MaterialPackSet::new(vec![LoadedMaterialPack::load_dir(&dir).unwrap()], true);
+
+        let mut r = RenderData::default();
+        let a = &mut r.terrain.atlas;
+        (a.width, a.height, a.tile_side, a.slots) = (16, 16, 4, 4);
+        a.rgba = vec![128; 16 * 16 * 4];
+        a.slot_values = vec![504, 508, 702, 200];
+        a.slot_names = ["SANDA.RAW", "SANDB.RAW", "GRAVA.RAW", "DIRTA.RAW"].map(String::from).to_vec();
+        let pbr = PbrAdapt { packs: &packs, track: Some("WORLD\\TESTTRK.SIT") };
+        let adapted = adapt_with_pbr(&r, Look::Enhanced, true, true, 100.0, Some(&pbr));
+        let gt = adapted.scene.ground_tiles.expect("ground tiles");
+        let maps = gt.pbr_maps.as_ref().expect("terrain maps");
+        // The two sand slots share one pair; the gravel stem has its own; every map is drawn at the widest, 8.
+        assert_eq!(maps.side, 8);
+        assert_eq!(maps.layers.len(), 4);
+        assert!(maps.layers.iter().all(|l| l.len() == 8 * 8 * 4));
+        let slot_maps: Vec<Option<GroundSlotMap>> = gt.pbr_slots.iter().map(|s| s.map).collect();
+        assert_eq!(slot_maps[0], Some(GroundSlotMap { pair: 0, normal: true, orm: true, world: true, feet: 8.0 }));
+        assert_eq!(slot_maps[1], slot_maps[0]);
+        assert_eq!(slot_maps[2], Some(GroundSlotMap { pair: 1, normal: true, orm: false, world: false, feet: omc_rules::materials::DEFAULT_MAP_FEET }));
+        assert_eq!(slot_maps[3], None, "the dirt slot has no rule with maps");
+        // The ORM as the pack gave it (an alpha all 255 leaves the clear coat to the rule: sand has none); the gravel
+        // pair's missing ORM a plain one; its 4 x 4 normal drawn at 8 and flat.
+        assert_eq!(&maps.layers[1][..4], &[255, 128, 0, 0]);
+        assert_eq!(&maps.layers[3][..4], &[255, 255, 0, 0]);
+        assert_eq!(&maps.layers[2][..4], &[128, 128, 255, 255]);
+        let n = &maps.layers[0][..3];
+        assert!(n[0] > 190 && n[2] > 190, "the ripple's tilted normal kept: {n:?}");
+        // The dirt slot's values are what it resolves to without the pack.
+        let plain = MaterialPackSet::default();
+        let without = adapt_with_pbr(&r, Look::Enhanced, true, true, 100.0, Some(&PbrAdapt { packs: &plain, track: Some("WORLD\\TESTTRK.SIT") }));
+        let without = without.scene.ground_tiles.unwrap();
+        assert_eq!(gt.pbr_slots[3], without.pbr_slots[3]);
+        assert!(without.pbr_maps.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

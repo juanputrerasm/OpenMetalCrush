@@ -88,6 +88,25 @@ pub enum SurfacePreset {
     EmissiveLamp,
 }
 
+/// How a terrain rule's `normalMap` and `ormMap` lie on the ground (`mapSpace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MapSpace {
+    /// One repeat of the map covers the stock tile exactly as its diffuse does, and turns and mirrors with the tile.
+    #[default]
+    Tile,
+    /// The map repeats every `mapFeet` feet along the world's X and Z, whatever way the cell turns its tile. Its +X
+    /// faces game +X and its +Y (the image's top) game +Z, as an unturned tile lies.
+    World,
+}
+
+/// Feet a world-space terrain map repeats over when its rule gives no `mapFeet`: one terrain cell, the ground a tile
+/// covers.
+pub const DEFAULT_MAP_FEET: f32 = 32.0;
+/// The shortest and longest repeat a world-space terrain map may take, feet.
+pub const MIN_MAP_FEET: f32 = 0.25;
+pub const MAX_MAP_FEET: f32 = 1024.0;
+
 /// Normalized UV rectangle `[u0, v0, u1, v1]` in `0..=1` overriding PBR properties on part of a stock texture
 /// (for example, separating a windshield, chrome bumper, grille, or headlight on a single stock truck sheet
 /// without shipping any copyrighted pixels).
@@ -96,23 +115,23 @@ pub enum SurfacePreset {
 pub struct UvRegionOverride {
     /// `[u_min, v_min, u_max, v_max]`, clamped to `0..=1` when rasterized.
     pub rect: [f32; 4],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<SurfacePreset>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearcoat: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearcoat_roughness: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_color: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_strength: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_night_only: Option<bool>,
 }
 
@@ -123,16 +142,16 @@ pub struct UvRegionOverride {
 pub struct MaterialTarget {
     #[serde(default)]
     pub scope: MaterialScope,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truck: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
     /// Terrain `.TTY` surface kind name (e.g. `"cement"`, `"dirt"`, `"grass"`, `"mud"`, `"rock"`, `"wood"`, `"metal"`, `"ice"`, `"snow"`, `"sand"`, `"gravel"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_kind: Option<String>,
 }
 
@@ -140,60 +159,66 @@ pub struct MaterialTarget {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialLayer {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<SurfacePreset>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearcoat: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearcoat_roughness: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_strength: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao_strength: Option<f32>,
     /// Dielectric F0 reflectance control (`0.5` -> standard 0.04 dielectric F0, `1.0` -> 0.16).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflectance: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_color: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_strength: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_night_only: Option<bool>,
     /// Multiplier applied to roughness when the surface is wet in Rain (`0.1..=1.0`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet_roughness: Option<f32>,
     /// Porosity darkening applied in Rain (`0.0..=0.6`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet_darken: Option<f32>,
     /// Micro-detail normal relief strength (`0.0..=2.0`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_strength: Option<f32>,
     /// Whether the engine may synthesize normal/ORM/clearcoat maps in memory when no external map is supplied.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_synthesize: Option<bool>,
     /// External sidecar maps relative to the pack root (never stock diffuse textures).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orm_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearcoat_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_map: Option<String>,
+    /// How a terrain rule's maps lie on the ground: over the tile (the default) or over the world (`MapSpace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_space: Option<MapSpace>,
+    /// Feet a world-space terrain map repeats over along X and Z (`DEFAULT_MAP_FEET` when none composes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_feet: Option<f32>,
     /// Clean-room UV-region overrides rasterized into the resolved material maps at load time.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<UvRegionOverride>,
 }
 
@@ -319,6 +344,9 @@ pub struct ResolvedMaterial {
     pub detail_strength: f32,
     pub auto_synthesize: bool,
     pub maps: ResolvedMaps,
+    /// How terrain maps lie on the ground, and feet a world-space map repeats over.
+    pub map_space: MapSpace,
+    pub map_feet: f32,
     pub regions: Vec<UvRegionOverride>,
 }
 
@@ -348,6 +376,8 @@ impl ResolvedMaterial {
             detail_strength: 0.4,
             auto_synthesize: true,
             maps: ResolvedMaps::default(),
+            map_space: MapSpace::Tile,
+            map_feet: DEFAULT_MAP_FEET,
             regions: Vec::new(),
         };
         match preset {
@@ -699,6 +729,12 @@ impl ResolvedMaterial {
         }
         if let Some(p) = &layer.height_map {
             self.maps.height_map = Some(p.clone());
+        }
+        if let Some(v) = layer.map_space {
+            self.map_space = v;
+        }
+        if let Some(v) = layer.map_feet.filter(|v| v.is_finite()) {
+            self.map_feet = v.clamp(MIN_MAP_FEET, MAX_MAP_FEET);
         }
         if !layer.regions.is_empty() {
             self.regions.extend(layer.regions.iter().cloned());
@@ -1146,6 +1182,70 @@ mod tests {
         assert_eq!(r.maps.normal_map.as_deref(), Some("maps/bigfoot_n.png"));
         assert_eq!(r.regions.len(), 1);
         assert_eq!(r.regions[0].preset, Some(SurfacePreset::Glass));
+    }
+
+    /// A terrain rule's `mapSpace` and `mapFeet` parse, compose as the other fields do (a higher rule keeps what it
+    /// leaves out), clamp, and default to the tile and one cell.
+    #[test]
+    fn terrain_map_space_and_feet_parse_and_compose() {
+        let pack = |priority: i32, layer: &str| {
+            MaterialPackManifest::parse_json(&format!(
+                r#"{{"format":"omc-material-layer","version":1,"priority":{priority},"rules":[
+                    {{"target":{{"scope":"terrain","track":"BAJA","surfaceKind":"sand"}},"layer":{layer}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let sand = MaterialQuery { scope: MaterialScope::Terrain, track: Some("WORLD\\BAJA.SIT"), texture: Some("BJSAND1"), tty_value: Some(504), ..Default::default() };
+        let plain = MaterialLayerStack::new(Vec::new(), true).resolve(&sand);
+        assert_eq!((plain.map_space, plain.map_feet), (MapSpace::Tile, DEFAULT_MAP_FEET));
+
+        let world = pack(10, r#"{"normalMap":"maps/ripples_n.png","mapSpace":"world","mapFeet":6}"#);
+        let r = MaterialLayerStack::new(vec![world.clone()], true).resolve(&sand);
+        assert_eq!((r.map_space, r.map_feet), (MapSpace::World, 6.0));
+        assert_eq!(r.maps.normal_map.as_deref(), Some("maps/ripples_n.png"));
+        assert_eq!(world.rules[0].layer.map_space, Some(MapSpace::World));
+
+        // A higher pack that names only its own ORM keeps the lower one's space and repeat.
+        let orm = pack(20, r#"{"ormMap":"maps/ripples_orm.png"}"#);
+        let r = MaterialLayerStack::new(vec![orm, world.clone()], true).resolve(&sand);
+        assert_eq!((r.map_space, r.map_feet), (MapSpace::World, 6.0));
+        assert_eq!(r.maps.orm_map.as_deref(), Some("maps/ripples_orm.png"));
+
+        // A higher pack turns it back to the tile; a repeat out of range clamps.
+        let tile = pack(30, r#"{"mapSpace":"tile","mapFeet":100000}"#);
+        let r = MaterialLayerStack::new(vec![tile, world], true).resolve(&sand);
+        assert_eq!((r.map_space, r.map_feet), (MapSpace::Tile, MAX_MAP_FEET));
+        assert!(MaterialPackManifest::parse_json(r#"{"rules":[{"layer":{"mapSpace":"screen"}}]}"#).is_err());
+
+        // The layer writes only what it sets.
+        let json = serde_json::to_string(&MaterialLayer { map_space: Some(MapSpace::World), map_feet: Some(8.0), ..Default::default() }).unwrap();
+        assert_eq!(json, r#"{"mapSpace":"world","mapFeet":8.0}"#);
+    }
+
+    /// A terrain rule matches a ground texture by its stem or a pattern of it as well as by its surface kind, and a
+    /// rule for one stem leaves the track's other textures alone.
+    #[test]
+    fn a_terrain_rule_matches_a_ground_texture_by_its_stem() {
+        let pack = MaterialPackManifest::parse_json(
+            r#"{"format":"omc-material-layer","version":1,"rules":[
+                {"target":{"scope":"terrain","track":"BAJA","surfaceKind":"gravel"},"layer":{"roughness":0.9}},
+                {"target":{"scope":"terrain","track":"BAJA","texture":"BJGRV0?"},"layer":{"roughness":0.5,"normalMap":"maps/grid_n.png"}}]}"#,
+        )
+        .unwrap();
+        let stack = MaterialLayerStack::new(vec![pack], true);
+        let at = |texture: &str| {
+            stack.resolve(&MaterialQuery { scope: MaterialScope::Terrain, track: Some("BAJA"), texture: Some(texture), tty_value: Some(702), ..Default::default() })
+        };
+        let named = at("BJGRV01.RAW");
+        assert!((named.roughness - 0.5).abs() < 1e-6);
+        assert_eq!(named.maps.normal_map.as_deref(), Some("maps/grid_n.png"));
+        assert_eq!(named.maps.pack_index, Some(0));
+        let other = at("BJGRV10");
+        assert!((other.roughness - 0.9).abs() < 1e-6);
+        assert!(other.maps.normal_map.is_none());
+        // A query without the stem (as before ground textures were named) meets only the kind's rule.
+        let unnamed = stack.resolve(&MaterialQuery { scope: MaterialScope::Terrain, track: Some("BAJA"), tty_value: Some(702), ..Default::default() });
+        assert!((unnamed.roughness - 0.9).abs() < 1e-6 && unnamed.maps.normal_map.is_none());
     }
 
     #[test]

@@ -333,7 +333,11 @@ pub(crate) fn build_evo_track(
     // the ground of the tile it stands in for. The ordinary tiles' as the simulation's texture values have them.
     let surface_of = |slot: usize| ordinary.get(slot).map_or(DIRT, |r| if r.surface_value.is_finite() { r.surface_value as i64 as i32 } else { 0 });
     let mut slot_values: Vec<i32> = Vec::new();
+    // Each slot's texture (PBR material layers' terrain rules target them by stem): the ordinary tiles', then the shadow
+    // tiles' where they are drawn.
+    let mut slot_names: Vec<String> = ordinary.iter().map(|r| r.name.clone()).collect();
     if let Some(sdw) = &sdw {
+        slot_names.extend(shadow.iter().map(|r| r.name.clone()));
         let more: Vec<Option<Texture>> = shadow.par_iter().map(|r| load_evo_texture(vfs, &r.name)).collect();
         tiles.extend(more);
         slot_values = (0..tiles.len()).map(|slot| if slot < ordinary.len() { surface_of(slot) } else { DIRT }).collect();
@@ -360,6 +364,7 @@ pub(crate) fn build_evo_track(
     } else {
         slot_values
     };
+    atlas.atlas.slot_names = slot_names;
     let fine_ft: Option<Vec<f32>> = (sit.version >= EVO_SMOOTH_SIT_VERSION)
         .then(|| evo_smooth_heights(&raw_corners).iter().map(|&v| (v as f64 / HEIGHT_DIVISOR) as f32).collect());
     let tile_inset = if opts.tile_overlap == Some(false) { 0.0 } else { 2.0 };

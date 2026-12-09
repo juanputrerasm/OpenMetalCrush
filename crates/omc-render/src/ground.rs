@@ -11,6 +11,10 @@
 //! - **"Ground detail"** (`createGroundDetail`), **"Rain puddles"** and **"Snow cover"** (render/ground-surface.js):
 //!   compiled in by their switches (`GroundKey`), each Off drawing the ground without them. The weather's clocks are
 //!   ground-surface.js `set` and `update` (`GroundClock`).
+//! - **PBR material layers** (docs/PBR_MATERIALS.md): an OpenMetalCrush desktop addition with no OpenMTM2
+//!   counterpart. Each slot's values (rows 1 and 2 of `place`) and, where a material pack gives its ground texture
+//!   maps, a normal and an ORM map from one texture array (row 3, `upload_terrain_maps`), laid over the tile or over
+//!   the world. The ground boxes' faces take both as the ground does.
 //!
 //! The pipelines are built on a thread while the track loads (`prepare`), as the world's are.
 
@@ -128,7 +132,8 @@ pub struct GroundKey {
     pub fade: bool,
     /// Screen-Space Reflections on Rain puddles (`SSR` define and group 3 binding).
     pub ssr: bool,
-    /// Physically based terrain material layers (`GROUND_PBR` define, per-slot properties in rows 1 and 2 of `place`).
+    /// Physically based terrain material layers (`GROUND_PBR` define, per-slot properties in rows 1 to 3 of `place`, the
+    /// terrain maps at binding 17).
     pub pbr: bool,
 }
 
@@ -188,8 +193,12 @@ struct GroundUniform {
     share_map: [f32; 4],
 }
 
-/// The ground's bind group layout (ground.wgsl group 1).
-pub fn bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
+/// The ground's bind group layout (ground.wgsl group 1); with `pbr` (PBR material layers, `GROUND_PBR`) also the terrain
+/// maps' array (binding 17), bound whether or not the track has maps, so that the layout is the key's alone. Without it
+/// the ground reads 16 sampled textures in its fragment stage at the least (5 in the view's group, 11 here: wgpu's
+/// default `max_sampled_textures_per_shader_stage`), and the maps' array makes 17 (2 more each with Reflective water's
+/// bed and Screen-Space Reflections): a desktop adapter's limits, which the renderer asks for, hold them.
+pub fn bind_layout(d: &wgpu::Device, pbr: bool) -> wgpu::BindGroupLayout {
     let f = wgpu::ShaderStages::FRAGMENT;
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
     let tex = |binding: u32, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
@@ -201,34 +210,120 @@ pub fn bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
     let sampler = |binding: u32| wgpu::BindGroupLayoutEntry { binding, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
     let d2 = wgpu::TextureViewDimension::D2;
     let arr = wgpu::TextureViewDimension::D2Array;
-    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("ground"),
-        entries: &[
-            tex(0, arr),
-            sampler(1),
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: vf,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            },
-            tex(3, d2),
-            tex(4, d2),
-            sampler(5),
-            sampler(6),
-            tex(7, d2),
-            tex(8, d2),
-            tex(9, d2),
-            sampler(10),
-            tex(11, arr),
-            sampler(12),
-            // The other stacks (`uDetTiles1` to 3) and the table of which stack and layer a slot is in (`uDetPlace`).
-            tex(13, arr),
-            tex(14, arr),
-            tex(15, arr),
-            tex(16, d2),
-        ],
-    })
+    let mut entries = vec![
+        tex(0, arr),
+        sampler(1),
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: vf,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        },
+        tex(3, d2),
+        tex(4, d2),
+        sampler(5),
+        sampler(6),
+        tex(7, d2),
+        tex(8, d2),
+        tex(9, d2),
+        sampler(10),
+        tex(11, arr),
+        sampler(12),
+        // The other stacks (`uDetTiles1` to 3) and the table of which stack and layer a slot is in (`uDetPlace`).
+        tex(13, arr),
+        tex(14, arr),
+        tex(15, arr),
+        tex(16, d2),
+    ];
+    if pbr {
+        // The terrain maps (`GroundPbrMaps`): a normal and an ORM a pair.
+        entries.push(tex(TERRAIN_MAPS_BINDING, arr));
+    }
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ground"), entries: &entries })
+}
+
+/// The terrain maps' binding in group 1 (ground.wgsl `terrain_maps`), with `GROUND_PBR`.
+const TERRAIN_MAPS_BINDING: u32 = 17;
+/// The rows of the table of slots (`place`): where each slot's tile is; with PBR material layers its values in rows 1
+/// and 2 and its terrain maps in row 3.
+const PLACE_ROWS_PBR: u32 = 4;
+
+/// The terrain maps as a texture array with their smaller copies, each made on the CPU from the one above (`map_mip`),
+/// and the pairs it holds: the track's maps, or a 1 x 1 pair of nothing (0 pairs) where there are none or they do not
+/// fit the card.
+fn upload_terrain_maps(d: &wgpu::Device, q: &wgpu::Queue, maps: Option<&crate::scene::GroundPbrMaps>) -> (wgpu::TextureView, u64, u32) {
+    let limits = d.limits();
+    let usable = maps.filter(|m| {
+        let bytes = m.side as usize * m.side as usize * 4;
+        m.side > 0 && !m.layers.is_empty() && m.layers.len() % 2 == 0 && m.side <= limits.max_texture_dimension_2d && m.layers.len() as u32 <= limits.max_texture_array_layers && m.layers.iter().all(|l| l.len() == bytes)
+    });
+    let blank = [vec![128, 128, 255, 255], vec![255, 255, 0, 0]];
+    let (side, layers): (u32, Vec<&[u8]>) = match usable {
+        Some(m) => (m.side, m.layers.iter().map(|l| l.as_slice()).collect()),
+        None => (1, blank.iter().map(|l| l.as_slice()).collect()),
+    };
+    let mips = 32 - side.leading_zeros();
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("terrain maps"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers.len() as u32 },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = 0u64;
+    for (layer, px) in layers.iter().enumerate() {
+        let normal = layer % 2 == 0;
+        let mut level = px.to_vec();
+        let mut s = side;
+        for mip in 0..mips {
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: mip, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                &level,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 4), rows_per_image: Some(s) },
+                wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+            );
+            bytes += level.len() as u64;
+            if mip + 1 < mips {
+                level = map_mip(&level, s, normal);
+                s = (s / 2).max(1);
+            }
+        }
+    }
+    let pairs = if usable.is_some() { (layers.len() / 2) as u32 } else { 0 };
+    (tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes, pairs)
+}
+
+/// A square map layer `side` across halved: each texel the mean of the four under it, a normal's put back to unit
+/// length and kept facing out (`upload_terrain_maps`).
+fn map_mip(level: &[u8], side: u32, normal: bool) -> Vec<u8> {
+    let (s, n) = (side as usize, (side as usize / 2).max(1));
+    let mut out = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let mut sum = [0f32; 4];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = ((x * 2 + dx).min(s - 1), (y * 2 + dy).min(s - 1));
+                for (c, v) in sum.iter_mut().enumerate() {
+                    *v += level[(sy * s + sx) * 4 + c] as f32 / 4.0;
+                }
+            }
+            if normal {
+                let [nx, ny, nz] = [sum[0], sum[1], sum[2]].map(|v| v / 255.0 * 2.0 - 1.0);
+                let nz = nz.max(0.01);
+                let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                for (c, v) in [nx, ny, nz].into_iter().enumerate() {
+                    sum[c] = (v * inv * 0.5 + 0.5) * 255.0;
+                }
+            }
+            for c in 0..4 {
+                out[(y * n + x) * 4 + c] = sum[c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// The ground's two pipelines (the ground, the ground boxes) for one `GroundKey`.
@@ -254,7 +349,7 @@ impl GroundPipelines {
     }
 
     fn build(d: &wgpu::Device, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout, key: GroundKey) -> Result<GroundPipelines, String> {
-        let layout = bind_layout(d);
+        let layout = bind_layout(d, key.pbr);
         let bed = crate::water::bed_layout(d);
         let ssr = (key.ssr && key.puddles).then(|| crate::ssr::layout(d));
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed), ssr.as_ref()], immediate_size: 0 });
@@ -774,11 +869,19 @@ impl Ground {
         } else {
             vec![0]
         };
+        // The terrain maps (PBR material layers), and how many pairs of them the card took.
+        let (terrain_maps, map_pairs) = if key.pbr {
+            let (view, b, pairs) = upload_terrain_maps(d, q, tiles.pbr_maps.as_ref());
+            bytes += b;
+            (Some(view), pairs)
+        } else {
+            (None, 0)
+        };
         // The table of where each slot's tile is (row 0: red stack, green+blue layer, alpha grain share), plus per-slot
-        // PBR parameters in rows 1 and 2 (`ground.wgsl` `GROUND_PBR`).
+        // PBR parameters in rows 1 and 2 and its terrain maps in row 3 (`ground.wgsl` `GROUND_PBR`).
         let places = |d: &wgpu::Device, q: &wgpu::Queue, place: &[u8]| {
             let slots = (place.len() / 4).max(shares.len()).max(tiles.slots as usize).max(1);
-            let rows: u32 = if key.pbr { 3 } else { 1 };
+            let rows: u32 = if key.pbr { PLACE_ROWS_PBR } else { 1 };
             let mut texels = vec![0u8; slots * rows as usize * 4];
             let copy_len = (place.len() / 4 * 4).min(slots * 4);
             texels[..copy_len].copy_from_slice(&place[..copy_len]);
@@ -803,6 +906,7 @@ impl Ground {
                             wet_darken: m.wet_darken,
                             ao_strength: m.ao_strength,
                             reflectance: m.reflectance,
+                            map: None,
                         }
                     });
                     let o1 = row1_base + s * 4;
@@ -815,6 +919,16 @@ impl Ground {
                     texels[o2 + 1] = to_b(slot_pbr.wet_darken / 0.6);
                     texels[o2 + 2] = to_b(slot_pbr.ao_strength);
                     texels[o2 + 3] = to_b(slot_pbr.reflectance);
+                    // Row 3: the slot's pair of maps, which of the two it has (1 normal, 2 ORM) and 4 over the world,
+                    // then the feet a world map repeats over in 64ths, low byte first. Flags 0: no maps.
+                    if let Some(m) = slot_pbr.map.filter(|m| m.pair < map_pairs && (m.normal || m.orm)) {
+                        let o3 = slots * 12 + s * 4;
+                        let feet = (m.feet.max(0.0) * 64.0).round().clamp(1.0, 65535.0) as u32;
+                        texels[o3] = m.pair as u8;
+                        texels[o3 + 1] = m.normal as u8 | (m.orm as u8) << 1 | (m.world as u8) << 2;
+                        texels[o3 + 2] = (feet & 255) as u8;
+                        texels[o3 + 3] = (feet >> 8) as u8;
+                    }
                 }
             }
             texture_2d(d, q, "ground tile places", slots as u32, rows, wgpu::TextureFormat::Rgba8Unorm, &texels)
@@ -973,7 +1087,10 @@ impl Ground {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(tile_view(2)) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(tile_view(3)) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&place) },
-            ],
+            ]
+            .into_iter()
+            .chain(terrain_maps.as_ref().map(|v| wgpu::BindGroupEntry { binding: TERRAIN_MAPS_BINDING, resource: wgpu::BindingResource::TextureView(v) }))
+            .collect::<Vec<_>>(),
         });
         let contact_on = pipelines.contact.is_some();
         let pools = (key.puddles && gw.puddles.as_ref().is_some_and(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize)).then(|| (puddles.clone(), cloud.clone()));
@@ -1323,7 +1440,7 @@ mod tests {
             }
         }
         let atlas = TextureArray { width: 8, height: 4, layers: vec![px] };
-        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], pbr_slots: vec![], stacks: None };
+        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], pbr_slots: vec![], pbr_maps: None, stacks: None };
         let s = stack_layers(&atlas, &tiles).unwrap();
         assert_eq!((s.stacks.len(), s.stacks[0].side, s.stacks[0].slots), (1, 2, 2));
         assert_eq!(s.stacks[0].data.iter().step_by(4).copied().collect::<Vec<_>>(), [9, 10, 17, 18, 13, 14, 21, 22]);
@@ -1342,5 +1459,18 @@ mod tests {
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
         let all = GroundKey { box_grain: true, ..all };
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
+    }
+
+    #[test]
+    fn a_terrain_maps_smaller_copies_keep_its_normals_whole() {
+        // Two normals leaning opposite ways (x -0.6 and +0.6) in a 2 x 2 normal map: their average is straight up, of
+        // length 0.8, made whole again; an ORM map is averaged as it is.
+        let n = |x: f32| [((x * 0.5 + 0.5) * 255.0).round() as u8, 128, ((0.8f32 * 0.5 + 0.5) * 255.0).round() as u8, 255];
+        let level: Vec<u8> = [n(-0.6), n(0.6), n(-0.6), n(0.6)].concat();
+        let down = map_mip(&level, 2, true);
+        assert_eq!(down.len(), 4);
+        assert!((down[0] as i32 - 128).abs() <= 1 && (down[1] as i32 - 128).abs() <= 1 && down[2] >= 254, "{down:?}");
+        let orm: Vec<u8> = [[200, 100, 0, 255], [100, 50, 255, 255], [200, 100, 0, 255], [100, 50, 255, 255]].concat();
+        assert_eq!(map_mip(&orm, 2, false), [150, 75, 128, 255]);
     }
 }

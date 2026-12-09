@@ -185,6 +185,9 @@ pub struct Atlas {
     /// What ground each slot is, its `.TTY` value (`atlas.slotValues ?? sim.textureValues`, for the ground's grain and
     /// dust: render/scenery.js); the track's texture values where its slots are its textures.
     pub slot_values: Vec<i32>,
+    /// Each slot's texture as the level names it (`ART\<name>`), for PBR material layers' terrain rules to target by
+    /// stem (OpenMetalCrush desktop addition, docs/PBR_MATERIALS.md); empty where the names are not known.
+    pub slot_names: Vec<String>,
     /// The tiles at their own size, one stack for each tile width (worker/terrain-mesh.js `buildTileStacks`, track-build.js
     /// `atlas.stacks`): built where the track has HD ground art wider than the atlas's slots; None, the stack is the
     /// atlas's own tiles (render/ground-detail.js `stackLayers`).

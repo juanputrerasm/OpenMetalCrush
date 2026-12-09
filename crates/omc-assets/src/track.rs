@@ -690,6 +690,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     drop(full_terrain);
     // The slots are the level's textures: their `.TTY` values say what ground each is (render/scenery.js `sim.textureValues`).
     atlas.atlas.slot_values = level.texture_values.clone();
+    atlas.atlas.slot_names = level.texture_names.clone();
     clock.lap("terrain art");
     // PHASE 5: terrain detail (`loadTerrainDetail`).
     // Water detail (`loadWaterDetail`): the track's Normal-Water mask and detail normal, where it has them; the switch

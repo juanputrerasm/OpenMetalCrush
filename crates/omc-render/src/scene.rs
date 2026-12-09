@@ -166,6 +166,29 @@ pub struct GroundSlotPbr {
     pub wet_darken: f32,
     pub ao_strength: f32,
     pub reflectance: f32,
+    /// The slot's terrain maps (`GroundTiles::pbr_maps`), None for its values alone.
+    pub map: Option<GroundSlotMap>,
+}
+
+/// Where a ground slot's terrain maps are and how they lie (docs/PBR_MATERIALS.md "Terrain maps"): its pair in
+/// `GroundPbrMaps` (the normal at layer `2 * pair`, the ORM at `2 * pair + 1`), which of the two the pair has, and over
+/// the tile or over the world, repeating every `feet` feet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundSlotMap {
+    pub pair: u32,
+    pub normal: bool,
+    pub orm: bool,
+    pub world: bool,
+    pub feet: f32,
+}
+
+/// The ground's terrain maps (OpenMetalCrush desktop addition): `side` squared RGBA8 layers, linear, two a pair (a
+/// tangent-space normal, OpenGL +Y up, then an ORM: R occlusion, G roughness, B metallic, A clearcoat), each layer
+/// after the last.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroundPbrMaps {
+    pub side: u32,
+    pub layers: Vec<Vec<u8>>,
 }
 
 impl Default for GroundSlotPbr {
@@ -179,6 +202,7 @@ impl Default for GroundSlotPbr {
             wet_darken: 0.30,
             ao_strength: 0.70,
             reflectance: 0.40,
+            map: None,
         }
     }
 }
@@ -443,6 +467,8 @@ pub struct GroundTiles {
     pub slot_values: Vec<u32>,
     /// Per-slot PBR material parameters (when PBR material layers are enabled); empty: derived from `slot_values`.
     pub pbr_slots: Vec<GroundSlotPbr>,
+    /// The terrain maps `pbr_slots` name (PBR material layers' terrain rules); None: none.
+    pub pbr_maps: Option<GroundPbrMaps>,
     /// The tiles at their own size where the track has wider art than the atlas holds (worker/terrain-mesh.js
     /// `buildTileStacks`); None: the stack is the atlas's tiles.
     pub stacks: Option<GroundStacks>,

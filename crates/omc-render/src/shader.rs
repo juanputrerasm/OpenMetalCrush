@@ -214,6 +214,10 @@ mod tests {
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "POOLS"]),
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_WEATHER", "GROUND_SNOW", "POOLS", "REALISTIC_SKY"]),
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "BOXES"]),
+            // Terrain maps with every other feature that reads textures in the ground's fragment stage.
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_WEATHER", "GROUND_RIPPLES", "POOLS", "WATER_BED", "SSR", "RT_REFLECTIONS", "VOLUMETRIC", "FADE_SOLID"]),
+            // The ground boxes' faces take the terrain maps too, with the weather and their grain.
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "POOLS", "REALISTIC_SKY", "VOLUMETRIC", "FADE_SOLID", "BOXES"]),
             (WORLD, &[]),
             (WORLD, &["BACKDROP"]),
             (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT", "GLOSS"]),

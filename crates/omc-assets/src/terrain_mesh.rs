@@ -116,6 +116,7 @@ pub fn build_terrain_atlas(decoded: &[Option<TileImage>], forced_side: usize, sm
             slots: slots as u32,
             rects,
             slot_values: Vec::new(),
+            slot_names: Vec::new(),
             stacks: None,
         },
         texels_per_pixel,

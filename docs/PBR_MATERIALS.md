@@ -27,7 +27,7 @@ For a run only (not stored):
 - `--material-pack <dir>`: mount an external material layer pack directory on top of stock assets (repeatable; implies `--pbr`)
 - `--pbr-strength <0-200>`: surface relief strength percent for this run (implies `--pbr`)
 - `--no-pbr-auto`: disable procedural in-memory map synthesis (use external pack maps and scalar PBR rules only)
-- `--dump-materials <file.json>`: export a clean-room starter `pack.json` manifest listing every truck texture, placed model texture, and terrain surface kind of the loaded track (zero copyrighted pixels or geometry)
+- `--dump-materials <file.json>`: export a clean-room starter `pack.json` manifest listing every truck texture, placed model texture, terrain surface kind and ground texture of the loaded track (zero copyrighted pixels or geometry)
 
 ## How layers compose
 
@@ -42,7 +42,8 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
    - `truck-cockpit`: matte vinyl/plastic interior
    - `terrain`, `ground-box`: physical defaults derived from the tile's `.TTY` surface kind (`cement`, `dirt`, `mud`, `sand`, `grass`, `gravel`, `ice`, `snow`, `metal`, `wood`, `rock`)
 2. **Built-in semantic stem rules (Layer 1)**:
-   - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`).
+   - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`). They match the ground's textures by stem too, so a road or
+     grate tile whose `.TTY` value says nothing (`0`) still reads as asphalt or metal.
 3. **External Material Layer Packs (Layer 2+)**:
    - The packs built into OpenMetalCrush: every folder of `assets/materials/` with a `pack.json` (see "Built-in packs").
    - Discovered automatically from `<config>/materials/<pack>/`, `<exe>/materials/<pack>/`, `<install>/materials/<pack>/`, and any `--material-pack <dir>` paths.
@@ -67,7 +68,7 @@ pixels. Together they cover every stock truck and every stock track:
 | `stock-running-gear-pbr`, `stock-tires-pbr` | 15 | every truck's axle housing, driveshaft, shocks and 4-link bars; all 72 tire textures (tread, wheel and sidewall of the 8, 10 and 16 sizes of every tire set) |
 | `stock-track-shared-pbr` | 15 | the 23 textures several stock tracks share: start gantry, trailers and tanks, machinery, cones, portable toilets, hay, the cow, the Summit arena walls |
 | one per truck: `bearfoot-pbr`, `bigfoot-pbr`, `boogey-pbr`, `bulldzr-pbr`, `crusher-pbr`, `digger-pbr`, `execute-pbr`, `firestn-pbr`, `hitman-pbr`, `hogan-pbr`, `monster-pbr`, `nitemare-pbr`, `outsdr-pbr`, `overkill-pbr`, `rampage-pbr`, `samson-pbr`, `snakebite-pbr`, `stallion-pbr`, `stinger-pbr`, `wildfoot-pbr` | 25 | the truck's two body sheets: paint, glass in gaskets, trim, grilles, wheel wells, and night-only lamps; lettering, logos and murals stay flat |
-| one per track: `alaska-pbr`, `aussie-pbr`, `aztec-pbr`, `baja-pbr`, `crazy98-pbr`, `gravey-pbr`, `junk-pbr`, `main-pbr`, `rockqry-pbr`, `snake-pbr`, `summit-pbr` (Summit Rumble 1 to 3), `tpark-pbr`, `war-pbr` | 20 | the track's model textures (maps for the large and prominent ones, scalar rules for the rest; printed faces stay flat) and scalar terrain rules for each of its ground kinds |
+| one per track: `alaska-pbr`, `aussie-pbr`, `aztec-pbr`, `baja-pbr`, `crazy98-pbr`, `gravey-pbr`, `junk-pbr`, `main-pbr`, `rockqry-pbr`, `snake-pbr`, `summit-pbr` (Summit Rumble 1 to 3), `tpark-pbr`, `war-pbr` | 20 | the track's model textures (maps for the large and prominent ones, scalar rules for the rest; printed faces stay flat) and terrain rules for each of its ground kinds: scalar, except `baja-pbr`, whose ground (sand ripples, the driven course and its ruts, desert pavement, the plank bridge) has terrain maps |
 
 Try one with:
 
@@ -79,11 +80,13 @@ openmetalcrush --track TPARK --truck SNAKEBIT.TRK --pbr
 
 All specified fields must match (case-insensitive `*` and `?` wildcards):
 
-- `scope`: `any`, `truck-body`, `truck-tire`, `truck-axle`, `truck-driveshaft`, `truck-suspension`, `truck-cockpit`, `track-model`, `terrain`, `ground-box`
+- `scope`: `any`, `truck-body`, `truck-tire`, `truck-axle`, `truck-driveshaft`, `truck-suspension`, `truck-cockpit`, `track-model`, `terrain`, `ground-box` (not consulted at present: the ground boxes' faces resolve as
+  `terrain`)
 - `track`: track SIT stem (e.g. `"TPARK*"`, `"CRAZY98*"`)
 - `truck`: truck TRK stem (e.g. `"BIGFOOT*"`)
 - `model`: model BIN/SMF stem (e.g. `"BARN*"`, `"BLEACH*"`)
-- `texture`: texture stem (e.g. `"*CHROME*"`, `"BFBODY"`)
+- `texture`: texture stem (e.g. `"*CHROME*"`, `"BFBODY"`); for `terrain`, the stem of the ground texture a tile
+  draws (`ART\<name>` in the track's level, e.g. `"BJ8CL00"`)
 - `surfaceKind`: terrain `.TTY` kind (`cement`, `dirt`, `mud`, `sand`, `grass`, `gravel`, `ice`, `snow`, `metal`, `wood`, `rock`, `water`)
 
 ### Sidecar texture maps (`maps/` or `art/`)
@@ -117,6 +120,64 @@ grilles, and lamps onto a single texture sheet. A rule's `regions` array lets a 
 roughness, metallic, clearcoat, AO, or night-only emissive colors to normalized UV rectangles
 `[u0, v0, u1, v1]` without storing a single pixel of copyrighted art.
 
+### Terrain maps
+
+A `terrain` rule may give the ground's textures maps of their own, drawn by the ground shader: `normalMap` (or
+`heightMap`) and `ormMap` (or `aoMap`, `roughnessMap`, `metallicMap`, `clearcoatMap`), named in its `layer` or found
+as sidecars of the ground texture's stem (`maps/<STEM>_N.png`). Target a whole surface kind (`surfaceKind`), one
+ground texture (`texture`), or both, usually with `track`. Emissive maps do not reach the ground. The ground boxes'
+faces (bridges, ramps and walls built of boxes) draw from the same tiles and are resolved exactly as the terrain's
+cells, so the same `terrain` rules reach them; a rule of scope `ground-box` is not consulted. Two more layer fields
+say how a map lies on the ground:
+
+| Field | Values | What it does |
+|---|---|---|
+| `mapSpace` | `"tile"` (default), `"world"` | `tile`: the map covers one tile, the ground texture of one 32-foot cell or box face, and turns and mirrors with it as its texture does (the map's top is the texture's top). `world`: the map is laid over the world in fixed axes, unbroken across cells and whatever way their tiles turn |
+| `mapFeet` | 0.25 to 1024 (default 32) | for `world`: the feet one repeat of the map covers, along each axis (32 = one cell). A `tile` map ignores it |
+
+A world map lies as an unturned tile: its +X (image right) along the game's +X and its +Y (image top) along the
+game's +Z, seen from above. It is projected straight down, so on slopes steeper than about 40 degrees (fully at
+about 63) and on box walls, where it would stretch, it gives way to the rule's values and the relief drawn from the
+tile's colours.
+
+A tile map is laid exactly as its texture: it covers the whole tile (all 64 texels of a stock tile), and a cell or box
+face shows the same part of both. On MTM2 tracks that is texels 2 to 62 of the 64 (the game's overlap; MTM1 tracks
+show the whole tile), so the outer 1/32 of the map on each side is never seen, and what meets at a cell's edge is the
+map at 1/32 and 31/32 across. Relief meant to run on from cell to cell should match there, as the stock tiles' art
+does.
+
+`mapSpace` and `mapFeet` compose as every other field does: a rule that gives maps should state its space, or it takes
+a lower rule's.
+
+How they are drawn:
+
+- One texture array holds every terrain map of the track, at one square size: the widest map's side, rounded up to a
+  power of two, at most 1024, and halved while the maps would take more than 256 MiB. Smaller maps are resampled up
+  (they repeat, so they are resampled as tiling). At most 128 distinct pairs of maps a track; a slot past them keeps
+  its values without maps (a message says so). Unlike a model's maps (see "Known limits"), terrain maps keep their own
+  resolution, not the stock tile's.
+- The map normal takes the place of the micro relief the shader draws from the tile's colours, scaled by the rule's
+  `normalStrength` and Surface relief strength. It fades out with distance: from about 6 to 32 repeats of the map
+  away (one repeat is a cell for a `tile` map, `mapFeet` for a `world` map), and never nearer than 45 to 260 feet.
+- The ORM's occlusion darkens the ground's ambient light, scaled by `aoStrength`; its roughness, metallic and
+  clearcoat take the place of the rule's. An ORM with no alpha (or alpha 255 everywhere) leaves clearcoat at the
+  rule's value. Rain, puddles and snow then work on them as on any ground.
+- A slot no map reaches is shaded as before. A box face takes its slot's maps as a cell does: a tile map on every
+  face, top, walls and underside, and a world map only where the face looks up enough (the tops).
+
+Authoring advice:
+
+- Make terrain maps tileable (`pbrgen.py` `height_to_normal(..., wrap=True)`, seeded tileable noise): a tile map
+  repeats on every cell its texture covers, a world map every `mapFeet` feet.
+- A world map suits ground that should run across many tiles (sand ripples, gravel, mud ruts, grass); a tile map
+  suits features drawn in the texture itself (paving, grates, planks, kerbs) and the walls of ground boxes, which have
+  to turn with it.
+- A power of two for `mapFeet` (4, 8, 16, 32, 64 ...) keeps the repeat aligned with the cells and with the world's
+  copies. A map that repeats over a few feet hides its repeat best when it has no strong single features.
+- Keep the maps square and a rule's normal and ORM one size; 512 or 1024 is plenty for a world map of 16 to 64 feet.
+- `--dump-materials` lists the track's ground textures, one rule each (`Terrain texture <STEM> (<kind>, .TTY
+  <value>, slot <n>)`), after the rule for each surface kind, ready to be given maps.
+
 ## Authoring workflow (step-by-step playbook)
 
 Follow this repeatable clean-room workflow when building a dedicated PBR layer pack for a stock truck, track
@@ -136,6 +197,9 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    - `truck-axle` and `truck-driveshaft`: running gear `.BIN` textures
    - `truck-suspension`: shock and 4-link bar ribbon textures named in the `.TRK` (`shockTextureName`, `axleBarTextureName`)
 
+   For a track, the `terrain` rules come per surface kind, each followed by one rule per ground texture of that kind
+   (by `texture` stem), to be given values or terrain maps (see "Terrain maps").
+
 2. **Inspect UV layouts strictly outside the repository**:
    When a single texture sheet packs multiple materials (paint, glass, chrome, grille, lamps, wheel arches),
    inspect the local install's `.TRK`/`.BIN`/`.RAW`+`.ACT` files in a temporary scratch folder outside the git
@@ -144,8 +208,9 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
 
 3. **Generate original maps procedurally (`generate.py`)**:
    Write a generator script (see `assets/materials/snakebite-pbr/generate.py`) that builds 100% original maps
-   from pure math and procedural noise (reading zero game files). Maps are drawn at the stock texture's size (see
-   "Known limits"), so a map larger than that only helps if that limit is lifted. `assets/materials/pbrgen.py`
+   from pure math and procedural noise (reading zero game files). A model's maps are drawn at the stock texture's
+   size (see "Known limits"), so a map larger than that only helps if that limit is lifted; terrain maps keep their
+   own size (see "Terrain maps"). `assets/materials/pbrgen.py`
    holds the shared helpers the built-in packs use (a `Surface` painted region by region, masks in stock texture
    pixels, seeded tileable noise, profiles for seams, rivets, corrugation, bricks and planks, and the encodings
    below); a pack's `generate.py` imports it from the parent folder. Measured regions are numbers in the script,
@@ -201,7 +266,8 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    - A folder of `assets/materials/` with a `pack.json` is built in by `omc-assets` `build.rs`, and
      `every_built_in_pack_is_sound` checks it: its name is no other pack's, every file of its `maps/` is built in,
      decodes and is used (named by a rule, or the sidecar of a texture a rule names), every map a rule names is in
-     the pack, a rule's normal, ORM and emissive maps are one size, every normal points outward with unit length,
+     the pack, a rule's normal, ORM and emissive maps are one size, a terrain rule's maps are square and its
+     `mapFeet` a positive number, every normal map (named by a rule or a sidecar) points outward with unit length,
      and its maps take 4 MiB at most (every built-in pack is in the binary).
    - Run `cargo check --workspace --tests`, `cargo test -p omc-assets --lib materials`, and verify `git status`
      contains only `pack.json`, `generate.py`, and original material maps (zero game files).
@@ -242,14 +308,19 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   `wetRoughness`, and adds a thin water clearcoat film on upward-facing surfaces; Dusk and Night automatically
   bring up `emissiveNightOnly` lamps and signs.
 - **Terrain PBR**: `ground.wgsl` (`GROUND_PBR`) reads per-slot PBR properties packed into rows 1 and 2 of the
-  ground tile `place` table (zero extra bind group slots), applies distance-faded micro-relief normals, and
-  blends cleanly with Smooth terrain, Ground detail, Rain puddles, Snow cover, and Reflective water beds.
+  ground tile `place` table and, in row 3, which pair of terrain maps a slot has and how it lies (the maps in one
+  texture array at group 1 binding 17, bound only with PBR on). It applies the slot's map normal, or else
+  distance-faded micro-relief normals from the tile's colours, and blends cleanly with Smooth terrain, Ground
+  detail, Rain puddles, Snow cover, and Reflective water beds.
 
 ## Known limits
 
-- A pack map is drawn at the size of the stock texture it serves: `track_scene.rs` (`pbr_image_layer`) resamples
-  it into the stock texture's array layer. A 512x512 map on a 256x256 truck sheet is drawn at 256, and a 256x256
-  map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no detail.
+- A model's pack map is drawn at the size of the stock texture it serves: `track_scene.rs` (`pbr_image_layer`)
+  resamples it into the stock texture's array layer. A 512x512 map on a 256x256 truck sheet is drawn at 256, and a
+  256x256 map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no
+  detail. Terrain maps are the exception (see "Terrain maps").
+- A world terrain map is projected straight down, so it gives way on steep slopes, cliffs and box walls instead of
+  stretching: those need a tile map.
 - Placed models the SIT marks as not colliding (box types 6 and 7, or a priority above the detail level) are drawn
   by `omc-render` `forest.rs`, which has no PBR variant: no pack reaches them (the start gantry's `STLITE` on every
   track, WAR's checkpoint arches and spike stakes, GRAVEY's mausoleum, JUNK's banners, and others).

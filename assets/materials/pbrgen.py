@@ -16,7 +16,8 @@ Conventions (the same as assets/materials/snakebite-pbr/generate.py):
 - `_ORM.png`: linear RGBA8, R = ambient occlusion, G = roughness, B = metallic, A = clearcoat.
 - `_E.png`: sRGB RGB emissive, black where nothing glows.
 
-Check a pack folder (the checks of omc-assets `every_built_in_pack_is_sound`, plus the size budget):
+Check a pack folder (the checks of omc-assets `every_built_in_pack_is_sound`, plus the size budget; a terrain rule's
+maps are square, and every map a rule names as its `normalMap` is checked as a normal whatever its name):
 
     python3 assets/materials/pbrgen.py check assets/materials/<pack>
 """
@@ -350,6 +351,7 @@ def check(pack_dir):
         except Exception as e:  # noqa: BLE001
             problems.append(f"maps/{f} does not decode: {e}")
     used = set()
+    normals = set()
     for rule in rules:
         layer = rule.get("layer") or {}
         sizes = []
@@ -362,10 +364,20 @@ def check(pack_dir):
                 problems.append(f"rule {rule.get('name')!r} names {path}, not in the pack")
                 continue
             used.add(rel[5:])
+            if key == "normalMap":
+                normals.add(rel[5:])
             if key in ("normalMap", "ormMap", "emissiveMap"):
                 sizes.append(images[rel[5:]].shape[:2])
         if len(set(sizes)) > 1:
             problems.append(f"rule {rule.get('name')!r} maps differ in size: {sizes}")
+        # A terrain map repeats over a square (the tile, or mapFeet each way): it is square too.
+        if (rule.get("target") or {}).get("scope") == "terrain" and any(h != w for h, w in sizes):
+            problems.append(f"terrain rule {rule.get('name')!r} maps are not square: {sizes}")
+        if layer.get("mapSpace") not in (None, "tile", "world"):
+            problems.append(f"rule {rule.get('name')!r} mapSpace {layer['mapSpace']!r} is neither tile nor world")
+        feet = layer.get("mapFeet")
+        if feet is not None and (isinstance(feet, bool) or not isinstance(feet, (int, float)) or not 0 < feet < float("inf")):
+            problems.append(f"rule {rule.get('name')!r} mapFeet {feet!r} is not a length")
     for low, img in images.items():
         stem_suffix = os.path.splitext(low)[0].rsplit("_", 1)
         if low not in used:
@@ -374,7 +386,7 @@ def check(pack_dir):
             )
             if not named:
                 problems.append(f"maps/{lower[low]} is used by no rule")
-        if len(stem_suffix) == 2 and stem_suffix[1] == "n":
+        if (len(stem_suffix) == 2 and stem_suffix[1] == "n") or low in normals:
             n = img[..., :3].astype(np.float32) / 255.0 * 2.0 - 1.0
             if (n[..., 2] <= 0.05).any():
                 problems.append(f"maps/{lower[low]}: a normal points inward")

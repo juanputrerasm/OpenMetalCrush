@@ -370,6 +370,7 @@ pub(crate) fn build_tv_track(vfs: &PodSet, lvl_path: &str, opts: &BuildOptions, 
     drop(tiles);
     // Every tile is Dirt, as the simulation has it (`slotValues`).
     atlas.atlas.slot_values = vec![DIRT; atlas.atlas.rects.len()];
+    atlas.atlas.slot_names = texture_names.clone();
     let clr_bytes = read_named(vfs, "DATA", lvl.clr_name.as_deref());
     let clr = tile_grid(&tv_clr_words(clr_bytes.as_deref(), texture_names.len(), origin, side), side);
     let tile_inset = if opts.tile_overlap == Some(false) { 0.0 } else { 2.0 };
