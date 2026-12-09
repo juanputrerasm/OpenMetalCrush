@@ -311,10 +311,84 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   ground tile `place` table and, in row 3, which pair of terrain maps a slot has and how it lies (the maps in one
   texture array at group 1 binding 17, bound only with PBR on). It applies the slot's map normal, or else
   distance-faded micro-relief normals from the tile's colours, and blends cleanly with Smooth terrain, Ground
-  detail, Rain puddles, Snow cover, and Reflective water beds.
+  detail, Rain puddles, Snow cover, and Reflective water beds. With Rich particles it also reads the soft ground's
+  map (group 1 binding 18, bound only with PBR on): see "Ruts in soft ground".
+
+## Ruts in soft ground
+
+With PBR material layers and Rich particles on, a tire's rut in soft ground is the ground pressed down: a shallow
+trench with a small berm either side and the tread pressed into its floor, lit by the ground's own PBR light. It takes
+the place of the darkened ribbon OpenMTM2 draws, but for the tread's lugs: the ribbon still draws those, at the
+screen's own size, which a map a quarter foot a texel cannot hold. With PBR off the ruts are OpenMTM2's, exactly.
+
+Which ruts:
+
+- Soft ground is where the game lays a dust or a mud rut: dry dirt and gravel by the tire types that keep a track, and
+  in Rain dirt and gravel by every tire. Dry sand still keeps none.
+- Snow keeps its ploughed snow. Ice scuffs, rubber on hard ground, and any rut on a bridge's deck (a ground box) stay
+  ribbons.
+
+The map:
+
+- Every soft rut piece is drawn into one map about the eye: 2048 texels a side, a quarter foot a texel (512 feet
+  across), drawn again on the ploughed snow's schedule (when the eye has gone 16 feet, every quarter second, and when a
+  rut is laid on it). It is made the first time a soft rut is laid: a race with none has no map.
+- Four bytes a texel (`Rgba8Unorm`), 16 MiB: red the trench's depth (the root of its share of 0.6 ft, so a dry rut's
+  few hundredths of a foot get many steps), green a berm's height (its share of 0.25 ft), blue how much is a mud rut's
+  trench, alpha how much of the ground's light the ruts leave. Each texel keeps the deepest trench, the highest berm
+  and the most mud drawn there; the light left is multiplied, so ruts that cross darken twice over as their ribbons
+  do. Half floats would double it for nothing a byte cannot hold.
+- A rut fills in as its ribbon fades, over the ring's oldest eighth.
+
+The shape (omc-rules `pbr_ruts.rs`, at a rolling tire's press; a sliding tire presses up to half again harder, one
+running into a puddle less):
+
+| | Dry ground (dust) | Mud |
+|---|---|---|
+| Trench | 0.05 ft (about half an inch) | 0.25 ft (3 inches) |
+| Berm | a quarter of the trench | four tenths of the trench |
+
+- The wall rises from the floor over the tire's rounded shoulder, 0.15 of the rut's width (0.4 ft on a stock truck,
+  the ploughed snow's shoulder). A berm reaches a quarter of the rut's width past the rim, highest three tenths of the
+  way out.
+- The floor is level: the tread's lugs are the ribbon's (below).
+
+How the ground takes it (`ground.wgsl`, the ground only, not the boxes):
+
+- Its slopes tip the ground's light, with the pack's map normal and the stock relief, fading from 45 to 260 feet as
+  the relief does, and scaled by Surface relief strength.
+- A trench's floor sees less of the sky (0.4 less occlusion a foot down), pressed ground is up to 15% smoother, and a
+  mud rut's trench is at least 0.6 wet.
+- Pressed ground is darkened by the ribbons' own shares between the lugs (the floor, and the foot of each wall, by how
+  hard it was pressed). As a ribbon darkened all that was drawn under it, the share darkens all the ground's own
+  light, its sheen as well as its colour: glossy mud seen low is mostly the sky's reflection, which would hide a rut
+  whose earth alone was darker. Standing water hides it as it hid the ribbon. Fog is the ground's.
+- In the rain a trench holds the water deeper and a berm shallower, where the puddle map knows the ground (within
+  about 0.22 ft of a full puddle's face): the ruts by the puddles fill first, and a mud rut never floods open ground.
+- Over the map's last 6% the ground's ruts give way to the whole ribbons, which are drawn as before beyond it.
+
+The lugs (`tracks.wgsl` `fs_main`, omc-rules `pbr_ruts::lug_dark`): within the map the soft rut's ribbon is still
+drawn, but darkens only the rest of its own darkening after the ground's, `(ribbon - ground) / (1 - ground)`, so the
+two together leave exactly the light the ribbon alone left, and ruts that cross darken twice over as before. Between
+the lugs that is nothing; under a lug, the lug's own share. The ribbon reads the tread as it always has, with its
+smaller copies, so far off the lugs fade into their mean as they always did. The lugs carry no relief: a ribbon only
+darkens what is drawn, and to tip the ground's light it would have to light the ground itself.
+
+Ploughed snow under PBR is lit as the ground's PBR path lights the snow beside it: roughness 0.70, clear coat 0.16
+(roughness 0.12), the snow's reflectance, the same sky reflected, the sun, and the lamps' pools. With PBR off it keeps
+OpenMTM2's light.
+
+The tires' grip and the trucks' handling do not change: this is only how the ruts are drawn.
+
+Cost: the map's 16 MiB and 1.5 MiB of indices for its writer, made only with PBR on. On an RX 9070 XT (Vulkan,
+2560x1440, high, PBR on, racing), the world pass takes 0.60 ms on BAJA and 0.55 ms on JUNK in the rain against 0.59 ms
+and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, before this). The map is drawn again in
+0.01 ms (0.025 ms at most, 16,100 pieces in the ring), as often as a piece is laid on it: in a race nearly every frame.
 
 ## Known limits
 
+- A soft rut's trench, its berms and the edges of its darkening come from a map a quarter foot a texel, so close up its
+  edges are softer than a ribbon's; its lugs are crisp, drawn by the ribbon.
 - A model's pack map is drawn at the size of the stock texture it serves: `track_scene.rs` (`pbr_image_layer`)
   resamples it into the stock texture's array layer. A 512x512 map on a 256x256 truck sheet is drawn at 256, and a
   256x256 map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no

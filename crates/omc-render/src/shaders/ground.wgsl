@@ -8,7 +8,8 @@
 //  - GROUND_WET, "Rain puddles", and GROUND_SNOW, "Snow cover" (render/ground-surface.js): the ground in the weather;
 //  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover;
 //  - GROUND_PBR, PBR material layers (an OpenMetalCrush desktop addition with no OpenMTM2 counterpart,
-//    docs/PBR_MATERIALS.md): each slot's physical values, and the terrain maps a pack gives its texture.
+//    docs/PBR_MATERIALS.md): each slot's physical values, the terrain maps a pack gives its texture, and the ground the
+//    tires pressed down in soft ground (the soft ground's map, "Ruts in soft ground").
 // Without the three switches this is the Off preset's ground.
 #import omc::view::{view, fog_mix, view_depth, sun_shadow}
 #ifdef REALISTIC_SKY
@@ -75,6 +76,11 @@ struct Ground {
     stack_sides: vec4<f32>,
     // The grain's share map (ground.rs `share_map`): its corner (x, z), 1 over its width and depth in feet; z 0: none.
     share_map: vec4<f32>,
+#ifdef GROUND_PBR
+    // OMC only: the soft ground's map (tire_tracks.rs `SoftMap`): its corner (scene x, z), 1 while it is drawn, 1 over
+    // its width (feet).
+    ruts: vec4<f32>,
+#endif
 };
 
 @group(1) @binding(0) var tiles: texture_2d_array<f32>;
@@ -105,9 +111,39 @@ struct Ground {
 // OMC only: the terrain maps (ground.rs `upload_terrain_maps`), a pair a map: the normal at layer 2i, the ORM at 2i + 1.
 // Row 3 of `place` says which pair a slot reads and how it lies.
 @group(1) @binding(17) var terrain_maps: texture_2d_array<f32>;
+// OMC only: the soft ground's map (tire_tracks.rs `SoftMap`, omc-rules pbr_ruts.rs `SOFT_MAP`): red how deep a trench
+// lies, as the root of its share of `RUT_CUT_FT`; green how high a berm stands, its share of `RUT_BERM_FT`; blue how much
+// is a mud rut's trench; alpha how much of the ground's light the ruts leave.
+@group(1) @binding(18) var rut_map: texture_2d<f32>;
 #endif
 
 const SNOW_DEPTH_SCALE_FT: f32 = 2.0;
+#ifdef GROUND_PBR
+// The numbers below are omc-rules' (ground.rs checks them): `SOFT_MAP`, `PLOUGH_MAP.edge`, `SOFT_LOOK` (pbr_ruts.rs),
+// `RUT.under_water` (particles.rs).
+const RUT_CUT_FT: f32 = 0.6;
+const RUT_BERM_FT: f32 = 0.25;
+const RUT_TEXEL_FT: f32 = 0.25;
+const RUT_EDGE: f32 = 0.06;
+const RUT_AO_PER_FT: f32 = 0.4;
+const RUT_SMOOTHER: f32 = 0.15;
+const RUT_PRESSED_DARK: f32 = 0.2;
+const RUT_MUD_WET: f32 = 0.6;
+const RUT_POOL_RAMP: f32 = 0.06;
+const RUT_UNDER_WATER_0: f32 = 0.6;
+const RUT_UNDER_WATER_1: f32 = 0.97;
+const RUT_UNDER_WATER_FT: f32 = 0.08;
+
+// What the tires' ruts in soft ground left at a point, as much as the soft ground's map has it there: how high the
+// ground stands over the ground about it (less than nothing in a trench), feet; its slope along scene x and z; how much
+// the ruts darken it; how much of it is a mud rut's trench.
+struct Rut {
+    height: f32,
+    slope: vec2<f32>,
+    dark: f32,
+    mud: f32,
+};
+#endif
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -398,6 +434,42 @@ fn ground_map_normal(m: vec3<f32>, n: vec3<f32>, world_space: bool, q0: vec3<f32
     return normalize(tt * m.x + across * m.y + n * m.z);
 }
 
+#ifndef BOXES
+// The ground's height over the ground about it at `uv` on the soft ground's map, feet.
+fn rut_height(uv: vec2<f32>) -> f32 {
+    let t = textureSampleLevel(rut_map, map_sampler, uv, 0.0);
+    return t.g * RUT_BERM_FT - t.r * t.r * RUT_CUT_FT;
+}
+
+// OMC only: the ruts at scene (x, z) `xz` from the soft ground's map: nothing off it or while it is not drawn, and less
+// over the last `RUT_EDGE` of the way to its edge, where the ruts' ribbons take over (tracks.wgsl `soft_mapped_at`
+// reckons it the same way). The slope from the heights a texel either side, read only where a rut has touched the map.
+fn rut_read(xz: vec2<f32>) -> Rut {
+    var r = Rut(0.0, vec2<f32>(0.0), 0.0, 0.0);
+    if ground.ruts.z < 0.5 {
+        return r;
+    }
+    let uv = (xz - ground.ruts.xy) * ground.ruts.w;
+    let e = min(uv, 1.0 - uv);
+    let mapped = smoothstep(0.01, RUT_EDGE, min(e.x, e.y));
+    if mapped <= 0.0 {
+        return r;
+    }
+    let t = textureSampleLevel(rut_map, map_sampler, uv, 0.0);
+    if t.r + t.g + (1.0 - t.a) < 0.002 {
+        return r;
+    }
+    let step = RUT_TEXEL_FT * ground.ruts.w;
+    let sx = rut_height(uv + vec2<f32>(step, 0.0)) - rut_height(uv - vec2<f32>(step, 0.0));
+    let sz = rut_height(uv + vec2<f32>(0.0, step)) - rut_height(uv - vec2<f32>(0.0, step));
+    r.height = (t.g * RUT_BERM_FT - t.r * t.r * RUT_CUT_FT) * mapped;
+    r.slope = vec2<f32>(sx, sz) / (2.0 * RUT_TEXEL_FT) * mapped;
+    r.dark = (1.0 - t.a) * mapped;
+    r.mud = t.b * mapped;
+    return r;
+}
+#endif
+
 // Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur for terrain IBL.
 fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let mip = clamp(roughness * 5.0, 0.0, 5.0);
@@ -472,6 +544,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             map_orm = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair + 1, map_dx, map_dy);
         }
     }
+    // OMC only: the ground the tires pressed down in soft ground; the boxes' faces (a bridge's deck) keep their ruts'
+    // ribbons.
+#ifdef BOXES
+    let rut = Rut(0.0, vec2<f32>(0.0), 0.0, 0.0);
+#else
+    let rut = rut_read(in.world.xz);
+#endif
+    // How much a puddle over the rut hides its darkening (tracks.wgsl's `under`, from the ground's own water).
+    var rut_under = 0.0;
 #endif
 #ifdef GROUND_DETAIL
     // "Ground detail" (ground-detail.js `MAP`): the grain, the cliffs, the patches.
@@ -576,9 +657,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
                 stirred = ripples_at(at);
             }
 #endif
+#ifdef GROUND_PBR
+            // OMC only: a rut's trench holds the water deeper, its berms shallower, where the puddle map knows the
+            // ground: at its floor it knows only that the ground lies over any puddle's face, and there a rut holds none.
+            let pooled = pool_lifted(rest, stirred.r - rut.height * smoothstep(0.0, RUT_POOL_RAMP, rest.x));
+#else
             let pooled = pool_lifted(rest, stirred.r);
+#endif
             pool = pooled.x * level * open;
             let rim = pooled.z * level * open;
+#ifdef GROUND_PBR
+            rut_under = pool * mix(RUT_UNDER_WATER_0, RUT_UNDER_WATER_1, smoothstep(0.0, RUT_UNDER_WATER_FT, pooled.y));
+#endif
             if rim + pool > 0.0 {
                 // The soaked ground at a puddle's edge is darker yet and keeps a film of the muddy water; under standing
                 // water the ground is darker again, and the deeper the more its silt hides it (`POOL_LOOK`).
@@ -658,6 +748,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     albedo = bed_dress(albedo, in.world, wx, wy);
 #endif
     var rgb = albedo * in.color;
+#ifdef GROUND_PBR
+    // OMC only: pressed ground darker, by the ruts' ribbons' own shares between the lugs (the ribbons darken the lugs
+    // over it), the less under standing water. As a ribbon darkens what is drawn under it, this darkens all the ground's
+    // own light, its sheen too: on glossy mud seen low the sky's reflection would hide a rut whose earth alone was darker.
+    let rut_keep = 1.0 - rut.dark * (1.0 - rut_under);
+#endif
     var shaded = ((in.flags >> 26u) & 1u) != 0u;
     var lit = ((in.flags >> 19u) & 1u) != 0u;
     var smooth_n = ((in.flags >> 20u) & 1u) != 0u;
@@ -733,16 +829,24 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             g_metal = mix(g_metal, map_orm.b, map_up);
             g_coat = mix(g_coat, map_orm.a, map_up);
         }
+        // OMC only: the ruts in soft ground. Their slopes tip the light as the relief does, faded with it; a trench's
+        // floor sees less of the sky; pressed ground is smoother.
+        if rut.dark + abs(rut.height) > 0.0 {
+            n = normalize(n + vec3<f32>(-rut.slope.x, 0.0, -rut.slope.y) * (pbr_fade * view.pbr.w));
+            g_ao *= 1.0 - RUT_AO_PER_FT * max(-rut.height, 0.0);
+            g_rough *= 1.0 - RUT_SMOOTHER * clamp(rut.dark / RUT_PRESSED_DARK, 0.0, 1.0);
+        }
 #ifdef GROUND_WEATHER
         let albedo_lit = rgb * (1.0 - mirrored_a);
         // Snow overrides the underlying tile's PBR properties.
         g_rough = mix(g_rough, 0.70, snow);
         g_metal = mix(g_metal, 0.0, snow);
         g_coat = mix(g_coat, 0.16, snow);
-        let live_wet = wet * (1.0 - snow) * (1.0 - pool);
+        // A mud rut's trench is wet, at the least.
+        let live_wet = max(wet, rut.mud * RUT_MUD_WET) * (1.0 - snow) * (1.0 - pool);
 #else
         let albedo_lit = rgb;
-        let live_wet = view.pbr.x;
+        let live_wet = max(view.pbr.x, rut.mud * RUT_MUD_WET);
 #endif
         let view_dir = normalize(view.eye.xyz - in.world);
         var g_surf = PbrSurface(albedo_lit, n, g_rough, g_metal, g_coat, 0.12, g_ao, g_f0, 0.0);
@@ -759,6 +863,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #ifdef POOLS
         rgb += pbr_pools_light(g_surf, in.world, view_dir);
 #endif
+        rgb *= rut_keep;
 #ifdef GROUND_WEATHER
         rgb += emitted;
 #endif
@@ -777,6 +882,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #endif
     } else {
+#ifdef GROUND_PBR
+        rgb *= rut_keep;
+#endif
 #ifdef GROUND_WEATHER
         // A ground that is not lit: what it mirrors is laid over what it draws (`SHINE`).
         rgb = rgb * (1.0 - mirrored_a) + emitted;

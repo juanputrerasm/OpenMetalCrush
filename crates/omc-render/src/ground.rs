@@ -14,7 +14,9 @@
 //! - **PBR material layers** (docs/PBR_MATERIALS.md): an OpenMetalCrush desktop addition with no OpenMTM2
 //!   counterpart. Each slot's values (rows 1 and 2 of `place`) and, where a material pack gives its ground texture
 //!   maps, a normal and an ORM map from one texture array (row 3, `upload_terrain_maps`), laid over the tile or over
-//!   the world. The ground boxes' faces take both as the ground does.
+//!   the world. The ground boxes' faces take both as the ground does. The ground (not the boxes) also takes the ruts
+//!   the tires leave in soft ground as ground pressed down, from the soft ground's map (tire_tracks.rs `SoftMap`, bound
+//!   by `set_ruts`; docs/PBR_MATERIALS.md, "Ruts in soft ground").
 //!
 //! The pipelines are built on a thread while the track loads (`prepare`), as the world's are.
 
@@ -133,7 +135,7 @@ pub struct GroundKey {
     /// Screen-Space Reflections on Rain puddles (`SSR` define and group 3 binding).
     pub ssr: bool,
     /// Physically based terrain material layers (`GROUND_PBR` define, per-slot properties in rows 1 to 3 of `place`, the
-    /// terrain maps at binding 17).
+    /// terrain maps at binding 17, the soft ground's map at binding 18).
     pub pbr: bool,
 }
 
@@ -191,14 +193,23 @@ struct GroundUniform {
     /// The grain's share map over the ground (`share_map`): its corner (scene x, z), and 1 over its width and depth in
     /// feet; all 0 where there is none.
     share_map: [f32; 4],
+    /// With PBR material layers, the soft ground's map (`set_ruts`): its corner (scene x, z), 1 while it is drawn, 1
+    /// over its width (feet); all 0 where there is none.
+    ruts: [f32; 4],
 }
 
 /// The ground's bind group layout (ground.wgsl group 1); with `pbr` (PBR material layers, `GROUND_PBR`) also the terrain
-/// maps' array (binding 17), bound whether or not the track has maps, so that the layout is the key's alone. Without it
-/// the ground reads 16 sampled textures in its fragment stage at the least (5 in the view's group, 11 here: wgpu's
-/// default `max_sampled_textures_per_shader_stage`), and the maps' array makes 17 (2 more each with Reflective water's
-/// bed and Screen-Space Reflections): a desktop adapter's limits, which the renderer asks for, hold them.
+/// maps' array (binding 17), bound whether or not the track has maps, and the soft ground's map (binding 18), bound
+/// whether or not it is made, so that the layout is the key's alone. Without them the ground reads 16 sampled textures
+/// in its fragment stage at the least (5 in the view's group, 11 here: wgpu's default
+/// `max_sampled_textures_per_shader_stage`), and the two maps make 18 (2 more each with Reflective water's bed and
+/// Screen-Space Reflections): a desktop adapter's limits, which the renderer asks for, hold them.
 pub fn bind_layout(d: &wgpu::Device, pbr: bool) -> wgpu::BindGroupLayout {
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ground"), entries: &layout_entries(pbr) })
+}
+
+/// The entries of `bind_layout`.
+fn layout_entries(pbr: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
     let f = wgpu::ShaderStages::FRAGMENT;
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
     let tex = |binding: u32, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
@@ -238,12 +249,16 @@ pub fn bind_layout(d: &wgpu::Device, pbr: bool) -> wgpu::BindGroupLayout {
     if pbr {
         // The terrain maps (`GroundPbrMaps`): a normal and an ORM a pair.
         entries.push(tex(TERRAIN_MAPS_BINDING, arr));
+        // The soft ground's map (tire_tracks.rs `SoftMap`).
+        entries.push(tex(RUT_MAP_BINDING, d2));
     }
-    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ground"), entries: &entries })
+    entries
 }
 
 /// The terrain maps' binding in group 1 (ground.wgsl `terrain_maps`), with `GROUND_PBR`.
 const TERRAIN_MAPS_BINDING: u32 = 17;
+/// The soft ground's map's binding in group 1 (ground.wgsl `rut_map`), with `GROUND_PBR`.
+const RUT_MAP_BINDING: u32 = 18;
 /// The rows of the table of slots (`place`): where each slot's tile is; with PBR material layers its values in rows 1
 /// and 2 and its terrain maps in row 3.
 const PLACE_ROWS_PBR: u32 = 4;
@@ -654,7 +669,33 @@ pub struct Ground {
     /// The puddle map and the cloud noise, for what goes under the puddles (ground-surface.js `pools`: the ruts), with
     /// "Rain puddles" on a level that has puddles. The same textures the ground reads.
     pools: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// What its bind group binds, kept to make it again over another soft ground's map (`set_ruts`), and which map it
+    /// binds now (0: none).
+    parts: GroupParts,
+    rut_map: u64,
     pub bytes: u64,
+}
+
+/// What the ground's bind group binds (`Ground::new`): its views and samplers by binding, and with PBR material layers
+/// what stands in the soft ground's map's place until it is made (a texel of untouched ground).
+struct GroupParts {
+    views: Vec<(u32, wgpu::TextureView)>,
+    samplers: Vec<(u32, wgpu::Sampler)>,
+    no_ruts: Option<wgpu::TextureView>,
+}
+
+impl GroupParts {
+    /// The bind group over `uniform` and the soft ground's map `ruts` (or none, the stand-in).
+    fn group(&self, d: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, ruts: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        let mut entries: Vec<wgpu::BindGroupEntry> = vec![wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() }];
+        entries.extend(self.views.iter().map(|(b, v)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::TextureView(v) }));
+        entries.extend(self.samplers.iter().map(|(b, s)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::Sampler(s) }));
+        if let Some(blank) = &self.no_ruts {
+            entries.push(wgpu::BindGroupEntry { binding: RUT_MAP_BINDING, resource: wgpu::BindingResource::TextureView(ruts.unwrap_or(blank)) });
+        }
+        entries.sort_by_key(|e| e.binding);
+        d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ground"), layout, entries: &entries })
+    }
 }
 
 /// The grain's share map's texel, feet: a cell of the game's ground (`share_map`).
@@ -1066,32 +1107,25 @@ impl Ground {
             mapped_at_creation: false,
         });
         q.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&uniform));
-        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ground"),
-            layout: &pipelines.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(tile_view(0)) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&tile_sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&cloud) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&detail) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&noise_sampler) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&detail_sampler) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&shares_view) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&puddles) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&shelter) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&map_sampler) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(sky_view) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&sky_sampler) },
-                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(tile_view(1)) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(tile_view(2)) },
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(tile_view(3)) },
-                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&place) },
-            ]
-            .into_iter()
-            .chain(terrain_maps.as_ref().map(|v| wgpu::BindGroupEntry { binding: TERRAIN_MAPS_BINDING, resource: wgpu::BindingResource::TextureView(v) }))
-            .collect::<Vec<_>>(),
-        });
+        let mut views = vec![
+            (0, tile_view(0).clone()),
+            (3, cloud.clone()),
+            (4, detail.clone()),
+            (7, shares_view),
+            (8, puddles.clone()),
+            (9, shelter),
+            (11, sky_view.clone()),
+            (13, tile_view(1).clone()),
+            (14, tile_view(2).clone()),
+            (15, tile_view(3).clone()),
+            (16, place),
+        ];
+        views.extend(terrain_maps.map(|v| (TERRAIN_MAPS_BINDING, v)));
+        // With PBR material layers, untouched ground where the soft ground's map is not yet made (pbr_ruts.rs
+        // `SOFT_MAP`: no cut, no berm, no mud, all the light left).
+        let no_ruts = key.pbr.then(|| texture_2d(d, q, "no ruts", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 0, 255]));
+        let parts = GroupParts { views, samplers: vec![(1, tile_sampler), (5, noise_sampler), (6, detail_sampler), (10, map_sampler), (12, sky_sampler)], no_ruts };
+        let group = parts.group(d, &pipelines.layout, &uniform_buf, None);
         let contact_on = pipelines.contact.is_some();
         let pools = (key.puddles && gw.puddles.as_ref().is_some_and(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize)).then(|| (puddles.clone(), cloud.clone()));
         let mut clock = GroundClock::new(key.puddles, key.snow);
@@ -1122,8 +1156,35 @@ impl Ground {
             }),
             shade_count: 0,
             pools,
+            parts,
+            rut_map: 0,
             bytes,
         }
+    }
+
+    /// With PBR material layers, the soft ground's map the ruts drew (tire_tracks.rs `Ruts::soft_map`: its view and
+    /// which map it is), or none, and where it lies (`Ruts::soft_uniform`: its corner, scene x and z, 1 while it is drawn,
+    /// 1 over its width): its bind group made again when the map is another. Without them, nothing.
+    pub fn set_ruts(&mut self, d: &wgpu::Device, map: Option<(&wgpu::TextureView, u64)>, at: [f32; 4]) {
+        if !self.pipelines.key.pbr {
+            return;
+        }
+        let id = map.map_or(0, |m| m.1);
+        if id != self.rut_map {
+            self.group = self.parts.group(d, &self.pipelines.layout, &self.uniform_buf, map.map(|m| m.0));
+            self.rut_map = id;
+        }
+        self.uniform.ruts = if map.is_some() { at } else { [0.0; 4] };
+    }
+
+    /// The sky the ground's light reflects (its puddles' mirror, its PBR light): the dome's art, or a texel of nothing.
+    pub fn sky_view(&self) -> &wgpu::TextureView {
+        self.parts.views.iter().find(|(b, _)| *b == 11).map(|(_, v)| v).expect("the sky is bound")
+    }
+
+    /// The sky's colour over its top this frame (`uGfxSkyCap`), linear.
+    pub fn sky_cap(&self) -> [f32; 4] {
+        self.uniform.sky_cap
     }
 
     /// Its pipelines, kept for the next race (`Renderer::load_track`).
@@ -1472,5 +1533,47 @@ mod tests {
         assert!((down[0] as i32 - 128).abs() <= 1 && (down[1] as i32 - 128).abs() <= 1 && down[2] >= 254, "{down:?}");
         let orm: Vec<u8> = [[200, 100, 0, 255], [100, 50, 255, 255], [200, 100, 0, 255], [100, 50, 255, 255]].concat();
         assert_eq!(map_mip(&orm, 2, false), [150, 75, 128, 255]);
+    }
+
+    /// Without PBR material layers the ground binds what it always did; with them the terrain maps and the soft ground's
+    /// map besides, and its shader reads the soft ground's map only then.
+    #[test]
+    fn the_soft_grounds_map_is_bound_only_with_pbr() {
+        let bindings = |pbr: bool| layout_entries(pbr).iter().map(|e| e.binding).collect::<Vec<_>>();
+        assert_eq!(bindings(false), (0..=16).collect::<Vec<u32>>());
+        assert_eq!(bindings(true), (0..=18).collect::<Vec<u32>>());
+        let src = GROUND.1;
+        let maps = src.find("@group(1) @binding(17)").unwrap();
+        let (begins, ends) = (src[..maps].rfind("#ifdef GROUND_PBR").unwrap(), maps + src[maps..].find("#endif").unwrap());
+        let ruts = src.find("@group(1) @binding(18) var rut_map").unwrap();
+        assert!(begins < ruts && ruts < ends && !src[begins..ruts].contains("#endif"), "the soft ground's map is GROUND_PBR's alone");
+    }
+
+    /// The numbers ground.wgsl's ruts in soft ground take are the rules' (`const NAME: f32 = value;`).
+    #[test]
+    fn the_shader_has_the_ruts_numbers() {
+        use omc_rules::particles::{PLOUGH_MAP, RUT};
+        use omc_rules::pbr_ruts::{SOFT_LOOK, SOFT_MAP};
+        let src = GROUND.1;
+        let get = |name: &str| -> f64 {
+            let key = format!("const {name}: ");
+            let line = src.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("no {name}"));
+            line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap_or_else(|_| panic!("{name}"))
+        };
+        let close = |name: &str, want: f64| assert!((get(name) - want).abs() < 1e-6, "{name}: {} against {want}", get(name));
+        close("RUT_CUT_FT", SOFT_MAP.cut_ft);
+        close("RUT_BERM_FT", SOFT_MAP.berm_ft);
+        close("RUT_TEXEL_FT", SOFT_MAP.texel_ft);
+        close("RUT_EDGE", PLOUGH_MAP.edge);
+        close("RUT_AO_PER_FT", SOFT_LOOK.ao_per_ft);
+        close("RUT_SMOOTHER", SOFT_LOOK.smoother);
+        close("RUT_PRESSED_DARK", SOFT_LOOK.pressed_dark);
+        close("RUT_MUD_WET", SOFT_LOOK.mud_wet);
+        close("RUT_POOL_RAMP", SOFT_LOOK.pool_ramp);
+        close("RUT_UNDER_WATER_0", RUT.under_water[0]);
+        close("RUT_UNDER_WATER_1", RUT.under_water[1]);
+        close("RUT_UNDER_WATER_FT", RUT.under_water_ft);
+        // The relief fades as the ground's own (`pbr_fade`).
+        assert!(src.contains(&format!("let pbr_fade = 1.0 - smoothstep({:.1}, {:.1}, pbr_dist);", SOFT_LOOK.relief_ft[0], SOFT_LOOK.relief_ft[1])));
     }
 }

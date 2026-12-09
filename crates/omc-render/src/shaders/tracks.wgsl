@@ -12,11 +12,26 @@
 //
 // The texture reads in branches take their gradients from the point's own place, as GLSL's implicit ones would; the
 // map has no smaller copies and is read at its own level.
+//
+// TRACK_PBR, with PBR material layers on the ground (an OpenMetalCrush desktop addition with no OpenMTM2 counterpart,
+// docs/PBR_MATERIALS.md "Ruts in soft ground", omc-rules pbr_ruts.rs): a rut in soft ground (dust, mud) is drawn into
+// the soft ground's map about the eye (`vs_soft`, `fs_soft`), which the ground reads as ground pressed down; within it
+// the rut's ribbon gives way to the ground, blended over the map's last `EDGE`, but for the tread's lugs, which it
+// still draws at the picture's own size. Ploughed snow is lit as the ground's PBR path lights the snow beside it.
 #import omc::view::{view, sun_shadow}
 #import omc::light::{lambert, tone}
 #ifdef POOLS
 // The lights on the ground (light.wgsl): the headlights' pools, the start gantry's light.
 #import omc::light::pools_light
+#endif
+#ifdef TRACK_PBR
+#import omc::pbr::{PbrSurface, pbr_sun_light, pbr_indirect_light}
+#ifdef POOLS
+#import omc::pbr::pbr_pools_light
+#endif
+#ifdef REALISTIC_SKY
+#import omc::view::sky_round_uv
+#endif
 #endif
 #ifdef VOLUMETRIC
 #import omc::fog as fog
@@ -36,6 +51,13 @@ struct Tracks {
     scour: vec4<f32>,
     // The ground where a hollow goes down to it (`uScourGround`), linear.
     scour_ground: vec4<f32>,
+#ifdef TRACK_PBR
+    // The soft ground's map (tire_tracks.rs `SoftMap`): its corner (scene x, z), 1 while it is drawn, 1 over its width
+    // (feet).
+    soft: vec4<f32>,
+    // The sky's colour over its top, linear (the ground's `sky_cap`), for the light the snow reflects.
+    sky_cap: vec4<f32>,
+#endif
 };
 
 @group(1) @binding(0) var<uniform> tracks: Tracks;
@@ -55,6 +77,11 @@ struct Tracks {
 // Where water stands, as the ground draws it (render/ground-surface.js `POOL_GLSL`): its puddle map.
 @group(1) @binding(8) var puddles: texture_2d<f32>;
 #endif
+#ifdef TRACK_PBR
+// The sky the ground's PBR light reflects (ground.wgsl `sky_art`), and its sampler.
+@group(1) @binding(9) var sky_art: texture_2d_array<f32>;
+@group(1) @binding(10) var sky_sampler: sampler;
+#endif
 
 // A track lies this far over the ground, feet, so the ground does not cut it (`LIFT_FT`).
 const LIFT_FT: f32 = 0.06;
@@ -63,6 +90,9 @@ const EACH: u32 = 12u;
 const PATCH_EACH: u32 = 16u;
 // How hard a tire pressed and how deep the snow settles, in whole numbers of this many to the unit (`MARK_SCALE`).
 const MARK_SCALE: f32 = 10000.0;
+// A piece's flags (tire_tracks.rs): it lies on the ice over the water (`aTrackMark`'s 1); on a bridge's deck (OMC only).
+const ON_ICE: u32 = 1u;
+const ON_DECK: u32 = 2u;
 
 // The numbers below are omc-rules' (tire_tracks.rs checks them): `RUT`, `TRACK_WIDTH_FT`, `TREAD_REPEAT_FT`
 // (particles.rs).
@@ -118,6 +148,23 @@ const FRAY_FT: f32 = 6.0;
 const FRAY_DEPTH_FT: f32 = 0.14;
 const SOFT_DEPTH_FT: f32 = 0.2;
 const CREEPS_UNTIL: f32 = 0.1;
+#ifdef TRACK_PBR
+// `SOFT_RUT`, `PRESS_MOST`, `SOFT_MAP`, `SNOW_PBR` (pbr_ruts.rs).
+const SOFT_DUST_FT: f32 = 0.05;
+const SOFT_MUD_FT: f32 = 0.25;
+const SOFT_DUST_BERM: f32 = 0.25;
+const SOFT_MUD_BERM: f32 = 0.4;
+const SOFT_SHOULDER: f32 = 0.15;
+const SOFT_BERM_REACH: f32 = 0.25;
+const SOFT_BERM_PEAK: f32 = 0.3;
+const PRESS_MOST: f32 = 1.5;
+const SOFT_CUT_FT: f32 = 0.6;
+const SOFT_BERM_FT: f32 = 0.25;
+const SNOW_ROUGHNESS: f32 = 0.7;
+const SNOW_CLEARCOAT: f32 = 0.16;
+const SNOW_CLEARCOAT_ROUGHNESS: f32 = 0.12;
+const SNOW_F0: f32 = 0.043264;
+#endif
 
 // The derivatives across the picture of the point's place on the ground (scene x, z), set first in each fragment stage
 // for the reads in its branches.
@@ -204,6 +251,38 @@ fn mapped_at(xz: vec2<f32>) -> f32 {
     let edge = min(uv, 1.0 - uv);
     return tracks.plough.z * smoothstep(0.01, EDGE, min(edge.x, edge.y));
 }
+
+#ifdef TRACK_PBR
+// How much of a soft rut at scene (x, z) the ground draws from the soft ground's map (ground.wgsl `rut_read`, which
+// reckons it the same way): none off it or while it is not drawn, less over the last `EDGE` of the way to its edge.
+fn soft_mapped_at(xz: vec2<f32>) -> f32 {
+    let uv = (xz - tracks.soft.xy) * tracks.soft.w;
+    let edge = min(uv, 1.0 - uv);
+    return tracks.soft.z * smoothstep(0.01, EDGE, min(edge.x, edge.y));
+}
+
+// Where a point at scene (x, z) `xz` falls on the soft ground's map, -1 to 1 across it, as `plough_clip`.
+fn soft_clip(xz: vec2<f32>) -> vec4<f32> {
+    let at = (xz - tracks.soft.xy) * tracks.soft.w * 2.0 - 1.0;
+    return vec4<f32>(at.x, -at.y, 0.0, 1.0);
+}
+
+// The light the snow reflects along `way` from a surface `roughness` rough, as the ground has it (ground.wgsl
+// `ground_pbr_env`): the sky's picture blurred by the roughness, and the ground's light below the horizon.
+fn snow_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let mip = clamp(roughness * 5.0, 0.0, 5.0);
+#ifdef REALISTIC_SKY
+    let sky_c = textureSampleLevel(sky_art, sky_sampler, sky_round_uv(way, mip), 0, mip).rgb;
+#else
+    let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.06);
+    let around = atan2(way.x, -way.z) / 6.2831853;
+    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, tracks.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
+#endif
+    let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
+    return mix(ground_c, sky_c, smoothstep(-0.2, 0.08, way.y)) * view.pbr.z;
+}
+#endif
 
 // How far along the eye's line `ray`, through a lid at `world` standing `over` feet over snow `snow` deep, it meets the
 // snow, as the map has it: in steps, then halving the last step (`trackMarch`). The snow lay level under the lid, so how
@@ -431,14 +510,26 @@ fn track_output(lit: vec3<f32>, cover: f32, dark: f32, f: vec4<f32>) -> vec4<f32
 
 // A lit colour `c` facing `n` at `world` (geometric normal `geo`, view depth `depth`) as the ground lights the snow:
 // the sun let through by the hills' shadows, the sky's and the ground's light, the lights on the ground, the curve.
+// With PBR material layers, as the ground's PBR path lights the snow that covers it (ground.wgsl: the snow's
+// roughness, metal and clear coat, `SNOW_PBR`), its light reflected as the ground reflects it.
 fn lit_as_ground(c: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, depth: f32) -> vec3<f32> {
     var shadow = 1.0;
     if dot(n, view.sun.xyz) > 0.0 {
         shadow = sun_shadow(world, geo, depth);
     }
+#ifdef TRACK_PBR
+    let v = normalize(view.eye.xyz - world);
+    let s = PbrSurface(c, n, SNOW_ROUGHNESS, 0.0, SNOW_CLEARCOAT, SNOW_CLEARCOAT_ROUGHNESS, 1.0, SNOW_F0, 0.0);
+    let back = reflect(-v, n);
+    var rgb = pbr_sun_light(s, v, shadow) + pbr_indirect_light(s, v, snow_env(back, SNOW_ROUGHNESS), snow_env(back, SNOW_CLEARCOAT_ROUGHNESS));
+#ifdef POOLS
+    rgb += pbr_pools_light(s, world, v);
+#endif
+#else
     var rgb = lambert(c, n, shadow);
 #ifdef POOLS
     rgb += c * pools_light(world, n) / 3.14159265;
+#endif
 #endif
     return tone(rgb);
 }
@@ -453,8 +544,8 @@ struct RutIn {
     @location(2) lie: vec4<f32>,
     // The way across the track, in the scene's x and z.
     @location(3) across: vec2<f32>,
-    // What it was laid on, how hard the tire pressed and how deep the snow settles (both in `MARK_SCALE`ths), 1 where
-    // the piece lies on the ice over the water (`aTrackMark`).
+    // What it was laid on, how hard the tire pressed and how deep the snow settles (both in `MARK_SCALE`ths), and its
+    // flags: `ON_ICE` where the piece lies on the ice over the water (`aTrackMark`), `ON_DECK` on a bridge's deck.
     @location(4) mark: vec4<u32>,
 };
 
@@ -470,6 +561,10 @@ struct RutOut {
     // How far the trench's floor lies under the snow's surface (`vTrackDeep`); how high this point of the ribbon stands
     // over the snow and how deep the snow is now (`vTrackOver`); how high the ridges stand (`vTrackRidge`).
     @location(6) deep: vec4<f32>,
+#ifdef TRACK_PBR
+    // 1 for a rut the soft ground's map holds: in dust or mud, not on a deck.
+    @location(7) @interpolate(flat) soft: f32,
+#endif
 };
 
 // `VERTEX_LIFT`, `VERTEX`: the snow that is down lifts a track as it lifts the ground. A rut in deep snow lies on the
@@ -490,7 +585,7 @@ fn vs_main(v: RutIn) -> RutOut {
     let dist = length(world - view.eye.xyz);
     // Whole until the ring comes round near it, and then fades; far off it is not drawn. One on the ice goes with the ice
     // when it thaws.
-    let shown = life * (1.0 - smoothstep(tracks.ring.z, tracks.ring.w, dist)) * (1.0 - step(0.5, f32(v.mark.w)) * (1.0 - tracks.more.x));
+    let shown = life * (1.0 - smoothstep(tracks.ring.z, tracks.ring.w, dist)) * (1.0 - f32(v.mark.w & ON_ICE) * (1.0 - tracks.more.x));
     var o: RutOut;
     o.uv = v.uv;
     o.mark = vec4<f32>(laid, shown);
@@ -499,6 +594,9 @@ fn vs_main(v: RutIn) -> RutOut {
     o.world = world;
     o.across = v.across;
     o.deep = vec4<f32>(trench.z - trench.y, LIFT_FT + raise, snow, trench.y);
+#ifdef TRACK_PBR
+    o.soft = select(0.0, 1.0, (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & ON_DECK) == 0u);
+#endif
     o.clip = view.view_proj * vec4<f32>(world, 1.0);
     if shown <= 0.0 {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -514,6 +612,14 @@ fn fs_main(i: RutOut) -> @location(0) vec4<f32> {
     gdy = dpdy(i.world.xz);
     let uvdx = dpdx(i.uv);
     let uvdy = dpdy(i.uv);
+#ifdef TRACK_PBR
+    // A rut in soft ground within the soft ground's map is the ground's own there: the ribbon gives way to it, but for
+    // its lugs.
+    var given = 0.0;
+    if i.soft > 0.5 {
+        given = soft_mapped_at(i.world.xz);
+    }
+#endif
     let fogged = track_fog(i.world, i.depth, i.clip.xy);
     let u = i.uv.x;
     // The floor of the rut, and where its walls stand: toward the middle from either side.
@@ -652,6 +758,16 @@ fn fs_main(i: RutOut) -> @location(0) vec4<f32> {
     }
     cover *= press;
     dark = min(dark * press, 0.9);
+#ifdef TRACK_PBR
+    if given > 0.0 {
+        // The ground has darkened the floor between the lugs and the foot of each wall, as much as the map gives it
+        // (`fs_soft`, pbr_ruts.rs `soft_dark`); the ribbon darkens the rest (`lug_dark`), so that the two leave the light
+        // the ribbon alone left: the lugs, read from the tread as the ribbon reads them, at the picture's own size.
+        let shares = select(vec2<f32>(EARTH_0, EARTH_1), vec2<f32>(MUD_0, MUD_1), kind > 1.5);
+        let ground_dark = min((floor_in * shares.x + WALL * (left + right)) * press, 0.9) * given;
+        dark = max(dark - ground_dark, 0.0) / (1.0 - ground_dark);
+    }
+#endif
 #ifdef TRACK_POOLS
     // Under standing water a rut is seen through it, the less the deeper it lies: the water's face, which the ground has
     // drawn already, lies over it.
@@ -728,6 +844,63 @@ fn fs_plough(i: PloughOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(ridge, trench, 0.0, 0.0);
 }
+
+#ifdef TRACK_PBR
+struct SoftOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // How deep its trench, how high its berms (feet), how hard it was pressed (all as it fades), how much of it is mud.
+    @location(1) cut: vec4<f32>,
+};
+
+// Each piece of rut in soft ground drawn into the soft ground's map flat, from above, out to its berms' feet (the
+// points the ridges have in the snow; off the snow the ribbon's own lie at its edges): its trench as deep as how hard
+// the tire pressed, filling in as the rut fades, as its ribbon fades (pbr_ruts.rs `soft_trench`). Not on a deck, whose
+// ground is its own, nor where the ice it lay on has gone.
+@vertex
+fn vs_soft(v: RutIn) -> SoftOut {
+    let laid = laid_of(v.mark);
+    let life = life_of(v.index, EACH, tracks.ring.x, tracks.more.y, tracks.more.z) * (1.0 - f32(v.mark.w & ON_ICE) * (1.0 - tracks.more.x));
+    let mud = select(0.0, 1.0, v.mark.x == 2u);
+    let press = clamp(laid.y, 0.0, PRESS_MOST) * life;
+    var o: SoftOut;
+    o.uv = v.uv;
+    o.cut = vec4<f32>(mix(SOFT_DUST_FT, SOFT_MUD_FT, mud) * press, mix(SOFT_DUST_FT * SOFT_DUST_BERM, SOFT_MUD_FT * SOFT_MUD_BERM, mud) * press, laid.y * life, mud * life);
+    o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    if (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & ON_DECK) == 0u && press > 0.0 {
+        o.clip = soft_clip(v.pos.xz);
+    }
+    return o;
+}
+
+// Four numbers, of which the map keeps the larger each but the last, which it multiplies (pbr_ruts.rs `SOFT_MAP`): red,
+// how deep the trench lies, as the root of its share of `SOFT_CUT_FT`; green, how high a berm stands, its share of
+// `SOFT_BERM_FT`; blue, how much is a mud rut's trench; alpha, how much of the ground's light the rut leaves. Across a
+// rut (`soft_profile`): its floor, a wall up the tire's rounded shoulder to the rim, and a berm out to its foot. It
+// darkens its own width as its ribbon does with no lug pressed (`soft_dark`): the lugs are the ribbon's, which a quarter
+// foot a point would blur.
+@fragment
+fn fs_soft(i: SoftOut) -> @location(0) vec4<f32> {
+    let u = i.uv.x;
+    let edge = min(u, 1.0 - u);
+    var cut = 0.0;
+    var berm = 0.0;
+    var dark = 0.0;
+    var trench = 0.0;
+    if edge >= 0.0 {
+        trench = hermite(0.0, SOFT_SHOULDER, edge);
+        cut = i.cut.x * trench;
+        let floor_in = smoothstep(0.02, 0.2, u) * hermite(0.98, 0.8, u);
+        let walls = exp(-sq((u - 0.12) / 0.08)) + exp(-sq((u - 0.88) / 0.08));
+        let floor_share = select(EARTH_0, MUD_0, i.cut.w > 0.0);
+        dark = min((floor_in * floor_share + WALL * walls) * i.cut.z, 0.9);
+    } else {
+        let t = -edge / SOFT_BERM_REACH;
+        berm = i.cut.y * hermite(0.0, SOFT_BERM_PEAK, t) * hermite(1.0, SOFT_BERM_PEAK, t);
+    }
+    return vec4<f32>(sqrt(clamp(cut / SOFT_CUT_FT, 0.0, 1.0)), clamp(berm / SOFT_BERM_FT, 0.0, 1.0), i.cut.w * trench, 1.0 - dark);
+}
+#endif
 
 struct PatchIn {
     @builtin(vertex_index) index: u32,

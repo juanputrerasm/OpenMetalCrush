@@ -443,6 +443,11 @@ impl Here<'_> {
     fn rut_on_ice(&self, x: f64, z: f64, y: f64) -> bool {
         self.iced(self.floor(x, z, y), x, z)
     }
+    /// Whether a rut under something at height `y` lies on a bridge's deck (OMC only: with PBR material layers a rut in
+    /// soft ground is the ground pressed down, which a deck is not; omc-rules `pbr_ruts`).
+    fn rut_on_deck(&self, x: f64, z: f64, y: f64) -> bool {
+        self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some())
+    }
     fn rut_snow(&self, x: f64, z: f64, y: f64) -> f64 {
         if self.rut_on_ice(x, z, y) {
             0.0
@@ -633,8 +638,8 @@ impl RaceEffects {
                     // Coming to a puddle, a rut runs out into the water (`puddleRut`).
                     let wading = if here.weather == RAIN && rk != TrackKind::Rubber { puddle_rut(here.puddle_at(hub[0], hub[2])) } else { 1.0 };
                     let press = if stood == Stood::Hard { sliding } else { 1.0 + RUT.slide_deeper * sliding } * wading;
-                    let (ground, snow_depth, on_ice) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y));
-                    let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice };
+                    let (ground, snow_depth, on_ice, on_deck) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_on_deck(x, z, y));
+                    let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, on_deck: &on_deck };
                     self.ring.lay(&mut state.ruts[k], hub[0], hub[2], rk, press, hub[1], t.tread, &g);
                 }
             }
@@ -1285,8 +1290,8 @@ impl RaceEffects {
             state.scour_chain = ScourChain::default();
             return;
         };
-        let (ground, snow_depth, on_ice) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y));
-        let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice };
+        let (ground, snow_depth, on_ice, on_deck) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_on_deck(x, z, y));
+        let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, on_deck: &on_deck };
         for step in scour_steps(state.scour.as_ref(), scour_shape(&body.outline, body.depth_ft)) {
             if step.drag.is_none() {
                 state.scour_chain = ScourChain::default();

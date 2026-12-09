@@ -324,6 +324,14 @@ mod tests {
             (TRACKS, &["NATURAL_LIGHT", "TRACK_SNOW_LINE"]),
             (TRACKS, &["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_SNOW_LINE", "POOLS", "VOLUMETRIC"]),
             (TRACKS, &["TRACK_SNOW_LINE", "VOLUMETRIC", "RT_SHADOWS"]),
+            // With PBR material layers: the soft ground's map, and ploughed snow lit as the ground's PBR path lights it,
+            // under either sky, by the lamps with their shadows by rays.
+            (TRACKS, &["NATURAL_LIGHT", "TRACK_PBR"]),
+            (TRACKS, &["TRACK_PBR"]),
+            (TRACKS, &["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_SNOW_LINE", "TRACK_PBR", "POOLS", "VOLUMETRIC", "REALISTIC_SKY"]),
+            (TRACKS, &["NATURAL_LIGHT", "TRACK_SNOW_LINE", "TRACK_PBR", "POOLS", "RT_SHADOWS", "RT_LAMP_SHADOWS"]),
+            // The ground's PBR path without the weather (its wetness from the view alone), with the ruts' map.
+            (crate::ground::GROUND, &["GROUND_PBR"]),
             (CLASSIC_EFFECTS, &[]),
             (CLASSIC_EFFECTS, &["LINEAR_OUT"]),
             (WORLD, &["VOLUMETRIC"]),
@@ -409,6 +417,32 @@ mod tests {
                 assert_eq!(group, Some(1), "the post pass's rays are its group 1");
             }
         }
+    }
+
+    /// Without PBR material layers the ruts' shader is as it was: nothing bound past the puddle map, no soft ground's map
+    /// drawn, the same stages; with them the sky and the soft ground's map's drawing besides.
+    #[test]
+    fn the_ruts_take_pbr_only_with_its_switch() {
+        let mut s = Shaders::new().unwrap();
+        let mut module = |defs: &[&str]| {
+            let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
+            s.composer.make_naga_module(NagaModuleDescriptor { source: TRACKS.1, file_path: TRACKS.0, shader_type: ShaderType::Wgsl, shader_defs, ..Default::default() }).unwrap()
+        };
+        let stages = ["vs_main", "fs_main", "vs_plough", "fs_plough", "vs_patch", "fs_patch", "vs_patch_plough", "fs_patch_plough"];
+        for defs in [&["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_SNOW_LINE", "POOLS", "VOLUMETRIC", "REALISTIC_SKY"][..], &[]] {
+            let m = module(defs);
+            let most = m.global_variables.iter().filter_map(|(_, g)| g.binding.as_ref().filter(|b| b.group == 1).map(|b| b.binding)).max();
+            assert!(most <= Some(8), "{defs:?}: {most:?}");
+            assert_eq!(m.entry_points.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), stages, "{defs:?}");
+            // The ribbons' fragment stage takes what it always took.
+            let fs = m.entry_points.iter().find(|e| e.name == "fs_main").unwrap();
+            let wgpu::naga::TypeInner::Struct { members, .. } = &m.types[fs.function.arguments[0].ty].inner else { panic!("RutOut") };
+            assert_eq!(members.len(), 8, "{defs:?}");
+        }
+        let m = module(&["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_PBR", "POOLS"]);
+        assert!(m.entry_points.iter().any(|e| e.name == "vs_soft") && m.entry_points.iter().any(|e| e.name == "fs_soft"));
+        let bound: Vec<u32> = m.global_variables.iter().filter_map(|(_, g)| g.binding.as_ref().filter(|b| b.group == 1).map(|b| b.binding)).collect();
+        assert!(bound.contains(&9) && bound.contains(&10));
     }
 
     /// The lit world turns a smooth normal by the side of the face drawn (three.js `faceDirection`, gl_FrontFacing),

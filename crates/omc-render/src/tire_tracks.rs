@@ -21,6 +21,13 @@
 //! ground.rs `Ground::pools`); ploughed snow is drawn only where the ground draws the snow (`TRACK_SNOW_LINE`: the ground's
 //! own reckoning, ground.wgsl `snow_shown`) and is lit as the ground lights it.
 //!
+//! With PBR material layers (OpenMetalCrush's own desktop addition, no OpenMTM2 counterpart: docs/PBR_MATERIALS.md,
+//! "Ruts in soft ground", omc-rules `pbr_ruts`), a rut in soft ground (dust, mud) off a bridge's deck is also drawn into
+//! the soft ground's map about the eye (`SoftMap`: the ploughed snow's reach and schedule, four bytes a texel), which the
+//! ground reads as ground pressed down; within it the rut's ribbon gives way to the ground but for the tread's lugs,
+//! which it still draws at the picture's own size (omc-rules `pbr_ruts::lug_dark`). Its outer points, which off the snow
+//! nothing draws, lie at its berms' feet for the map. Without PBR the ruts are drawn exactly as OpenMTM2 draws them.
+//!
 //! Departures: a replay's film has a ring of its own as the race has (replay.js makes another `createTireTracks`), but
 //! the two share one map, drawn from the ring that is shown and drawn afresh when the film opens or closes; OpenMTM2
 //! makes one with each. Without the map OpenMTM2 lets a tire ride in another's rut in the snow and lay none (`inRut`,
@@ -29,6 +36,7 @@
 use crate::shader::{Shaders, TRACKS};
 use bytemuck::{Pod, Zeroable};
 use omc_rules::particles::{TrackKind, PLOUGH_MAP, TRACK_FADE_FT, TRACK_WIDTH_FT, TREAD_REPEAT_FT};
+use omc_rules::pbr_ruts::{is_soft, SOFT_ACROSS_U, SOFT_MAP_BYTES, SOFT_RUT};
 use omc_rules::ploughed_snow::{across_u, patch_drag, patch_points, patch_reach_ft, ploughs, PloughMapClock, ACROSS_U, MARK_SCALE, PART, PATCH_EACH, PATCH_FADE, PATCH_SIDE, SNOW_ACROSS_FT};
 use omc_rules::snow_scour::{scour_lid, Scour, SCOUR_POOL};
 use omc_rules::tire_effects::{edge_holds, track_level, TRACK_BREAK_FT, TRACK_FADE_PIECES, TRACK_LONGEST_FT, TRACK_POOL, TRACK_PRESS_SAME, TRACK_STEP_FT, TRACK_TRUE_FT};
@@ -43,6 +51,19 @@ const RIDGE_INDICES: usize = 24;
 const PATCH_INDICES: usize = (PATCH_SIDE - 1) * (PATCH_SIDE - 1) * 6;
 /// The ploughed snow's map: half floats (`HalfFloatType`), four numbers a texel.
 const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The soft ground's map: a byte each of four numbers a texel (omc-rules `SOFT_MAP`), its side and reach the ploughed
+/// snow's: 16 MiB.
+const SOFT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// A piece is drawn into the soft ground's map as one strip from its left berm's foot to its right's: the six points
+/// across it lie on one line, its texture's u along it in step.
+const SOFT_INDICES: usize = 6;
+/// Each soft ground's map made has its own number, so the ground knows when it must bind another (`Ruts::soft_map`).
+static NEXT_SOFT_MAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A piece's flags, the last of `RutVertex::mark`: it lies on the ice over the level's water (`aTrackMark`'s 1); it
+/// lies on a bridge's deck (OMC only: a rut there stays a ribbon with PBR material layers, drawn into no map).
+pub const ON_ICE: u16 = 1;
+pub const ON_DECK: u16 = 2;
 
 /// One point of a piece, 36 bytes as OpenMTM2 keeps it.
 #[repr(C)]
@@ -57,7 +78,7 @@ pub struct RutVertex {
     /// The way across the track, scene x and z, in 32767ths (`aTrackAcross`).
     pub across: [i16; 2],
     /// What it was laid on (`TrackKind`), how hard the tire pressed and how deep the snow settles there (`MARK_SCALE`ths
-    /// of the unit, of a foot), and 1 where the piece lies on the ice (`aTrackMark`).
+    /// of the unit, of a foot), and its flags (`ON_ICE` where the piece lies on the ice: `aTrackMark`; `ON_DECK`).
     pub mark: [u16; 4],
 }
 
@@ -96,7 +117,7 @@ struct Open {
     v0: f64,
     kind: TrackKind,
     press: f64,
-    icy: bool,
+    flags: u16,
     /// The way across at its near edge (`nearWay`).
     near_way: [f64; 2],
 }
@@ -106,7 +127,7 @@ struct Open {
 pub struct Strip {
     last: Option<[f64; 2]>,
     edge: Option<Edge>,
-    icy_edge: bool,
+    edge_flags: u16,
     way: Option<[f64; 2]>,
     along: f64,
     kind: Option<TrackKind>,
@@ -116,11 +137,13 @@ pub struct Strip {
 
 /// What the ruts stand on, under a tire at height `y`: `ground(x, z, y)` the height a rut lies at (a bridge's deck it is
 /// over, the ice over the water, else the bare ground); `snow_depth(x, z, y)` how deep the drawn ground has the snow
-/// settle there (none on a deck or the ice); `on_ice(x, z, y)` whether it is the ice over the level's water.
+/// settle there (none on a deck or the ice); `on_ice(x, z, y)` whether it is the ice over the level's water; `on_deck(x,
+/// z, y)` whether it is a bridge's deck (OMC only: a rut there is not the ground's to press down).
 pub struct RutGround<'a> {
     pub ground: &'a dyn Fn(f64, f64, f64) -> f64,
     pub snow_depth: &'a dyn Fn(f64, f64, f64) -> f64,
     pub on_ice: &'a dyn Fn(f64, f64, f64) -> bool,
+    pub on_deck: &'a dyn Fn(f64, f64, f64) -> bool,
 }
 
 /// A body's own chain of hollows (tire-effects.js `scourChain`): where the last lid over its drag was laid (game x, z).
@@ -139,6 +162,10 @@ pub struct RutRing {
     begun: u64,
     snow_begun: Option<u64>,
     ridged_begun: Option<u64>,
+    /// The count when the last rut in soft ground off a deck was written, and where each written since the last frame
+    /// lies (game x, z) and how far about it the soft ground's map must reach to hold it (as `ploughed_at`).
+    soft_begun: Option<u64>,
+    soft_at: Vec<[f64; 3]>,
     dirty: Vec<Written>,
     /// Where each piece or hollow that ploughs the snow written since the last frame lies (game x, z) and how far about
     /// it the map must reach to hold it, feet: the map is drawn again if it is on it (`ploughLaid`).
@@ -161,6 +188,8 @@ impl Default for RutRing {
             begun: 0,
             snow_begun: None,
             ridged_begun: None,
+            soft_begun: None,
+            soft_at: Vec::new(),
             dirty: vec![(0, [RutVertex::default(); EACH], [2; RIDGE_INDICES])],
             ploughed_at: Vec::new(),
             patch_head: 0,
@@ -172,23 +201,27 @@ impl Default for RutRing {
 }
 
 /// The six points across a track at game (x, z), going the way (px, pz) is square to (a unit vector, to its left), under
-/// a tire at height `y` (`edgeAcross`), and whether any lies on the ice. In snow (`ridges`): a ridge's foot, its crest,
-/// the lid's left edge, its right edge, the other ridge's crest and foot; off snow the rut's left edge three times and
-/// its right edge three times. `tread` is how wide the tire is against a stock truck's: the whole track is that much
-/// narrower.
+/// a tire at height `y` (`edgeAcross`), and its flags: `ON_ICE` where any lies on the ice, `ON_DECK` on a deck. In snow
+/// (`ridges`): a ridge's foot, its crest, the lid's left edge, its right edge, the other ridge's crest and foot; off snow
+/// the rut's left edge three times and its right edge three times. `tread` is how wide the tire is against a stock
+/// truck's: the whole track is that much narrower.
 #[allow(clippy::too_many_arguments)]
-fn edge_across(x: f64, z: f64, px: f64, pz: f64, ridges: bool, y: f64, tread: f64, g: &RutGround) -> (Edge, bool) {
+fn edge_across(x: f64, z: f64, px: f64, pz: f64, ridges: bool, y: f64, tread: f64, g: &RutGround) -> (Edge, u16) {
     let point = |x: f64, z: f64| [x, (g.ground)(x, z, y), z, (g.snow_depth)(x, z, y)];
+    let flags = |at: &[(f64, f64)]| {
+        let icy = at.iter().any(|&(x, z)| (g.on_ice)(x, z, y));
+        let deck = at.iter().any(|&(x, z)| (g.on_deck)(x, z, y));
+        (icy as u16 * ON_ICE) | (deck as u16 * ON_DECK)
+    };
     if ridges {
         let at = SNOW_ACROSS_FT.map(|out| (x + px * out * tread, z + pz * out * tread));
-        let icy = at.iter().any(|&(x, z)| (g.on_ice)(x, z, y));
-        return (at.map(|(x, z)| point(x, z)), icy);
+        return (at.map(|(x, z)| point(x, z)), flags(&at));
     }
     let half = TRACK_WIDTH_FT / 2.0 * tread;
     let (l, r) = ((x + px * half, z + pz * half), (x - px * half, z - pz * half));
-    let icy = (g.on_ice)(l.0, l.1, y) || (g.on_ice)(r.0, r.1, y);
+    let on = flags(&[l, r]);
     let (l, r) = (point(l.0, l.1), point(r.0, r.1));
-    ([l, l, l, r, r, r], icy)
+    ([l, l, l, r, r, r], on)
 }
 
 /// A number to the card as a whole number of `MARK_SCALE`ths (`mark`).
@@ -222,6 +255,12 @@ impl RutRing {
         self.snow_begun.is_some_and(|b| self.begun - b < TRACK_POOL as u64) || self.patch_begun > 0
     }
 
+    /// Whether the soft ground's map is wanted (with PBR material layers): some rut in the ring lies in soft ground off
+    /// a deck.
+    pub fn softens(&self) -> bool {
+        self.soft_begun.is_some_and(|b| self.begun - b < TRACK_POOL as u64)
+    }
+
     /// The hollows' ring's next place, and how many hollows are drawn.
     pub fn patch_head(&self) -> usize {
         self.patch_head
@@ -247,10 +286,10 @@ impl RutRing {
     }
 
     /// Write the piece at place `q`: from edge `from` to edge `to`, the way across each in `ways`, along the texture from
-    /// `v0` to `v1`, laid on `kind` pressing `press`, any of it on the ice (`icy`); `ridged`, a rut in the snow, whose
-    /// edges have ridges (`writePiece`).
+    /// `v0` to `v1`, laid on `kind` pressing `press`, its `flags` (any of it on the ice, on a deck); `ridged`, a rut in
+    /// the snow, whose edges have ridges (`writePiece`).
     #[allow(clippy::too_many_arguments)]
-    fn write_piece(&mut self, q: usize, from: &Edge, to: &Edge, ways: [[f64; 2]; 2], v0: f64, v1: f64, kind: TrackKind, press: f64, icy: bool, ridged: bool) {
+    fn write_piece(&mut self, q: usize, from: &Edge, to: &Edge, ways: [[f64; 2]; 2], v0: f64, v1: f64, kind: TrackKind, press: f64, flags: u16, ridged: bool) {
         // The ground's own lie under the rut, for its light: square to its width and its length (the scene mirrors z).
         let (ax, ay, az) = (from[3][0] - from[2][0], from[3][1] - from[2][1], -(from[3][2] - from[2][2]));
         let (bx, by, bz) = (to[2][0] - from[2][0], to[2][1] - from[2][1], -(to[2][2] - from[2][2]));
@@ -266,18 +305,39 @@ impl RutRing {
         let snorm16 = |v: f64| (v * 32767.0).round().clamp(-32767.0, 32767.0) as i16;
         let lie = [snorm8(ux / size), snorm8(uy / size), snorm8(uz / size)];
         let pressed = mark(press);
+        // OMC only: off the snow a rut in soft ground has its outer points at its berms' feet, out from its edges along
+        // the line across them (`SOFT_ACROSS_U`), for the soft ground's map; the ribbon is drawn from its edges alone.
+        let soft = !ridged && is_soft(kind);
         let mut points = [RutVertex::default(); EACH];
         for (e, edge) in [from, to].into_iter().enumerate() {
+            let (l, r) = (edge[2], edge[3]);
             for (k, p) in edge.iter().enumerate() {
-                let u = if ridged { across_u(SNOW_ACROSS_FT[k]) } else { ACROSS_U[k] };
+                let mut p = *p;
+                if soft && k != 2 && k != 3 {
+                    let (side, out) = if k < 2 { (l, -SOFT_RUT.berm_reach) } else { (r, SOFT_RUT.berm_reach) };
+                    p = [side[0] + (r[0] - l[0]) * out, side[1], side[2] + (r[2] - l[2]) * out, side[3]];
+                }
+                let u = if ridged {
+                    across_u(SNOW_ACROSS_FT[k])
+                } else if soft {
+                    SOFT_ACROSS_U[k]
+                } else {
+                    ACROSS_U[k]
+                };
                 points[e * 6 + k] = RutVertex {
                     pos: [p[0] as f32, p[1] as f32, -p[2] as f32],
                     uv: [u as f32, if e == 0 { v0 } else { v1 } as f32],
                     lie: [lie[0], lie[1], lie[2], snorm8(PART[k])],
                     across: [snorm16(ways[e][0]), snorm16(ways[e][1])],
-                    mark: [kind as u16, pressed, mark(p[3]), icy as u16],
+                    mark: [kind as u16, pressed, mark(p[3]), flags],
                 };
             }
+        }
+        // While any rut in soft ground off a deck is in the ring the soft ground's map is drawn (with PBR material
+        // layers), and drawn again when one is laid on it, as the ploughed snow's.
+        if soft && flags & ON_DECK == 0 {
+            self.soft_begun = Some(self.begun);
+            self.soft_at.push([to[2][0], to[2][2], PLOUGH_MAP.redraw_ft + TRACK_LONGEST_FT]);
         }
         // Each strip from its two points on the near edge to its two on the far edge (the far edge's are six on); ridges
         // not drawn are the rut's first point over and over.
@@ -320,21 +380,21 @@ impl RutRing {
             return false;
         }
         let (px, pz) = (-lz / long, lx / long);
-        let (to, icy) = edge_across(x, z, px, pz, ridges, y, strip.tread, g);
+        let (to, to_flags) = edge_across(x, z, px, pz, ridges, y, strip.tread, g);
         if !track_level(&to, (g.ground)(x, z, y)) || !edge_holds(&open.from, &to, &open.to, TRACK_TRUE_FT) || !open.passed.iter().all(|e| edge_holds(&open.from, &to, e, TRACK_TRUE_FT)) {
             return false;
         }
         let passed = open.to;
         open.passed.push(passed);
         open.to = to;
-        open.icy |= icy;
+        open.flags |= to_flags;
         let v1 = open.v0 + long / TREAD_REPEAT_FT;
         let way = [-px, pz];
-        let (q, from, v0, open_press, all_icy, near_way) = (open.q, open.from, open.v0, open.press, open.icy, open.near_way);
-        self.write_piece(q, &from, &to, [near_way, way], v0, v1, kind, open_press, all_icy, ridges);
+        let (q, from, v0, open_press, all_flags, near_way) = (open.q, open.from, open.v0, open.press, open.flags, open.near_way);
+        self.write_piece(q, &from, &to, [near_way, way], v0, v1, kind, open_press, all_flags, ridges);
         strip.last = Some([x, z]);
         strip.edge = Some(to);
-        strip.icy_edge = icy;
+        strip.edge_flags = to_flags;
         strip.way = Some(way);
         strip.along = v1 % 64.0;
         true
@@ -375,11 +435,11 @@ impl RutRing {
         strip.open = None;
         // The piece starts on the last one's far edge, so the two share it; a strip's first starts square to its own way.
         let joined = strip.edge.filter(|_| strip.kind == Some(kind));
-        let (from, from_icy) = match joined {
-            Some(e) => (e, strip.icy_edge),
+        let (from, from_flags) = match joined {
+            Some(e) => (e, strip.edge_flags),
             None => edge_across(last[0], last[1], px, pz, ridges, y, tread, g),
         };
-        let (to, to_icy) = edge_across(x, z, px, pz, ridges, y, tread, g);
+        let (to, to_flags) = edge_across(x, z, px, pz, ridges, y, tread, g);
         // Never off a deck's edge or across a ledge: the strip ends, and begins again where the ground is level.
         if !track_level(&to, (g.ground)(x, z, y)) || (joined.is_none() && !track_level(&from, (g.ground)(last[0], last[1], y))) {
             strip.last = Some([x, z]);
@@ -401,12 +461,12 @@ impl RutRing {
             (Some(_), Some(w)) => w,
             _ => way,
         };
-        let icy = from_icy || to_icy;
-        self.write_piece(q, &from, &to, [near_way, way], v0, v1, kind, press, icy, ridges);
-        strip.open = Some(Open { q, from, to, passed: Vec::new(), start: last, v0, kind, press, icy, near_way });
+        let flags = from_flags | to_flags;
+        self.write_piece(q, &from, &to, [near_way, way], v0, v1, kind, press, flags, ridges);
+        strip.open = Some(Open { q, from, to, passed: Vec::new(), start: last, v0, kind, press, flags, near_way });
         strip.last = Some([x, z]);
         strip.edge = Some(to);
-        strip.icy_edge = to_icy;
+        strip.edge_flags = to_flags;
         strip.kind = Some(kind);
         strip.way = Some(way);
         strip.along = v1 % 64.0;
@@ -456,6 +516,11 @@ impl RutRing {
     pub fn take_ploughed_at(&mut self) -> Vec<[f64; 3]> {
         std::mem::take(&mut self.ploughed_at)
     }
+
+    /// Where the ruts in soft ground off a deck written since the last frame lie (as `take_ploughed_at`), taken.
+    pub fn take_soft_at(&mut self) -> Vec<[f64; 3]> {
+        std::mem::take(&mut self.soft_at)
+    }
 }
 
 #[repr(C)]
@@ -466,6 +531,10 @@ struct TracksUniform {
     plough: [f32; 4],
     scour: [f32; 4],
     scour_ground: [f32; 4],
+    /// With PBR material layers (tracks.wgsl `TRACK_PBR`): the soft ground's map as `plough` has the ploughed snow's,
+    /// and the sky's colour over its top (the ground's `sky_cap`).
+    soft: [f32; 4],
+    sky_cap: [f32; 4],
 }
 
 /// What `Ruts::new` reads of the ground (render/scenery.js `particles`).
@@ -480,6 +549,10 @@ pub struct RutInputs<'a> {
     pub snow_line: bool,
     /// The level's own colour (game/lighting.js `meanTone`), where a hollow goes down to the ground.
     pub ground_tone: [f32; 3],
+    /// With PBR material layers on the ground (ground.rs `GroundKey::pbr`): the sky its PBR light reflects
+    /// (`Ground::sky_view`), which ploughed snow reflects too; and then ruts in soft ground are drawn into the soft
+    /// ground's map. None without them.
+    pub pbr_sky: Option<&'a wgpu::TextureView>,
 }
 
 /// What the ruts are drawn with this frame (`update`'s options).
@@ -495,6 +568,8 @@ pub struct RutFrame {
     pub eye: Option<[f64; 3]>,
     pub dt: f64,
     pub lite: bool,
+    /// With PBR material layers, the sky's colour over its top, linear (ground.rs `Ground::sky_cap`).
+    pub sky_cap: [f32; 4],
 }
 
 /// The ruts on the GPU: each ring's buffers, the indices and pipelines they share, the tread and the ploughed snow's
@@ -515,9 +590,22 @@ pub struct Ruts {
     resources: RingResources,
     /// The ploughed snow's map, once it has been drawn.
     map: Option<wgpu::TextureView>,
+    /// With PBR material layers, what draws the soft ground's map, and the map once it has been drawn.
+    soft: Option<SoftMap>,
     race: GpuRing,
     film: Option<GpuRing>,
     pub bytes: u64,
+}
+
+/// The soft ground's map (with PBR material layers, omc-rules `pbr_ruts`): what draws it (`vs_soft`, `fs_soft`: the
+/// larger of what is there and what is drawn, the last number multiplied), its indices and bind group layout, and the
+/// map and its number once it has been made, the first time it is drawn: a race with no rut in soft ground has none.
+struct SoftMap {
+    writer: wgpu::RenderPipeline,
+    indices: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
+    view: Option<wgpu::TextureView>,
+    id: u64,
 }
 
 /// What every ring's bind groups share.
@@ -532,6 +620,8 @@ struct RingResources {
     no_map: wgpu::TextureView,
     puddles: Option<wgpu::TextureView>,
     scour_ground: [f32; 4],
+    /// With PBR material layers, the sky the ground's PBR light reflects, and how it is read (as the ground reads it).
+    sky: Option<(wgpu::TextureView, wgpu::Sampler)>,
 }
 
 /// A ring on the GPU: its points, its ridges' indices, its hollows, its uniform and bind groups, what is drawn of it, and
@@ -548,6 +638,11 @@ struct GpuRing {
     patch_count: usize,
     clock: PloughMapClock,
     corner: [f64; 2],
+    /// With PBR material layers: what the soft ground's map's drawing binds, when it is drawn from this ring and about
+    /// where.
+    soft_group: Option<wgpu::BindGroup>,
+    soft_clock: PloughMapClock,
+    soft_corner: [f64; 2],
 }
 
 /// The tread as a texture: 1 where a lug presses (`treadTexture`), from the game's `TREAD` art (RGBA, `side` square), or
@@ -625,25 +720,56 @@ fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The tracks shader's defines: the world's `defines`, and what the ruts read of the ground (`Ruts::new`): its puddles,
+/// its snow's line, its PBR material layers.
+fn track_defines(defines: &[&'static str], puddles: bool, snow_line: bool, pbr: bool) -> Vec<&'static str> {
+    let mut defines = defines.to_vec();
+    if puddles {
+        defines.push("TRACK_POOLS");
+    }
+    if snow_line {
+        defines.push("TRACK_SNOW_LINE");
+    }
+    if pbr {
+        defines.push("TRACK_PBR");
+    }
+    defines
+}
+
+/// A ring's bind group layout's entries (tracks.wgsl group 1): the uniform, the tread, the noises, the ploughed snow's
+/// map; the puddle map where the ground draws the puddles; with PBR material layers the sky and its sampler.
+fn ring_entries(puddles: bool, pbr: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut entries = vec![uniform_entry(), texture_entry(1), sampler_entry(2), texture_entry(3), texture_entry(4), sampler_entry(5), texture_entry(6), sampler_entry(7)];
+    if puddles {
+        entries.push(texture_entry(8));
+    }
+    if pbr {
+        entries.push(wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, ..texture_entry(9) });
+        entries.push(sampler_entry(10));
+    }
+    entries
+}
+
+/// The soft ground's map's indices: each piece one strip, from its left berm's foot to its right's (`SOFT_INDICES`).
+fn soft_indices() -> Vec<u32> {
+    (0..TRACK_POOL as u32)
+        .flat_map(|p| {
+            let o = p * EACH as u32;
+            [o, o + 5, o + 11, o, o + 11, o + 6]
+        })
+        .collect()
+}
+
 impl Ruts {
     /// The ruts' pipelines and buffers for pictures of `format` (with its sRGB encoding, as the world draws) and
     /// `samples`, with the world's `defines`; `tread` the game's `TREAD` art, or none; `inputs` what they read of the
     /// ground.
     #[allow(clippy::too_many_arguments)]
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, defines: &[&'static str], format: wgpu::TextureFormat, samples: u32, tread: Option<(&[u8], u32)>, inputs: RutInputs) -> Result<Ruts, String> {
-        let mut defines = defines.to_vec();
-        if inputs.puddles.is_some() {
-            defines.push("TRACK_POOLS");
-        }
-        if inputs.snow_line {
-            defines.push("TRACK_SNOW_LINE");
-        }
+        let pbr = inputs.pbr_sky.is_some();
+        let defines = track_defines(defines, inputs.puddles.is_some(), inputs.snow_line, pbr);
         let module = shaders.module(d, TRACKS, &defines)?;
-        let mut entries = vec![uniform_entry(), texture_entry(1), sampler_entry(2), texture_entry(3), texture_entry(4), sampler_entry(5), texture_entry(6), sampler_entry(7)];
-        if inputs.puddles.is_some() {
-            entries.push(texture_entry(8));
-        }
-        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tracks"), entries: &entries });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tracks"), entries: &ring_entries(inputs.puddles.is_some(), pbr) });
         // The map's drawing reads only the uniform and the snow's grain: the map it draws is not bound while it draws.
         let writer_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ploughed snow"), entries: &[uniform_entry(), texture_entry(3), sampler_entry(5)] });
         let empty = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ploughed snow: no view"), entries: &[] });
@@ -700,6 +826,27 @@ impl Ruts {
         };
         let plough = writer("ploughed snow", "vs_plough", "fs_plough", &rut_vb);
         let patch_plough = writer("ploughed snow: scours", "vs_patch_plough", "fs_patch_plough", &patch_vb);
+        // With PBR material layers, the soft ground's map: flat, from above, the cut, the berm and the mud the larger of
+        // what is there and what is drawn, the light the ground keeps multiplied by what is drawn (as the ribbons
+        // darken it twice over where they cross). It reads the uniform and the tread.
+        let soft = pbr.then(|| {
+            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("soft ground"), entries: &[uniform_entry(), texture_entry(1), sampler_entry(2)] });
+            let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("soft ground"), bind_group_layouts: &[Some(&empty), Some(&layout)], immediate_size: 0 });
+            let times = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
+            let writer = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("soft ground"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_soft"), compilation_options: Default::default(), buffers: &rut_vb },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_soft"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: SOFT_FORMAT, blend: Some(wgpu::BlendState { color: max, alpha: times }), write_mask: wgpu::ColorWrites::ALL })] }),
+                multiview_mask: None,
+                cache: crate::pipeline_cache::get(d),
+            });
+            let indices = wgpu::util::DeviceExt::create_buffer_init(d, &wgpu::util::BufferInitDescriptor { label: Some("soft ground"), contents: bytemuck::cast_slice(&soft_indices()), usage: wgpu::BufferUsages::INDEX });
+            SoftMap { writer, indices, layout, view: None, id: 0 }
+        });
         // Every piece's rut: the strip between its lid's edges.
         let rut_index: Vec<u32> = (0..TRACK_POOL as u32)
             .flat_map(|p| {
@@ -793,17 +940,33 @@ impl Ruts {
             no_map,
             puddles: inputs.puddles.cloned(),
             scour_ground: [tone[0], tone[1], tone[2], 0.0],
+            // As the ground reads its sky (ground.rs).
+            sky: inputs.pbr_sky.map(|v| {
+                let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("tracks' sky"),
+                    address_mode_u: wgpu::AddressMode::Repeat,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    ..Default::default()
+                });
+                (v.clone(), sampler)
+            }),
         };
-        let race = gpu_ring(d, &layout, &writer_layout, &resources, None);
-        let bytes = VERTEX_BYTES + RIDGE_BYTES + PATCH_BYTES + (rut_index.len() * 4 + patch_index.len() * 4) as u64 + texels.len() as u64;
-        Ok(Ruts { ruts, patches, plough, patch_plough, rut_indices, patch_indices, layout, writer_layout, no_view, resources, map: None, race, film: None, bytes })
+        let soft_layout = soft.as_ref().map(|s| &s.layout);
+        let race = gpu_ring(d, &layout, &writer_layout, soft_layout, &resources, None);
+        let soft_bytes = if soft.is_some() { (TRACK_POOL * SOFT_INDICES * 4) as u64 } else { 0 };
+        let bytes = VERTEX_BYTES + RIDGE_BYTES + PATCH_BYTES + (rut_index.len() * 4 + patch_index.len() * 4) as u64 + texels.len() as u64 + soft_bytes;
+        Ok(Ruts { ruts, patches, plough, patch_plough, rut_indices, patch_indices, layout, writer_layout, no_view, resources, map: None, soft, race, film: None, bytes })
     }
 
-    /// A replay's film opens with a ring of its own (`open`), let go as it closes; the race's is kept. The map is drawn
+    /// A replay's film opens with a ring of its own (`open`), let go as it closes; the race's is kept. The maps are drawn
     /// afresh from the ring then shown.
     pub fn film(&mut self, d: &wgpu::Device, open: bool) {
-        self.film = open.then(|| gpu_ring(d, &self.layout, &self.writer_layout, &self.resources, self.map.as_ref()));
+        self.film = open.then(|| gpu_ring(d, &self.layout, &self.writer_layout, self.soft.as_ref().map(|s| &s.layout), &self.resources, self.map.as_ref()));
         self.race.clock.forget();
+        self.race.soft_clock.forget();
     }
 
     /// Once a frame before the world's pass (`update`): what was laid since the last frame goes to the GPU, into the
@@ -832,17 +995,94 @@ impl Ruts {
         if let Some(c) = corner {
             gpu.corner = c;
         }
+        // With PBR material layers, the soft ground's map the same way, while any rut in the ring lies in soft ground.
+        let soft_laid = ring.take_soft_at();
+        let mut soft_corner = None;
+        if self.soft.is_some() {
+            let laid = soft_laid.iter().any(|p| gpu.soft_clock.covers(p[0], p[1], p[2]));
+            soft_corner = gpu.soft_clock.draw(eye.unwrap_or_default(), eye.is_some() && ring.softens(), f.dt, laid, f.lite);
+            if let Some(c) = soft_corner {
+                gpu.soft_corner = c;
+            }
+        }
         let u = TracksUniform {
             ring: [ring.head() as f32, f.snow_down, TRACK_FADE_FT[0] as f32, TRACK_FADE_FT[1] as f32],
             more: [f.ice as u8 as f32, TRACK_POOL as f32, TRACK_FADE_PIECES as f32, f.filled],
             plough: [gpu.corner[0] as f32, gpu.corner[1] as f32, gpu.clock.drawn() as u8 as f32, (1.0 / PloughMapClock::WIDTH_FT) as f32],
             scour: [ring.patch_head() as f32, SCOUR_POOL as f32, PATCH_FADE as f32, 0.0],
             scour_ground: self.resources.scour_ground,
+            soft: soft_at(gpu),
+            sky_cap: f.sky_cap,
         };
         q.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&u));
         if corner.is_some() {
             self.draw_map(d, q, film);
         }
+        if soft_corner.is_some() {
+            self.draw_soft_map(d, q, film);
+        }
+    }
+
+    /// With PBR material layers, the soft ground's map once it has been made, for the ground to read (ground.rs
+    /// `Ground::set_ruts`), and its number (another map, another number).
+    pub fn soft_map(&self) -> Option<(&wgpu::TextureView, u64)> {
+        self.soft.as_ref().and_then(|s| s.view.as_ref().map(|v| (v, s.id)))
+    }
+
+    /// Where the soft ground's map lies as it was last drawn from the ring shown (the film's while a replay plays): its
+    /// corner (scene x, z), 1 while it is drawn, 1 over its width (feet).
+    pub fn soft_uniform(&self) -> [f32; 4] {
+        soft_at(self.film.as_ref().unwrap_or(&self.race))
+    }
+
+    /// Draw the soft ground's map from the race's ring or with `film` the replay's: made the first time, cleared to
+    /// untouched ground, then every piece in soft ground off a deck. Its own submission, before the frame's.
+    fn draw_soft_map(&mut self, d: &wgpu::Device, q: &wgpu::Queue, film: bool) {
+        let Some(soft) = self.soft.as_mut() else { return };
+        if soft.view.is_none() {
+            let side = PLOUGH_MAP.side;
+            soft.view = Some(
+                d.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("soft ground"),
+                    size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SOFT_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default()),
+            );
+            soft.id = NEXT_SOFT_MAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.bytes += SOFT_MAP_BYTES;
+        }
+        let Some(soft) = self.soft.as_ref() else { return };
+        let Some(gpu) = (if film { self.film.as_ref() } else { Some(&self.race) }) else { return };
+        let (Some(view), Some(group)) = (soft.view.as_ref(), gpu.soft_group.as_ref()) else { return };
+        let mut encoder = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("soft ground") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("soft ground"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.no_view, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.set_pipeline(&soft.writer);
+            pass.set_vertex_buffer(0, gpu.vertices.slice(..));
+            pass.set_index_buffer(soft.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..(gpu.pieces * SOFT_INDICES) as u32, 0, 0..1);
+        }
+        q.submit([encoder.finish()]);
     }
 
     /// The map made the first time it is drawn, and every ring's bind group then reading it.
@@ -956,11 +1196,22 @@ fn ring_group(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, r: &RingResource
     if let Some(p) = &r.puddles {
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(p) });
     }
+    if let Some((sky, sampler)) = &r.sky {
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(sky) });
+        entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(sampler) });
+    }
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tracks"), layout, entries: &entries })
 }
 
-/// A ring's buffers and bind groups (`Ruts::new`, `Ruts::film`).
-fn gpu_ring(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, writer_layout: &wgpu::BindGroupLayout, r: &RingResources, map: Option<&wgpu::TextureView>) -> GpuRing {
+/// The soft ground's map as a ring last drew it (`TracksUniform::soft`): its corner (scene x, z), 1 while it is drawn, 1
+/// over its width (feet).
+fn soft_at(gpu: &GpuRing) -> [f32; 4] {
+    [gpu.soft_corner[0] as f32, gpu.soft_corner[1] as f32, gpu.soft_clock.drawn() as u8 as f32, (1.0 / PloughMapClock::WIDTH_FT) as f32]
+}
+
+/// A ring's buffers and bind groups (`Ruts::new`, `Ruts::film`); `soft_layout` the soft ground's map's drawing's, with
+/// PBR material layers.
+fn gpu_ring(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, writer_layout: &wgpu::BindGroupLayout, soft_layout: Option<&wgpu::BindGroupLayout>, r: &RingResources, map: Option<&wgpu::TextureView>) -> GpuRing {
     let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let vertices = buffer("tracks", VERTEX_BYTES, wgpu::BufferUsages::VERTEX);
     let ridges = buffer("tracks' ridges", RIDGE_BYTES, wgpu::BufferUsages::INDEX);
@@ -976,7 +1227,18 @@ fn gpu_ring(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, writer_layout: &wg
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&r.noise_sampler) },
         ],
     });
-    GpuRing { vertices, ridges, patches, uniform, group, writer_group, pieces: 1, ridged: false, patch_count: 0, clock: PloughMapClock::default(), corner: [0.0; 2] }
+    let soft_group = soft_layout.map(|layout| {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("soft ground"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&r.tread) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&r.tread_sampler) },
+            ],
+        })
+    });
+    GpuRing { vertices, ridges, patches, uniform, group, writer_group, pieces: 1, ridged: false, patch_count: 0, clock: PloughMapClock::default(), corner: [0.0; 2], soft_group, soft_clock: PloughMapClock::default(), soft_corner: [0.0; 2] }
 }
 
 #[cfg(test)]
@@ -996,6 +1258,9 @@ mod tests {
     fn bare(_: f64, _: f64, _: f64) -> f64 {
         0.0
     }
+    fn ground(_: f64, _: f64, _: f64) -> bool {
+        false
+    }
 
     #[test]
     fn a_point_is_36_bytes_and_a_hollows_56() {
@@ -1007,7 +1272,7 @@ mod tests {
     #[test]
     fn a_straight_track_is_drawn_on_up_to_15_ft_and_a_bend_begins_a_piece() {
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=20 {
@@ -1036,14 +1301,14 @@ mod tests {
     #[test]
     fn a_jump_or_a_ledge_breaks_the_strip() {
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         ring.lay(&mut st, 0.0, 0.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         ring.lay(&mut st, 0.0, 30.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         assert_eq!(ring.head(), 0);
         let ledge = |x: f64, _: f64, _: f64| if x.abs() > 1.0 { 20.0 } else { 10.0 };
-        let g = RutGround { ground: &ledge, snow_depth: &s, on_ice: &ice };
+        let g = RutGround { ground: &ledge, snow_depth: &s, on_ice: &ice, on_deck: &ground };
         ring.lay(&mut st, 0.0, 34.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         assert_eq!(ring.head(), 0);
         RutRing::lift(&mut st);
@@ -1054,7 +1319,7 @@ mod tests {
     fn a_rut_in_deep_snow_has_ridges_and_ploughs_it() {
         let (h, ice) = (level, dry);
         let deep = |_: f64, _: f64, _: f64| 1.2;
-        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice };
+        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, on_deck: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=4 {
@@ -1084,7 +1349,7 @@ mod tests {
         assert_eq!(&ridges[18..], &[o + 4, o + 5, o + 11, o + 4, o + 11, o + 10]);
         // Snow too thin to plough: ridged all the same (the shader leaves thin snow flat), but no map.
         let thin = |_: f64, _: f64, _: f64| 0.05;
-        let g = RutGround { ground: &h, snow_depth: &thin, on_ice: &ice };
+        let g = RutGround { ground: &h, snow_depth: &thin, on_ice: &ice, on_deck: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=4 {
@@ -1097,7 +1362,7 @@ mod tests {
     fn a_hollow_is_laid_with_a_lid_and_its_drag_lidded_every_few_feet() {
         let (h, ice) = (level, dry);
         let deep = |_: f64, _: f64, _: f64| 1.5;
-        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice };
+        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, on_deck: &ground };
         let mut ring = RutRing::default();
         let mut chain = ScourChain::default();
         let shape = Scour { x: 50.0, z: 80.0, angle: 0.0, half_length_ft: 6.0, half_width_ft: 3.5, depth_ft: 0.6, drag: None };
@@ -1182,6 +1447,136 @@ mod tests {
         close("FRAY_DEPTH_FT", SNOW_LINE.fray_depth_ft);
         close("SOFT_DEPTH_FT", SNOW_LINE.soft_depth_ft);
         close("CREEPS_UNTIL", SNOW_LINE.creeps_until);
+        close("ON_ICE", ON_ICE as f64);
+        close("ON_DECK", ON_DECK as f64);
+        use omc_rules::pbr_ruts::{PRESS_MOST, SNOW_PBR, SOFT_MAP};
+        close("SOFT_DUST_FT", SOFT_RUT.dust_ft);
+        close("SOFT_MUD_FT", SOFT_RUT.mud_ft);
+        close("SOFT_DUST_BERM", SOFT_RUT.dust_berm);
+        close("SOFT_MUD_BERM", SOFT_RUT.mud_berm);
+        close("SOFT_SHOULDER", SOFT_RUT.shoulder);
+        close("SOFT_BERM_REACH", SOFT_RUT.berm_reach);
+        close("SOFT_BERM_PEAK", SOFT_RUT.berm_peak);
+        close("PRESS_MOST", PRESS_MOST);
+        close("SOFT_CUT_FT", SOFT_MAP.cut_ft);
+        close("SOFT_BERM_FT", SOFT_MAP.berm_ft);
+        close("SNOW_ROUGHNESS", SNOW_PBR.roughness);
+        close("SNOW_CLEARCOAT", SNOW_PBR.clearcoat);
+        close("SNOW_CLEARCOAT_ROUGHNESS", SNOW_PBR.clearcoat_roughness);
+        close("SNOW_F0", SNOW_PBR.f0());
+        // The soft ground's map is the ploughed snow's reach in four bytes a texel.
+        assert_eq!(SOFT_MAP.side, PLOUGH_MAP.side);
+        assert_eq!(SOFT_FORMAT.block_copy_size(None), Some(4));
+        assert_eq!(SOFT_MAP_BYTES, (PLOUGH_MAP.side * PLOUGH_MAP.side * 4) as u64);
+    }
+
+    /// Within the soft ground's map the map holds the trench and the darkening between the lugs, and the ribbon draws
+    /// the lugs over it (pbr_ruts.rs `soft_dark`, `lug_dark`): the map never reads the tread, and the ribbon is drawn
+    /// there still, darkening what the ground left of its own darkening.
+    #[test]
+    fn within_the_soft_map_the_ribbon_draws_only_the_lugs() {
+        let src = crate::shader::TRACKS.1;
+        let body = |name: &str| -> &str {
+            let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no {name}"));
+            &src[at..at + src[at..].find("\n}\n").unwrap()]
+        };
+        let soft = body("fs_soft");
+        assert!(!soft.contains("tread"), "the map holds no lugs");
+        assert!(soft.contains("let floor_share = select(EARTH_0, MUD_0, i.cut.w > 0.0);"));
+        assert!(soft.contains("dark = min((floor_in * floor_share + WALL * walls) * i.cut.z, 0.9);"));
+        assert!(soft.contains("cut = i.cut.x * trench;"));
+        let ribbon = body("fs_main");
+        assert!(!ribbon.contains("return vec4<f32>(0.0, 0.0, 0.0, 1.0);"), "the ribbon is drawn within the map");
+        assert!(ribbon.contains("let ground_dark = min((floor_in * shares.x + WALL * (left + right)) * press, 0.9) * given;"));
+        assert!(ribbon.contains("dark = max(dark - ground_dark, 0.0) / (1.0 - ground_dark);"));
+        // That is the rules' split, in the ribbon's own terms.
+        let (ribbon_dark, ground) = (omc_rules::pbr_ruts::ribbon_dark(TrackKind::Mud, 0.5, 1.0, 1.0), omc_rules::pbr_ruts::soft_dark(TrackKind::Mud, 0.5, 1.0));
+        assert!((omc_rules::pbr_ruts::lug_dark(ribbon_dark, ground) - (ribbon_dark - ground) / (1.0 - ground)).abs() < 1e-12);
+    }
+
+    /// Without PBR material layers the ruts are drawn as they always were: the same defines and bind group layout, and a
+    /// rut in soft ground drawn from its edges alone with no ridges. With them, the soft ground's map and the sky besides.
+    #[test]
+    fn without_pbr_the_ruts_are_drawn_as_before() {
+        assert_eq!(track_defines(&["NATURAL_LIGHT"], true, true, false), ["NATURAL_LIGHT", "TRACK_POOLS", "TRACK_SNOW_LINE"]);
+        assert!(track_defines(&[], false, false, false).is_empty());
+        assert_eq!(track_defines(&[], false, false, true), ["TRACK_PBR"]);
+        let bindings = |puddles: bool, pbr: bool| ring_entries(puddles, pbr).iter().map(|e| e.binding).collect::<Vec<_>>();
+        assert_eq!(bindings(false, false), (0..=7).collect::<Vec<u32>>());
+        assert_eq!(bindings(true, false), (0..=8).collect::<Vec<u32>>());
+        assert_eq!(bindings(true, true), (0..=10).collect::<Vec<u32>>());
+        // The ribbon is drawn from points 2, 3, 8 and 9 of each piece (`Ruts::new`'s indices), its ridges not at all,
+        // whatever lies outside it.
+        let (h, s, ice) = (level, bare, dry);
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        for kind in [TrackKind::Dust, TrackKind::Mud] {
+            let mut ring = RutRing::default();
+            let mut st = ring.strip();
+            for k in 0..=3 {
+                ring.lay(&mut st, 0.0, k as f64 * 3.0, kind, 1.0, 12.0, 1.0, &g);
+            }
+            let (q, points, ridges) = ring.take_dirty().into_iter().find(|d| d.0 == 0).unwrap();
+            assert!(ridges.iter().all(|&i| i == (q * EACH) as u32 + 2));
+            // Going along +z its left edge is game -x: the edges half the track's width out, at 0 and 1 across.
+            for (k, x, u) in [(2, -1.35, 0.0), (3, 1.35, 1.0), (8, -1.35, 0.0), (9, 1.35, 1.0)] {
+                assert!((points[k].pos[0] as f64 - x).abs() < 1e-5 && points[k].uv[0] == u, "{kind:?} {k}: {:?}", points[k]);
+                assert_eq!(points[k].mark, [kind as u16, 10000, 0, 0]);
+                assert_eq!(points[k].pos[1], 10.0);
+            }
+            // Its outer points, which nothing draws off the snow but the soft ground's map, at its berms' feet.
+            let foot = 1.35 + TRACK_WIDTH_FT * SOFT_RUT.berm_reach;
+            for (k, x) in [(0, -foot), (1, -foot), (4, foot), (5, foot), (6, -foot), (11, foot)] {
+                assert!((points[k].pos[0] as f64 - x).abs() < 1e-4 && points[k].uv[0] as f64 == SOFT_ACROSS_U[k % 6] as f32 as f64, "{k}: {:?}", points[k]);
+            }
+        }
+        // A rut on hard ground keeps the outer points on its edges.
+        let mut ring = RutRing::default();
+        let mut st = ring.strip();
+        for k in 0..=3 {
+            ring.lay(&mut st, 0.0, k as f64 * 3.0, TrackKind::Rubber, 1.0, 12.0, 1.0, &g);
+        }
+        let (_, points, _) = ring.take_dirty().into_iter().find(|d| d.0 == 0).unwrap();
+        assert!(points[0].pos == points[2].pos && points[5].pos == points[3].pos && points[0].uv[0] == ACROSS_U[0] as f32);
+        assert!(!ring.softens() && ring.take_soft_at().is_empty());
+    }
+
+    #[test]
+    fn a_rut_in_soft_ground_off_a_deck_wants_the_soft_grounds_map() {
+        let (h, s, ice) = (level, bare, dry);
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let mut ring = RutRing::default();
+        let mut st = ring.strip();
+        for k in 0..=3 {
+            ring.lay(&mut st, 0.0, k as f64 * 3.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
+        }
+        assert!(ring.softens() && !ring.ploughs());
+        let at = ring.take_soft_at();
+        assert!(!at.is_empty() && at.iter().all(|p| p[2] == PLOUGH_MAP.redraw_ft + TRACK_LONGEST_FT));
+        assert!(ring.take_soft_at().is_empty(), "taken");
+        // On a bridge's deck it is flagged and stays a ribbon: the map is not wanted for it.
+        let deck = |_: f64, _: f64, _: f64| true;
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &deck };
+        let mut ring = RutRing::default();
+        let mut st = ring.strip();
+        for k in 0..=3 {
+            ring.lay(&mut st, 0.0, k as f64 * 3.0, TrackKind::Dust, 1.0, 12.0, 1.0, &g);
+        }
+        assert!(!ring.softens() && ring.take_soft_at().is_empty());
+        let (_, points, _) = ring.take_dirty().into_iter().find(|d| d.0 == 0).unwrap();
+        assert!(points.iter().all(|p| p.mark[3] == ON_DECK));
+        // On the ice: its own flag, as before.
+        let wet = |_: f64, _: f64, _: f64| true;
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &wet, on_deck: &ground };
+        let mut ring = RutRing::default();
+        let mut st = ring.strip();
+        for k in 0..=3 {
+            ring.lay(&mut st, 0.0, k as f64 * 3.0, TrackKind::Ice, 1.0, 12.0, 1.0, &g);
+        }
+        let (_, points, _) = ring.take_dirty().into_iter().find(|d| d.0 == 0).unwrap();
+        assert!(points.iter().all(|p| p.mark[3] == ON_ICE) && !ring.softens());
+        // One strip a piece, from the left berm's foot to the right's.
+        assert_eq!(&soft_indices()[6..12], &[12, 17, 23, 12, 23, 18]);
+        assert_eq!(soft_indices().len(), TRACK_POOL * SOFT_INDICES);
     }
 
     #[test]

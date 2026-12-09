@@ -318,8 +318,9 @@ Code: `omc_rules::sky`, `omc_render::real_sky`, `shaders/sky_model.wgsl`, `sky_p
   as the snow beside it (the ground's light, sun shadow, puddles' light and fog). Departures: a replay's film keeps a
   ring of its own, as in OpenMTM2, but shares the race's map, drawn from the ring shown and afresh when the film opens
   or closes (OpenMTM2 makes a map with each); OpenMTM2's way without a map (`inRut`, `keepPloughed`: a tire in another's
-  snow rut lays none) is not ported, as OMC always has the map. With a PBR pack on the ground's snow, that snow is lit
-  by its material while ploughed snow keeps OpenMTM2's light. An OpenMTM2 bug is copied: a sliding tire's snow rut is
+  snow rut lays none) is not ported, as OMC always has the map. With PBR material layers on, ploughed snow is lit by
+  the ground's PBR snow light, as the snow beside it (docs/PBR_MATERIALS.md, "Ruts in soft ground"); with PBR off it
+  keeps OpenMTM2's light. An OpenMTM2 bug is copied: a sliding tire's snow rut is
   drawn brighter than the snow, in blocks (`docs/OPENMTM2_BUGS.md`). Cost: on an RX 9070 XT (Vulkan, 2560x1440, high),
   on ALASKA in snow, the world pass takes 0.75 ms (0.34 ms with tire tracks off) from 30 ft over ploughed ruts that fill
   most of the screen, and 0.52 ms (0.42 ms) from 120 ft; the map is drawn again in 0.07 ms (0.17 ms at most, 8100 pieces

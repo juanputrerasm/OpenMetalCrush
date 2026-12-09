@@ -65,6 +65,7 @@ pub mod names;
 pub mod noise_textures;
 pub mod options_lists;
 pub mod particles;
+pub mod pbr_ruts;
 pub mod ploughed_snow;
 pub mod profile;
 pub mod race_end;

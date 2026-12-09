@@ -16,6 +16,10 @@ impl Renderer {
     pub fn load_particles(&mut self, wanted: bool, tread: Option<(&[u8], u32)>) {
         self.particles = None;
         self.ruts = None;
+        // The ground lets go of the soft ground's map the ruts drew (PBR material layers).
+        if let Some(g) = self.track.as_mut().and_then(|t| t.ground.as_mut()) {
+            g.set_ruts(&self.device, None, [0.0; 4]);
+        }
         let on = wanted && self.visuals.on.particles && self.track.is_some();
         if self.depth_read != on {
             self.depth_read = on;
@@ -54,6 +58,9 @@ impl Renderer {
             puddles: ground.and_then(|g| g.pools()).map(|(puddles, _)| puddles),
             snow_line: ground.is_some_and(|g| g.key().snow),
             ground_tone: track.map_or([0.0; 3], |t| t.ground_tone),
+            // With PBR material layers on the ground, ruts in soft ground are its own, pressed down, and ploughed snow
+            // reflects its sky (docs/PBR_MATERIALS.md, "Ruts in soft ground").
+            pbr_sky: ground.filter(|g| g.key().pbr).map(|g| g.sky_view()),
         };
         match Ruts::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, &defines, key.format, key.samples, tread, inputs) {
             Ok(r) => self.ruts = Some(r),
@@ -123,11 +130,16 @@ impl Renderer {
 
     fn update_ruts_of(&mut self, ring: &mut RutRing, ice: bool, eye: [f64; 3], dt: f64, film: bool) {
         // How full the puddles a rut goes under are, and how much of the snow is down (the ground's `uGfx.y`, `uGfx.z`).
-        let gfx = self.track.as_ref().and_then(|t| t.ground.as_ref()).map_or([0.0; 4], |g| g.clock().uniform());
+        let ground = self.track.as_ref().and_then(|t| t.ground.as_ref());
+        let gfx = ground.map_or([0.0; 4], |g| g.clock().uniform());
         // A headset draws the map less often (`lite`).
-        let f = RutFrame { ice, filled: gfx[1], snow_down: gfx[2], eye: Some(eye), dt, lite: self.xr.is_some() };
+        let f = RutFrame { ice, filled: gfx[1], snow_down: gfx[2], eye: Some(eye), dt, lite: self.xr.is_some(), sky_cap: ground.map_or([0.0; 4], |g| g.sky_cap()) };
         if let Some(r) = self.ruts.as_mut() {
             r.update(&self.device, &self.queue, ring, &f, film);
+            // With PBR material layers the ground reads the soft ground's map as it was drawn.
+            if let Some(g) = self.track.as_mut().and_then(|t| t.ground.as_mut()) {
+                g.set_ruts(&self.device, r.soft_map(), r.soft_uniform());
+            }
         }
     }
 
