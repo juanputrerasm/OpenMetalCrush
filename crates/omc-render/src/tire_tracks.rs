@@ -61,9 +61,10 @@ const SOFT_INDICES: usize = 6;
 static NEXT_SOFT_MAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A piece's flags, the last of `RutVertex::mark`: it lies on the ice over the level's water (`aTrackMark`'s 1); it
-/// lies on a bridge's deck (OMC only: a rut there stays a ribbon with PBR material layers, drawn into no map).
+/// lies on no ground the ground draws, a bridge's deck or terrain left undrawn (OMC only: a rut there stays a ribbon
+/// with PBR material layers, drawn into no map, as nothing there reads the map).
 pub const ON_ICE: u16 = 1;
-pub const ON_DECK: u16 = 2;
+pub const OFF_GROUND: u16 = 2;
 
 /// One point of a piece, 36 bytes as OpenMTM2 keeps it.
 #[repr(C)]
@@ -78,7 +79,7 @@ pub struct RutVertex {
     /// The way across the track, scene x and z, in 32767ths (`aTrackAcross`).
     pub across: [i16; 2],
     /// What it was laid on (`TrackKind`), how hard the tire pressed and how deep the snow settles there (`MARK_SCALE`ths
-    /// of the unit, of a foot), and its flags (`ON_ICE` where the piece lies on the ice: `aTrackMark`; `ON_DECK`).
+    /// of the unit, of a foot), and its flags (`ON_ICE` where the piece lies on the ice: `aTrackMark`; `OFF_GROUND`).
     pub mark: [u16; 4],
 }
 
@@ -137,13 +138,14 @@ pub struct Strip {
 
 /// What the ruts stand on, under a tire at height `y`: `ground(x, z, y)` the height a rut lies at (a bridge's deck it is
 /// over, the ice over the water, else the bare ground); `snow_depth(x, z, y)` how deep the drawn ground has the snow
-/// settle there (none on a deck or the ice); `on_ice(x, z, y)` whether it is the ice over the level's water; `on_deck(x,
-/// z, y)` whether it is a bridge's deck (OMC only: a rut there is not the ground's to press down).
+/// settle there (none on a deck or the ice); `on_ice(x, z, y)` whether it is the ice over the level's water;
+/// `off_ground(x, z, y)` whether it is on no ground the ground draws: a bridge's deck, or terrain left undrawn, as outside
+/// a stadium's footprint (OMC only: a rut there is not the ground's to press down).
 pub struct RutGround<'a> {
     pub ground: &'a dyn Fn(f64, f64, f64) -> f64,
     pub snow_depth: &'a dyn Fn(f64, f64, f64) -> f64,
     pub on_ice: &'a dyn Fn(f64, f64, f64) -> bool,
-    pub on_deck: &'a dyn Fn(f64, f64, f64) -> bool,
+    pub off_ground: &'a dyn Fn(f64, f64, f64) -> bool,
 }
 
 /// A body's own chain of hollows (tire-effects.js `scourChain`): where the last lid over its drag was laid (game x, z).
@@ -201,7 +203,8 @@ impl Default for RutRing {
 }
 
 /// The six points across a track at game (x, z), going the way (px, pz) is square to (a unit vector, to its left), under
-/// a tire at height `y` (`edgeAcross`), and its flags: `ON_ICE` where any lies on the ice, `ON_DECK` on a deck. In snow
+/// a tire at height `y` (`edgeAcross`), and its flags: `ON_ICE` where any lies on the ice, `OFF_GROUND` where any lies
+/// off the drawn ground. In snow
 /// (`ridges`): a ridge's foot, its crest, the lid's left edge, its right edge, the other ridge's crest and foot; off snow
 /// the rut's left edge three times and its right edge three times. `tread` is how wide the tire is against a stock
 /// truck's: the whole track is that much narrower.
@@ -210,8 +213,8 @@ fn edge_across(x: f64, z: f64, px: f64, pz: f64, ridges: bool, y: f64, tread: f6
     let point = |x: f64, z: f64| [x, (g.ground)(x, z, y), z, (g.snow_depth)(x, z, y)];
     let flags = |at: &[(f64, f64)]| {
         let icy = at.iter().any(|&(x, z)| (g.on_ice)(x, z, y));
-        let deck = at.iter().any(|&(x, z)| (g.on_deck)(x, z, y));
-        (icy as u16 * ON_ICE) | (deck as u16 * ON_DECK)
+        let deck = at.iter().any(|&(x, z)| (g.off_ground)(x, z, y));
+        (icy as u16 * ON_ICE) | (deck as u16 * OFF_GROUND)
     };
     if ridges {
         let at = SNOW_ACROSS_FT.map(|out| (x + px * out * tread, z + pz * out * tread));
@@ -335,7 +338,7 @@ impl RutRing {
         }
         // While any rut in soft ground off a deck is in the ring the soft ground's map is drawn (with PBR material
         // layers), and drawn again when one is laid on it, as the ploughed snow's.
-        if soft && flags & ON_DECK == 0 {
+        if soft && flags & OFF_GROUND == 0 {
             self.soft_begun = Some(self.begun);
             self.soft_at.push([to[2][0], to[2][2], PLOUGH_MAP.redraw_ft + TRACK_LONGEST_FT]);
         }
@@ -1272,7 +1275,7 @@ mod tests {
     #[test]
     fn a_straight_track_is_drawn_on_up_to_15_ft_and_a_bend_begins_a_piece() {
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=20 {
@@ -1301,14 +1304,14 @@ mod tests {
     #[test]
     fn a_jump_or_a_ledge_breaks_the_strip() {
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         ring.lay(&mut st, 0.0, 0.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         ring.lay(&mut st, 0.0, 30.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         assert_eq!(ring.head(), 0);
         let ledge = |x: f64, _: f64, _: f64| if x.abs() > 1.0 { 20.0 } else { 10.0 };
-        let g = RutGround { ground: &ledge, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &ledge, snow_depth: &s, on_ice: &ice, off_ground: &ground };
         ring.lay(&mut st, 0.0, 34.0, TrackKind::Mud, 1.0, 12.0, 1.0, &g);
         assert_eq!(ring.head(), 0);
         RutRing::lift(&mut st);
@@ -1319,7 +1322,7 @@ mod tests {
     fn a_rut_in_deep_snow_has_ridges_and_ploughs_it() {
         let (h, ice) = (level, dry);
         let deep = |_: f64, _: f64, _: f64| 1.2;
-        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=4 {
@@ -1349,7 +1352,7 @@ mod tests {
         assert_eq!(&ridges[18..], &[o + 4, o + 5, o + 11, o + 4, o + 11, o + 10]);
         // Snow too thin to plough: ridged all the same (the shader leaves thin snow flat), but no map.
         let thin = |_: f64, _: f64, _: f64| 0.05;
-        let g = RutGround { ground: &h, snow_depth: &thin, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &thin, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=4 {
@@ -1362,7 +1365,7 @@ mod tests {
     fn a_hollow_is_laid_with_a_lid_and_its_drag_lidded_every_few_feet() {
         let (h, ice) = (level, dry);
         let deep = |_: f64, _: f64, _: f64| 1.5;
-        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &deep, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut chain = ScourChain::default();
         let shape = Scour { x: 50.0, z: 80.0, angle: 0.0, half_length_ft: 6.0, half_width_ft: 3.5, depth_ft: 0.6, drag: None };
@@ -1448,7 +1451,7 @@ mod tests {
         close("SOFT_DEPTH_FT", SNOW_LINE.soft_depth_ft);
         close("CREEPS_UNTIL", SNOW_LINE.creeps_until);
         close("ON_ICE", ON_ICE as f64);
-        close("ON_DECK", ON_DECK as f64);
+        close("OFF_GROUND", OFF_GROUND as f64);
         use omc_rules::pbr_ruts::{PRESS_MOST, SNOW_PBR, SOFT_MAP};
         close("SOFT_DUST_FT", SOFT_RUT.dust_ft);
         close("SOFT_MUD_FT", SOFT_RUT.mud_ft);
@@ -1508,7 +1511,7 @@ mod tests {
         // The ribbon is drawn from points 2, 3, 8 and 9 of each piece (`Ruts::new`'s indices), its ridges not at all,
         // whatever lies outside it.
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, off_ground: &ground };
         for kind in [TrackKind::Dust, TrackKind::Mud] {
             let mut ring = RutRing::default();
             let mut st = ring.strip();
@@ -1543,7 +1546,7 @@ mod tests {
     #[test]
     fn a_rut_in_soft_ground_off_a_deck_wants_the_soft_grounds_map() {
         let (h, s, ice) = (level, bare, dry);
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=3 {
@@ -1553,9 +1556,9 @@ mod tests {
         let at = ring.take_soft_at();
         assert!(!at.is_empty() && at.iter().all(|p| p[2] == PLOUGH_MAP.redraw_ft + TRACK_LONGEST_FT));
         assert!(ring.take_soft_at().is_empty(), "taken");
-        // On a bridge's deck it is flagged and stays a ribbon: the map is not wanted for it.
+        // On a bridge's deck, or on terrain left undrawn, it is flagged and stays a ribbon: the map is not wanted for it.
         let deck = |_: f64, _: f64, _: f64| true;
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, on_deck: &deck };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &ice, off_ground: &deck };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=3 {
@@ -1563,10 +1566,10 @@ mod tests {
         }
         assert!(!ring.softens() && ring.take_soft_at().is_empty());
         let (_, points, _) = ring.take_dirty().into_iter().find(|d| d.0 == 0).unwrap();
-        assert!(points.iter().all(|p| p.mark[3] == ON_DECK));
+        assert!(points.iter().all(|p| p.mark[3] == OFF_GROUND));
         // On the ice: its own flag, as before.
         let wet = |_: f64, _: f64, _: f64| true;
-        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &wet, on_deck: &ground };
+        let g = RutGround { ground: &h, snow_depth: &s, on_ice: &wet, off_ground: &ground };
         let mut ring = RutRing::default();
         let mut st = ring.strip();
         for k in 0..=3 {

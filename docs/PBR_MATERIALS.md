@@ -330,6 +330,9 @@ Which ruts:
   in Rain dirt and gravel by every tire. Dry sand still keeps none.
 - Snow keeps its ploughed snow. Ice scuffs, rubber on hard ground, and any rut on a bridge's deck (a ground box) stay
   ribbons.
+- So does a rut on terrain the ground does not draw: a stadium track (SUMMIT1, for one) draws its terrain only on the
+  stadium's footprint, though the trucks drive on the terrain outside it too. Nothing there reads the map, so the rut
+  is flagged as it is laid and keeps its whole ribbon.
 
 The map:
 
@@ -360,7 +363,7 @@ How the ground takes it (`ground.wgsl`, the ground only, not the boxes):
 
 - Its slopes tip the ground's light, with the pack's map normal and the stock relief, fading from 45 to 260 feet as
   the relief does, and scaled by Surface relief strength.
-- A trench's floor sees less of the sky (0.4 less occlusion a foot down), pressed ground is up to 15% smoother, and a
+- A trench's floor sees less of the sky (0.4 less occlusion a foot down), pressed ground is up to 5% smoother, and a
   mud rut's trench is at least 0.6 wet.
 - Pressed ground is darkened by the ribbons' own shares between the lugs (the floor, and the foot of each wall, by how
   hard it was pressed). As a ribbon darkened all that was drawn under it, the share darkens all the ground's own
@@ -392,6 +395,10 @@ and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, be
 
 - A soft rut's trench, its berms and the edges of its darkening come from a map a quarter foot a texel, so close up its
   edges are softer than a ribbon's; its lugs are crisp, drawn by the ribbon.
+- A soft rut darkens the ground exactly as its ribbon did, but its pressed floor is a little smoother, so seen low it
+  reflects a little more of the sky than the ribbon let through: from the chase view on the stock tracks a rut is 1 to
+  4% lighter than the ribbon alone left it (at 15% smoother it was 5 to 10%, so the floor is only 5% smoother:
+  `SOFT_LOOK.smoother`, ground.wgsl `RUT_SMOOTHER`).
 - A model's pack map is drawn at the size of the stock texture it serves: `track_scene.rs` (`pbr_image_layer`)
   resamples it into the stock texture's array layer. A 512x512 map on a 256x256 truck sheet is drawn at 256, and a
   256x256 map on a 64x64 tire texture at 64; a map larger than its texture costs bytes in the binary but adds no

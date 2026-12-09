@@ -160,7 +160,7 @@ pub struct SoftLookRule {
     pub mud_wet: f64,
     pub pool_ramp: f64,
 }
-pub const SOFT_LOOK: SoftLookRule = SoftLookRule { relief_ft: [45.0, 260.0], ao_per_ft: 0.4, smoother: 0.15, pressed_dark: RUT.earth[0], mud_wet: 0.6, pool_ramp: 0.06 };
+pub const SOFT_LOOK: SoftLookRule = SoftLookRule { relief_ft: [45.0, 260.0], ao_per_ft: 0.4, smoother: 0.05, pressed_dark: RUT.earth[0], mud_wet: 0.6, pool_ramp: 0.06 };
 
 /// Ploughed snow under PBR is lit as the ground lights the snow that covers it (`SNOW_PBR`; ground.wgsl's PBR path: the
 /// snow's roughness, metal and clear coat in place of the tile's, the ground's clear coat roughness), its reflectance

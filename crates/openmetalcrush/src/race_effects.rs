@@ -60,6 +60,9 @@ pub struct EffectsWorld {
     pub decks: Option<Decks>,
     /// Community Patch 4's lakes: each 32 ft tile's lake id, the cells a side, each id's surface (game/lakes.js).
     pub lakes: Option<(Vec<u8>, usize, Vec<f32>)>,
+    /// A stadium's footprint, the only cells whose terrain is drawn (the build's `render.stadium`, terrain_mesh.rs):
+    /// outside it nothing is drawn on the ground, though trucks may drive there.
+    pub stadium: Option<omc_assets::render_data::Footprint>,
     /// For a race that began in Snow, how thin the course keeps the snow (scenery.js `settled.courseShareAt`): what lies
     /// on a deck.
     pub snow_course: Option<SnowCourse>,
@@ -169,6 +172,7 @@ pub fn prepare(vfs: &omc_assets::pod_set::PodSet, build: &omc_assets::track::Tra
         water_ft: sim.water_level_ft,
         decks: Decks::new(sim.ra0.as_deref(), sim.ra1.as_deref(), sim.ground_box_v6),
         lakes: sim.lakes.as_ref().map(|l| (l.tile_map.clone(), l.cells, l.level_ft.clone())),
+        stadium: build.render.stadium,
         snow_course: build.render.ground_maps.snow.as_ref().map(|s| SnowCourse(std::sync::Arc::new(omc_rules::snow_cover::SnowCover::new(|_, _| 0.0, &s.calm, None, None)))),
         clr: std::sync::Arc::new(sim.clr.clone()),
         cells: sim.world_cells.max(1),
@@ -222,6 +226,15 @@ impl EffectsWorld {
         let (cx, cz) = (((x / CELL_FT).floor() as i64) & (n - 1), ((z / CELL_FT).floor() as i64) & (n - 1));
         let word = *self.clr.get((cz * n + cx) as usize)?;
         self.textures.get((word & 0x0fff) as usize).copied()
+    }
+
+    /// Whether the terrain at game (x, z) is drawn: everywhere but outside a stadium's footprint (terrain_mesh.rs
+    /// `build_terrain_mesh`, whose cells outside it have no faces).
+    pub fn terrain_drawn_at(&self, x: f64, z: f64) -> bool {
+        let Some(f) = self.stadium else { return true };
+        let n = self.cells.max(1) as i64;
+        let (col, row) = (((x / CELL_FT).floor() as i64) & (n - 1), ((z / CELL_FT).floor() as i64) & (n - 1));
+        (f.col0 as i64..f.col1 as i64).contains(&col) && (f.row0 as i64..f.row1 as i64).contains(&row)
     }
 }
 
@@ -443,10 +456,12 @@ impl Here<'_> {
     fn rut_on_ice(&self, x: f64, z: f64, y: f64) -> bool {
         self.iced(self.floor(x, z, y), x, z)
     }
-    /// Whether a rut under something at height `y` lies on a bridge's deck (OMC only: with PBR material layers a rut in
-    /// soft ground is the ground pressed down, which a deck is not; omc-rules `pbr_ruts`).
-    fn rut_on_deck(&self, x: f64, z: f64, y: f64) -> bool {
-        self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some())
+    /// Whether a rut under something at height `y` lies on no ground the ground draws: a bridge's deck, or terrain left
+    /// undrawn, outside a stadium's footprint (OMC only: with PBR material layers a rut in soft ground is the ground
+    /// pressed down, drawn by the ground from its map, which neither a deck nor undrawn terrain reads; omc-rules
+    /// `pbr_ruts`).
+    fn rut_off_ground(&self, x: f64, z: f64, y: f64) -> bool {
+        !self.world.terrain_drawn_at(x, z) || self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some())
     }
     fn rut_snow(&self, x: f64, z: f64, y: f64) -> f64 {
         if self.rut_on_ice(x, z, y) {
@@ -638,8 +653,8 @@ impl RaceEffects {
                     // Coming to a puddle, a rut runs out into the water (`puddleRut`).
                     let wading = if here.weather == RAIN && rk != TrackKind::Rubber { puddle_rut(here.puddle_at(hub[0], hub[2])) } else { 1.0 };
                     let press = if stood == Stood::Hard { sliding } else { 1.0 + RUT.slide_deeper * sliding } * wading;
-                    let (ground, snow_depth, on_ice, on_deck) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_on_deck(x, z, y));
-                    let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, on_deck: &on_deck };
+                    let (ground, snow_depth, on_ice, off_ground) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_off_ground(x, z, y));
+                    let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, off_ground: &off_ground };
                     self.ring.lay(&mut state.ruts[k], hub[0], hub[2], rk, press, hub[1], t.tread, &g);
                 }
             }
@@ -1290,8 +1305,8 @@ impl RaceEffects {
             state.scour_chain = ScourChain::default();
             return;
         };
-        let (ground, snow_depth, on_ice, on_deck) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_on_deck(x, z, y));
-        let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, on_deck: &on_deck };
+        let (ground, snow_depth, on_ice, off_ground) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_off_ground(x, z, y));
+        let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, off_ground: &off_ground };
         for step in scour_steps(state.scour.as_ref(), scour_shape(&body.outline, body.depth_ft)) {
             if step.drag.is_none() {
                 state.scour_chain = ScourChain::default();
@@ -1516,6 +1531,20 @@ mod tests {
         assert!(puffs > 10, "{puffs} puffs");
         assert!(fx.ring.head() >= 4, "ruts: {}", fx.ring.head());
         assert!(!fx.pool.puff_instances.is_empty());
+    }
+
+    #[test]
+    fn a_rut_outside_a_stadiums_footprint_lies_on_no_drawn_ground() {
+        // SUMMIT1's kind: the terrain is drawn only on the stadium's cells (terrain_mesh.rs), though trucks drive outside
+        // them, so a rut laid there is off the drawn ground and keeps its ribbon under PBR (tire_tracks `OFF_GROUND`).
+        let open = EffectsWorld { cells: 256, ..Default::default() };
+        assert!(open.terrain_drawn_at(10.0, 10.0) && open.terrain_drawn_at(8000.0, 8000.0));
+        let stadium = EffectsWorld { cells: 256, stadium: Some(omc_assets::render_data::Footprint { col0: 113, col1: 127, row0: 93, row1: 107 }), ..Default::default() };
+        assert!(stadium.terrain_drawn_at(113.0 * 32.0, 93.0 * 32.0));
+        assert!(stadium.terrain_drawn_at(126.9 * 32.0, 106.9 * 32.0));
+        assert!(!stadium.terrain_drawn_at(127.0 * 32.0, 100.0 * 32.0));
+        assert!(!stadium.terrain_drawn_at(120.0 * 32.0, 92.9 * 32.0));
+        assert!(!stadium.terrain_drawn_at(10.0, 10.0));
     }
 
     #[test]

@@ -90,9 +90,10 @@ const EACH: u32 = 12u;
 const PATCH_EACH: u32 = 16u;
 // How hard a tire pressed and how deep the snow settles, in whole numbers of this many to the unit (`MARK_SCALE`).
 const MARK_SCALE: f32 = 10000.0;
-// A piece's flags (tire_tracks.rs): it lies on the ice over the water (`aTrackMark`'s 1); on a bridge's deck (OMC only).
+// A piece's flags (tire_tracks.rs): it lies on the ice over the water (`aTrackMark`'s 1); on no ground the ground
+// draws, a bridge's deck or terrain left undrawn (OMC only).
 const ON_ICE: u32 = 1u;
-const ON_DECK: u32 = 2u;
+const OFF_GROUND: u32 = 2u;
 
 // The numbers below are omc-rules' (tire_tracks.rs checks them): `RUT`, `TRACK_WIDTH_FT`, `TREAD_REPEAT_FT`
 // (particles.rs).
@@ -545,7 +546,7 @@ struct RutIn {
     // The way across the track, in the scene's x and z.
     @location(3) across: vec2<f32>,
     // What it was laid on, how hard the tire pressed and how deep the snow settles (both in `MARK_SCALE`ths), and its
-    // flags: `ON_ICE` where the piece lies on the ice over the water (`aTrackMark`), `ON_DECK` on a bridge's deck.
+    // flags: `ON_ICE` where the piece lies on the ice over the water (`aTrackMark`), `OFF_GROUND` off the drawn ground.
     @location(4) mark: vec4<u32>,
 };
 
@@ -562,7 +563,7 @@ struct RutOut {
     // over the snow and how deep the snow is now (`vTrackOver`); how high the ridges stand (`vTrackRidge`).
     @location(6) deep: vec4<f32>,
 #ifdef TRACK_PBR
-    // 1 for a rut the soft ground's map holds: in dust or mud, not on a deck.
+    // 1 for a rut the soft ground's map holds: in dust or mud, on the drawn ground.
     @location(7) @interpolate(flat) soft: f32,
 #endif
 };
@@ -595,7 +596,7 @@ fn vs_main(v: RutIn) -> RutOut {
     o.across = v.across;
     o.deep = vec4<f32>(trench.z - trench.y, LIFT_FT + raise, snow, trench.y);
 #ifdef TRACK_PBR
-    o.soft = select(0.0, 1.0, (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & ON_DECK) == 0u);
+    o.soft = select(0.0, 1.0, (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & OFF_GROUND) == 0u);
 #endif
     o.clip = view.view_proj * vec4<f32>(world, 1.0);
     if shown <= 0.0 {
@@ -856,7 +857,7 @@ struct SoftOut {
 // Each piece of rut in soft ground drawn into the soft ground's map flat, from above, out to its berms' feet (the
 // points the ridges have in the snow; off the snow the ribbon's own lie at its edges): its trench as deep as how hard
 // the tire pressed, filling in as the rut fades, as its ribbon fades (pbr_ruts.rs `soft_trench`). Not on a deck, whose
-// ground is its own, nor where the ice it lay on has gone.
+// ground is its own, nor on terrain left undrawn, where nothing reads the map, nor where the ice it lay on has gone.
 @vertex
 fn vs_soft(v: RutIn) -> SoftOut {
     let laid = laid_of(v.mark);
@@ -867,7 +868,7 @@ fn vs_soft(v: RutIn) -> SoftOut {
     o.uv = v.uv;
     o.cut = vec4<f32>(mix(SOFT_DUST_FT, SOFT_MUD_FT, mud) * press, mix(SOFT_DUST_FT * SOFT_DUST_BERM, SOFT_MUD_FT * SOFT_MUD_BERM, mud) * press, laid.y * life, mud * life);
     o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    if (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & ON_DECK) == 0u && press > 0.0 {
+    if (v.mark.x == 0u || v.mark.x == 2u) && (v.mark.w & OFF_GROUND) == 0u && press > 0.0 {
         o.clip = soft_clip(v.pos.xz);
     }
     return o;
