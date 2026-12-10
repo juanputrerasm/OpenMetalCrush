@@ -175,6 +175,41 @@ pub struct RaceDraw<'a> {
     pub loose_tires: &'a [crate::extensions::combat_scene::LooseTire],
     /// The 4x4 Evolution lens groups glowing this frame (truck-object.js `createEvoLampGlow` `update`).
     pub lamp_glows: &'a [LampGlow],
+    /// OMC's wet and dirty trucks (omc-rules `truck_grime`), by `FrameInput::trucks`: none for clean, dry trucks.
+    pub grime: &'a [TruckGrime],
+}
+
+/// How dirty and wet a truck is drawn (OMC only; omc-rules `truck_grime::Grime`, world.wgsl's grime): how much of its
+/// wheels and of its body the cover takes (0 to 1), its colour (sRGB), how wet the truck is (0 to 1), and the height
+/// over its hubs, feet, above which the body is splashed less and less (the tops of its tires).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TruckGrime {
+    pub wheels: f32,
+    pub body: f32,
+    pub tone: [f32; 3],
+    pub wet: f32,
+    pub line_ft: f32,
+}
+
+/// An instance world.wgsl draws with its truck's grime (`TruckGrime`), and one of them a wheel, wholly covered.
+const GRIME_INSTANCE: u32 = 8;
+const GRIME_WHEEL: u32 = 16;
+/// A wheel whose inner side, toward the body, is its own +x.
+const GRIME_INNER_PLUS_X: u32 = 32;
+
+impl TruckGrime {
+    /// A part's instance words: its flags, the cover's colour and amount (`info.y`, four bytes), the wetness and the
+    /// line over the body's origin `hub_ft` below it (`info.w`: the low half the wetness in 65535ths, the high half the
+    /// line plus 64 in 256ths of a foot).
+    /// Every part of a truck with grime takes the flag, clean or not, so its shade (world.wgsl `grime_shade`) does not
+    /// come and go with the dirt. `inner_plus_x` for a wheel whose inner side is its +x.
+    fn words(&self, amount: f32, wheel: bool, inner_plus_x: bool, hub_ft: f32) -> (u32, u32, u32) {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let y = byte(self.tone[0]) | byte(self.tone[1]) << 8 | byte(self.tone[2]) << 16 | byte(amount) << 24;
+        let w = (self.wet.clamp(0.0, 1.0) * 65535.0).round() as u32 | (((self.line_ft + hub_ft + 64.0).clamp(0.0, 255.0) * 256.0) as u32).min(0xffff) << 16;
+        let side = if wheel && inner_plus_x { GRIME_INNER_PLUS_X } else { 0 };
+        (GRIME_INSTANCE | if wheel { GRIME_WHEEL } else { 0 } | side, y, w)
+    }
 }
 
 /// A 4x4 Evolution lens group's glow this frame: truck `truck` of `FrameInput::trucks`, its model's glow `glow`
@@ -3024,8 +3059,21 @@ impl Renderer {
                     1..=4 => crate::light_rig::GLOSS_TIRE,
                     _ => 0.0,
                 };
+                // OMC's wet and dirty trucks: the wheels take the most, the axles and shafts as much as between the wheels
+                // and the body, the body its own.
+                let grime = f.race.grime.get(k_truck).copied();
+                // The hubs' height over the body's origin as the wheels are drawn (`truck_matrices`' pivots).
+                let hub_ft = (0..4).map(|i| (d.pose.axles[i / 2].1 + model.tire_lift[i]) as f32).sum::<f32>() / 4.0;
+                let cover = |g: &TruckGrime, k: usize| match k {
+                    0 => g.body,
+                    1..=4 => g.wheels,
+                    _ => (g.wheels + g.body) * 0.5,
+                };
                 for (k, m) in std::iter::once(body).chain(wheels).chain(axles).chain(shafts).enumerate() {
-                    inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine(k).to_bits(), 0] });
+                    // A wheel's own x runs along the body's: a wheel on the body's -x side has its inner side at +x.
+                    let inner_plus_x = (1..=4).contains(&k) && model.hubs[k - 1][0] < 0.0;
+                    let (flags, y, w) = grime.map_or((0, 0, 0), |g| g.words(cover(&g, k), (1..=4).contains(&k), inner_plus_x, hub_ft));
+                    inst.push(Instance { model: m.to_cols_array(), info: [flags, y, shine(k).to_bits(), w] });
                 }
                 if let Some(r) = fine {
                     for k in (0..2u32).filter(|&k| !look.hidden_axles[k as usize]) {

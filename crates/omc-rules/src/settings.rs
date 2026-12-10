@@ -536,6 +536,9 @@ pub struct Settings {
     pub dust_effects: bool,
     pub tire_tracks: bool,
     pub water_splash: bool,
+    /// OMC only (user, 2026-12-08; not in OpenMTM2): the trucks pick up mud, dust and snow off the ground they run on and
+    /// get wet in the rain and in water (`truck_grime`). On by default; off in the classic presets.
+    pub truck_grime: bool,
     pub water_reflections: bool,
     pub truck_reflections: bool,
     pub sparks: bool,
@@ -743,6 +746,7 @@ impl Default for Settings {
             dust_effects: true,
             tire_tracks: true,
             water_splash: true,
+            truck_grime: true,
             water_reflections: false,
             truck_reflections: false,
             sparks: true,
@@ -1038,6 +1042,7 @@ pub fn apply_mtm1_classic(s: &mut Settings) {
     s.original_backdrops = true;
     s.mtm1_particles = true;
     s.mtm1_sounds = true;
+    s.truck_grime = false;
     s.backdrops = true;
     s.dust_amount = 0;
     s.dust_effects = false;
@@ -1078,6 +1083,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.hd_weather = false;
     s.reflections = false;
     s.water_splash = false;
+    s.truck_grime = false;
     s.dust_amount = 1;
     s.dust_effects = true;
     s.spark_amount = 0;
@@ -1110,6 +1116,7 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.backdrops = true;
     s.tire_tracks = true;
     s.water_splash = true;
+    s.truck_grime = true;
     s.dust_amount = 1;
     s.dust_effects = true;
     s.spark_amount = 2;
@@ -1314,7 +1321,7 @@ mod tests {
         let mut s = Settings { graphics: GraphicsChoice::Max, sparks: true, spark_amount: 3, water_splash: true, reflections: true, hd_weather: true, ..Default::default() };
         apply_mtm1_classic(&mut s);
         apply_mtm2_classic(&mut s);
-        assert!(!s.mtm1_earth_sky && !s.mtm1_trucks_apart && !s.mtm1_particles && !s.mtm1_sounds && !s.hd_weather && !s.reflections && !s.water_splash && !s.sparks);
+        assert!(!s.mtm1_earth_sky && !s.mtm1_trucks_apart && !s.mtm1_particles && !s.mtm1_sounds && !s.hd_weather && !s.reflections && !s.water_splash && !s.sparks && !s.truck_grime);
         assert!(s.original_backdrops && s.grey_dust && s.water_reflections && s.truck_reflections && s.backdrops && s.dust_effects);
         assert!(s.terrain_overlap);
         assert_eq!(s.physics, Physics::Mtm2);
@@ -1328,7 +1335,7 @@ mod tests {
         apply_mtm1_classic(&mut s);
         apply_open_mtm2(&mut s);
         assert!(!s.mtm1_earth_sky && !s.mtm1_particles && !s.mtm1_sounds && !s.original_backdrops && !s.grey_dust && !s.water_reflections && !s.truck_reflections);
-        assert!(s.tire_tracks && s.water_splash && s.terrain_detail && s.hd_weather && s.reflections && s.backdrops);
+        assert!(s.tire_tracks && s.water_splash && s.truck_grime && s.terrain_detail && s.hd_weather && s.reflections && s.backdrops);
         assert_eq!(s.physics, Physics::Auto);
         assert_eq!((s.dust_amount, s.spark_amount), (1, 2));
         assert_eq!(s.graphics, GraphicsChoice::Max);

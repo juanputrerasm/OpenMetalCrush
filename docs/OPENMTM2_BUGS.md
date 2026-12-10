@@ -107,6 +107,46 @@ fixes are done.
   Foggy, Dense Fog and Snow (race_looks.rs `RichLamps::in_weather`). OpenMTM2 to follow. Test:
   `a_beam_is_seen_by_what_is_in_the_air_and_the_pools_as_the_day_lets_them` (extended).
 
+### Wet and dirty trucks (OMC only)
+
+- **The game and OpenMTM2:** a truck stays as clean and dry as its art whatever it drives through: mud, dust, snow,
+  rain or a lake.
+- **OMC (2026-12-08, the user's request):** Options, Display, Effects, "Wet and dirty trucks" (settings `truckGrime`, on
+  by default and in the OpenMTM2 preset, off in the MTM1 and MTM2 Classic presets; from the next race). omc-rules
+  `truck_grime` keeps each truck's cover of its wheels and its body, its colour and how wet it is: every tire on the
+  ground adds its `.TTY` type's muck as fast as the truck runs (full at 44 ft/s), up to the most that ground gives
+  (`Muck`): mud and, in the rain, soft ground as mud cover the wheels nearly whole and about half the body, dry dirt,
+  sand, grass and gravel lay a thin film over a minute or more (wheels at most 0.36 to 0.6, the body 0.14 to 0.36; every rate and most raised 30% and 20% on the user's word, 2026-12-08), snow
+  packs white, a road in the rain throws a thin grey film; the colours greyed and darker than the ground's. Rain wets a
+  truck in seconds and rinses the cover (45 s), deep water (`Sound::in_water`) washes the wheels in 1.5 s and the body
+  in 6 s, a wet truck dries in about a minute out of the rain and stays damp in Snow; a race starts clean, wet in the
+  rain. The app steps it each frame from the simulation's tire surfaces (app.rs) and the renderer packs it in the truck
+  parts' spare instance words (`TruckGrime::words`: flag 8 every part of a truck with grime, 16 a wheel, 32 a wheel
+  whose inner side is its +x). world.wgsl lays the cover as a soft film over the art, whose pattern shows through
+  (`grime_cover`, no hard-edged blots): on a wheel the tread more than the sidewalls (the wheel's own normal along its
+  axle) and the faces of the blocks more than the grooves (the art's brightness against a small mip of it), so a tire
+  stays rubber (user, 2026-12-08: the first cut turned a tire into a yellow torus with paintball splashes); on the body
+  below the tops of its tires (the hubs as drawn plus the tire's radius), splashed less above, faces turned down more.
+  Without the ray-traced ambient occlusion a grimed part keeps less of the sky where it shades itself (`grime_shade`:
+  faces turned down, a wheel's inner side, the body under its mud line), fully under the cover and half on the clean
+  art; with it the traced occlusion does that. Wet, the cover and the tires are darker and shine (Glossy paint), the
+  cover dulls the paint's shine (the film at most 0.9 of the body's art and 0.78 of a tire's). Replays draw clean trucks for now. OpenMTM2 to follow. Tests: `truck_grime` (7), the
+  presets'.
+
+### A console command for the camera (OMC only)
+
+- **OpenMTM2:** the race console has no camera command; the views, the cycle and the free look are the Camera key's
+  and the Options' alone.
+- **OMC (2026-12-10, the user's request):** `camera` (race_console.rs): alone, the view, the camera system, the cycle,
+  the free look switches and every view by number and name; `camera <view>` a view by its number or its name (whole,
+  its start or a part; of two of the same name the one the Camera key reaches, another game's by its own label, "MTM1
+  Chase Far"), any of `cameras::short_view_choices`; `camera cycle <normal|short>`; `camera freelook`, `clicklook`,
+  `reverse <0|1>` (Free look, Click to look, Reverse free look); `camera reset` the camera options, each view's tilt,
+  zoom and turn and the view back to their defaults (Z-mode cameras, a GOLD mode choice, kept). The settings are stored
+  and the race's camera follows at once (app.rs `camera_request`, `DeskRequest::Camera`), the view's caption as the
+  Camera key's. OpenMTM2 to follow. Tests: `camera_finds_a_view_by_number_or_name_the_camera_keys_first`,
+  `camera_changes_the_settings_and_asks_the_race_to_follow`.
+
 ### Idle menus are not redrawn (OMC only)
 
 - **OpenMTM2:** the page is redrawn every animation frame (`requestAnimationFrame`), and the browser itself stops

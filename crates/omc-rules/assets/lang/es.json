@@ -8426,5 +8426,17 @@
  {
   "tag": "With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race",
   "text": "Con Sombras con trazado de rayos: la luz del cielo se oscurece donde las cosas están cerca, debajo y entre los camiones, en los pasos de rueda y donde las paredes tocan el suelo. Cuesta más rayos. No está en OpenMTM2. Desde la próxima carrera"
+ },
+ {
+  "tag": "Wet and dirty trucks",
+  "text": "Camiones mojados y sucios"
+ },
+ {
+  "tag": "The wheels and the body pick up mud, dust and snow off the ground they run on, and get wet in the rain and in water; rain slowly rinses them, deep water washes them and they dry out of the rain. Not in OpenMTM2. From the next race",
+  "text": "Las ruedas y la carrocería recogen barro, polvo y nieve del suelo por el que ruedan, y se mojan con la lluvia y en el agua; la lluvia los enjuaga poco a poco, el agua profunda los lava y se secan fuera de la lluvia. No está en OpenMTM2. Desde la próxima carrera"
+ },
+ {
+  "tag": "the camera: a view by number or name, the normal or short cycle, free look, click to look, reverse free look, or reset to the defaults",
+  "text": "la cámara: una vista por número o nombre, el ciclo normal o corto, vista libre, clic para mirar, vista libre invertida, o volver a los valores por defecto"
  }
 ]

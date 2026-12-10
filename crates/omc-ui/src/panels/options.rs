@@ -407,6 +407,8 @@ impl OptionsPanel {
         toggle(ui, &t.s("Lens flare"), &mut s.sun_flare, Some(&t.s("With Smooth textures: the sun's flare across the screen. Off keeps the sun and moon")));
         toggle(ui, &t.s("Tire tracks"), &mut s.tire_tracks, None);
         toggle(ui, &t.s("Water splashes"), &mut s.water_splash, None);
+        // OMC's own (user 2026-12-08): the trucks take the ground's muck and the weather's water (omc-rules truck_grime).
+        toggle(ui, &t.s("Wet and dirty trucks"), &mut s.truck_grime, Some(&t.s("The wheels and the body pick up mud, dust and snow off the ground they run on, and get wet in the rain and in water; rain slowly rinses them, deep water washes them and they dry out of the rain. Not in OpenMTM2. From the next race")));
         let mut dust = dust_level(s);
         if slider_u32(ui, &t.s("Dust"), &mut dust, 0, 3, 1, &|v| t.s(DUST_LEVEL_NAMES[v as usize]), None) {
             s.dust_amount = dust;

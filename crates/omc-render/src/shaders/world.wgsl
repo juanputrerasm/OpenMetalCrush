@@ -24,6 +24,8 @@ struct Instance {
     model: mat4x4<f32>,
     // x: flags (1 camera-facing, 2 takes no sun shadow: the 3D cockpit, render/cockpit3d.js `receiveShadow = false`);
     // z: how strongly the part shines with Glossy paint, as f32 bits (truck-object.js `userData.gloss`; 0 none).
+    // OMC's wet and dirty trucks (renderer.rs `TruckGrime::words`): flag 8 a truck's part with grime, 16 one of its
+    // wheels, 32 a wheel whose inner side (toward the body) is its +x; y the cover's colour and amount, w its wetness and the line on the body above which it is splashed less.
     info: vec4<u32>,
 };
 
@@ -100,6 +102,11 @@ struct VertexOut {
 #ifdef CP3
     @location(12) @interpolate(flat) ext: vec2<u32>,
 #endif
+    // OMC's wet and dirty trucks: where the point is on its part, and the part's grime words (`info.y`, `info.w`).
+    @location(13) grime_at: vec3<f32>,
+    @location(14) @interpolate(flat) grime: vec2<u32>,
+    // And the part's own normal there.
+    @location(15) grime_n: vec3<f32>,
 };
 
 #ifdef START_LAMPS
@@ -128,6 +135,42 @@ fn lamp_bar(at: vec3<f32>, k: u32) -> vec4<f32> {
     return view.gantry_face[k];
 }
 #endif
+
+// OMC's wet and dirty trucks: smooth noise, 0 to 1, over a part's own frame (feet).
+fn grime_hash(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+fn grime_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(grime_hash(i), grime_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(grime_hash(i + vec3<f32>(0.0, 1.0, 0.0)), grime_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+    let b = mix(mix(grime_hash(i + vec3<f32>(0.0, 0.0, 1.0)), grime_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(grime_hash(i + vec3<f32>(0.0, 1.0, 1.0)), grime_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+    return mix(a, b, u.z);
+}
+
+// How thick the cover lies at `at` (its own frame, feet), 0 to 1: `amount` of it as a film that thins and thickens
+// softly, not in blots. On a wheel `take` says how much this point of the rubber takes (the tread more than the
+// sidewalls, the faces of the blocks more than the grooves); the body below `line`, splashed less and less above it,
+// faces turned down more.
+fn grime_cover(at: vec3<f32>, amount: f32, line: f32, wheel: bool, down: f32, take: f32) -> f32 {
+    let n = grime_noise(at * 1.7) * 0.55 + grime_noise(at * 5.3 + vec3<f32>(7.0)) * 0.3 + grime_noise(at * 15.0) * 0.15;
+    var reach = take;
+    if !wheel {
+        reach = 1.0 - smoothstep(line - 0.5, line + 2.5, at.y + (n - 0.5) * 2.0);
+        reach = min(1.0, reach + down * 0.3);
+    }
+    // Thin where the noise is low, never a hard edge; a thick cover closes over the whole of it.
+    let a = amount * reach;
+    return clamp(a * (0.45 + 1.1 * n) + a * a * 0.4, 0.0, 1.0);
+}
+
+// What a truck's part keeps from the open sky where it shades itself, without the ray-traced ambient occlusion: faces
+// turned down see the ground, a wheel's inner side the body and the frame, the body under its mud line the running gear
+// (1 open).
+fn grime_shade(down: f32, inner: f32, below: f32) -> f32 {
+    return mix(1.0, 0.45, down) * mix(1.0, 0.55, inner) * mix(1.0, 0.6, below);
+}
 
 // Camera-facing scenery turned about its own vertical so its +z points at the camera (track-scene.js `mtmFacing`):
 // the sine and cosine of the turn from where it stands (its instance, a move without a turn, plus the world copy's
@@ -205,6 +248,9 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     out.world = world;
     out.normal = normalize((inst.model * vec4<f32>(normal, 0.0)).xyz + vec3<f32>(0.0, 1e-6, 0.0));
     out.inst_flags = inst.info.x;
+    out.grime_at = local;
+    out.grime_n = normal;
+    out.grime = inst.info.yw;
 #ifdef CP3
     out.ext = v.ext;
 #endif
@@ -286,6 +332,46 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
 #endif
     var rgb = c.rgb;
+#ifdef GLOSS
+    var gloss = in.gloss;
+#endif
+    // The ambient light a grimed truck part keeps (`grime_shade`).
+    var grime_occlusion = 1.0;
+    // OMC's wet and dirty trucks: the cover over the art in its colour, darker wet; a wet tire darker; mud dulls the
+    // paint's shine and water gives the tires and the cover one.
+    if (in.inst_flags & 8u) != 0u {
+        let g = unpack4x8unorm(in.grime.x);
+        let wet = f32(in.grime.y & 0xffffu) / 65535.0;
+        let line = f32(in.grime.y >> 16u) / 256.0 - 64.0;
+        let wheel = (in.inst_flags & 16u) != 0u;
+        let down = max(-normalize(in.normal).y, 0.0);
+        let ln = normalize(in.grime_n + vec3<f32>(0.0, 1e-6, 0.0));
+        // The art's brightness against its own blur (a small mip): the raised faces of a tire's tread are drawn lighter
+        // than its grooves, so they take the dirt and the grooves stay rubber.
+        let lum = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let around = dot(textureSampleLevel(art, art_sampler, in.uv, layer, 4.0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let raised = smoothstep(0.7, 1.15, lum / max(around, 0.004));
+        var take = 1.0;
+        var inner = 0.0;
+        if wheel {
+            // The tread rolls on the ground; the sidewalls (their normals along the axle, x) take much less.
+            take = mix(1.0, 0.3, smoothstep(0.4, 0.9, abs(ln.x))) * mix(0.3, 1.0, raised);
+            inner = max(ln.x * select(-1.0, 1.0, (in.inst_flags & 32u) != 0u), 0.0);
+        }
+        let cover = grime_cover(in.grime_at, g.a, line, wheel, down, take);
+        // A film over rubber and paint, not paint over them: the art's own pattern shows through, a thick cover the
+        // least; darker wet.
+        let film = select(0.9, 0.78, wheel) * cover;
+        let muck = pow(g.rgb, vec3<f32>(2.2)) * (1.0 - 0.45 * wet) * mix(1.0, clamp(lum / max(around, 0.004), 0.6, 1.3), 0.5);
+        rgb = mix(rgb * select(1.0, 1.0 - 0.35 * wet, wheel), muck, film);
+#ifndef RT_AO
+        let below = select(1.0 - smoothstep(line - 1.5, line + 1.0, in.grime_at.y), 0.0, wheel);
+        grime_occlusion = mix(1.0, grime_shade(down, inner, below), 0.5 + 0.5 * film);
+#endif
+#ifdef GLOSS
+        gloss = max(gloss * (1.0 - 0.85 * film), wet * mix(0.55, 0.3, film));
+#endif
+    }
     var shaded = ((in.flags >> 26u) & 1u) != 0u;
     var lit = ((in.flags >> 19u) & 1u) != 0u;
     var smooth_n = ((in.flags >> 20u) & 1u) != 0u;
@@ -344,6 +430,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if (in.inst_flags & 2u) == 0u {
             occlusion = ambient_occlusion(in.world, n, in.depth);
         }
+        // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
+        occlusion *= grime_occlusion;
 #endif
         let albedo = rgb;
 #ifdef CP3
@@ -380,13 +468,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb += albedo * pools_light(in.world, n) / 3.14159265;
 #endif
 #ifdef GLOSS
-        if in.gloss > 0.0 {
+        if gloss > 0.0 {
             // Community Patch 3's shine mask, where a normal map carries one (gloss.js `glossMask`: `specularStrength`).
             var gloss_mask = 1.0;
 #ifdef CP3
             gloss_mask = cp3_strength;
 #endif
-            rgb += gloss_mask * shine(albedo, n, in.round, front, in.world, shadow, in.gloss);
+            rgb += gloss_mask * shine(albedo, n, in.round, front, in.world, shadow, gloss);
         }
 #endif
         // MRGL_MATERIAL's EMISSIVE (track-scene.js `modelMaterial`: white at `emissiveIntensity`), in fifteenths in bits

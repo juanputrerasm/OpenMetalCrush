@@ -87,6 +87,7 @@ pub mod terrain_relief;
 pub mod tire_effects;
 pub mod tournament;
 pub mod track_lights;
+pub mod truck_grime;
 pub mod truck_lights;
 pub mod vegetation;
 pub mod videos;

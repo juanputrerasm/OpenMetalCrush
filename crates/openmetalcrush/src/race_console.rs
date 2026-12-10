@@ -21,9 +21,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The commands this module registers (to take them off again when the race ends).
-pub const RACE_COMMANDS: [&str; 20] = [
+pub const RACE_COMMANDS: [&str; 21] = [
     "info", "bots", "fly", "watch", "physics", "backdrop", "overlap", "addbot", "kickbot", "laps", "finish", "map", "weather", "skill", "truck", "freeroam",
-    "exit", "restart", "quit", "tourney",
+    "exit", "restart", "quit", "tourney", "camera",
 ];
 
 /// The opponents' difficulties as the console names them (`SKILLS`).
@@ -49,6 +49,80 @@ pub enum DeskRequest {
     Scheme(omc_rules::settings::FlyControls),
     /// A fly-by again on a track (by file), in a weather (None: Random), with the tiles' overlap when set.
     FlyBy(String, Option<i32>, Option<bool>),
+    /// The `camera` command (OMC only): the race's camera to follow the settings the command changed.
+    Camera(CameraRequest),
+}
+
+/// What the `camera` command asks of the race's camera (OMC only, user 2026-12-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraRequest {
+    /// This view now (an id of `cameras::short_view_choices`).
+    View(u32),
+    /// The camera options changed: the cycle, the free look.
+    Options,
+    /// The camera options, each view's tilt, zoom and turn and the view back to their defaults.
+    Reset,
+}
+
+/// A view's name as the `camera` command shows it: another game's view by its own label ("MTM1 Chase Near").
+pub fn view_label(m: &omc_rules::cameras::CameraMode) -> &'static str {
+    m.choice.unwrap_or(m.name)
+}
+
+fn squeeze(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+/// The view a `camera` word names: its number, or its name (whole, then its start, then any part of it); of views
+/// with the same name, the one in `system` (the Camera key's views) first.
+pub fn find_view(word: &str, system: &[u32]) -> Option<u32> {
+    let all = omc_rules::cameras::short_view_choices();
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
+        return word.parse::<u32>().ok().filter(|id| all.iter().any(|m| m.id == *id));
+    }
+    let w = squeeze(word);
+    if w.is_empty() {
+        return None;
+    }
+    let mut ranked: Vec<(u32, bool, u32)> = all
+        .iter()
+        .filter_map(|m| {
+            let (label, name) = (squeeze(view_label(m)), squeeze(m.name));
+            let rank = if label == w || name == w {
+                0
+            } else if label.starts_with(&w) || name.starts_with(&w) {
+                1
+            } else if label.contains(&w) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, !system.contains(&m.id), m.id))
+        })
+        .collect();
+    ranked.sort();
+    ranked.first().map(|r| r.2)
+}
+
+/// The camera's options and views as the `camera` command reports them.
+fn camera_status(s: &omc_rules::settings::Settings) -> String {
+    use omc_rules::cameras::{camera_mode, short_view_choices, short_views, system_views};
+    let name = |id: u32| camera_mode(id).map(view_label).unwrap_or("?");
+    let list = |ids: &[u32]| ids.iter().map(|&id| format!("{id} {}", name(id))).collect::<Vec<_>>().join(", ");
+    let system = system_views(&s.camera_system, s.z_mode_cameras);
+    let all: Vec<u32> = short_view_choices().iter().map(|m| m.id).collect();
+    [
+        format!("View: {} {}. Camera system: {}.", s.view, name(s.view), s.camera_system.to_uppercase()),
+        format!(
+            "Cycle: {}{}.",
+            if s.short_view_cycle { "short" } else { "normal" },
+            if s.short_view_cycle { format!(" ({})", list(&short_views(Some(&s.short_views)))) } else { format!(" ({})", list(&system)) }
+        ),
+        format!("Free look: {}, Click to look: {}, Reverse free look: {}.", said(s.free_look), said(s.free_look_drag), said(s.free_look_invert)),
+        format!("Views: {}.", list(&all)),
+        "Usage: camera <view|cycle normal|cycle short|freelook 0|1|clicklook 0|1|reverse 0|1|reset>".to_string(),
+    ]
+    .join("\n")
 }
 
 /// The race as the commands see it, kept up to date by the race while the console is open.
@@ -323,6 +397,94 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
             }),
         );
     }
+    // OMC's own (user 2026-12-10): the camera from the console, kept for the next races as the Options keep it.
+    let d = desk.clone();
+    console.register(
+        "camera",
+        Command::new(
+            Some("camera <view|cycle|freelook|clicklook|reverse|reset>"),
+            "the camera: a view by number or name, the normal or short cycle, free look, click to look, reverse free look, or reset to the defaults",
+            move |cx: &mut ConsoleCx, args, _| {
+                let s = &mut cx.settings;
+                let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
+                // An on/off word after the setting's name, or its usage and how it is now.
+                let flag = |name: &str, now: bool| on_off(args.get(1)).ok_or_else(|| usage(&format!("camera {name} <0|1>"), said(now)));
+                let said_now = match word.as_str() {
+                    "" | "status" | "views" => return Ok(Some(camera_status(s))),
+                    "cycle" => {
+                        let short = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
+                            Some("short" | "s" | "1" | "on") => true,
+                            Some("normal" | "n" | "0" | "off" | "full") => false,
+                            _ => return Ok(Some(usage("camera cycle <normal|short>", if s.short_view_cycle { "short" } else { "normal" }))),
+                        };
+                        s.short_view_cycle = short;
+                        format!("Camera cycle: {}.", if short { "short" } else { "normal" })
+                    }
+                    "freelook" | "free" | "look" => match flag("freelook", s.free_look) {
+                        Ok(on) => {
+                            s.free_look = on;
+                            format!("Free look {}.", said(on))
+                        }
+                        Err(u) => return Ok(Some(u)),
+                    },
+                    "clicklook" | "click" => match flag("clicklook", s.free_look_drag) {
+                        Ok(on) => {
+                            s.free_look_drag = on;
+                            format!("Click to look {}{}.", said(on), if on && !s.free_look { " (free look is off)" } else { "" })
+                        }
+                        Err(u) => return Ok(Some(u)),
+                    },
+                    "reverse" | "invert" => match flag("reverse", s.free_look_invert) {
+                        Ok(on) => {
+                            s.free_look_invert = on;
+                            format!("Reverse free look {}.", said(on))
+                        }
+                        Err(u) => return Ok(Some(u)),
+                    },
+                    "reset" | "default" | "defaults" => {
+                        let d0 = omc_rules::settings::Settings::default();
+                        s.camera_system = d0.camera_system;
+                        s.short_view_cycle = d0.short_view_cycle;
+                        s.short_views = d0.short_views;
+                        s.camera_clearance = d0.camera_clearance;
+                        s.camera_follow_slope = d0.camera_follow_slope;
+                        s.chase_fov = d0.chase_fov;
+                        s.camera_tilt_swap = d0.camera_tilt_swap;
+                        s.inertia_lens = d0.inertia_lens;
+                        s.free_look = d0.free_look;
+                        s.free_look_invert = d0.free_look_invert;
+                        s.free_look_hold = d0.free_look_hold;
+                        s.free_look_drag = d0.free_look_drag;
+                        s.camera_tilt = d0.camera_tilt;
+                        s.camera_zoom = d0.camera_zoom;
+                        s.camera_turn = d0.camera_turn;
+                        cx.saved = true;
+                        d.borrow_mut().requests.push(DeskRequest::Camera(CameraRequest::Reset));
+                        return Ok(Some("Camera reset to the default settings.".into()));
+                    }
+                    _ => {
+                        let system = omc_rules::cameras::system_views(&s.camera_system, s.z_mode_cameras);
+                        let Some(id) = find_view(&args.join(" "), &system) else {
+                            return Ok(Some(format!("No view \"{}\". Type camera for the views.", args.join(" "))));
+                        };
+                        s.view = id;
+                        cx.saved = true;
+                        d.borrow_mut().requests.push(DeskRequest::Camera(CameraRequest::View(id)));
+                        let name = omc_rules::cameras::camera_mode(id).map(view_label).unwrap_or("?");
+                        return Ok(Some(format!("Camera: {name}.")));
+                    }
+                };
+                cx.saved = true;
+                d.borrow_mut().requests.push(DeskRequest::Camera(CameraRequest::Options));
+                Ok(Some(said_now))
+            },
+        )
+        .with_complete(|_, _| {
+            let mut words: Vec<String> = ["cycle", "freelook", "clicklook", "reverse", "reset"].iter().map(|w| w.to_string()).collect();
+            words.extend(omc_rules::cameras::short_view_choices().iter().map(|m| squeeze(view_label(m))));
+            words
+        }),
+    );
     let d = desk.clone();
     let models: Vec<String> = PHYSICS_MODELS.iter().map(|m| format!("{} {}", m.id.as_str(), m.label)).collect();
     console.register(
@@ -645,5 +807,47 @@ mod tests {
         assert!(matches!(&r[1], DeskRequest::Restart(req, None) if req.difficulty == 2));
         assert!(cx.settings.sonic_trucks && cx.saved);
         assert_eq!(r[2], DeskRequest::Weather(4));
+    }
+
+    #[test]
+    fn camera_finds_a_view_by_number_or_name_the_camera_keys_first() {
+        let omtm2 = omc_rules::cameras::system_views("omtm2", false);
+        let mtm1 = omc_rules::cameras::system_views("mtm1", false);
+        assert_eq!(find_view("2", &omtm2), Some(2));
+        assert_eq!(find_view("99", &omtm2), None);
+        assert_eq!(find_view("cockpit", &omtm2), Some(0));
+        assert_eq!(find_view("goodyear", &omtm2), Some(13));
+        // Chase Far is MTM2's and MTM1's: the one the Camera key reaches wins.
+        let far_mtm1 = find_view("chase far", &mtm1).unwrap();
+        assert!(mtm1.contains(&far_mtm1), "{far_mtm1}");
+        assert_eq!(find_view("mtm1 chase far", &omtm2), Some(12));
+        assert_eq!(find_view("zzz", &omtm2), None);
+    }
+
+    #[test]
+    fn camera_changes_the_settings_and_asks_the_race_to_follow() {
+        let desk: SharedDesk = Rc::new(RefCell::new(Desk::default()));
+        let mut c: Console<ConsoleCx> = Console::new(Vec::new(), None);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        register(&mut c, &desk, false, tx);
+        let strings = omc_rules::strings::Strings::default();
+        let t = omc_ui::panels::widgets::Tr(&strings);
+        let mut cx = ConsoleCx::default();
+        c.run(&mut cx, "camera", &t);
+        assert!(desk.borrow().requests.is_empty() && !cx.saved, "the status changes nothing");
+        c.run(&mut cx, "camera blimpcam", &t);
+        c.run(&mut cx, "camera cycle short", &t);
+        c.run(&mut cx, "camera freelook 0", &t);
+        c.run(&mut cx, "camera clicklook on", &t);
+        c.run(&mut cx, "camera reverse 1", &t);
+        c.run(&mut cx, "camera reverse", &t);
+        assert_eq!(cx.settings.view, 3);
+        assert!(cx.settings.short_view_cycle && !cx.settings.free_look && cx.settings.free_look_drag && cx.settings.free_look_invert && cx.saved);
+        c.run(&mut cx, "camera reset", &t);
+        let d = omc_rules::settings::Settings::default();
+        assert!(cx.settings.short_view_cycle == d.short_view_cycle && cx.settings.free_look == d.free_look && cx.settings.free_look_drag == d.free_look_drag && cx.settings.free_look_invert == d.free_look_invert);
+        use CameraRequest as C;
+        let r = desk.borrow().requests.clone();
+        assert_eq!(r, [C::View(3), C::Options, C::Options, C::Options, C::Options, C::Reset].map(DeskRequest::Camera).to_vec());
     }
 }

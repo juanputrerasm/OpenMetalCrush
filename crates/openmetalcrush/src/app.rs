@@ -225,6 +225,9 @@ pub struct App {
     /// contacts were thrown.
     effects: Option<crate::race_effects::RaceEffects>,
     hits_seen: u64,
+    /// OMC's wet and dirty trucks (omc-rules `truck_grime`), each truck's, while "Wet and dirty trucks" was on as the
+    /// race loaded.
+    grime: Option<Vec<omc_rules::truck_grime::Grime>>,
     /// With "Rich particles" off, the game's own dust, tracks, sparks and drops (`classic_effects`).
     classic: Option<crate::classic_effects::ClassicEffects>,
     /// 4x4 Evolution's and MTM1's tire debris, where the race throws them (`tire_debris`).
@@ -390,6 +393,7 @@ impl App {
             lamps: Vec::new(),
             effects: None,
             hits_seen: 0,
+            grime: None,
             classic: None,
             debris: None,
             race_scene: None,
@@ -523,12 +527,45 @@ impl App {
         self.shell.strings().tr(tag)
     }
 
+    /// The camera system the command line picks over the settings' (a menus race takes the flow's).
+    fn camera_system_override(&self) -> Option<&str> {
+        (self.menu_flow.is_some() || self.args.camera_system != "omtm2").then_some(self.args.camera_system.as_str())
+    }
+
+    /// The `camera` console command (OMC only, user 2026-12-10), its settings already stored: a view now, the race's
+    /// camera following the options as the Options give them at the next race, or all of it back to the defaults.
+    fn camera_request(&mut self, r: crate::race_console::CameraRequest) {
+        use crate::race_console::CameraRequest as C;
+        let rig = crate::race_settings::rig_settings(&self.shell.settings, self.camera_system_override());
+        match r {
+            C::View(v) => self.rig.view = v,
+            C::Options => {
+                self.rig.look.options = rig.look;
+                self.rig.settings = rig;
+            }
+            C::Reset => {
+                let (target, s) = (self.rig.target, &self.shell.settings);
+                self.rig = CameraRig::new(rig, None);
+                self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
+                self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
+                self.rig.target = target;
+                self.shell.settings.view = self.rig.view;
+                self.save_settings();
+            }
+        }
+        if matches!(r, C::View(_) | C::Reset) {
+            let watched = self.truck_name_of(self.rig.target);
+            let name = self.t(self.rig.view_name());
+            self.caption_show(format!("{name} of {watched}"), 2.0);
+        }
+    }
+
     /// The settings the race reads at its start (race.js's `context.settings` at mount; `race_settings`). A command
     /// line option overrides its setting for a dev run.
     fn apply_settings(&mut self) {
         let s = &self.shell.settings;
         self.keyboard = KeyboardInput::new(Some(&s.bindings));
-        let camera = (self.menu_flow.is_some() || self.args.camera_system != "omtm2").then_some(self.args.camera_system.as_str());
+        let camera = self.camera_system_override();
         let saved_view = self.args.view.or(Some(s.view));
         let (target, view) = (self.rig.target, self.rig.view);
         self.rig = CameraRig::new(crate::race_settings::rig_settings(s, camera), saved_view);
@@ -1041,6 +1078,8 @@ impl App {
             fx
         });
         self.hits_seen = 0;
+        // Every truck clean at the start, wet when it starts in the rain (not in a fly-by).
+        self.grime = (self.shell.settings.truck_grime && !self.fly_by()).then(|| vec![omc_rules::truck_grime::start(self.weather); self.truck_count]);
         // A spectator has no truck of their own (race.js `entrants.find((e) => e.player)`).
         self.player_evo = !self.watching && race.session.evo_vehicle(0);
         self.full_cockpit = !(race.session.evo_vehicle(0) || race.session.cpr_vehicle(0));
@@ -1673,6 +1712,31 @@ impl App {
             }
         }
         let trucks: Vec<TruckDraw> = shown.iter().enumerate().map(|(i, p)| TruckDraw { model: self.slot_models.get(i).copied().unwrap_or(0), pose: *p }).collect();
+        // OMC's wet and dirty trucks: each truck's grime on by what its tires stood on and the weather, then as drawn,
+        // its body splashed above the tops of its tires.
+        let grime: Vec<omc_render::renderer::TruckGrime> = match self.grime.as_mut() {
+            Some(all) => {
+                let still = self.paused || self.frozen;
+                all.resize(trucks.len().max(all.len()), omc_rules::truck_grime::start(self.weather));
+                (0..trucks.len())
+                    .map(|i| {
+                        if let Some(snd) = frame.sounds.get(i).filter(|_| !still) {
+                            let input = omc_rules::truck_grime::GrimeIn {
+                                weather: self.weather,
+                                in_water: snd.in_water,
+                                speed_ft_s: snd.speed,
+                                tires: omc_rules::truck_grime::tire_kinds(&snd.tires.map(|t| (t.on_ground, t.surface))),
+                            };
+                            all[i] = omc_rules::truck_grime::step(&all[i], &input, dt);
+                        }
+                        let g = all[i];
+                        let radius = self.slot_models.get(i).and_then(|&m| self.seats.get(m)).map_or(3.0, |s| s.radius);
+                        omc_render::renderer::TruckGrime { wheels: g.wheels, body: g.body, tone: g.tone, wet: g.wet, line_ft: (radius + 0.3) as f32 }
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         // The shade under each truck with Natural light (scenery.js `contactShade`, render/contact-shade.js `update`): laid
         // on the ground as drawn with its snow, or in Snow on the ice over the water. The renderer draws it with Natural light.
         let contact: Vec<omc_render::ground::ContactPatch> = if self.enhanced {
@@ -1887,6 +1951,7 @@ impl App {
                 inside: looks.inside,
                 lamps: &looks.lamps,
                 lamp_glows: &looks.glows,
+                grime: &grime,
                 cockpit: looks.cockpit,
                 mirror: looks.mirror,
                 drag_beams: self.shell.settings.drag_beams,
@@ -3258,6 +3323,7 @@ impl App {
                     }
                 }
                 D::FlyBy(track, weather, overlap) => self.exit(RaceExit::FlyBy(track, weather, overlap)),
+                D::Camera(c) => self.camera_request(c),
             }
         }
     }
