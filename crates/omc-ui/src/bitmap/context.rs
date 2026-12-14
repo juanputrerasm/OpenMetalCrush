@@ -185,6 +185,7 @@ pub enum MenuAction {
     StartRace(RaceRequest),
     /// The Options dialog (egui).
     OpenOptions,
+    ToggleFullscreen,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).
     OpenExtensionOptions(String),
     /// The Web Page button: openmtm2.github.io in the system's browser.
@@ -246,6 +247,7 @@ pub struct MenuContext<'a> {
     pub results: Option<&'a RaceResults>,
     /// The name and version the About screen and the start show (`product.rs`).
     pub product: (&'a str, &'a str),
+    pub fullscreen: bool,
     /// The installed game's build, when the exe could be read.
     pub exe_version: Option<&'a str>,
     /// The truck preview a screen wants drawn this frame.
