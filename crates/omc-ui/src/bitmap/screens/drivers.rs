@@ -13,7 +13,7 @@ use super::Screen;
 use crate::bitmap::context::{MenuContext, PreviewControl, PreviewRequest};
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, BarAction, FrameSpec};
-use crate::bitmap::ui::{colors, FontKind, Ui};
+use crate::bitmap::ui::{colors, Align, FontKind, Ui, SOFT_SHADOW};
 use omc_rules::profile::MAX_NAME_LENGTH;
 
 pub const DIFFICULTIES: [&str; 3] = ["Rookie", "Intermediate", "Professional"];
@@ -82,6 +82,10 @@ impl Screen for Drivers {
             ctx.data.dirty.profiles = true;
         }
         if let Some((file, _)) = trucks.get(at) {
+            if let Some(truck) = ctx.catalog.truck(file) {
+                let pod = format!("POD: {}", truck.pod.replace('/', "\\"));
+                ui.text_in_shadowed(FontKind::Px(10), [230.0, 182.0, 366.0, 16.0], &pod, colors::WHITE, Align::Right, SOFT_SHADOW);
+            }
             let rect = [354.0, 199.0, 242.0, 184.0];
             let drag = ui.drag_area("drivers.preview", rect);
             let control = PreviewControl { drag: drag.map_or(0.0, |d| d[0]), held: drag.is_some(), zoom: ui.wheel_over(rect) };
