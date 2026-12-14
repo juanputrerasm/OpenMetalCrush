@@ -235,7 +235,8 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
 
     for i in 0..4 {
         let front = i < 2;
-        let brake = if front { c.brake_front } else { c.brake_rear };
+        let locked = !front && c.handbrake && ctx.human;
+        let brake = if locked { 1.0 } else if front { c.brake_front } else { c.brake_rear };
         if !s.tires[i].on_ground {
             // In the air the engine winds towards the wheel's spin or the throttle (§5.2).
             let t = &mut s.tires[i];
@@ -276,7 +277,21 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         if s.rpm > ENGINE.max_rpm {
             s.rpm = ENGINE.max_rpm;
         }
-        let torque = delivered_torque(s.rpm, c.throttle, &driver);
+        // During a powered manual reversal, the wheels slip instead of
+        // coupling engine rpm to road speed. Apply available reverse traction
+        // immediately, without changing normal reverse driving or handbraking.
+        let reverse_slip = ctx.human && !p.auto_shift && !c.handbrake
+            && brake == 0.0 && c.throttle > 0.0 && ratio < 0.0 && f.v_fwd > 0.0;
+        let torque_rpm = if reverse_slip { s.rpm.min(4000.0) } else { s.rpm };
+        // Human launch assist: fade smoothly to zero at 15 mph, without
+        // affecting powered reversals, braking, or AI trucks.
+        let launch = if c.mtm_physics_enhancements && ctx.human && !c.handbrake && brake == 0.0
+            && ratio != 0.0 && ratio * f.v_fwd >= 0.0
+        {
+            (1.0 - speed / (1.5 * MPH_10)).clamp(0.0, 1.0)
+        } else { 0.0 };
+        let torque = delivered_torque(torque_rpm, c.throttle, &driver)
+            * (1.0 + 0.30 * launch * c.throttle);
         let split = if front { TRUCK.torque_split_front } else { TRUCK.torque_split_rear };
         let mut drive = p.transfer_ratio * ratio * (torque / r) * split * 0.5;
         // Static hold below 10 mph (§14.4).
@@ -288,20 +303,82 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
             dd = hold_rule(dd, slope, hold);
         }
         let lim = 0.8 * grip;
+        // Excess requested drive above the contact limit accelerates the
+        // rear wheel rather than adding fictitious body thrust.
+        let launch_excess = if !front && launch > 0.0 && c.throttle > 0.0 {
+            ((drive + dd) * ratio.signum() - lim).max(0.0)
+        } else { 0.0 };
         if drive + dd > lim {
             drive -= drive + dd - lim;
         }
         if drive + dd < -lim {
             drive -= drive + dd + lim;
         }
-        let ff = drive + dd;
+        // A locked rear wheel receives no engine drive; sliding friction opposes motion.
+        let ff = if locked { dd.clamp(-lim, lim) } else { drive + dd };
         ground_f[i] = [f.sd * ff, 0.0, f.cd * ff];
         let t = &mut s.tires[i];
-        t.spin = f.v_fwd / r;
+        // Manual direction changes: the driven wheels can spin against the
+        // truck's momentum. Keep the original traction-limited body force.
+        // The existing handbrake takes priority and is unchanged.
+        let previous_spin = t.spin;
+        t.spin = if locked {
+            0.0
+        } else if ctx.human && !p.auto_shift && !c.handbrake && brake == 0.0
+            && c.throttle > 0.0 && ratio != 0.0
+        {
+            let driven_spin = s.rpm * TWO_PI / (ratio * p.transfer_ratio * 60.0)
+                * c.throttle;
+            let road_spin = f.v_fwd / r;
+            // Preserve powered reversal spin through zero road speed, then
+            // blend naturally into rolling as road speed catches up.
+            let direction = ratio.signum();
+            let was_slipping = (previous_spin - road_spin) * direction > 0.01;
+            if ratio * f.v_fwd < 0.0 || was_slipping {
+                if !c.mtm_physics_enhancements {
+                    direction * (road_spin * direction).max(driven_spin * direction)
+                } else {
+                // Retain wheel momentum through the zero-speed crossing.
+                // Relax toward driven speed rather than snapping to idle RPM.
+                let retained = (previous_spin * direction).max(0.0)
+                    * (-2.0 * dt).exp();
+                // Keep a powered reversal spinning across standstill. The
+                // floor is strongest while moving against the selected gear,
+                // then fades over the first 5 mph in the selected direction.
+                // This changes wheel rotation only, not contact forces.
+                let reversal_fade = (1.0 - (s.bvel[2] * direction).max(0.0)
+                    / (0.5 * MPH_10)).clamp(0.0, 1.0);
+                let reversal_floor = 4000.0 * TWO_PI
+                    / (ratio.abs() * p.transfer_ratio * 60.0)
+                    * c.throttle * reversal_fade;
+                direction * (road_spin * direction)
+                    .max(driven_spin * direction)
+                    .max(retained)
+                    .max(reversal_floor)
+                }
+            } else {
+                road_spin
+            }
+        } else {
+            f.v_fwd / r
+        };
+        if !front && launch > 0.0 && c.throttle > 0.0 && !locked {
+            let direction = ratio.signum();
+            let road_spin = f.v_fwd / r;
+            // Approximate wheel inertia and slip relaxation; cap overspeed
+            // for a short launch chirp rather than an unlimited burnout.
+            let previous_slip = ((previous_spin - road_spin) * direction).max(0.0);
+            let slip = (previous_slip + launch_excess * r / 80.0 * dt)
+                * (-5.0 * dt).exp();
+            let slip = slip.min(12.0 * launch * c.throttle);
+            t.spin = direction * (t.spin * direction).max(road_spin * direction + slip);
+        }
         t.angle = wrap_pi(t.angle + t.spin * dt);
         if ctx.difficulty != difficulty::ROOKIE {
             t.grip = max(0.0, t.grip * t.grip - ff * ff).sqrt();
         }
+        // Keep only 15% of the remaining lateral grip on the locked rear axle.
+        if locked { t.grip *= 0.15; }
     }
 
     total_grip = s.tires.iter().fold(0.0, |a, t| a + t.grip);

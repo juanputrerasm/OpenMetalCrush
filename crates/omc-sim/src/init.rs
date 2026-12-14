@@ -578,6 +578,10 @@ pub struct SessionInit {
     #[serde(default)]
     pub auto_shift: Option<bool>,
     #[serde(default)]
+    pub mtm_handbrake: Option<bool>,
+    #[serde(default)]
+    pub mtm_physics_enhancements: Option<bool>,
+    #[serde(default)]
     pub shift_in_auto: bool,
     #[serde(default)]
     pub checkpoint_heli: bool,

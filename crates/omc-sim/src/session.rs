@@ -1109,6 +1109,8 @@ pub struct World {
     pub world_ft: f64,
     pub rules: Mtm2Rules,
     pub physics: PhysicsModel,
+    pub mtm_handbrake: bool,
+    pub mtm_physics_enhancements: bool,
     /// 4x4 Evolution's rules under its physics (`rules` is their `base`).
     pub evo_rules: Option<EvoRules>,
     /// The CPR Skill Level's aids for the player (Options, Advanced; game/cpr-driver.js `cprAids`).
@@ -1755,6 +1757,8 @@ impl Session {
             world_ft,
             rules,
             physics,
+            mtm_handbrake: init.mtm_handbrake.unwrap_or(true),
+            mtm_physics_enhancements: init.mtm_physics_enhancements.unwrap_or(true),
             evo_rules,
             cpr_player_aids: cpr_aids(init.cpr_skill.as_deref()),
             ai_behaviour,
@@ -3698,19 +3702,20 @@ impl Session {
             shift_up: self.keys.shift_up,
             shift_down: self.keys.shift_down,
         };
+        let mtm = matches!(w.physics, PhysicsModel::Mtm2 | PhysicsModel::Cp4);
+        t.state.controls.mtm_physics_enhancements = !mtm || w.mtm_physics_enhancements;
         apply_keyboard(&mut t.state.controls, &keys, &ctx);
         if let Some(j) = joystick {
             apply_joystick(&mut t.state.controls, j, &ctx);
         }
-        // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
-        // under MTM physics the rear brakes locked.
-        if t.evo_vehicle {
-            let handbrake = self.keys.handbrake || joystick_handbrake;
-            match &mut t.model {
-                TruckModel::Evo(p) => p.state.handbrake = handbrake,
-                _ if handbrake => t.state.controls.brake_rear = 1.0,
-                _ => {}
-            }
+        // Local experimental extension: enable the existing handbrake input for MTM physics too.
+        let handbrake = self.keys.handbrake || joystick_handbrake;
+        t.state.controls.handbrake = handbrake && go && matches!(&t.model, TruckModel::Mtm2)
+            && (!mtm || w.mtm_handbrake);
+        match &mut t.model {
+            TruckModel::Evo(p) => p.state.handbrake = handbrake,
+            TruckModel::Cpr(_) if handbrake && go => t.state.controls.brake_rear = 1.0,
+            _ => {}
         }
         // The Drive Mode key (0x489a90): the transfer case 2WD, 4WD High, 4WD Low and round, under Evo physics; a
         // vehicle without four-wheel drive (drive_type 0) stays in 2WD.
@@ -4249,6 +4254,10 @@ impl Session {
                 }
             }
             TruckModel::Mtm2 => {
+                if matches!(w.physics, PhysicsModel::Mtm2 | PhysicsModel::Cp4) {
+                    t.state.controls.mtm_physics_enhancements = w.mtm_physics_enhancements;
+                    if !w.mtm_handbrake { t.state.controls.handbrake = false; }
+                }
                 step_truck(&mut t.state, &t.params, &ctx, dt);
             }
         }
