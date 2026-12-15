@@ -324,6 +324,8 @@ impl OptionsPanel {
                 .response
                 .on_hover_text(t.s(physics_model(s.physics.as_str()).note));
         });
+        toggle(ui, &t.s("Enable MTM Handbrake"), &mut s.mtm_handbrake, Some(&t.s("MTM physics only; from the next race")));
+        toggle(ui, &t.s("Enable MTM Physics Enhancements"), &mut s.mtm_physics_enhancements, Some(&t.s("MTM launch torque and enhanced wheelspin; bug fixes remain enabled; from the next race")));
         toggle(ui, &t.s("Automatic gears"), &mut s.auto_shift, None);
         if toggle(ui, &t.s("Crash damage"), &mut s.crash_damage, Some(&t.s("Trucks dent where they are hit"))) && !s.crash_damage {
             // Wheels damage goes with it.

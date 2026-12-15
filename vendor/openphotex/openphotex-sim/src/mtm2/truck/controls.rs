@@ -45,6 +45,9 @@ pub struct ControlState {
     pub throttle: f64,
     pub brake_front: f64,
     pub brake_rear: f64,
+    /// Experimental local MTM handbrake, independent of the service brake.
+    pub handbrake: bool,
+    pub mtm_physics_enhancements: bool,
     /// Front steering angle, rad (positive right).
     pub steer: f64,
     pub rear_steer: f64,
@@ -99,6 +102,8 @@ pub fn create_control_state(gear: i32) -> ControlState {
         throttle: 0.0,
         brake_front: 0.0,
         brake_rear: 0.0,
+        handbrake: false,
+        mtm_physics_enhancements: true,
         steer: 0.0,
         rear_steer: 0.0,
         gear,
