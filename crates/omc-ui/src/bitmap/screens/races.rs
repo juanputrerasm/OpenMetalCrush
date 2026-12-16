@@ -351,6 +351,8 @@ impl Screen for Races {
             }
         }
         let track = self.track(ctx).cloned().unwrap_or(track);
+        let pod = format!("POD: {}", track.pod.replace('/', "\\"));
+        ui.text_in_shadowed(FontKind::Px(10), [42.0, 331.0, 554.0, 16.0], &pod, colors::WHITE, Align::Left, SOFT_SHADOW);
         // An extension's length is its setting, which Options may have changed meanwhile.
         if let (Some(l), false) = (ext::extension_length(&ctx.data.settings.extensions, self.extension()), ui.editing_text("races.laps").is_some()) {
             self.laps = l.to_string();
