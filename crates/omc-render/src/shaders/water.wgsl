@@ -4,9 +4,16 @@
 // the light through the water's depth over the bed; the trucks' ripples, foam and silt; the shore's lace; from below
 // Snell's window. One pass over the water; the land in it comes from water_land.wgsl's map. Community Patch 4's
 // Normal-Water (beta 0.53 hotfixes 2 and 3) adds its detail normal's drifting layers where its mask or switch says.
-#import omc::view::{view, view_depth, sun_shadow, reflected_light}
+#import omc::view::{view, view_depth, sun_shadow}
 #import omc::light::tone
 #import omc::water_common::{surface, WaterOut, plane_vertex, lake_vertex, wave_field, noise_sampler, ripples, clamp_sampler, land_map, land_sampler, cloud, cloud_at, sky_along, rain_rings, depth_at, shore_fade, water_kept, water_fog, water_detail, water_mask, detail_sampler}
+#ifdef SSR
+#import omc::ssr::ssr_trace
+#endif
+#ifdef RT_REFLECTIONS
+// Hardware ray tracing's reflections (rt_shade.wgsl, docs/RAY_TRACING.md), an OpenMetalCrush desktop addition.
+#import omc::rt_shade::rt_seen
+#endif
 
 @vertex
 fn vs_plane(@builtin(vertex_index) i: u32) -> WaterOut {
@@ -30,6 +37,8 @@ const GLINT_MOST: f32 = 1.2;
 const RIPPLE_TEXEL: f32 = 0.001953125;
 const RIPPLE_SPAN_FT: f32 = 1.2;
 const LAND_COLUMNS_A_RADIAN: f32 = 81.48733;
+// How far a reflection's ray looks, feet (RT_REFLECTIONS).
+const RT_REFLECT_REACH: f32 = 4000.0;
 
 // The field at one of its sizes at the map point `at`, as strong as `gain`: its slope onto `slope` (the map's axes),
 // and the mean square of what of it is too fine to show here onto `rough`.
@@ -168,8 +177,16 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
         // What it mirrors, blurred by the roughness: the land the line off the water meets, and the sky past it.
         let land = land_along(back, log2(max(1.0, spread * LAND_COLUMNS_A_RADIAN)), in.land_on);
         var mirrored = sky_along(back, log2(max(1.0, spread * 700.0))) * (1.0 - land.a) + land.rgb;
-        // OMC's traced reflections: the trucks and the world where they stand in the way of that (OMC only).
-        mirrored = reflected_light(in.world, mirror_face, back, mirrored, view_depth(in.world));
+#ifdef SSR
+        let ssr_hit = ssr_trace(in.world, back, rough, in.clip.xy);
+        mirrored = mix(mirrored, ssr_hit.rgb, ssr_hit.a);
+#endif
+#ifdef RT_REFLECTIONS
+        // What the line off the water meets, traced: the land and what stands on it, the trucks; the sky and the map's
+        // land past its reach.
+        let rt_hit = rt_seen(in.world + vec3<f32>(0.0, 0.05, 0.0), back, RT_REFLECT_REACH, spread, in.clip.xy);
+        mirrored = mix(mirrored, rt_hit.rgb, rt_hit.a);
+#endif
         // The sun's glint (Cox and Munk): the share of the facets tipped to send the sun to the eye.
         let half_way = normalize(eye + surface.sun.xyz);
         let off = vec2<f32>(-half_way.x, half_way.z) / max(half_way.y, 0.05) - slope;

@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Monster Patrol Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Monster Patrol truck body (MONSTER.TRK), matched to the real truck: solid gloss black paint with green roof, pillars and trim under a deep clear coat, door gaps and a rolled bumper, the airbrushed figures, stripes and name kept flat under the clear, the cut-vinyl stars, 911 lettering and sponsor marks as flat, slightly less glossy vinyl, glossy tinted glass in rubber gaskets, recessed wheel wells with polished chrome shocks under green spring caps and green painted tube towers, a green painted tube rack, a silver painted grille with four lamps, a bare aluminium rear wing and end plates with green edging and vinyl decals, and night-only headlamps, amber markers, tail lamps and red and blue light bar lenses. Tires and running gear are left to the shared packs. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Monster Patrol body sheet 1 (rack rail, blue light bar, windows, both cab sides, bumper, wing end plates)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "MONSTER",
+        "texture": "MONSTER1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/MONSTER1_N.png",
+        "ormMap": "maps/MONSTER1_ORM.png",
+        "emissiveMap": "maps/MONSTER1_E.png"
+      }
+    },
+    {
+      "name": "Monster Patrol body sheet 2 (tailgate, bed sides, rack, hood panel, grille, rear wing, red light bar)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "MONSTER",
+        "texture": "MONSTER2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/MONSTER2_N.png",
+        "ormMap": "maps/MONSTER2_ORM.png",
+        "emissiveMap": "maps/MONSTER2_E.png"
+      }
+    }
+  ]
+}

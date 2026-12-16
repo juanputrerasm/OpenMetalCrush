@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Snake Bite Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Snake Bite truck (SNAKEBIT.TRK), as the real 1997 truck was: solid gloss green and yellow paint under a deep clear coat, its airbrushed scales flat, vinyl sponsor decals, a glossy red eye dome and a moulded white fang, glossy tinted glass in rubber gaskets, a painted steel roll bar and frame, matte wheel wells with chrome shocks, a grained black vinyl bed cover, and night-only tail and marker lamps (no headlights). Its tires and running gear come from the shared stock packs. Built from math alone; contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Snake Bite body sheet 1 (left side, hood, tailgate, rear cab window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "SNAKEBIT",
+        "texture": "SNAKBIT1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/SNAKBIT1_N.png",
+        "ormMap": "maps/SNAKBIT1_ORM.png",
+        "emissiveMap": "maps/SNAKBIT1_E.png"
+      }
+    },
+    {
+      "name": "Snake Bite body sheet 2 (right side, eye, nose, windshield, bed cover, lamp block)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "SNAKEBIT",
+        "texture": "SNAKBIT2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.18,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/SNAKBIT2_N.png",
+        "ormMap": "maps/SNAKBIT2_ORM.png"
+      }
+    }
+  ]
+}

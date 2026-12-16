@@ -14,11 +14,15 @@
 //! The browser gives each preview a canvas; here the one renderer draws one world view a frame, in the screen's
 //! rectangle. A still, drawn once in the JS too, is drawn once into the hidden picture, read back and then shown as an
 //! image, so a screen can have a still beside a live preview (the Winner's Circle's two places).
+//!
+//! OMC's own: in the headset the menus hang on a pane (`crate::vr_pane`), and every preview, a still too, is a window in
+//! it onto the world, live, which the eyes see with its depth (`PreviewFrame::windows`).
 
-use crate::track_scene::{adapt, Look};
+use crate::track_scene::{adapt_with_pbr, Look, PbrAdapt};
 use omc_assets::pod_set::PodSet;
 use omc_assets::preview::{truck_previews, PreviewLayout, WINNER_AT, WINNER_INDEX};
 use omc_render::{CameraInput, MovedObject, Renderer, TruckDraw, TruckPose};
+use omc_rules::settings::Settings;
 use omc_ui::bitmap::context::PreviewRequest;
 use omc_ui::bitmap::draw::{DrawList, Image, Quad};
 use omc_ui::bitmap::ui::StageMap;
@@ -63,7 +67,7 @@ struct Stand {
 }
 
 struct Loaded {
-    key: (Vec<String>, bool),
+    key: (Vec<String>, bool, bool, bool, u32),
     layout: PreviewLayout,
     stands: HashMap<String, Stand>,
     orbit: f64,
@@ -78,6 +82,9 @@ pub struct PreviewFrame {
     pub moved: Vec<MovedObject>,
     /// The truck whose still this frame draws, and its rectangle in window pixels: read back after the frame.
     pub capture: Option<(String, [f32; 4])>,
+    /// In the headset, every preview: its rectangle in window pixels, its camera, and how far ahead of the camera its
+    /// subject stands (feet).
+    pub windows: Vec<([f32; 4], CameraInput, f64)>,
 }
 
 #[derive(Default)]
@@ -160,9 +167,10 @@ impl MenuPreview {
 
     /// The previews the screen asked for this frame (`reqs`): loaded into the renderer when they changed, the stills
     /// already drawn put in `out`, and the world view to draw. `at`: the seconds since the last frame and the stage.
-    pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList) -> PreviewFrame {
+    /// `headset`: every preview is a window in the menus' pane, seen live (`PreviewFrame::windows`).
+    pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, settings: &Settings, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList, headset: bool) -> PreviewFrame {
         let (dt, map) = at;
-        let mut f = PreviewFrame { trucks: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None };
+        let mut f = PreviewFrame { trucks: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None, windows: Vec::new() };
         if !reqs.iter().any(|r| r.mode == "turn") {
             self.zoom = None;
             self.since_held = None;
@@ -173,7 +181,14 @@ impl MenuPreview {
             }
             return f;
         }
-        let key = (reqs.iter().map(|r| r.truck.clone()).collect::<Vec<_>>(), reqs.iter().any(|r| r.mode == "crown"));
+        let pbr_on = settings.pbr_materials && look != Look::Classic;
+        let key = (
+            reqs.iter().map(|r| r.truck.clone()).collect::<Vec<_>>(),
+            reqs.iter().any(|r| r.mode == "crown"),
+            pbr_on,
+            settings.pbr_auto_maps,
+            settings.pbr_material_strength,
+        );
         if self.loaded.as_ref().is_none_or(|l| l.key != key) {
             let files: Vec<&str> = key.0.iter().map(String::as_str).collect();
             let (data, layout) = truck_previews(vfs, &files, key.1);
@@ -184,7 +199,12 @@ impl MenuPreview {
                     eprintln!("truck: {n}");
                 }
             }
-            let a = adapt(&data, look, false);
+            let pbr_packs = pbr_on.then(|| {
+                let install = crate::game_folder::game_folder(&settings.mounts);
+                crate::storage::Storage::new().load_material_packs(settings, &[], Some(&install))
+            });
+            let pbr_adapt = pbr_packs.as_ref().map(|packs| PbrAdapt { packs, track: None });
+            let a = adapt_with_pbr(&data, look, false, settings.reflections, settings.cp4_normal_map_strength, pbr_adapt.as_ref());
             let mut stands = HashMap::new();
             for (file, i) in &layout.trucks {
                 let model = a.trucks.get(*i);
@@ -203,7 +223,12 @@ impl MenuPreview {
             if layout.trucks.is_empty() && !layout.garage {
                 renderer.unload_track();
             } else {
-                renderer.load_track(&a.scene, &a.trucks, &omc_render::RenderVisuals::default());
+                let vis = if pbr_on {
+                    omc_render::RenderVisuals { light: true, pbr: true, pbr_relief_percent: settings.pbr_material_strength, ..Default::default() }
+                } else {
+                    omc_render::RenderVisuals::default()
+                };
+                renderer.load_track(&a.scene, &a.trucks, &vis);
             }
             self.loaded = Some(Loaded { key, layout, stands, orbit: 0.8, turn: 0.6, stills: HashMap::new() });
         }
@@ -228,46 +253,57 @@ impl MenuPreview {
         l.orbit += dt * rate;
         l.turn += dt * TURN_RATE;
         // The stills already drawn, as pictures.
-        for r in reqs.iter().filter(|r| r.mode == "still") {
+        for r in reqs.iter().filter(|r| r.mode == "still" && !headset) {
             if let Some(img) = l.stills.get(&r.truck) {
                 out.use_image(img);
                 out.over.push(Quad { image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: map.to_window(r.rect), color: [255; 4], smooth: true, clip: None });
             }
         }
-        // This frame's view: a still not drawn yet (read back after the frame), else the live one.
-        let pending = reqs.iter().find(|r| r.mode == "still" && !l.stills.contains_key(&r.truck) && l.stands.contains_key(&r.truck));
-        let Some(req) = pending.or_else(|| reqs.iter().find(|r| r.mode != "still")) else { return f };
-        if !renderer.has_track() {
+        // This frame's view: a still not drawn yet (read back after the frame), else the live one. In the headset, each.
+        let pending = reqs.iter().find(|r| r.mode == "still" && !l.stills.contains_key(&r.truck) && l.stands.contains_key(&r.truck)).filter(|_| !headset);
+        let shown: Vec<&PreviewRequest> = if headset { reqs.iter().collect() } else { pending.or_else(|| reqs.iter().find(|r| r.mode != "still")).into_iter().collect() };
+        if shown.is_empty() || !renderer.has_track() {
             return f;
         }
-        let window_rect = map.to_window(req.rect);
-        out.world_viewport = Some(window_rect);
-        if pending.is_some() {
-            f.capture = Some((req.truck.clone(), window_rect));
+        for (k, req) in shown.into_iter().enumerate() {
+            let window_rect = map.to_window(req.rect);
+            let crown = req.mode == "crown" && l.layout.winner;
+            if crown {
+                f.moved.push(MovedObject { sit_index: WINNER_INDEX as i64, pos: WINNER_AT, matrix: turned(l.turn) });
+            }
+            if let Some(st) = l.stands.get(&req.truck) {
+                let heading = if crown { 0.5 + l.turn } else if req.mode == "still" { 0.0 } else { 0.6 };
+                let at = if crown { [WINNER_AT[0], WINNER_AT[2]] } else { [STAND[0], STAND[2]] };
+                let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
+                f.trucks.push(TruckDraw { model: st.model, pose });
+            }
+            let (eye, at, fov) = if crown {
+                ([WINNER_AT[0], 12.0, WINNER_AT[2] - 40.0], [WINNER_AT[0], 7.5, WINNER_AT[2]], 38.0)
+            } else if req.mode == "crown" {
+                // No globe in the archives: the crowned truck alone, as the browser would show it.
+                ([STAND[0], 12.0, STAND[2] - 40.0], [STAND[0], 7.5, STAND[2]], 38.0)
+            } else if req.mode == "still" {
+                let a = STILL_ANGLE;
+                ([STAND[0] + a.sin() * ORBIT_RADIUS_FT, CAMERA_HEIGHT_FT, STAND[2] - a.cos() * ORBIT_RADIUS_FT], [STAND[0], 2.5, STAND[2]], 60.0)
+            } else {
+                // The low circle (OMC only), at the player's zoom.
+                let (a, z) = (l.orbit, self.zoom.unwrap_or_default());
+                ([STAND[0] + a.sin() * z.radius, TURN_EYE_FT, STAND[2] - a.cos() * z.radius], [STAND[0], TURN_AIM_FT, STAND[2]], z.fov)
+            };
+            let view = camera(eye, at, fov);
+            if headset {
+                let focus = ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt();
+                f.windows.push((window_rect, view, focus));
+            } else {
+                out.world_viewport = Some(window_rect);
+                if pending.is_some() {
+                    f.capture = Some((req.truck.clone(), window_rect));
+                }
+            }
+            if k == 0 {
+                f.camera = view;
+            }
         }
-        let crown = req.mode == "crown" && l.layout.winner;
-        if crown {
-            f.moved.push(MovedObject { sit_index: WINNER_INDEX as i64, pos: WINNER_AT, matrix: turned(l.turn) });
-        }
-        if let Some(st) = l.stands.get(&req.truck) {
-            let heading = if crown { 0.5 + l.turn } else if req.mode == "still" { 0.0 } else { 0.6 };
-            let at = if crown { [WINNER_AT[0], WINNER_AT[2]] } else { [STAND[0], STAND[2]] };
-            let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
-            f.trucks.push(TruckDraw { model: st.model, pose });
-        }
-        f.camera = if crown {
-            camera([WINNER_AT[0], 12.0, WINNER_AT[2] - 40.0], [WINNER_AT[0], 7.5, WINNER_AT[2]], 38.0)
-        } else if req.mode == "crown" {
-            // No globe in the archives: the crowned truck alone, as the browser would show it.
-            camera([STAND[0], 12.0, STAND[2] - 40.0], [STAND[0], 7.5, STAND[2]], 38.0)
-        } else if req.mode == "still" {
-            let a = STILL_ANGLE;
-            camera([STAND[0] + a.sin() * ORBIT_RADIUS_FT, CAMERA_HEIGHT_FT, STAND[2] - a.cos() * ORBIT_RADIUS_FT], [STAND[0], 2.5, STAND[2]], 60.0)
-        } else {
-            // The low circle (OMC only), at the player's zoom.
-            let (a, z) = (l.orbit, self.zoom.unwrap_or_default());
-            camera([STAND[0] + a.sin() * z.radius, TURN_EYE_FT, STAND[2] - a.cos() * z.radius], [STAND[0], TURN_AIM_FT, STAND[2]], z.fov)
-        };
         f
     }
 

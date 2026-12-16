@@ -138,7 +138,10 @@ pub(crate) struct SunFlare {
     disc_pipelines: [wgpu::RenderPipeline; 2],
     layer_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
+    uniform_layout: wgpu::BindGroupLayout,
     uniform_group: wgpu::BindGroup,
+    /// A white texel: all of the sun is seen through the sky (the game's sky, which has no clouds of its own in the way).
+    seen_all: wgpu::TextureView,
     instances: wgpu::Buffer,
     kept: Option<Kept>,
     /// This frame: the disc (moon or not), the layers drawn (texture, first instance).
@@ -185,12 +188,21 @@ impl SunFlare {
         });
         let uniform_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("flare"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                // How much of the sun shows through the realistic sky's clouds (real_sky.rs `sun_seen_view`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+            ],
         });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("flare"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let mut bytes = 0u64;
@@ -227,7 +239,24 @@ impl SunFlare {
             groups.insert(name.to_uppercase(), (group(wgpu::TextureFormat::Rgba8Unorm), group(wgpu::TextureFormat::Rgba8UnormSrgb)));
         }
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor { label: Some("flare"), size: std::mem::size_of::<FlareUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let uniform_group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("flare"), layout: &uniform_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }] });
+        let white = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("flare, all of the sun seen"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        q.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &white, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &[255; 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let seen_all = white.create_view(&Default::default());
+        let uniform_group = uniform_group_with(d, &uniform_layout, &uniforms, &seen_all);
         let instances = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flare layers"),
             size: (art.layers.len().max(1) * std::mem::size_of::<LayerInstance>()) as u64,
@@ -276,13 +305,21 @@ impl SunFlare {
             disc_pipelines,
             layer_pipeline,
             uniforms,
+            uniform_layout,
             uniform_group,
+            seen_all,
             instances,
             kept: None,
             disc: None,
             drawn: Vec::new(),
             bytes,
         })
+    }
+
+    /// The realistic sky's texel of how much of the sun shows through its clouds (real_sky.rs `sun_seen_view`), which
+    /// dims the flare's layers; None for the game's sky, which hides none of it.
+    pub fn see_sun_through(&mut self, d: &wgpu::Device, seen: Option<&wgpu::TextureView>) {
+        self.uniform_group = uniform_group_with(d, &self.uniform_layout, &self.uniforms, seen.unwrap_or(&self.seen_all));
     }
 
     /// Places everything for this frame (`update`, `render`'s sizes).
@@ -408,6 +445,15 @@ impl SunFlare {
             stats.triangles += 2;
         }
     }
+}
+
+/// The flare's group: its uniform, and the texel of how much of the sun shows through the sky.
+fn uniform_group_with(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, seen: &wgpu::TextureView) -> wgpu::BindGroup {
+    d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("flare"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(seen) }],
+    })
 }
 
 /// The cab is within this many feet of the eye; the flare's cover ray goes no further (cockpit3d.js `COVER_REACH_FT`).

@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Carolina Crusher Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Carolina Crusher truck (CRUSHER.TRK) body: solid gloss red and yellow paint under a deep clear coat (the airbrushed orange fade stays flat), satin printed and vinyl decals for the side logo, sponsor stickers and emblems, the cab-to-bed gap and tailgate pressings, tinted glass in rubber gaskets, wheel arches with lips, matte wells, painted red frame bars and polished shocks with chrome shafts, a painted silver grille with night-only clear quad headlights, a black painted bumper, painted red tube valances, painted skirts with open V frames and a ribbed bed liner. Contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Carolina Crusher body sheet 1 (side, grille, skirt, rear of cab, valances)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "CRUSHER",
+        "texture": "CRUSHER1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/CRUSHER1_N.png",
+        "ormMap": "maps/CRUSHER1_ORM.png",
+        "emissiveMap": "maps/CRUSHER1_E.png"
+      }
+    },
+    {
+      "name": "Carolina Crusher body sheet 2 (side, windshield, tailgate, front bumper, hood and roll bar swatches)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "CRUSHER",
+        "texture": "CRUSHER2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/CRUSHER2_N.png",
+        "ormMap": "maps/CRUSHER2_ORM.png"
+      }
+    }
+  ]
+}

@@ -80,11 +80,6 @@ pub trait PanelHost {
     fn tournament_ai_speed(&self) -> Option<f64> {
         None
     }
-    /// Ray-traced shadows (OMC only): whether the graphics card has ray queries, and whether this run's renderer was
-    /// started with them.
-    fn ray_query(&self) -> (bool, bool) {
-        (false, false)
-    }
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll beside the exe (Options' hint).
     fn rt_needs_dxc(&self) -> bool {
         false
@@ -111,6 +106,24 @@ pub trait PanelHost {
     fn kpodman(&mut self) -> Option<&mut dyn kpodman_lite::KpodmanHost> {
         None
     }
+    /// Whether an OpenXR runtime or mock VR mode is available.
+    fn vr_available(&self) -> bool {
+        false
+    }
+    /// Whether the game is currently presenting in VR.
+    fn vr_active(&self) -> bool {
+        false
+    }
+    /// Racing in the headset, the truck file whose seat the Headset tab moves (OpenMTM2's VR Options board,
+    /// `src/game/vr/vr-menus.js`, moves the seat of the truck being driven).
+    fn vr_seat_truck(&self) -> Option<String> {
+        None
+    }
+    /// Whether the graphics card traces rays (OpenMetalCrush's ray tracing, docs/RAY_TRACING.md): its switches are greyed
+    /// out without.
+    fn ray_tracing_available(&self) -> bool {
+        false
+    }
 }
 
 /// A screen the Options footer leaves for (after asking about unsaved changes).
@@ -131,6 +144,7 @@ pub enum PanelAction {
     /// The mounted archives changed: mount again and read the catalogue afresh (ui/pod-refresh.js).
     Remount,
     ToggleFullscreen,
+    ToggleVr,
     Go(Screen),
     /// Instant Replay: a replay file to watch.
     Replay(PathBuf),

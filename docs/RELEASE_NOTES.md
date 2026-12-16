@@ -46,7 +46,6 @@ Browser-only settings in an options file are kept untouched, so the file still w
 
 ## Known gaps
 
-- Deep snow ploughed by ruts, and the hollows a truck leaves in it, are not drawn yet.
 - In 4x4 Evolution tracks, a knocked tree is not drawn falling.
 - A few smaller drawing differences are listed in `docs/PARITY.md`.
 - The races, menus, enhanced graphics, multiplayer and extension modes are coded but still being play-tested.

@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Hitman Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Hitman truck body (HITMAN.TRK), following the period recipe (the game's truck was a concept never built): solid gloss purple paint under a deep clear coat with door, tailgate and bumper gaps, airbrushed flame graphics and name kept flat under the clear, three small cut-vinyl marks as flat, slightly less glossy vinyl, glossy tinted glass in rubber gaskets, recessed wheel wells with painted tube crossmembers and polished chrome shocks, a grained vinyl bed cover, a black mesh grille, painted steel frame rails and tow bar plate with a silver painted bar, and night-only headlamps, tail, reverse and brake lamps. Tires and running gear are left to the shared packs. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Hitman body sheet 1 (right cab side, both bed sides, roof strip, bed cover, headlamp)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "HITMAN",
+        "texture": "BRETHAR1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BRETHAR1_N.png",
+        "ormMap": "maps/BRETHAR1_ORM.png",
+        "emissiveMap": "maps/BRETHAR1_E.png"
+      }
+    },
+    {
+      "name": "Hitman body sheet 2 (left cab side, rear window, tailgate, bumper, frame, grille, hood)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "HITMAN",
+        "texture": "BRETHAR2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/BRETHAR2_N.png",
+        "ormMap": "maps/BRETHAR2_ORM.png",
+        "emissiveMap": "maps/BRETHAR2_E.png"
+      }
+    }
+  ]
+}

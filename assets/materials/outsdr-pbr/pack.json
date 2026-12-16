@@ -1,0 +1,54 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Outsiders Clean-Room PBR Body Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Outsiders truck body (OUTSDR.TRK, model outsdr2), tuned to photos of the real truck of 1998: solid gloss ivory clearcoat paint with the airbrushed tan and brown shading, teeth, fangs and spatter flat under the clear; the names as vinyl lettering, a touch less glossy; tinted glass in rubber gaskets for the side windows and split windshield, a rounded bed rail cap, painted steel tube frame panels and dark chassis tubes. The body sheets carry no lamps, so there are no emissive maps. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Outsiders body sheet 1 (right side, tube frame, split windshield, hood, bone slat panel, rear panel)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "OUTSDR",
+        "texture": "OUTSDR21"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/OUTSDR21_N.png",
+        "ormMap": "maps/OUTSDR21_ORM.png"
+      }
+    },
+    {
+      "name": "Outsiders body sheet 2 (left side, tube frame, bed rail cap, chassis tubes, bone fangs, front fangs)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "OUTSDR",
+        "texture": "OUTSDR22"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.9,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/OUTSDR22_N.png",
+        "ormMap": "maps/OUTSDR22_ORM.png"
+      }
+    }
+  ]
+}

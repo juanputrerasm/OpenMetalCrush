@@ -10,6 +10,7 @@
 
 use omc_render::extensions::combat_scene::{CombatInput, DrawnPose, LooseTire, SparkTouch, TruckLook};
 use omc_render::extensions::it_marker::MarkerCamera;
+use omc_render::extensions::gpu::Needs;
 use omc_render::extensions::ExtensionScene;
 use omc_render::renderer::{CameraInput, Renderer, TruckDraw};
 use omc_render::TruckPose;
@@ -47,12 +48,12 @@ pub struct SceneFrame<'a> {
 }
 
 impl RaceScene {
-    /// The scene for a race's mode (`dress`), built where the mode draws anything; the renderer's pipelines with it.
-    pub fn load(renderer: &mut Renderer, dress: Option<&Value>, loose_wheels: bool, time_attack: bool) -> Option<RaceScene> {
+    /// The scene for a race's mode (`dress`), built where the mode draws anything, and what the renderer builds pipelines
+    /// for as the race loads (`RaceLoad::extension`).
+    pub fn new(dress: Option<&Value>, loose_wheels: bool, time_attack: bool) -> (Option<RaceScene>, Needs) {
         let scene = ExtensionScene::new(dress, loose_wheels, time_attack);
         let needs = scene.needs();
-        renderer.load_extension_scene(needs);
-        needs.any().then(|| RaceScene { scene, looks: Vec::new(), loose: Vec::new(), sparks: Vec::new(), ghost: None })
+        (needs.any().then(|| RaceScene { scene, looks: Vec::new(), loose: Vec::new(), sparks: Vec::new(), ghost: None }), needs)
     }
 
     /// A replay's frame: the dressing alone (replay.js never calls `update` or `updateMarker`).

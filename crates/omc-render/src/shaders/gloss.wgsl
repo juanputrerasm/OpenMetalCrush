@@ -2,7 +2,10 @@
 // truck's surface mirrors of the sky and the ground, by the angle it is seen at, and the sun's glint, both as far as the
 // sun reaches it. Added to the lit colour before the curve and the fog (`outgoingLight`, before `opaque_fragment`).
 #define_import_path omc::gloss
-#import omc::view::{view, view_depth, reflected_light}
+#import omc::view::view
+#ifdef RT_REFLECTIONS
+#import omc::rt_shade::rt_seen
+#endif
 
 const FACE_ON: f32 = 0.04;
 const GLANCING: f32 = 0.26;
@@ -26,8 +29,11 @@ fn shine(diffuse: vec3<f32>, n: vec3<f32>, round: vec3<f32>, front: bool, world:
     let back = reflect(-v, gn);
     var sky = mix(view.gloss_horizon.rgb, view.gloss_zenith.rgb, smoothstep(0.0, 0.75, back.y));
     sky = mix(view.gloss_ground.rgb, sky, smoothstep(-0.22, 0.04, back.y));
-    // OMC's traced reflections: the trucks and the world where they stand in the way of that sky (OMC only).
-    sky = reflected_light(world, gn, back, sky, view_depth(world));
+#ifdef RT_REFLECTIONS
+    // OMC's traced reflections: the trucks and the world where they stand in the way of that sky (rt_shade.wgsl).
+    let rt_hit = rt_seen(world + gn * 0.06, back, 4000.0, 0.0, vec2<f32>(0.0));
+    sky = mix(sky, rt_hit.rgb, rt_hit.a);
+#endif
     // How much of the sun reaches here: the direct light this surface got against what the sun gives it in the open.
     let sun = view.sun.xyz;
     let facing = max(dot(gn, sun), 0.0);

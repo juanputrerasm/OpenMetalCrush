@@ -13,15 +13,17 @@
 //! `createDecks`) the snow lies flat by its drift and as thin along the course as the road's. A Community Patch 4 lake is
 //! water as the track's is (game/lakes.js `waterLevelAt`). A rut runs out into a puddle (`puddleRut`) and is seen under
 //! it (tire_tracks.rs `TRACK_POOLS`). Wheels landing on the ice and the hull coming down on it or dragged over it star
-//! and score it (`ice_strikes`, `ice_drags`: game/ice.js, drawn by the Reflective water's ice). Departures, for now:
-//! where the drawn mesh carries no snow the snow lies flat at half the deepest (OpenMTM2 works the cover's depth out
-//! afresh where the mesh has none); ruts in snow are cut through it, not ploughed, and a body leaves no hollow in it
-//! (the rules are omc-rules `snow_scour`, the drawing is not ported); a Community Patch 4 track's drivable meshes are
-//! not looked at (the terrain is). In a race begun in a weather that lights the lamps a shower of sparks lights what is
-//! about it (`SPARK_LIGHT`: `spark_light`, one of the view's pool lights, a point light as three.js's `PointLight`).
+//! and score it (`ice_strikes`, `ice_drags`: game/ice.js, drawn by the Reflective water's ice). A rut is laid on the bare
+//! ground with the snow's settled depth at each point (scenery.js `bareGround`, `snowDepth`), which the snow that is
+//! down lifts and a tire in deep snow ploughs; a truck's body that goes into the snow leaves a hollow there (`pressBody`:
+//! game/snow-scour.js, the rules omc-rules `snow_scour`, drawn with the ruts). Departures, for now: where the drawn mesh
+//! carries no snow the snow lies flat at half the deepest (OpenMTM2 works the cover's depth out afresh where the mesh
+//! has none); a Community Patch 4 track's drivable meshes are not looked at (the terrain is). In a race begun in a
+//! weather that lights the lamps a shower of sparks lights what is about it (`SPARK_LIGHT`: `spark_light`, one of the
+//! view's pool lights, a point light as three.js's `PointLight`).
 
 use omc_render::particle_pool::{Eye, Landed, ParticlePool, PuffLook, StreakLook, World};
-use omc_render::tire_tracks::{RutGround, RutRing, Strip};
+use omc_render::tire_tracks::{RutGround, RutRing, ScourChain, Strip};
 use omc_rules::particles::{
     dust_colour, dust_weather, footing, grip_demand, ground_dust, landing_throws, mist_spacing_ft, muddy_water, rooster_drops, rooster_velocity, rooster_wading, scrape_puff, scrape_throws, slide_amount, slide_throws, spark_shower, spark_velocity,
     puddle_rut, spray_drops, spray_velocity, tire_throws, track_kind, Ground, TrackKind, Puff, SimTire, Stood, Streak, BUBBLES, DUST, LANDING_AIR_S, MIST, PUFF_MIST, ROOSTER, RUT, SPARK_LIGHT, SPRAY, STREAK_CLOD, SUBMERGED_FT,
@@ -58,6 +60,9 @@ pub struct EffectsWorld {
     pub decks: Option<Decks>,
     /// Community Patch 4's lakes: each 32 ft tile's lake id, the cells a side, each id's surface (game/lakes.js).
     pub lakes: Option<(Vec<u8>, usize, Vec<f32>)>,
+    /// A stadium's footprint, the only cells whose terrain is drawn (the build's `render.stadium`, terrain_mesh.rs):
+    /// outside it nothing is drawn on the ground, though trucks may drive there.
+    pub stadium: Option<omc_assets::render_data::Footprint>,
     /// For a race that began in Snow, how thin the course keeps the snow (scenery.js `settled.courseShareAt`): what lies
     /// on a deck.
     pub snow_course: Option<SnowCourse>,
@@ -167,6 +172,7 @@ pub fn prepare(vfs: &omc_assets::pod_set::PodSet, build: &omc_assets::track::Tra
         water_ft: sim.water_level_ft,
         decks: Decks::new(sim.ra0.as_deref(), sim.ra1.as_deref(), sim.ground_box_v6),
         lakes: sim.lakes.as_ref().map(|l| (l.tile_map.clone(), l.cells, l.level_ft.clone())),
+        stadium: build.render.stadium,
         snow_course: build.render.ground_maps.snow.as_ref().map(|s| SnowCourse(std::sync::Arc::new(omc_rules::snow_cover::SnowCover::new(|_, _| 0.0, &s.calm, None, None)))),
         clr: std::sync::Arc::new(sim.clr.clone()),
         cells: sim.world_cells.max(1),
@@ -220,6 +226,15 @@ impl EffectsWorld {
         let (cx, cz) = (((x / CELL_FT).floor() as i64) & (n - 1), ((z / CELL_FT).floor() as i64) & (n - 1));
         let word = *self.clr.get((cz * n + cx) as usize)?;
         self.textures.get((word & 0x0fff) as usize).copied()
+    }
+
+    /// Whether the terrain at game (x, z) is drawn: everywhere but outside a stadium's footprint (terrain_mesh.rs
+    /// `build_terrain_mesh`, whose cells outside it have no faces).
+    pub fn terrain_drawn_at(&self, x: f64, z: f64) -> bool {
+        let Some(f) = self.stadium else { return true };
+        let n = self.cells.max(1) as i64;
+        let (col, row) = (((x / CELL_FT).floor() as i64) & (n - 1), ((z / CELL_FT).floor() as i64) & (n - 1));
+        (f.col0 as i64..f.col1 as i64).contains(&col) && (f.row0 as i64..f.row1 as i64).contains(&row)
     }
 }
 
@@ -303,6 +318,9 @@ struct PerTruck {
     /// scoring a band in it.
     ice_hull: std::collections::HashMap<usize, omc_rules::ice::HullLast>,
     ice_dragging: bool,
+    /// The hollow its body left in the snow last, and its chain of them (tire-effects.js `scour`, `scourChain`).
+    scour: Option<omc_rules::snow_scour::Scour>,
+    scour_chain: ScourChain,
 }
 
 /// A small xorshift for the effects' chances (the JS's Math.random).
@@ -414,6 +432,43 @@ impl Here<'_> {
             return self.world.snow_course.as_ref().map_or(SNOW_MAX_FT * 0.5, |c| SNOW_MAX_FT * omc_rules::snow_cover::snow_drift(x, z) * c.0.course_share_at(x, z)) * down;
         }
         self.drawn.and_then(|g| g.settled_snow_at(x, z)).unwrap_or(SNOW_MAX_FT * 0.5) * down
+    }
+    /// How deep the snow settles at game (x, z) under something at height `y`, feet, as the drawn mesh has it: what lifts
+    /// a rut with the ground (scenery.js `snowDepth`). None where the snow lies flat, as on a deck, or where the mesh
+    /// carries none.
+    fn snow_depth(&self, x: f64, z: f64, y: f64) -> f64 {
+        if self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some()) {
+            return 0.0;
+        }
+        self.drawn.and_then(|g| g.settled_snow_at(x, z)).unwrap_or(0.0)
+    }
+    /// What a rut under something at height `y` lies on (tire-effects.js `createTireTracks`' `ground`, `onIce`,
+    /// `snowDepth`): the ice over the water in Snow, else what it is over; whether that is the ice; and the snow's settled
+    /// depth there, none on the ice.
+    fn rut_ground(&self, x: f64, z: f64, y: f64) -> f64 {
+        let f = self.floor(x, z, y);
+        if self.iced(f, x, z) {
+            self.water(x, z).unwrap_or(f)
+        } else {
+            f
+        }
+    }
+    fn rut_on_ice(&self, x: f64, z: f64, y: f64) -> bool {
+        self.iced(self.floor(x, z, y), x, z)
+    }
+    /// Whether a rut under something at height `y` lies on no ground the ground draws: a bridge's deck, or terrain left
+    /// undrawn, outside a stadium's footprint (OMC only: with PBR material layers a rut in soft ground is the ground
+    /// pressed down, drawn by the ground from its map, which neither a deck nor undrawn terrain reads; omc-rules
+    /// `pbr_ruts`).
+    fn rut_off_ground(&self, x: f64, z: f64, y: f64) -> bool {
+        !self.world.terrain_drawn_at(x, z) || self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some())
+    }
+    fn rut_snow(&self, x: f64, z: f64, y: f64) -> f64 {
+        if self.rut_on_ice(x, z, y) {
+            0.0
+        } else {
+            self.snow_depth(x, z, y)
+        }
     }
     /// How deep the puddle that stands at game (x, z) is now, feet (render/ground-surface.js `puddleAt`).
     fn puddle_at(&self, x: f64, z: f64) -> f64 {
@@ -598,16 +653,8 @@ impl RaceEffects {
                     // Coming to a puddle, a rut runs out into the water (`puddleRut`).
                     let wading = if here.weather == RAIN && rk != TrackKind::Rubber { puddle_rut(here.puddle_at(hub[0], hub[2])) } else { 1.0 };
                     let press = if stood == Stood::Hard { sliding } else { 1.0 + RUT.slide_deeper * sliding } * wading;
-                    let ground = |x: f64, z: f64, y: f64| {
-                        let f = here.floor(x, z, y);
-                        if here.iced(f, x, z) {
-                            here.water(x, z).unwrap_or(f)
-                        } else {
-                            f
-                        }
-                    };
-                    let on_ice = |x: f64, z: f64, y: f64| here.iced(here.floor(x, z, y), x, z);
-                    let g = RutGround { ground: &ground, on_ice: &on_ice };
+                    let (ground, snow_depth, on_ice, off_ground) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_off_ground(x, z, y));
+                    let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, off_ground: &off_ground };
                     self.ring.lay(&mut state.ruts[k], hub[0], hub[2], rk, press, hub[1], t.tread, &g);
                 }
             }
@@ -1226,6 +1273,59 @@ impl RaceEffects {
         }
     }
 
+    /// Truck `i`'s body in the snow (tire-effects.js `pressBody`, game/snow-scour.js): where it is through the snow's
+    /// surface it leaves a hollow the shape of what went in, and while it goes on through it, one long hollow as it goes.
+    /// `hull` its twelve points where it is drawn, so a replay's trucks leave them as the race's did; `tracks` whether
+    /// tracks are laid. Nothing over a frame that does not move on (`dt`): a replay played backward or jumped about in
+    /// lays nothing new.
+    pub fn press_body(&mut self, i: usize, hull: &[Option<[f64; 3]>], dt: f64, tracks: bool, terrain: Option<&Mtm2Terrain>) {
+        use omc_rules::snow_scour::{body_in_snow, scour_shape, scour_steps, SnowHere};
+        let Some(state) = self.per.get_mut(i) else { return };
+        if !tracks {
+            state.scour = None;
+            return;
+        }
+        let snow_now = self.ground.snow_down;
+        if self.weather != SNOW || snow_now.is_nan() || snow_now <= 0.0 {
+            state.scour = None;
+            state.scour_chain = ScourChain::default();
+            return;
+        }
+        if dt.is_nan() || dt <= 0.0 {
+            return;
+        }
+        let drawn = self.drawn.clone();
+        let here = Here { world: &self.world, terrain, drawn: drawn.as_deref(), weather: self.weather, ground: self.ground };
+        let points: Vec<[f64; 3]> = hull.iter().flatten().copied().collect();
+        let body = body_in_snow(&points, |x, z, y| {
+            let thick = here.snow_depth(x, z, y) * snow_now;
+            SnowHere { surface_ft: here.floor(x, z, y) + thick, thick_ft: thick }
+        });
+        let Some(body) = body else {
+            state.scour = None;
+            state.scour_chain = ScourChain::default();
+            return;
+        };
+        let (ground, snow_depth, on_ice, off_ground) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_off_ground(x, z, y));
+        let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, off_ground: &off_ground };
+        for step in scour_steps(state.scour.as_ref(), scour_shape(&body.outline, body.depth_ft)) {
+            if step.drag.is_none() {
+                state.scour_chain = ScourChain::default();
+            }
+            self.ring.scour(&step, body.y, &mut state.scour_chain, &g);
+            state.scour = Some(step);
+        }
+    }
+
+    /// Every drawn truck's body in the snow (`press_body`): `trucks` each one's pose and model, where drawn.
+    pub fn press_bodies<'a>(&mut self, trucks: impl Iterator<Item = Option<(&'a omc_render::TruckPose, &'a omc_render::TruckModel)>>, dt: f64, tracks: bool, terrain: Option<&Mtm2Terrain>) {
+        for (i, t) in trucks.enumerate() {
+            let Some((pose, model)) = t else { continue };
+            let hull: Vec<Option<[f64; 3]>> = (1..=12).map(|zone| hull_point(pose, model, zone)).collect();
+            self.press_body(i, &hull, dt, tracks, terrain);
+        }
+    }
+
     /// Every drawn truck's hull on the ice (`hull_on_ice`): `trucks` each one's pose and model, where drawn.
     pub fn hulls_on_ice<'a>(&mut self, trucks: impl Iterator<Item = Option<(&'a omc_render::TruckPose, &'a omc_render::TruckModel)>>, dt: f64, terrain: Option<&Mtm2Terrain>) {
         for (i, t) in trucks.enumerate() {
@@ -1335,7 +1435,10 @@ impl RaceEffects {
     pub fn race_frame(&mut self, f: &RaceFrame, dt: f64, flags: Flags, terrain: Option<&Mtm2Terrain>, hits_seen: &mut u64) {
         let trucks = trucks_in(f);
         self.frame(dt, &trucks, flags, terrain, &eye_of(f.camera, f.aspect));
-        self.hulls_on_ice(f.shown.iter().enumerate().map(|(i, p)| f.slot_models.get(i).and_then(|&m| f.models.get(m)).map(|m| (p, m))), dt, terrain);
+        // Each body in the snow, where it is in it, and on the ice.
+        let drawn = || f.shown.iter().enumerate().map(|(i, p)| f.slot_models.get(i).and_then(|&m| f.models.get(m)).map(|m| (p, m)));
+        self.press_bodies(drawn(), dt, flags.tracks, terrain);
+        self.hulls_on_ice(drawn(), dt, terrain);
         let mut newest = *hits_seen;
         for h in f.sim.hits.iter().filter(|h| h.seq > *hits_seen) {
             newest = newest.max(h.seq);
@@ -1384,6 +1487,40 @@ mod tests {
         Flags { dust: 2, splash: true, sparks: 2, tracks: true, grey: false }
     }
 
+    /// tire-effects.js `pressBody`: a body's hull, a box 6 ft wide and 10 long about game (x, z), its underside at
+    /// `under` and its top 3 ft over it.
+    fn body(x: f64, z: f64, under: f64) -> Vec<Option<[f64; 3]>> {
+        [under, under + 3.0].iter().flat_map(|&y| [[-3.0, -5.0], [3.0, -5.0], [3.0, 5.0], [-3.0, 5.0]].map(|[dx, dz]| Some([x + dx, y, z + dz]))).collect()
+    }
+
+    #[test]
+    fn a_body_in_deep_snow_leaves_a_hollow_and_one_long_hollow_as_it_slides() {
+        let mut fx = RaceEffects::new(EffectsWorld::default(), 1, SNOW, 7);
+        fx.drawn = Some(std::sync::Arc::new(crate::race_ground::RaceGround::snowy_cell(1.5)));
+        fx.ground = GroundState { snow_down: 1.0, ..Default::default() };
+        // Its underside 0.6 ft into snow 1.5 ft deep: a dent, with a lid.
+        fx.press_body(0, &body(12.0, 12.0, 0.9), 1.0 / 60.0, true, None);
+        assert_eq!(fx.ring.patches(), 1);
+        assert!(fx.ring.ploughs());
+        let first = fx.per[0].scour.expect("a hollow");
+        assert!(first.drag.is_none() && (first.depth_ft - 0.6).abs() < 1e-9, "{first:?}");
+        assert!(fx.per[0].scour_chain.lid.is_some());
+        // Sliding on through it, one long hollow: dragged, every step laid.
+        for k in 1..=8 {
+            fx.press_body(0, &body(12.0, 12.0 + k as f64 * 0.5, 0.9), 1.0 / 60.0, true, None);
+        }
+        assert!(fx.ring.patches() > 4, "{}", fx.ring.patches());
+        assert_eq!(fx.per[0].scour.and_then(|s| s.drag), Some([0.0, 1.0]));
+        // Out of the snow, the chain ends; with tracks off, or out of Snow, nothing is laid.
+        fx.press_body(0, &body(12.0, 16.0, 2.0), 1.0 / 60.0, true, None);
+        assert!(fx.per[0].scour.is_none() && fx.per[0].scour_chain.lid.is_none());
+        let laid = fx.ring.patches();
+        fx.press_body(0, &body(12.0, 12.0, 0.9), 1.0 / 60.0, false, None);
+        fx.set_weather(0);
+        fx.press_body(0, &body(12.0, 12.0, 0.9), 1.0 / 60.0, true, None);
+        assert_eq!(fx.ring.patches(), laid);
+    }
+
     #[test]
     fn a_truck_on_dirt_lays_a_trail_of_dust_and_ruts() {
         let mut fx = RaceEffects::new(EffectsWorld::default(), 1, 0, 7);
@@ -1395,6 +1532,20 @@ mod tests {
         assert!(puffs > 10, "{puffs} puffs");
         assert!(fx.ring.head() >= 4, "ruts: {}", fx.ring.head());
         assert!(!fx.pool.puff_instances.is_empty());
+    }
+
+    #[test]
+    fn a_rut_outside_a_stadiums_footprint_lies_on_no_drawn_ground() {
+        // SUMMIT1's kind: the terrain is drawn only on the stadium's cells (terrain_mesh.rs), though trucks drive outside
+        // them, so a rut laid there is off the drawn ground and keeps its ribbon under PBR (tire_tracks `OFF_GROUND`).
+        let open = EffectsWorld { cells: 256, ..Default::default() };
+        assert!(open.terrain_drawn_at(10.0, 10.0) && open.terrain_drawn_at(8000.0, 8000.0));
+        let stadium = EffectsWorld { cells: 256, stadium: Some(omc_assets::render_data::Footprint { col0: 113, col1: 127, row0: 93, row1: 107 }), ..Default::default() };
+        assert!(stadium.terrain_drawn_at(113.0 * 32.0, 93.0 * 32.0));
+        assert!(stadium.terrain_drawn_at(126.9 * 32.0, 106.9 * 32.0));
+        assert!(!stadium.terrain_drawn_at(127.0 * 32.0, 100.0 * 32.0));
+        assert!(!stadium.terrain_drawn_at(120.0 * 32.0, 92.9 * 32.0));
+        assert!(!stadium.terrain_drawn_at(10.0, 10.0));
     }
 
     #[test]

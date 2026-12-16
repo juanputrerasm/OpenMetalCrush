@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Overkill Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Overkill truck body (OVERKILL.TRK), matched to the real 1997 truck: deep gloss blue paint, possibly metallic, under a deep clear coat with faint moulded door and tailgate lines and nothing else 3D on the body, the airbrushed lettering, swoosh, white rear fade and checkered flag kept flat under the clear, the small decals, cowl vent and headlamps as flat, slightly less glossy vinyl, a grille of silver painted bars over black matte gaps, glossy tinted glass in rubber gaskets, recessed wheel wells with painted tube crossmembers and polished chrome shocks, a grained vinyl bed cover, painted steel frame rails and roll bar lattice, and night-only headlamp and corner signal glows, tail, reverse and brake lamps. Tires and running gear are left to the shared packs. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Overkill body sheet 1 (left cab side, both bed sides, bed cover, roof panel, cowl vent)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "OVERKILL",
+        "texture": "OVERKIL1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/OVERKIL1_N.png",
+        "ormMap": "maps/OVERKIL1_ORM.png"
+      }
+    },
+    {
+      "name": "Overkill body sheet 2 (right cab side, frame, tailgate, bumper, windshield, grille, lamps)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "OVERKILL",
+        "texture": "OVERKIL2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/OVERKIL2_N.png",
+        "ormMap": "maps/OVERKIL2_ORM.png",
+        "emissiveMap": "maps/OVERKIL2_E.png"
+      }
+    }
+  ]
+}

@@ -54,6 +54,33 @@ pub struct ClassicArt<'a> {
     pub grey: bool,
 }
 
+impl ClassicArt<'_> {
+    /// The art kept by value, for a race loaded on a thread of its own (renderer_load.rs `RaceLoad`).
+    pub fn to_owned_art(&self) -> OwnedClassicArt {
+        let frames = |f: &[Option<&[u8]>]| f.iter().map(|f| f.map(<[u8]>::to_vec)).collect();
+        OwnedClassicArt { side: self.side, puff2: frames(&self.puff2), puff3: frames(&self.puff3), tread: self.tread.map(|(t, side)| (t.to_vec(), side)), grey: self.grey }
+    }
+}
+
+/// `ClassicArt` kept by value (`ClassicArt::to_owned_art`).
+pub struct OwnedClassicArt {
+    side: u32,
+    puff2: Vec<Option<Vec<u8>>>,
+    puff3: Vec<Option<Vec<u8>>>,
+    tread: Option<(Vec<u8>, u32)>,
+    grey: bool,
+}
+
+impl OwnedClassicArt {
+    /// The art as `ClassicEffects::new` reads it.
+    pub fn art(&self) -> ClassicArt<'_> {
+        fn frames(f: &[Option<Vec<u8>>]) -> Vec<Option<&[u8]>> {
+            f.iter().map(|f| f.as_deref()).collect()
+        }
+        ClassicArt { side: self.side, puff2: frames(&self.puff2), puff3: frames(&self.puff3), tread: self.tread.as_ref().map(|(t, side)| (t.as_slice(), *side)), grey: self.grey }
+    }
+}
+
 /// A puff frame as tinted dust (`dustPrint`): the art's brightness its opacity (at most `top`), its colour `tint`, or
 /// with none the art's own grey brought up to its brightest.
 fn dust_print(rgba: &[u8], tint: Option<[u8; 3]>, top: f32) -> Vec<u8> {

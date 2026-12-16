@@ -3,7 +3,7 @@
 //!
 //! The controls edit a draft. Save puts it to use and stores it (`PanelAction::Use`); Close asks first when the draft
 //! differs from what is stored, then leaves without it. Every tab and control is OpenMTM2's, in its order, except the
-//! browser's (docs/PARITY.md): the Headset tab, the Touch controls, "Start without the server", "Copy the game's
+//! browser's (docs/PARITY.md): the Touch controls, "Start without the server", "Copy the game's
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
@@ -20,13 +20,15 @@ use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_pr
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
 use omc_rules::settings::*;
+use omc_rules::sky::CLOUD_QUALITY_NAMES;
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
+use omc_rules::vr::seat::{SEAT_LIMIT_FT, SEAT_STEP_FT};
+use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The tabs, in OpenMTM2's order (the Headset tab is the browser's).
 /// Why a button is greyed in a race.
 const RACE_OFF: &str = "Not while a race is on";
 
@@ -49,7 +51,8 @@ fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bo
     r.on_disabled_hover_text(t.s(RACE_OFF)).clicked()
 }
 
-pub const TABS: [&str; 8] = ["Game", "Display", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
+/// The tabs, in OpenMTM2's order.
+pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -90,11 +93,11 @@ pub struct OptionsPanel {
     rumble_said: Option<String>,
     hardware: Hardware,
     detected: GraphicsChoice,
+    /// The graphics card traces rays (`PanelHost::ray_tracing_available`).
+    ray_tracing: bool,
     loc_files: Vec<String>,
     exe_version: Option<String>,
     has_videos: bool,
-    /// The graphics card has ray queries, and this run's renderer was started with them (`PanelHost::ray_query`).
-    rt: (bool, bool),
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll (`PanelHost::rt_needs_dxc`).
     rt_needs_dxc: bool,
     tournament_ai_speed: Option<f64>,
@@ -124,10 +127,10 @@ impl Default for OptionsPanel {
             rumble_said: None,
             hardware: Hardware::default(),
             detected: GraphicsChoice::High,
+            ray_tracing: false,
             loc_files: Vec::new(),
             exe_version: None,
             has_videos: false,
-            rt: (false, false),
             rt_needs_dxc: false,
             tournament_ai_speed: None,
             confirm: None,
@@ -171,10 +174,10 @@ impl OptionsPanel {
         self.rumble_said = None;
         self.hardware = host.hardware();
         self.detected = detect_graphics(&self.hardware);
+        self.ray_tracing = host.ray_tracing_available();
         self.loc_files = host.loc_files();
         self.exe_version = host.exe_version();
         self.has_videos = host.has_videos();
-        self.rt = host.ray_query();
         self.rt_needs_dxc = host.rt_needs_dxc();
         self.tournament_ai_speed = host.tournament_ai_speed();
         self.confirm = None;
@@ -300,11 +303,12 @@ impl OptionsPanel {
                         option_columns(ui, |ui| match self.tab {
                             0 => self.game(ui, &t, host),
                             1 => self.display(ui, &t),
-                            2 => self.sound(ui, &t),
-                            3 => self.keys(ui, &t, host),
-                            4 => self.multiplayer(ui, &t),
-                            5 => self.extensions(ui, &t),
-                            6 => self.advanced(ui, &t),
+                            2 => self.headset(ui, &t, host),
+                            3 => self.sound(ui, &t),
+                            4 => self.keys(ui, &t, host),
+                            5 => self.multiplayer(ui, &t),
+                            6 => self.extensions(ui, &t),
+                            7 => self.advanced(ui, &t),
                             _ => self.data(ui, &t, host),
                         });
                     });
@@ -493,33 +497,107 @@ impl OptionsPanel {
         if choose(ui, "opt-scale", &t.s("Picture size"), &mut scale_i, &scales, Some(&t.s("How many of the screen's points a race is drawn at, stretched to fill it. Smaller is faster where the graphics chip is what holds the frame rate down; the HUD and the menus stay sharp. From the next race"))) {
             s.render_scale = RENDER_SCALES[scale_i];
         }
-        // At the bottom of the tab (user 2026-12-07), under their own heading.
-        heading(ui, &t.s("Ray tracing"));
-        // OMC's own (user 2026-12-07): the sun's shadows of solid things by ray queries, where the graphics card has them.
-        // The renderer asks the device for them as the game starts, so switching them on in a run without them says a
-        // restart is needed.
-        let (rt_card, rt_now) = self.rt;
-        let rt_hint = if rt_card {
-            t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
-        } else if self.rt_needs_dxc {
-            t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API")
-        } else {
-            t.s("This graphics card or its driver cannot ray trace for the game")
-        };
-        if toggle_enabled(ui, &t.s("Ray-traced shadows"), &mut self.draft.rt_shadows, rt_card, Some(&rt_hint)) && self.draft.rt_shadows && !rt_now {
-            self.alert = Some(t.s("Restart the game to use ray-traced shadows"));
+        toggle(ui, &t.s("Temporal upscaling (TAAU)"), &mut s.taau, Some(&t.s("Replaces bilinear scaling with native-resolution temporal accumulation, per-object motion vectors for moving trucks, texture LOD bias and RCAS sharpening. Overrides Anti-aliasing with temporal AA. From the next race")));
+        s.sharpness = s.sharpness.clamp(SHARPNESS_MIN, SHARPNESS_MAX);
+        if s.taau {
+            slider_u32(ui, &t.s("RCAS sharpness"), &mut s.sharpness, SHARPNESS_MIN, SHARPNESS_MAX, SHARPNESS_STEP, &|v| format!("{v}%"), Some(&t.s("Robust Contrast Adaptive Sharpening after temporal upscaling (0% off, 50% default). From the next race")));
         }
-        // Ambient occlusion rides on the ray-traced shadows' structures: offered only with them.
-        let ao_hint = t.s("With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut self.draft.rt_ao, rt_card && self.draft.rt_shadows, Some(&ao_hint));
-        // One bounce of light and traced reflections read the surfaces the rays hit, from the same structures.
-        let gi_hint = t.s("With Ray-traced shadows: sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. Costs many more rays. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut self.draft.rt_gi, rt_card && self.draft.rt_shadows, Some(&gi_hint));
-        let reflect_hint = t.s("With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut self.draft.rt_reflections, rt_card && self.draft.rt_shadows, Some(&reflect_hint));
-        let vehicle_hint = t.s("Hard ray-traced shadows from vehicle headlights, rear lights and reverse lights. Independent of sun shadows; needs Smooth textures and active vehicle lights. From the next race (restart if ray tracing was not enabled at startup)");
-        if toggle_enabled(ui, &t.s("Ray-traced vehicle lights"), &mut self.draft.rt_vehicle_lights, rt_card, Some(&vehicle_hint)) && self.draft.rt_vehicle_lights && !rt_now {
-            self.alert = Some(t.s("Restart the game to use ray-traced vehicle lights"));
+        toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
+        // Realistic water (an OpenMetalCrush desktop addition, docs/WATER.md): with Reflective water, which it builds on.
+        toggle_enabled(ui, &t.s("Realistic water"), &mut s.realistic_water, s.enhanced_water, Some(&t.s("With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race")));
+        toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
+        // The realistic sky (an OpenMetalCrush desktop addition, docs/SKY.md): in the painted sky's place, with the
+        // weather's clouds at a quality step.
+        heading(ui, &t.s("Sky"));
+        toggle(ui, &t.s("Realistic sky"), &mut s.realistic_sky, Some(&t.s("A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race")));
+        if s.realistic_sky {
+            let top = CLOUD_QUALITY_NAMES.len() as u32 - 1;
+            s.cloud_quality = s.cloud_quality.min(top);
+            slider_u32(ui, &t.s("Volumetric clouds"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
+        }
+        // Physically based material layers (an OpenMetalCrush desktop addition, docs/PBR_MATERIALS.md): layered
+        // over stock models, trucks and terrain without touching game archives.
+        heading(ui, &t.s("Material layers (PBR)"));
+        toggle(ui, &t.s("PBR material layers"), &mut s.pbr_materials, Some(&t.s("Layers physically based roughness, metallic, automotive clearcoat, normal relief, occlusion, emissive glow and external material packs over stock trucks, track models and terrain without modifying game files. From the next race")));
+        if s.pbr_materials {
+            toggle(ui, &t.s("Synthesize maps for stock art"), &mut s.pbr_auto_maps, Some(&t.s("Generates tangent-space normal, cavity occlusion, roughness, metallic and clearcoat maps in memory from stock textures when no external material pack map is supplied. Nothing is cached to disk. From the next race")));
+            s.pbr_material_strength = s.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH);
+            slider_u32(ui, &t.s("Surface relief strength"), &mut s.pbr_material_strength, 0, omc_rules::materials::MAX_PBR_STRENGTH, 5, &|v| format!("{v}%"), Some(&t.s("How strongly surface normal relief catches the light across trucks, track models and terrain (100% default). From the next race")));
+        }
+        // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
+        // on a graphics card that cannot trace rays.
+        heading(ui, &t.s("Ray tracing"));
+        let rt = self.ray_tracing;
+        toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint, PBR surfaces and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        if !rt && self.rt_needs_dxc {
+            muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
+        } else if !rt {
+            muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
+        }
+    }
+
+    fn headset(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
+        let vr = &mut self.draft.vr;
+        let views: Vec<(VrView, String)> = VR_VIEWS.iter().map(|v| (v.id, t.s(v.name))).collect();
+        choose(ui, "opt-vr-view", &t.s("View"), &mut vr.view, &views, None);
+        let steers = [(VrSteering::Stick, t.s("Thumbstick")), (VrSteering::Wheel, t.s("Hands as a wheel"))];
+        choose(ui, "opt-vr-steering", &t.s("Steering"), &mut vr.steering, &steers, None);
+        toggle(ui, &t.s("Keep the horizon level"), &mut vr.horizon_lock, None);
+        toggle(ui, &t.s("Cab around the driver"), &mut vr.cab, None);
+        toggle(ui, &t.s("Timing and gauges"), &mut vr.hud, None);
+        let styles: Vec<(CabStyle, String)> = CAB_STYLES.iter().map(|(id, _, name)| (*id, t.s(name))).collect();
+        choose(ui, "opt-vr-cab-style", &t.s("Cab style"), &mut vr.cab_style, &styles, None);
+        let scale_note = t.s("Sharpness and Edge detail take effect the next time the headset is entered.");
+        let nearest_scale = RENDER_SCALE_CHOICES
+            .iter()
+            .min_by(|(_, a), (_, b)| (a - vr.render_scale).abs().total_cmp(&(b - vr.render_scale).abs()))
+            .map(|(_, v)| *v)
+            .unwrap_or(1.0);
+        let mut scale = nearest_scale;
+        let scales: Vec<(f64, String)> = RENDER_SCALE_CHOICES.iter().map(|(label, v)| (*v, (*label).to_string())).collect();
+        if choose(ui, "opt-vr-scale", &t.s("Sharpness"), &mut scale, &scales, Some(&scale_note)) {
+            vr.render_scale = scale;
+        }
+        let nearest_fov = FOVEATION_CHOICES
+            .iter()
+            .min_by(|(_, a), (_, b)| (a - vr.foveation).abs().total_cmp(&(b - vr.foveation).abs()))
+            .map(|(_, v)| *v)
+            .unwrap_or(1.0);
+        let mut fov = nearest_fov;
+        let fovs: Vec<(f64, String)> = FOVEATION_CHOICES.iter().map(|(label, v)| (*v, t.s(label))).collect();
+        if choose(ui, "opt-vr-foveation", &t.s("Edge detail"), &mut fov, &fovs, Some(&scale_note)) {
+            vr.foveation = fov;
+        }
+        let dists: Vec<(ViewDistance, String)> = VIEW_DISTANCES.iter().map(|v| (v.id, t.s(v.name))).collect();
+        choose(ui, "opt-vr-dist", &t.s("View distance"), &mut vr.view_distance, &dists, None);
+        muted(ui, &scale_note);
+        // Racing in the headset: the seat of the truck being driven (the VR Options board's rows, `vr-menus.js`).
+        if let Some(truck) = host.vr_seat_truck() {
+            heading(ui, &t.s("Seat"));
+            let mut seat = vr.seat_offset_for(&truck);
+            let feet = |v: f64| format!("{v:+.2} ft");
+            let mut moved = false;
+            for (axis, label) in [(2, "Seat forward"), (1, "Seat height"), (0, "Seat sideways")] {
+                let limit = SEAT_LIMIT_FT[axis];
+                moved |= slider(ui, &t.s(label), &mut seat[axis], -limit, limit, SEAT_STEP_FT, &feet, None);
+            }
+            if moved {
+                vr.set_seat_offset(&truck, seat);
+            }
+            if button(ui, &t.s("Reset seat"), None).clicked() {
+                vr.set_seat_offset(&truck, [0.0; 3]);
+            }
+        }
+        if host.vr_available() {
+            ui.add_space(6.0);
+            let label = if host.vr_active() { t.s("Leave VR") } else { t.s("Enter VR") };
+            if button(ui, &label, None).clicked() {
+                self.out.push(PanelAction::ToggleVr);
+            }
         }
     }
 

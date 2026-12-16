@@ -1,0 +1,1474 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Stock Tires Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR maps for every stock tire texture, serving all stock trucks: staggered chevron rubber treads that repeat seamlessly around the tire, moulded sidewalls with bead rings and shoulder grip ribs, satin metal or painted rim barrels, and the six stock wheels (turbine alloy, pressed steel with painted or polished lips, four-window alloy) with their lug nuts, vents and windows. Covers the lower levels of detail too. Built from math alone; contains no game data.",
+  "priority": 15,
+  "rules": [
+    {
+      "name": "bfc set, turbine alloy wheel: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GRYL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GRYL2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.36,
+        "metallic": 0.38,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_GRYL_N.png",
+        "ormMap": "maps/WHEEL16_GRYL_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GRYL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_BARREL_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GRYL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GRYL2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.36,
+        "metallic": 0.38,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_GRYL_N.png",
+        "ormMap": "maps/WHEEL10_GRYL_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GRYL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRYL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRYL2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.36,
+        "metallic": 0.38,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.12,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_GRYL_N.png",
+        "ormMap": "maps/WHEEL8_GRYL_ORM.png"
+      }
+    },
+    {
+      "name": "bfc set, turbine alloy wheel: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRYL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GREL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GREL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_GREL_N.png",
+        "ormMap": "maps/WHEEL16_GREL_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16GREL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_PAINT_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GREL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GREL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_GREL_N.png",
+        "ormMap": "maps/WHEEL10_GREL_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10GREL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRNL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRNL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_GREL_N.png",
+        "ormMap": "maps/WHEEL8_GREL_ORM.png"
+      }
+    },
+    {
+      "name": "grn set, green steel wheel: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8GRNL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16REL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16REL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_REL_N.png",
+        "ormMap": "maps/WHEEL16_REL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16REL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_BARREL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10REL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10REL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_REL_N.png",
+        "ormMap": "maps/WHEEL10_REL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10REL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8REDL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8REDL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_REL_N.png",
+        "ormMap": "maps/WHEEL8_REL_ORM.png"
+      }
+    },
+    {
+      "name": "red set, red steel wheel with polished lip: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8REDL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16SILVL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16SILVL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_SILVL_N.png",
+        "ormMap": "maps/WHEEL16_SILVL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16SILVL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_BARREL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10SILVL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10SILVL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_SILVL_N.png",
+        "ormMap": "maps/WHEEL10_SILVL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10SILVL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8SILL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8SILL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_SILVL_N.png",
+        "ormMap": "maps/WHEEL8_SILVL_ORM.png"
+      }
+    },
+    {
+      "name": "sil set, silver steel wheel: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8SILL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16WHL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16WHL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_REL_N.png",
+        "ormMap": "maps/WHEEL16_REL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16WHL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_BARREL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10WHTL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10WHTL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_REL_N.png",
+        "ormMap": "maps/WHEEL10_REL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10WHTL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8WHTL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8WHTL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_REL_N.png",
+        "ormMap": "maps/WHEEL8_REL_ORM.png"
+      }
+    },
+    {
+      "name": "wht set, black steel wheel with polished lip: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8WHTL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16YEL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16YEL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_YEL_N.png",
+        "ormMap": "maps/WHEEL16_YEL_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16YEL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL16_N.png",
+        "ormMap": "maps/SIDEWALL16_PAINT_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10YEL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10YEL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL10_YEL_N.png",
+        "ormMap": "maps/WHEEL10_YEL_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10YEL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8YEL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8YEL2"
+      },
+      "layer": {
+        "preset": "painted-metal",
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "clearcoat": 0.62,
+        "clearcoatRoughness": 0.08,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.45,
+        "wetDarken": 0.06,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_YEL_N.png",
+        "ormMap": "maps/WHEEL8_YEL_ORM.png"
+      }
+    },
+    {
+      "name": "yel set, orange steel wheel with yellow lip: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8YEL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TREL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TREL2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_TRE_N.png",
+        "ormMap": "maps/WHEEL16_TRE_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TREL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TREL1"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_TRE_N.png",
+        "ormMap": "maps/WHEEL16_TRE_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TREL2"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TREL3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TREL1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TREL2"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TREL3"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_TRE_N.png",
+        "ormMap": "maps/WHEEL8_TRE_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TRER1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel face",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TRER2"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_TRE_N.png",
+        "ormMap": "maps/WHEEL16_TRE_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: sidewall and rim barrel",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "16TRER3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel face (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TRER1"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL16_TRE_N.png",
+        "ormMap": "maps/WHEEL16_TRE_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: sidewall (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TRER2"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread (10 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "10TRER3"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: inner sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TRER1"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.87,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.15,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.46,
+        "wetDarken": 0.16,
+        "autoSynthesize": false,
+        "normalMap": "maps/SIDEWALL_N.png",
+        "ormMap": "maps/SIDEWALL_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: chevron tread (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TRER2"
+      },
+      "layer": {
+        "preset": "rubber",
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "clearcoat": 0.0,
+        "normalStrength": 1.3,
+        "aoStrength": 0.9,
+        "wetRoughness": 0.42,
+        "wetDarken": 0.18,
+        "autoSynthesize": false,
+        "normalMap": "maps/TREAD_N.png",
+        "ormMap": "maps/TREAD_ORM.png"
+      }
+    },
+    {
+      "name": "tire set, four-window alloy wheel: wheel in sidewall (08 level of detail)",
+      "target": {
+        "scope": "truck-tire",
+        "texture": "8TRER3"
+      },
+      "layer": {
+        "preset": "brushed-metal",
+        "roughness": 0.32,
+        "metallic": 0.5,
+        "clearcoat": 0.3,
+        "clearcoatRoughness": 0.1,
+        "normalStrength": 1.2,
+        "aoStrength": 0.88,
+        "wetRoughness": 0.5,
+        "wetDarken": 0.05,
+        "autoSynthesize": false,
+        "normalMap": "maps/WHEEL8_TRE_N.png",
+        "ormMap": "maps/WHEEL8_TRE_ORM.png"
+      }
+    }
+  ]
+}

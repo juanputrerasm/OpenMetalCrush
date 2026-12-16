@@ -2,12 +2,19 @@
 // 2.2 and ambient light of 0.9, scaled by the weather, without it), and the curve. The hook the other parts call: a
 // surface that shades itself (the ground's detail and weather, the water) takes `lambert`, `ambient_light` and
 // `sun_light` from here and `tone` before its fog, so it is lit and rolled off as the rest of the world is.
+enable wgpu_ray_query;
 #define_import_path omc::light
 #import omc::view::view
 #ifdef RT_VEHICLE_LIGHTS
 #import omc::view::vehicle_light_visibility
 #endif
 #import omc::tone::tone_curve
+#ifdef RT_LAMP_SHADOWS
+// The lamps' shadows by rays (rt.wgsl, docs/RAY_TRACING.md), an OpenMetalCrush desktop addition: three.js's spot lights
+// here cast none. The trucks' lamps are lights of their own then (lamps.wgsl `lamps_light`), in place of their pools.
+#import omc::rt::{rt_blocked, RT_MASK_ALL}
+#import omc::lamps::lamps_light
+#endif
 
 const PI: f32 = 3.14159265;
 
@@ -97,17 +104,40 @@ fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let s = clamp(1.0 - r * r * r * r, 0.0, 1.0);
             fall *= s * s;
         }
-#ifdef RT_VEHICLE_LIGHTS
-        let strength = view.pool_at[i].w * spot * fall * max(dot(n, l), 0.0);
-        var visible = 1.0;
-        if cone.w > 0.5 && strength > 0.002 {
-            visible = vehicle_light_visibility(world, n, view.pool_at[i].xyz, view.pool_way[i].xyz);
+        let lit = view.pool_at[i].w * spot * fall * max(dot(n, l), 0.0);
+#ifdef RT_LAMP_SHADOWS
+        // A ray to the lamp from the face's lit side, stopping short of it so its own glass and housing do not cover it,
+        // and short of its own truck (`pool_owner`).
+        if lit > 1e-4 {
+            let lift = select(-n, n, dot(n, l) >= 0.0);
+            let reach = d - max(RT_LAMP_GAP, owner_exit(view.pool_owner[i], view.pool_at[i].xyz, -l));
+            if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, RT_MASK_ALL) {
+                continue;
+            }
         }
-        sum += view.pool_colour[i].rgb * (strength * visible);
-#else
-        sum += view.pool_colour[i].rgb * (view.pool_at[i].w * spot * fall * max(dot(n, l), 0.0));
 #endif
+        sum += view.pool_colour[i].rgb * lit;
     }
+#ifdef RT_LAMP_SHADOWS
+    sum += lamps_light(world, n);
+#endif
     return sum;
 }
+
+#ifdef RT_LAMP_SHADOWS
+// How far short of a lamp its shadow ray stops, feet.
+const RT_LAMP_GAP: f32 = 1.0;
+
+// How far from a lamp at `lamp` along unit `way` its owner (`owner`: centre and reach, 0 for none) lies: to where the
+// line leaves the owner's sphere when the lamp is inside it, else 0.
+fn owner_exit(owner: vec4<f32>, lamp: vec3<f32>, way: vec3<f32>) -> f32 {
+    let o = lamp - owner.xyz;
+    let c = dot(o, o) - owner.w * owner.w;
+    if owner.w <= 0.0 || c >= 0.0 {
+        return 0.0;
+    }
+    let b = dot(o, way);
+    return -b + sqrt(max(b * b - c, 0.0));
+}
+#endif
 #endif

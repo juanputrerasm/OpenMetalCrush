@@ -121,6 +121,17 @@ pub(crate) struct HudPass {
     busy: bool,
 }
 
+impl Drop for HudPass {
+    /// A pass `run_ui` ran and no `prepare` drew (the headset draws no HUD; a renderer let go for another, as Enter VR
+    /// opens one on the headset's device) goes with its textures: epaint stops a debug build that drops texture changes
+    /// still to be made.
+    fn drop(&mut self) {
+        if let Some(out) = self.pending.as_mut() {
+            out.textures_delta.clear();
+        }
+    }
+}
+
 /// The HUD's images as egui textures, by image id, and the renderer's own textures registered with egui (the mirror).
 #[derive(Default)]
 struct Textures(std::collections::HashMap<u64, egui::TextureHandle>, std::collections::HashMap<u64, (egui::TextureId, [usize; 2])>);

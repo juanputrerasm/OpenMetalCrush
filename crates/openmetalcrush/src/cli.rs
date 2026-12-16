@@ -32,6 +32,18 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --rt-reflections       with --rt-shadows, this run with Ray-traced reflections on (not stored; a dev check)
   --normal-water         this run with Always On Normal-Water (not stored; a dev check)
   --puddles              this run with Rain puddles on (not stored; a dev check)
+  --rt <parts>           this run with ray tracing's parts on, where the graphics card traces rays: all, or any of
+                         shadows, reflections, ao, lamps, comma separated (not stored; a dev check)
+  --realistic-sky        this run with the realistic sky in place of the painted one (not stored; a dev check)
+  --clouds <0-3>         this run with the realistic sky and its clouds at that step: 0 none, 1 Low, 2 Medium,
+                         3 High (not stored; a dev check)
+  --realistic-water      this run with Reflective water and Realistic water on (its default): the world mirrored whole
+                         in the water, the crests lit through, the waves' light on the bed (not stored; a dev check)
+  --pbr                  this run with physically based material layers over stock models, trucks and terrain
+  --material-pack <dir>  an external PBR material layer pack folder layered over stock art (repeatable; implies --pbr)
+  --pbr-strength <0-200> surface relief strength percent for PBR material layers (default 100)
+  --no-pbr-auto          disable in-memory PBR map synthesis (use pack maps and scalar PBR rules only)
+  --dump-materials <file.json>  write a clean-room starter material pack manifest for the loaded track (no game art)
   --dust <0-3>           this run's Dust slider, None to Many (not stored): --dust 3 --settle 0.5 benches thick dust
   --fixture <case>       race a recorded session, fixtures/sim/<case>/init.json (TPARK-omtm2, CHICAGO-omtm2, ...),
                          drawn as the debug view (the dev path)
@@ -56,7 +68,10 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
                          picture)
   --panel <name>         with --menu, a panel opened over the screen (a dev check; with --shot, its hidden picture):
                          pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about
-  --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once";
+  --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once
+  --vr                   start in VR headset mode through OpenXR (PCVR via Vulkan)
+  --vr-mock              start in simulated stereo VR mode on the desktop window (for testing without a headset)
+  --vr-view <view>       starting VR view for this run: cab, chase-near or chase-far (not stored)";
 
 #[derive(Debug, Clone, Default)]
 pub struct Args {
@@ -101,7 +116,7 @@ pub struct Args {
     pub aa: Option<omc_rules::aa::AaChoice>,
     pub scale: Option<f64>,
     /// Dev checks of switches the presets do not set (`--water-reflections`, `--truck-reflections`, `--normal-water`,
-    /// `--puddles`): this run only, not stored.
+    /// `--puddles`, `--gtao`, `--ssr`, `--taau`, `--sharpness`): this run only, not stored.
     pub water_reflections: bool,
     pub truck_reflections: bool,
     pub rt_shadows: bool,
@@ -110,10 +125,33 @@ pub struct Args {
     pub rt_reflections: bool,
     pub normal_water: bool,
     pub puddles: bool,
+    pub gtao: bool,
+    pub ssr: bool,
+    pub taau: bool,
+    pub sharpness: Option<u32>,
+    /// `--rt`: ray tracing's parts for this run (sun shadows, reflections, ambient occlusion, global illumination, lamp shadows).
+    pub rt: [bool; 5],
+    /// `--realistic-sky`, `--clouds`: the realistic sky for this run, and its clouds' step.
+    pub realistic_sky: bool,
+    pub clouds: Option<u32>,
+    /// `--realistic-water`: Reflective water with "Realistic water" for this run.
+    pub realistic_water: bool,
+    /// `--pbr`, `--material-pack`, `--pbr-strength`, `--no-pbr-auto`, `--dump-materials`: PBR material layer overrides.
+    pub pbr: bool,
+    pub material_packs: Vec<String>,
+    pub pbr_strength: Option<u32>,
+    pub no_pbr_auto: bool,
+    pub dump_materials: Option<String>,
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
     pub graphics_api: Option<omc_rules::settings::GraphicsApi>,
+    /// `--vr`: start in OpenXR headset mode.
+    pub vr: bool,
+    /// `--vr-mock`: start in simulated desktop stereo VR mode.
+    pub vr_mock: bool,
+    /// `--vr-view cab|chase-near|chase-far`: override starting VR view for this run.
+    pub vr_view: Option<omc_rules::vr::settings::VrView>,
     /// Filled in when the first frame is shown.
     pub load_ms: Option<f64>,
 }
@@ -172,7 +210,44 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--rt-reflections" => a.rt_reflections = true,
             "--normal-water" => a.normal_water = true,
             "--puddles" => a.puddles = true,
+            "--gtao" => a.gtao = true,
+            "--ssr" => a.ssr = true,
+            "--taau" => a.taau = true,
+            "--rt" => {
+                for part in it.next().unwrap_or_default().split(',').map(str::trim) {
+                    match part {
+                        "all" => a.rt = [true; 5],
+                        "shadows" => a.rt[0] = true,
+                        "reflections" => a.rt[1] = true,
+                        "ao" => a.rt[2] = true,
+                        "gi" => a.rt[3] = true,
+                        "lamps" => a.rt[4] = true,
+                        _ => return Err("--rt takes all, or shadows, reflections, ao, gi and lamps, comma separated".into()),
+                    }
+                }
+            }
+            "--realistic-sky" => a.realistic_sky = true,
+            "--realistic-water" => a.realistic_water = true,
+            "--clouds" => a.clouds = Some((num(it.next(), "--clouds")? as u32).min(3)),
+            "--pbr" => a.pbr = true,
+            "--material-pack" => {
+                a.material_packs.push(it.next().ok_or("--material-pack needs a folder")?);
+                a.pbr = true;
+            }
+            "--pbr-strength" => {
+                a.pbr_strength = Some((num(it.next(), "--pbr-strength")? as u32).min(omc_rules::materials::MAX_PBR_STRENGTH));
+                a.pbr = true;
+            }
+            "--no-pbr-auto" => a.no_pbr_auto = true,
+            "--dump-materials" => a.dump_materials = Some(it.next().ok_or("--dump-materials needs a file path")?),
+            "--sharpness" => a.sharpness = Some((num(it.next(), "--sharpness")? as u32).min(100)),
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
+            "--vr" => a.vr = true,
+            "--vr-mock" => a.vr_mock = true,
+            "--vr-view" => {
+                let v = it.next().unwrap_or_default();
+                a.vr_view = Some(omc_rules::vr::settings::VrView::parse(&v).ok_or("--vr-view is cab, chase-near or chase-far")?);
+            }
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
@@ -194,11 +269,31 @@ impl Args {
         }
         settings.water_reflections |= self.water_reflections;
         settings.truck_reflections |= self.truck_reflections;
-        settings.rt_shadows |= self.rt_shadows;
-        settings.rt_ao |= self.rt_ao;
-        settings.rt_gi |= self.rt_gi;
-        settings.rt_reflections |= self.rt_reflections;
+        settings.rt_shadows |= self.rt_shadows || self.rt[0];
+        settings.rt_reflections |= self.rt_reflections || self.rt[1];
+        settings.rt_ambient_occlusion |= self.rt_ao || self.rt[2];
+        settings.rt_gi |= self.rt_gi || self.rt[3];
+        settings.rt_lamp_shadows |= self.rt[4];
         settings.cp4_water_normal_always |= self.normal_water;
+        settings.ambient_occlusion |= self.gtao;
+        settings.screen_space_reflections |= self.ssr;
+        settings.taau |= self.taau;
+        settings.realistic_sky |= self.realistic_sky || self.clouds.is_some();
+        if let Some(c) = self.clouds {
+            settings.cloud_quality = c;
+        }
+        settings.realistic_water |= self.realistic_water;
+        settings.enhanced_water |= self.realistic_water;
+        settings.pbr_materials |= self.pbr || !self.material_packs.is_empty();
+        if let Some(s) = self.pbr_strength {
+            settings.pbr_material_strength = s;
+        }
+        if self.no_pbr_auto {
+            settings.pbr_auto_maps = false;
+        }
+        if let Some(sh) = self.sharpness {
+            settings.sharpness = sh;
+        }
         if let Some(d) = self.dust {
             settings.dust_amount = d;
             settings.dust_effects = d > 0;

@@ -252,6 +252,15 @@ impl VideoRun {
         }
     }
 
+    /// Ends the run at once, its picture and its sound, without drawing (the headset's menus show no start videos).
+    pub fn stop(&mut self, renderer: &mut Renderer, audio: &mut Audio) {
+        self.paths.clear();
+        if let Some(mut p) = self.playing.take() {
+            p.key(true);
+            p.frame(renderer, audio);
+        }
+    }
+
     /// One frame; true while the run plays.
     pub fn frame(&mut self, renderer: &mut Renderer, audio: &mut Audio, pad_down: bool) -> bool {
         loop {

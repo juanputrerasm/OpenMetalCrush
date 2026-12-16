@@ -13,6 +13,9 @@
 //!
 //! The samples are worked out in parallel (each place's surface is a function of the place alone, so the result is
 //! the JS's to the last bit), and each chunk is built on its own thread and joined in the JS's order.
+//!
+//! One departure: a vertex's normal is kept whole, not in the JS's normalized bytes, whose steps band the light on a
+//! smooth hill under a low sun (`put`).
 
 use crate::render_data::{Footprint, Mesh};
 use crate::terrain_mesh::{cell_tile_uvs, BuiltAtlas};
@@ -540,9 +543,11 @@ impl Builder<'_> {
         }
         let (dx, dz) = self.slope_at(c.base, c.row, c.col, i, j);
         let length = js_hypot(&[dx, 1.0, dz]);
-        // Game-frame normal (-dx, 1, -dz); the scene mirrors z. Kept as the JS's normalized bytes read back.
+        // Game-frame normal (-dx, 1, -dz); the scene mirrors z. Kept whole, where the JS keeps it in normalized bytes:
+        // their steps of 1/127 tip the light by as much as 0.45 degrees from one vertex to the next, which under a low
+        // sun shades a smooth hill in terraces. The vertex carries floats either way, and the bytes are these rounded.
         for n in [-dx / length, 1.0 / length, dz / length] {
-            out.normals.push((js_round(n * 127.0) as i8 as f32 / 127.0).max(-1.0));
+            out.normals.push(n as f32);
         }
         let (u, v) = (i as f64 / FINE as f64, j as f64 / FINE as f64);
         let (un, vn) = (1.0 - u, 1.0 - v);

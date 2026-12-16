@@ -21,3 +21,10 @@ glam.workspace = true
 bytemuck.workspace = true
 serde_json = "1"
 pollster.workspace = true
+
+# OpenXR + Vulkan interop for PCVR (Windows, Linux) and future standalone headsets (Android / Quest 3).
+# Dynamically loads the OpenXR loader at runtime (`loaded`), so desktop-only runs need no OpenXR library installed.
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))'.dependencies]
+openxr.workspace = true
+wgpu-hal.workspace = true
+ash.workspace = true

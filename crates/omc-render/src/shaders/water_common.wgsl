@@ -4,6 +4,9 @@
 // may import `rain_rings` and `sky_along` from here as OpenMTM2's ground surface does.
 #define_import_path omc::water_common
 #import omc::view::{view, view_depth}
+#ifdef REALISTIC_SKY
+#import omc::view::sky_round_uv
+#endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog as a volume (fog.wgsl, render/atmosphere.js `mtmFogApply`), and its veil over the sky.
 #import omc::fog::{fog_volume, fog_sky, fog_dissolve}
@@ -45,6 +48,11 @@ struct Surface {
     plane: vec4<f32>,
     // Community Patch 4's Normal-Water (`uWaterDetailAt`): on, the strength, the detail's clock (s), the mask's world (ft).
     detail: vec4<f32>,
+    // "Realistic water" (OMC's own, water_real.wgsl): the mirrored camera's projection times its view and the way back,
+    // and x 1 where its picture is drawn this frame, y its smallest picture's level, z and w its size in texels.
+    mirror: mat4x4<f32>,
+    mirror_back: mat4x4<f32>,
+    mirror_at: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> surface: Surface;
@@ -62,6 +70,9 @@ struct Surface {
 @group(1) @binding(11) var water_detail: texture_2d<f32>;
 @group(1) @binding(12) var water_mask: texture_2d<f32>;
 @group(1) @binding(13) var detail_sampler: sampler;
+// "Realistic water": the world mirrored in the water's plane and its smaller pictures (renderer.rs "water mirror").
+@group(1) @binding(16) var mirror_pic: texture_2d<f32>;
+@group(1) @binding(17) var mirror_sampler: sampler;
 
 struct WaterOut {
     @builtin(position) clip: vec4<f32>,
@@ -118,11 +129,16 @@ fn sky_along(way: vec3<f32>, blur: f32) -> vec3<f32> {
     if surface.sky.x < 0.5 {
         return surface.horizon.rgb;
     }
+#ifdef REALISTIC_SKY
+    // The realistic sky's round picture in the art's place (real_sky.rs), whole to straight up.
+    var shown = textureSampleLevel(sky_art, sky_sampler, sky_round_uv(way, blur), 0, blur).rgb;
+#else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.07);
     let around = atan2(way.x, -way.z) / 6.2831853;
     // Four turns of the picture around the horizon; its rows from the bottom at the horizon to the top at 67.5 degrees.
     let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var shown = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, blur).rgb, surface.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
+#endif
     shown = mix(shown, surface.horizon.rgb, surface.sky.y * (1.0 - smoothstep(0.0, 0.22, way.y)));
 #ifdef VOLUMETRIC
     // The fog's veil, as the sky itself has it (`mtmFogSkyHidden`): the volume's own veil of the dome along that way.

@@ -21,6 +21,25 @@ struct Post {
     cam_world: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
     prev_view: mat4x4<f32>,
+    // Current projection (for GTAO screen radius), extra (x: RCAS sharpness, y: render_scale, z: frame index, w: motion valid),
+    // and native output texel/size (xy: 1 / output_size, zw: output_size).
+    proj: mat4x4<f32>,
+    extra: vec4<f32>,
+    out_texel: vec4<f32>,
+    // Half-resolution temporal 1-bounce global illumination lighting (rtgi.wgsl):
+    // gi_sun: xyz unit direction to sun, w shadow strength;
+    // gi_sun_light: rgb sun radiance (without Natural light the classic sun in the track's tint), w 1 if Natural light
+    // else 0;
+    // gi_sky: rgb sky hemisphere light, w classic unlit ground brightness (view.light.w);
+    // gi_ground: rgb ground hemisphere light (without Natural light the classic ambient in the track's tint), w classic
+    // sun strength.
+    gi_sun: vec4<f32>,
+    gi_sun_light: vec4<f32>,
+    gi_sky: vec4<f32>,
+    gi_ground: vec4<f32>,
+    // TAA and the realistic sky (taa.wgsl `before`): xy, this frame's shift, of the picture's width and height (aa.rs
+    // `TaaFrame::shift`); z, 1 where the sky has the realistic sky's clouds, drawn unshifted.
+    sky: vec4<f32>,
 };
 
 // One pass's own numbers (a blur's size and direction and its weights, the composite's factors).
@@ -45,7 +64,11 @@ struct Stage {
 @group(0) @binding(7) var t3: texture_2d<f32>;
 @group(0) @binding(8) var t4: texture_2d<f32>;
 @group(0) @binding(9) var t5: texture_2d<f32>;
+#ifdef DEPTH_MS
+@group(0) @binding(10) var scene_depth: texture_depth_multisampled_2d;
+#else
 @group(0) @binding(10) var scene_depth: texture_depth_2d;
+#endif
 
 struct Quad {
     @builtin(position) clip: vec4<f32>,
@@ -78,4 +101,54 @@ fn clean(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         color = vec3<f32>(0.0);
     }
     return clamp(color, vec3<f32>(0.0), vec3<f32>(post.flags.w));
+}
+
+// The ambient occlusion's share of the light it shuts off (GTAO's and the ray-traced occlusion's: gtao.wgsl).
+const AO_STRENGTH: f32 = 0.72;
+
+// Multi-bounce color approximation (Jimenez et al. 2016) so dark crevices keep natural saturation.
+fn multibounce_ao(vis: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let a = 2.0404 * albedo - 0.3324;
+    let b = -4.7951 * albedo + 0.6417;
+    let c = 2.7552 * albedo + 0.6903;
+    return max(vec3<f32>(vis), ((vis * a + b) * vis + c) * vis);
+}
+
+// What the occlusion `ao` leaves of the light `c`, each colour's share.
+fn ao_share(c: vec3<f32>, ao: f32) -> vec3<f32> {
+    return mix(vec3<f32>(1.0), multibounce_ao(ao, clamp(c, vec3<f32>(0.0), vec3<f32>(1.0))), AO_STRENGTH);
+}
+
+// The light `c` with the occlusion `ao` laid on.
+fn ao_lit(c: vec3<f32>, ao: f32) -> vec3<f32> {
+    return c * ao_share(c, ao);
+}
+
+// The occlusion at the point `uv` of the scene's picture (`d` its depth, short of the far plane) from the half-resolution
+// occlusion `ao` (visibility, linear depth): a depth-aware cross-bilateral filter over the 4x4 texels about it, the
+// edge repeated past the picture's edge. Gathered four texels at a time: the 2x2 blocks whose top left texels are
+// (-1, -1), (1, -1), (-1, 1) and (1, 1) from the nearest texel short of the point, each gathered at the corner its four
+// texels share (a gather's texels: x at (0, 1), y (1, 1), z (1, 0), w (0, 0) of its block). Laid on by gtao.wgsl's
+// `fs_gtao_apply`, or by TAA's pass where it follows (post.rs `Chain::ao_in_taa`).
+fn ao_seen(ao: texture_2d<f32>, uv: vec2<f32>, d: f32) -> f32 {
+    let h = post.inv_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let z_center = max(-h.z / h.w, 0.1);
+    let size = vec2<f32>(textureDimensions(ao));
+    let base = floor(uv * size - 0.5);
+    let inv_sigma = 1.0 / max(0.35, z_center * 0.04);
+    var ao_sum = 0.0;
+    var w_sum = 0.0;
+    for (var b = 0u; b < 4u; b++) {
+        let o = vec2<f32>(f32(b & 1u), f32(b >> 1u)) * 2.0 - 1.0;
+        let at = (base + o + 1.0) / size;
+        let vis = textureGather(0, ao, nearest_sampler, at);
+        let z = textureGather(1, ao, nearest_sampler, at);
+        let ox = vec4<f32>(o.x, o.x + 1.0, o.x + 1.0, o.x);
+        let oy = vec4<f32>(o.y + 1.0, o.y + 1.0, o.y, o.y);
+        let dz = (z - z_center) * inv_sigma;
+        let w = exp(-dz * dz * 1.5 - (ox * ox + oy * oy) * 0.25);
+        ao_sum += dot(vis, w);
+        w_sum += w.x + w.y + w.z + w.w;
+    }
+    return select(1.0, clamp(ao_sum / w_sum, 0.0, 1.0), w_sum > 1e-5);
 }

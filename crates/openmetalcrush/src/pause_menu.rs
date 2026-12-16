@@ -2,6 +2,10 @@
 //! (`styles/screens.css` `.race-pause`: the race dimmed under rgba(0, 0, 0, 0.55), the uppercase "Pause" title, a
 //! column of 220 px buttons 12 px apart, Resume the primary one; `styles/base.css` `button`). Drawn with egui over the
 //! race; the arrows and Enter move through it as the page's focus does, a click picks.
+//!
+//! In the headset it is the same menu on the pane (`crate::vr_pane`), where OpenMTM2 shows a VR Pause board of its own
+//! (`src/game/vr/vr-menus.js`): OMC's own, as the menus' pane is (docs/PARITY.md). There it has Leave VR, which the
+//! board has, and no Instant replay: the film is drawn for the window only.
 
 use egui::{Align2, Color32, CornerRadius, Id, RichText, Stroke, Vec2};
 use omc_rules::strings::Strings;
@@ -17,6 +21,8 @@ pub enum PauseAction {
     Options,
     Results,
     LeaveAndWatch,
+    /// In the headset: back to the window, the race paused (the VR Pause board's Leave VR).
+    LeaveVr,
     EndRace,
 }
 
@@ -35,18 +41,27 @@ pub struct PauseButtons {
     pub leave: bool,
     /// A fly-by's menu (`fly-by.js`): Resume, Console, Options, End fly-by.
     pub fly_by: bool,
+    /// In the headset: Leave VR, and no Instant replay.
+    pub vr: bool,
 }
 
 impl PauseButtons {
     fn list(&self) -> Vec<(PauseAction, &'static str)> {
         if self.fly_by {
-            return vec![(PauseAction::Resume, "Resume"), (PauseAction::Console, "Console"), (PauseAction::Options, "Options"), (PauseAction::EndRace, "End fly-by")];
+            let mut v = vec![(PauseAction::Resume, "Resume"), (PauseAction::Console, "Console"), (PauseAction::Options, "Options")];
+            if self.vr {
+                v.push((PauseAction::LeaveVr, "Leave VR"));
+            }
+            v.push((PauseAction::EndRace, "End fly-by"));
+            return v;
         }
         let mut v = vec![(PauseAction::Resume, "Resume")];
         if self.restart {
             v.push((PauseAction::Restart, "Restart race"));
         }
-        v.push((PauseAction::InstantReplay, "Instant replay"));
+        if !self.vr {
+            v.push((PauseAction::InstantReplay, "Instant replay"));
+        }
         if self.save {
             v.push((PauseAction::SaveRace, "Save race"));
         }
@@ -59,6 +74,9 @@ impl PauseButtons {
         }
         if self.leave {
             v.push((PauseAction::LeaveAndWatch, "Leave and watch"));
+        }
+        if self.vr {
+            v.push((PauseAction::LeaveVr, "Leave VR"));
         }
         v.push((PauseAction::EndRace, "End race"));
         v
@@ -137,12 +155,19 @@ mod tests {
 
     #[test]
     fn the_buttons_follow_the_race_and_the_keys_walk_them() {
-        let b = PauseButtons { restart: true, save: false, console: true, results: false, leave: false, fly_by: false };
+        let b = PauseButtons { restart: true, save: false, console: true, results: false, leave: false, fly_by: false, vr: false };
         let names: Vec<&str> = b.list().iter().map(|(_, n)| *n).collect();
         assert_eq!(names, ["Resume", "Restart race", "Instant replay", "Console", "Options", "End race"]);
         let mut m = PauseMenu::default();
         assert_eq!(m.key("Enter", &b), Some(PauseAction::Resume));
         m.key("ArrowUp", &b);
         assert_eq!(m.key("Enter", &b), Some(PauseAction::EndRace));
+    }
+
+    #[test]
+    fn in_the_headset_it_leaves_vr_and_has_no_film() {
+        let b = PauseButtons { restart: true, save: false, console: true, results: false, leave: false, fly_by: false, vr: true };
+        let names: Vec<&str> = b.list().iter().map(|(_, n)| *n).collect();
+        assert_eq!(names, ["Resume", "Restart race", "Console", "Options", "Leave VR", "End race"]);
     }
 }

@@ -29,6 +29,9 @@ openphotex = { path = "vendor/openphotex/openphotex" }
 openphotex-sim = { path = "vendor/openphotex/openphotex-sim" }
 # Pinned for the whole workspace; upgraded on purpose only.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+wgpu-hal = { version = "30.0.2", default-features = false, features = ["vulkan"] }
+ash = "0.38.0"
+openxr = { version = "0.19", features = ["loaded"] }
 winit = "0.30.13"
 glam = { version = "0.34.3", features = ["bytemuck"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }

@@ -90,11 +90,76 @@ pub fn wave_noise() -> &'static Vec<u8> {
     })
 }
 
-/// Starts making the wave field and the noise on a thread of their own (`Renderer::prepare_visuals` with the water on).
-pub fn warm() {
-    std::thread::spawn(|| {
+/// Starts making the wave field and the noise on a thread of their own (`Renderer::prepare_visuals` with the water on),
+/// and with "Realistic water" (`caustics`) the waves' light on the bed.
+pub fn warm(caustics: bool) {
+    std::thread::spawn(move || {
         let _ = (wave_levels(), cloud_bytes(), wave_noise());
+        if caustics {
+            let _ = caustic_levels();
+        }
     });
+}
+
+/// "Realistic water"'s light on the bed under each picture of the wave field (omc-rules `caustics`), and its smaller
+/// copies (3D, box filtered as `wave_levels`), made once a run.
+fn caustic_levels() -> &'static Vec<(u32, u32, Vec<u8>)> {
+    static LEVELS: OnceLock<Vec<(u32, u32, Vec<u8>)>> = OnceLock::new();
+    LEVELS.get_or_init(|| {
+        let (side, frames, field) = &wave_levels()[0];
+        let tile = omc_rules::caustics::caustic_tile(field, *side as usize, *frames as usize, WATER_WAVES.slope_range);
+        let mut out = vec![(tile.side as u32, tile.frames as u32, tile.data)];
+        loop {
+            let (side, depth, data) = out.last().unwrap();
+            if *side <= 1 && *depth <= 1 {
+                break;
+            }
+            let (s, dz) = (*side as usize, *depth as usize);
+            let (ns, nd) = ((s / 2).max(1), (dz / 2).max(1));
+            let mut next = vec![0u8; ns * ns * nd];
+            for z in 0..nd {
+                for y in 0..ns {
+                    for x in 0..ns {
+                        let mut sum = 0u32;
+                        for (dx, dy, dzz) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)] {
+                            let (sx, sy, sz) = ((x * 2 + dx).min(s - 1), (y * 2 + dy).min(s - 1), (z * 2 + dzz).min(dz - 1));
+                            sum += data[(sz * s + sy) * s + sx] as u32;
+                        }
+                        next[(z * ns + y) * ns + x] = ((sum + 4) / 8) as u8;
+                    }
+                }
+            }
+            out.push((ns as u32, nd as u32, next));
+        }
+        out
+    })
+}
+
+/// The bed's texture of the waves' light (water_bed.wgsl `bed_caustics`): the whole field with "Realistic water"
+/// (`on`), else one texel of the mean light.
+pub fn caustic_texture(d: &wgpu::Device, q: &wgpu::Queue, on: bool) -> wgpu::TextureView {
+    let mean = omc_rules::caustics::BYTE_MEAN.round() as u8;
+    let blank = vec![(1, 1, vec![mean])];
+    let levels = if on { caustic_levels() } else { &blank };
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("water bed caustics"),
+        size: wgpu::Extent3d { width: levels[0].0, height: levels[0].0, depth_or_array_layers: levels[0].1 },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (mip, (s, dz, data)) in levels.iter().enumerate() {
+        q.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: mip as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*s), rows_per_image: Some(*s) },
+            wgpu::Extent3d { width: *s, height: *s, depth_or_array_layers: *dz },
+        );
+    }
+    tex.create_view(&Default::default())
 }
 
 #[repr(C)]
@@ -120,6 +185,9 @@ struct SurfaceUniform {
     land: [f32; 4],
     plane: [f32; 4],
     detail: [f32; 4],
+    mirror: [[f32; 4]; 4],
+    mirror_back: [[f32; 4]; 4],
+    mirror_at: [f32; 4],
 }
 
 /// What "Reflective water" is made from besides the lakes: the sky's art and cap, the ground map, the ground's colour and
@@ -145,6 +213,11 @@ pub struct SurfaceInputs<'a> {
     /// The ground map's texture where another part made it (the weather's, Rg16Float, heights in red against
     /// `reference_ft`): the water reads that one and makes none.
     pub shared_ground: Option<&'a wgpu::TextureView>,
+    /// Screen-Space Reflections enabled (`SSR` shader define and group 3 binding).
+    pub ssr: bool,
+    /// "Realistic water" (OMC's own, water_real.wgsl, docs/WATER.md): the open water drawn by its program, which mirrors
+    /// the world's mirrored picture where the renderer draws one (`set_mirror`).
+    pub realistic: bool,
 }
 
 /// The textures the water reads that other passes work out: the ground map, the land in the water and the ripples'
@@ -185,6 +258,9 @@ pub struct SurfacePass {
     water_lakes: wgpu::RenderPipeline,
     ice: wgpu::RenderPipeline,
     ice_lakes: wgpu::RenderPipeline,
+    ssr: bool,
+    /// "Realistic water": its program draws the open water, and it mirrors the renderer's mirrored picture.
+    pub realistic: bool,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     layout: wgpu::BindGroupLayout,
@@ -303,6 +379,20 @@ impl SurfacePass {
             )
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let no_ripples = blank("no ripples", wgpu::TextureFormat::Rgba16Float);
+        let no_mirror = blank("no mirror", wgpu::TextureFormat::Rgba16Float);
+        // The mirror's depth where there is none: a texel with the scene's samples (never read: the mirror is off then).
+        let no_mirror_depth = d
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no mirror depth"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: target.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::renderer::DEPTH,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let no_land = blank("no land", wgpu::TextureFormat::Rgba16Float);
         let sampler = |label: &str, u: wgpu::AddressMode, v: wgpu::AddressMode, mip: bool| {
             d.create_sampler(&wgpu::SamplerDescriptor {
@@ -346,6 +436,9 @@ impl SurfacePass {
                 e(13, fs, samp),
                 e(14, fs, tex(Dim::D2, false)),
                 e(15, fs, tex(Dim::D2, false)),
+                e(16, fs, tex(Dim::D2, true)),
+                e(17, fs, samp),
+                e(18, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: Dim::D2, multisampled: target.samples > 1 }),
             ],
         });
         let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("water surface"), size: std::mem::size_of::<SurfaceUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -401,16 +494,39 @@ impl SurfacePass {
             detail: detail_view,
             mask: mask_view,
             detail_sampler,
+            mirror: no_mirror.clone(),
+            no_mirror,
+            mirror_depth: no_mirror_depth.clone(),
+            no_mirror_depth,
+            // The mirror's picture is read within it, its smaller pictures blended.
+            mirror_sampler: sampler("water mirror", clamp, clamp, true),
         };
         let group = parts.group(d, &layout, &uniform);
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water surface"), bind_group_layouts: &[Some(view_layout), Some(&layout)], immediate_size: 0 });
+        let ssr_layout = inputs.ssr.then(|| crate::ssr::layout(d));
+        let water_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water surface"),
+            bind_group_layouts: &[Some(view_layout), Some(&layout), None, ssr_layout.as_ref()],
+            immediate_size: 0,
+        });
+        let ice_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water ice"),
+            bind_group_layouts: &[Some(view_layout), Some(&layout)],
+            immediate_size: 0,
+        });
         let lake_vb = [Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2] })];
-        let water_module = shaders.module(d, crate::shader::WATER, defines)?;
+        let mut water_defs = defines.to_vec();
+        if inputs.ssr {
+            water_defs.push("SSR");
+        }
+        if target.samples > 1 {
+            water_defs.push("MIRROR_DEPTH_MS");
+        }
+        let water_module = shaders.module(d, if inputs.realistic { crate::shader::WATER_REAL } else { crate::shader::WATER }, &water_defs)?;
         let ice_module = shaders.module(d, crate::shader::WATER_ICE, defines)?;
-        let make = |label: &str, module: &wgpu::ShaderModule, lake: bool| crate::water::sheet_pipeline(d, &pl, module, label, if lake { "vs_lake" } else { "vs_plane" }, "fs_main", !lake, if lake { &lake_vb[..] } else { &[] }, target);
+        let make = |label: &str, pl: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, lake: bool| crate::water::sheet_pipeline(d, pl, module, label, if lake { "vs_lake" } else { "vs_plane" }, "fs_main", !lake, if lake { &lake_vb[..] } else { &[] }, target);
         // Each on a thread of its own (shader.rs `parallel`).
-        let jobs = vec![("water", &water_module, false), ("water lakes", &water_module, true), ("ice", &ice_module, false), ("ice lakes", &ice_module, true)];
-        let [water, water_lakes, ice, ice_lakes]: [wgpu::RenderPipeline; 4] = crate::shader::parallel(jobs, |(label, module, lake)| make(label, module, lake)).try_into().map_err(|_| "the water's pipelines".to_string())?;
+        let jobs = vec![("water", &water_pl, &water_module, false), ("water lakes", &water_pl, &water_module, true), ("ice", &ice_pl, &ice_module, false), ("ice lakes", &ice_pl, &ice_module, true)];
+        let [water, water_lakes, ice, ice_lakes]: [wgpu::RenderPipeline; 4] = crate::shader::parallel(jobs, |(label, pl, module, lake)| make(label, pl, module, lake)).try_into().map_err(|_| "the water's pipelines".to_string())?;
         // Every lake's sheet and shore, each vertex with how dry it is and whether its lake mirrors the land: within 10 ft
         // of the base plane, as the engine shares that pass (game/lakes.js `lakeReflectionPlan`), and marked reflective.
         let levels: Vec<f64> = lakes.iter().map(|l| l.level_ft as f64).collect();
@@ -450,7 +566,7 @@ impl SurfacePass {
             let turn = WATER_WAVE_LAYOUT.turns[i];
             u.wave_ways[i] = [((wx * turn.cos() - wz * turn.sin()) / length) as f32, ((wx * turn.sin() + wz * turn.cos()) / length) as f32, (1.0 / size) as f32, 0.0];
         }
-        Ok(SurfacePass { water, water_lakes, ice, ice_lakes, uniform, group, layout, parts, lake_mesh, u, clock: 0.0, wave_loop: [0.0; 4], gust_at: 0.0, snow_seconds: 0.0, snow_start: 0.0, begun: false, was_frozen: false, ice_marks: omc_rules::ice::IceMarks::new(), ice_chains: Vec::new(), ice_seed: 0x9e37_79b9_7f4a_7c15, ice_textures, bytes })
+        Ok(SurfacePass { water, water_lakes, ice, ice_lakes, ssr: inputs.ssr, realistic: inputs.realistic, uniform, group, layout, parts, lake_mesh, u, clock: 0.0, wave_loop: [0.0; 4], gust_at: 0.0, snow_seconds: 0.0, snow_start: 0.0, begun: false, was_frozen: false, ice_marks: omc_rules::ice::IceMarks::new(), ice_chains: Vec::new(), ice_seed: 0x9e37_79b9_7f4a_7c15, ice_textures, bytes })
     }
 
     /// Once a frame (`update`): the clocks, the waves and gusts, the light on the water, the sky it mirrors. `plane` is
@@ -589,6 +705,51 @@ impl SurfacePass {
         self.ice_marks.drag(&mut self.ice_chains[truck], points, seed);
     }
 
+    /// "Realistic water"'s mirrored picture of the world (renderer.rs "water mirror", all its levels: `levels` of them,
+    /// the first `size` texels) and its depth, or None for none: the open water then mirrors as "Reflective water" does.
+    pub fn set_mirror(&mut self, d: &wgpu::Device, view: Option<(&wgpu::TextureView, &wgpu::TextureView)>, size: [u32; 2], levels: u32) {
+        self.parts.mirror = view.map_or_else(|| self.parts.no_mirror.clone(), |v| v.0.clone());
+        self.parts.mirror_depth = view.map_or_else(|| self.parts.no_mirror_depth.clone(), |v| v.1.clone());
+        self.group = self.parts.group(d, &self.layout, &self.uniform);
+        self.u.mirror_at[1] = levels.saturating_sub(1) as f32;
+        self.u.mirror_at[2] = size[0] as f32;
+        self.u.mirror_at[3] = size[1] as f32;
+    }
+
+    /// This frame's mirrored camera (its projection times its view), or None where the mirror is not drawn: written
+    /// with the frame's numbers (`frame`).
+    pub fn mirror_matrix(&mut self, m: Option<glam::Mat4>) {
+        if let Some(m) = m {
+            self.u.mirror = m.to_cols_array_2d();
+            self.u.mirror_back = m.inverse().to_cols_array_2d();
+        }
+        self.u.mirror_at[0] = (m.is_some() && self.realistic) as u32 as f32;
+    }
+
+    /// The bed's numbers for the waves' light (water_bed.wgsl `caustic_fine`, `caustic_broad`, `sun_down`): the two finest
+    /// sizes the field is laid at, each with its way, 1 / its size and how far through its loop; the way the sun's light
+    /// runs down through the water and how strongly it falls there (as clear as the weather shows the sun, more with the
+    /// wind, none from a sun below the horizon).
+    pub fn caustic_frame(&self, weather: i32) -> [[f32; 4]; 3] {
+        let laid = |i: usize| [self.u.wave_ways[i][0], self.u.wave_ways[i][1], self.u.wave_ways[i][2], self.u.wave_loop[i]];
+        let sun = glam::Vec3::new(self.u.sun[0], self.u.sun[1], self.u.sun[2]);
+        // The sun's light bent at a still surface (Snell's law, from air into water).
+        let eta = 1.0 / 1.333f32;
+        let cos_in = sun.y.max(0.0);
+        let k = (1.0 - eta * eta * (1.0 - cos_in * cos_in)).max(0.0);
+        let down = (-sun * eta + glam::Vec3::Y * (eta * cos_in - k.sqrt())).normalize_or(-glam::Vec3::Y);
+        let (light, _) = self.shafting(weather);
+        let clear = (light.iter().copied().fold(0.0f32, f32::max) / self.u.sun_glint[..3].iter().copied().fold(1e-6f32, f32::max)).clamp(0.0, 1.0);
+        let wind = WATER_WAVE_LAYOUT.weather.get(weather as usize).copied().unwrap_or(1.0) as f32;
+        let falls = if sun.y > 0.0 { clear * (0.9 * wind).clamp(0.3, 1.0) * (sun.y * 4.0).min(1.0) } else { 0.0 };
+        [laid(3), laid(2), [down.x, down.y, down.z, falls]]
+    }
+
+    /// Whether the open water mirrors the mirrored picture this frame (the land in the water is not needed then).
+    pub fn mirrors(&self) -> bool {
+        self.u.mirror_at[0] > 0.5
+    }
+
     /// The sky's art and cap after a weather change in a race (`Renderer::set_sky`: the water mirrors the new sky).
     pub fn set_sky(&mut self, d: &wgpu::Device, sky: &wgpu::TextureView, cap: [f32; 3]) {
         self.parts.sky = sky.clone();
@@ -637,10 +798,13 @@ impl SurfacePass {
     }
 
     /// Draws the track's plane (where there is one) and the lakes, open or frozen.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, frozen: bool, plane: bool) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, frozen: bool, plane: bool) -> (u32, u64) {
         let (mut calls, mut triangles) = (0, 0);
         pass.set_bind_group(0, group0, &[]);
         pass.set_bind_group(1, &self.group, &[]);
+        if let (Some(s), true) = (ssr, self.ssr && !frozen) {
+            pass.set_bind_group(3, s, &[]);
+        }
         if plane {
             pass.set_pipeline(if frozen { &self.ice } else { &self.water });
             pass.draw(0..4, 0..1);
@@ -750,6 +914,11 @@ struct SurfaceParts {
     detail: wgpu::TextureView,
     mask: wgpu::TextureView,
     detail_sampler: wgpu::Sampler,
+    mirror: wgpu::TextureView,
+    no_mirror: wgpu::TextureView,
+    mirror_sampler: wgpu::Sampler,
+    mirror_depth: wgpu::TextureView,
+    no_mirror_depth: wgpu::TextureView,
 }
 
 impl SurfaceParts {
@@ -776,6 +945,9 @@ impl SurfaceParts {
                 b(13, R::Sampler(&self.detail_sampler)),
                 b(14, R::TextureView(&self.ice_marks)),
                 b(15, R::TextureView(&self.ice_grid)),
+                b(16, R::TextureView(&self.mirror)),
+                b(17, R::Sampler(&self.mirror_sampler)),
+                b(18, R::TextureView(&self.mirror_depth)),
             ],
         })
     }

@@ -95,6 +95,15 @@ impl MenuSound {
         }
     }
 
+    /// Ends the start videos at once (OMC's own: in the headset the menus hang on a pane, `crate::vr_pane`, which shows
+    /// no videos).
+    pub fn stop_videos(&mut self, renderer: &mut omc_render::Renderer) {
+        if let (Some(v), Some(sound)) = (self.videos.as_mut(), self.sound.as_mut()) {
+            v.stop(renderer, &mut sound.audio);
+        }
+        self.videos = None;
+    }
+
     /// The video's frame; false once the run is over (the menus and their music start then).
     pub fn video_frame(&mut self, renderer: &mut omc_render::Renderer, pad_down: bool) -> bool {
         let (Some(v), Some(sound)) = (self.videos.as_mut(), self.sound.as_mut()) else {

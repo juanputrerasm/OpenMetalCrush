@@ -1,0 +1,56 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Rampage Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Rampage truck body (RAMPAGE.TRK): solid gloss black paint under a deep clear coat with door, tailgate and hood lines, twin white vinyl stripes over the hood, roof, grille and tailgate, tinted glass in rubber gaskets, painted silver rocker trim and front bumper, a moulded black grille over black mesh, matte wheel wells with chrome shocks, painted steel frame plates, a satin hard bed cover, and red tail lamps and warm headlamps that glow only at dusk and night. The airbrushed lettering stays flat paint. Built from procedural shapes and noise only; contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Rampage body sheet 1 (cab and front fender sides, windshield, front bumper, hood, bed cover)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "RAMPAGE",
+        "texture": "RAMPAGE1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "autoSynthesize": false,
+        "normalMap": "maps/RAMPAGE1_N.png",
+        "ormMap": "maps/RAMPAGE1_ORM.png"
+      }
+    },
+    {
+      "name": "Rampage body sheet 2 (bed sides, tailgate and tail lamps, grille and headlamps, rear window, frame)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "RAMPAGE",
+        "texture": "RAMPAGE2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.19,
+        "metallic": 0.03,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/RAMPAGE2_N.png",
+        "ormMap": "maps/RAMPAGE2_ORM.png",
+        "emissiveMap": "maps/RAMPAGE2_E.png"
+      }
+    }
+  ]
+}

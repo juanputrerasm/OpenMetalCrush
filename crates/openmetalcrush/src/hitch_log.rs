@@ -11,6 +11,10 @@ use std::path::PathBuf;
 const HITCH_MIN_MS: f64 = 50.0;
 /// ... and this many times the usual gap (the median of the last `RECENT` frames).
 const HITCH_TIMES: f64 = 3.0;
+/// In a headset a frame the runtime had to show twice is felt (a user's report of stutter in VR, 2026-12-13): a gap of
+/// twice the usual, and at least this, ms.
+const HEADSET_HITCH_MIN_MS: f64 = 20.0;
+const HEADSET_HITCH_TIMES: f64 = 2.0;
 const RECENT: usize = 120;
 /// No hitch is told in a race's first seconds (the last pipelines and uploads settle).
 const WARM_UP_S: f64 = 3.0;
@@ -37,6 +41,8 @@ pub struct FrameTimes {
     pub steps: u32,
     pub tick_ms: f64,
     pub draw_calls: u32,
+    /// In a headset: how long the runtime held the frame before it began (`xrWaitFrame`), ms.
+    pub headset_wait_ms: Option<f64>,
     /// Paused, frozen or drawn hidden: the gap says nothing.
     pub idle: bool,
 }
@@ -79,9 +85,12 @@ impl HitchLog {
         Some(v[v.len() / 2])
     }
 
-    /// Whether a frame with `gap_ms` after the usual `usual` ms is a hitch.
-    pub fn is_hitch(gap_ms: f64, usual: f64) -> bool {
-        gap_ms >= HITCH_MIN_MS && gap_ms >= HITCH_TIMES * usual
+    /// Whether a frame with `gap_ms` after the usual `usual` ms is a hitch, on the window or in a `headset`.
+    pub fn is_hitch(gap_ms: f64, usual: f64, headset: bool) -> bool {
+        match headset {
+            true => gap_ms >= HEADSET_HITCH_MIN_MS && gap_ms >= HEADSET_HITCH_TIMES * usual,
+            false => gap_ms >= HITCH_MIN_MS && gap_ms >= HITCH_TIMES * usual,
+        }
     }
 
     pub fn frame(&mut self, f: &FrameTimes) {
@@ -90,7 +99,7 @@ impl HitchLog {
             return;
         }
         let usual = self.usual();
-        if let Some(u) = usual.filter(|u| Self::is_hitch(f.gap_ms, *u)) {
+        if let Some(u) = usual.filter(|u| Self::is_hitch(f.gap_ms, *u, f.headset_wait_ms.is_some())) {
             if self.lines < MAX_LINES {
                 let line = describe(f, u, prev_work);
                 self.write(&line);
@@ -126,7 +135,9 @@ impl HitchLog {
 fn describe(f: &FrameTimes, usual: f64, prev_work: f64) -> String {
     let ours = prev_work + f.sim_wait_ms;
     let wait = (f.gap_ms - prev_work).max(0.0);
-    let place = if f.render_ms >= 0.5 * f.gap_ms {
+    let place = if f.headset_wait_ms.is_some_and(|w| w >= 0.5 * f.gap_ms) {
+        "the headset's runtime held the frame (xrWaitFrame): the frame before reached it late, or it is slowing the game"
+    } else if f.render_ms >= 0.5 * f.gap_ms {
         "the renderer: the swap chain's picture or the driver (render took most of it)"
     } else if prev_work >= 0.5 * f.gap_ms {
         "the previous frame's own work"
@@ -151,7 +162,7 @@ fn describe(f: &FrameTimes, usual: f64, prev_work: f64) -> String {
         f.steps,
         f.tick_ms,
         f.draw_calls
-    )
+    ) + &f.headset_wait_ms.map_or(String::new(), |w| format!(" | headset wait {w:.1}"))
 }
 
 /// The run's log, shared by every race of the run (each race is its own `App`).
@@ -179,9 +190,18 @@ mod tests {
 
     #[test]
     fn a_hitch_is_long_and_well_over_the_usual() {
-        assert!(HitchLog::is_hitch(120.0, 16.7));
-        assert!(!HitchLog::is_hitch(40.0, 8.0));
-        assert!(!HitchLog::is_hitch(60.0, 33.3));
+        assert!(HitchLog::is_hitch(120.0, 16.7, false));
+        assert!(!HitchLog::is_hitch(40.0, 8.0, false));
+        assert!(!HitchLog::is_hitch(60.0, 33.3, false));
+    }
+
+    /// In a headset a frame shown twice is a hitch: a 90 Hz frame that took two slots, not one that took 15 ms.
+    #[test]
+    fn a_headset_hitch_is_a_frame_shown_twice() {
+        assert!(HitchLog::is_hitch(22.2, 11.1, true));
+        assert!(!HitchLog::is_hitch(15.0, 11.1, true));
+        assert!(HitchLog::is_hitch(44.4, 22.2, true));
+        assert!(!HitchLog::is_hitch(22.2, 11.1, false));
     }
 
     #[test]

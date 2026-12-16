@@ -560,8 +560,8 @@
   "text": "Todo, incluidos los efectos de lente."
  },
  {
-  "tag": "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the water, puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.",
-  "text": "Desactivado, el predeterminado, es la imagen original del juego. Automático elige Bajo, Alto o Máximo para este equipo. Bajo conserva el agua, los charcos, la nieve, la pintura, las luces y el polvo detallado, y quita el terreno suavizado, el clima volumétrico, el detalle del suelo, la luz natural y los efectos de lente. Alto quita solo los efectos de lente. Máximo lo incluye todo. Personalizado ajusta cada parte por separado. Se aplica desde la próxima carrera."
+  "tag": "Off, the default, is the game's own picture. Auto picks Low, High or Max for this machine. Low keeps the puddles, snow, paint, lamps and rich dust, and drops the smoothed ground, reflective water, volumetric weather, ground detail, natural light and the lens. High drops only the lens. Max is every part. Custom sets each part on its own. Takes effect from the next race.",
+  "text": "Desactivado, el predeterminado, es la imagen original del juego. Automático elige Bajo, Alto o Máximo para este equipo. Bajo conserva los charcos, la nieve, la pintura, las luces y el polvo detallado, y quita el terreno suavizado, el agua reflectante, el clima volumétrico, el detalle del suelo, la luz natural y los efectos de lente. Alto quita solo los efectos de lente. Máximo lo incluye todo. Personalizado ajusta cada parte por separado. Se aplica desde la próxima carrera."
  },
  {
   "tag": "Accelerate",
@@ -8388,48 +8388,52 @@
   "text": "Trazado de rayos"
  },
  {
-  "tag": "Ray-traced shadows",
-  "text": "Sombras con trazado de rayos"
+  "tag": "Ray-traced sun shadows",
+  "text": "Sombras del sol con trazado de rayos"
  },
  {
-  "tag": "Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start",
-  "text": "Sombras del sol nítidas de los camiones, los modelos y el suelo, trazadas con rayos en la tarjeta gráfica; los árboles, las vallas y otros recortes conservan los mapas de sombras. Requiere Texturas suavizadas. No está en OpenMTM2. Desde el próximo inicio"
+  "tag": "The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race",
+  "text": "Las sombras del sol trazadas como rayos por toda la escena en lugar de mapas de sombras: nítidas a cualquier distancia, proyectadas por todo en cada copia del mundo y a través de las partes transparentes de árboles y vallas. Desde la próxima carrera"
  },
  {
   "tag": "Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API",
   "text": "Direct3D 12 traza rayos solo con dxcompiler.dll de Microsoft (DirectX Shader Compiler 1.8.2502 o posterior, de sus versiones en GitHub, bin\\x64) junto a openmetalcrush.exe. O elige Vulkan en API gráfica"
  },
  {
-  "tag": "This graphics card or its driver cannot ray trace for the game",
-  "text": "Esta tarjeta gráfica o su controlador no puede trazar rayos para el juego"
- },
- {
-  "tag": "Restart the game to use ray-traced shadows",
-  "text": "Reinicia el juego para usar las sombras con trazado de rayos"
- },
- {
-  "tag": "Ray-traced global illumination",
-  "text": "Iluminación global con trazado de rayos"
- },
- {
-  "tag": "With Ray-traced shadows: sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. Costs many more rays. Not in OpenMTM2. From the next race",
-  "text": "Con Sombras con trazado de rayos: la luz del sol rebota una vez en lo cercano, así una pared iluminada o el suelo tiñe lo que tiene enfrente y un lado en sombra no queda plano. Cuesta muchos más rayos. No está en OpenMTM2. Desde la próxima carrera"
- },
- {
   "tag": "Ray-traced reflections",
   "text": "Reflejos con trazado de rayos"
  },
  {
-  "tag": "With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race",
-  "text": "Con Sombras con trazado de rayos: la pintura brillante, los materiales brillantes de Community Patch 3 y los charcos de lluvia reflejan los camiones y el mundo a su alrededor, no solo el cielo. No está en OpenMTM2. Desde la próxima carrera"
+  "tag": "Reflective water, Rain puddles, glossy paint and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race",
+  "text": "El agua reflectante, los charcos de lluvia, la pintura brillante y los materiales brillantes de Community Patch 3 reflejan los camiones, el escenario y el suelo tal como son, también lo que queda fuera de la pantalla, en lugar de los reflejos en espacio de pantalla. Desde la próxima carrera"
  },
  {
   "tag": "Ray-traced ambient occlusion",
   "text": "Oclusión ambiental con trazado de rayos"
  },
  {
-  "tag": "With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race",
-  "text": "Con Sombras con trazado de rayos: la luz del cielo se oscurece donde las cosas están cerca, debajo y entre los camiones, en los pasos de rueda y donde las paredes tocan el suelo. Cuesta más rayos. No está en OpenMTM2. Desde la próxima carrera"
+  "tag": "Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race",
+  "text": "Sombras de contacto con rayos cortos desde cada punto en lugar de la estimación de GTAO a partir de la pantalla: bajo camiones, puentes y salientes, también donde quedan fuera de la pantalla. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced global illumination",
+  "text": "Iluminación global con trazado de rayos"
+ },
+ {
+  "tag": "Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race",
+  "text": "La luz del sol rebota una vez en lo cercano, así una pared iluminada o el suelo tiñe lo que tiene enfrente y un lado en sombra no queda plano. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced lamp shadows",
+  "text": "Sombras de las luces con trazado de rayos"
+ },
+ {
+  "tag": "The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race",
+  "text": "Los faros, el pórtico de salida y las luces de la pista proyectan sombras: su luz sobre lo que iluminan y los haces de los camiones en el aire se cortan donde algo se interpone, y los haces se ven en una ligera bruma incluso en una noche despejada. Necesita Luces de los camiones, o un clima que encienda las luces. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12.",
+  "text": "El trazado de rayos necesita una tarjeta gráfica y un controlador que tracen rayos por hardware, mediante Vulkan o DirectX 12."
  },
  {
   "tag": "Wet and dirty trucks",
@@ -8542,5 +8546,33 @@
  {
   "tag": "<<1>> ft",
   "text": "<<1>> pies"
+ },
+ {
+  "tag": "Sky",
+  "text": "Cielo"
+ },
+ {
+  "tag": "Realistic sky",
+  "text": "Cielo realista"
+ },
+ {
+  "tag": "A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race",
+  "text": "Un cielo calculado a partir del sol y del aire en lugar del cielo pintado del juego: azul intenso en lo alto y pálido en el horizonte de día, cálido al Atardecer, con las estrellas y la luna de Noche. El agua, los charcos y los materiales brillantes lo reflejan. Desde la próxima carrera"
+ },
+ {
+  "tag": "Volumetric clouds",
+  "text": "Nubes volumétricas"
+ },
+ {
+  "tag": "The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race",
+  "text": "Las nubes del clima en el cielo realista, iluminadas por el sol desde donde está y arrastradas por el viento: unos pocos cúmulos en un día despejado y al Atardecer, nubes dispersas cuando está Nublado, una capa gris y baja en la niebla, la Lluvia y la Nieve. Más alto es más fino y cuesta más. Desde la próxima carrera"
+ },
+ {
+  "tag": "Realistic water",
+  "text": "Agua realista"
+ },
+ {
+  "tag": "With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race",
+  "text": "Con Agua reflectante: las orillas, los camiones y las nubes se ven enteros y al revés en el agua, quebrados por sus olas y alargados a lo lejos; las crestas brillan cuando el sol está detrás, los bajíos muestran su fondo con la luz de las olas bailando sobre él, y la espuma llega hasta la orilla. El agua refleja esto en lugar de los reflejos en pantalla o trazados por rayos. Desde la próxima carrera"
  }
 ]

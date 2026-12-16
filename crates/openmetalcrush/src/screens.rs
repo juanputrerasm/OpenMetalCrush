@@ -171,8 +171,10 @@ struct Loading {
     board: Board,
     art: Option<Image>,
     began: Instant,
-    /// A network race built and waiting for every machine to have loaded (race.js `await net.link.sync()`).
-    synced: Option<(Race, LoadTimes, Built)>,
+    /// The race built, its GPU side loading behind the board (`App::begin_load`), and how it was built.
+    race: Option<(Box<App>, Built)>,
+    /// A network race waiting for every machine to have loaded (race.js `await net.link.sync()`).
+    syncing: bool,
 }
 
 /// The race running.
@@ -215,6 +217,8 @@ pub struct Game {
     input: Input,
     modifiers: ModifiersState,
     cursor: Option<[f32; 2]>,
+    /// The window's mouse, window pixels: the menus' pointer but in the headset (where the lasers are, `vr_pane`).
+    window_cursor: Option<[f32; 2]>,
     /// The truck previews (`menu_preview`).
     preview: crate::menu_preview::MenuPreview,
     rng: u64,
@@ -245,6 +249,13 @@ pub struct Game {
     /// The hidden harness is done: the app quits.
     quit: bool,
     pub exit_code: i32,
+    /// Headset mode (VR) state across menus, loading, racing, and results.
+    vr: crate::vr::VrSession,
+    /// Whether an OpenXR runtime and HMD (or `--vr-mock`) are available.
+    vr_available: bool,
+    vr_mouse_held: bool,
+    /// The controllers' lasers on the menus' pane in the headset (`vr_pane`).
+    pane_lasers: crate::vr_pane::PaneLasers,
 }
 
 /// The idle menus' rate, frames a second (OMC only, user 2026-12-07: a laptop ran hot on a still menu redrawn at
@@ -318,6 +329,7 @@ impl Game {
             None => args.menu.as_deref().and_then(route_named).unwrap_or(Route::Start),
         };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+        let vr_available = args.vr_mock || omc_render::xr::probe_xr().is_available();
         Game {
             args,
             launched,
@@ -342,6 +354,7 @@ impl Game {
             input: Input::default(),
             modifiers: ModifiersState::default(),
             cursor: None,
+            window_cursor: None,
             preview: Default::default(),
             rng: seed,
             frames: 0,
@@ -361,6 +374,10 @@ impl Game {
             net_test: crate::net_test::NetTest::from_env(),
             quit: false,
             exit_code: 0,
+            vr: crate::vr::VrSession::default(),
+            vr_available,
+            vr_mouse_held: false,
+            pane_lasers: crate::vr_pane::PaneLasers::default(),
         }
     }
 
@@ -424,8 +441,19 @@ impl Game {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let panels = self.panels.as_mut().expect("the panels");
         let filtered = panels.settings.look.as_str() != "classic";
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, panels.settings.rt_shadows || panels.settings.rt_vehicle_lights, None)?;
+        let xr = if self.args.vr_mock {
+            omc_render::xr::XrMode::Mock
+        } else if self.args.vr {
+            omc_render::xr::XrMode::OpenXr
+        } else {
+            omc_render::xr::XrMode::Off
+        };
+        let scale = panels.settings.vr.render_scale;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None, xr, scale)?;
         panels.attach(&window, &renderer);
+        if let Some(ui) = panels.ui.as_mut() {
+            ui.vr_available = self.vr_available;
+        }
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.remount()?;
@@ -488,6 +516,8 @@ impl Game {
             random: &mut random,
             net: &self.net_view,
             strings: &strings,
+            vr_available: self.vr_available,
+            vr_active: self.renderer.as_ref().is_some_and(|r| r.xr_active()),
         };
         let out = f(&mut self.menus, &mut self.ui_state, &mut ctx);
         let actions = std::mem::take(&mut ctx.actions);
@@ -562,18 +592,29 @@ impl Game {
         input
     }
 
-    /// One frame of the menus, or of the loading board.
+    /// One frame of the menus, or of the loading board. In the headset both hang on a pane (`vr_pane`).
     fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let dt = self.last_frame.map(|t| (now - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
         self.last_frame = Some(now);
         self.frames += 1;
-        // The start videos, over everything, before the menus (ui/video-player.js).
+        let headset = self.renderer.as_ref().is_some_and(|r| r.xr_active());
+        // In the headset: the frame's poses, and the lasers on the pane taken as the mouse.
+        let xf = match headset {
+            true => match self.vr_pane_input() {
+                Some(xf) => Some(xf),
+                None => return,
+            },
+            false => None,
+        };
+        // The start videos, over everything, before the menus (ui/video-player.js). The headset's pane shows none.
         if self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) {
             self.pads.update();
             let pad_down = self.pads.pad().is_some_and(|p| p.pressed.iter().any(|b| *b));
             let (Some(m), Some(r)) = (self.menu_sound.as_mut(), self.renderer.as_mut()) else { return };
-            if m.video_frame(r, pad_down) {
+            if headset {
+                m.stop_videos(r);
+            } else if m.video_frame(r, pad_down) {
                 self.idle.shown = None;
                 return;
             }
@@ -666,50 +707,12 @@ impl Game {
             let (Some(panels), Some(renderer)) = (self.panels.as_mut(), self.renderer.as_mut()) else { return };
             panels.frame(&window, renderer, &mut self.pads, &mark)
         };
-        let pf = self.preview_frame(preview.as_ref(), dt, map, &mut out);
+        let pf = self.preview_frame(preview.as_ref(), dt, map, &mut out, headset);
         let layer = to_layer(&out);
-        // A frame that looks as the last one drawn is not drawn (`MenuIdle`); a live truck preview, a still to read
-        // back, a hidden run and a window that gave no picture last time always are.
-        let picture = MenuPicture::of(out, (w, h));
-        let (ui_changed, ui_busy) = self.renderer.as_ref().map_or((true, false), |r| r.ui_changed());
-        let changed = self.idle.shown.as_ref() != Some(&picture) || ui_changed;
-        let live = picture.world.is_some();
-        if changed || ui_busy || live || matches!(self.phase, Phase::Loading(_)) {
-            self.idle.active = Some(now);
-        }
-        let hidden_window = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
-        let draw = changed || live || self.idle.force || hidden_window || pf.capture.is_some() || self.args.hidden();
-        if draw {
-            self.idle.force = false;
-            self.idle.shown = Some(picture);
-        }
-        if let Some(r) = self.renderer.as_mut().filter(|_| draw) {
-            // A still preview is drawn once into the hidden picture and read back (`menu_preview`).
-            r.draw_offscreen = self.args.hidden() || pf.capture.is_some();
-            // Options' V-sync, at once (render/xr/xr-host.js reads it every frame); `--vsync` overrides it.
-            r.set_vsync(crate::app::wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.panels.as_ref().is_none_or(|p| p.settings.vsync)));
-            r.set_forest_model_ft(self.panels.as_ref().map_or(omc_rules::settings::EVO_FOREST_MODEL_FT, |p| p.settings.evo_forest_model_ft) as f32);
-            let input = FrameInput {
-                camera: pf.camera,
-                trucks: &pf.trucks,
-                moved: &pf.moved,
-                start_lights_on: false,
-                fog: omc_render::fog::weather_fog(0, omc_render::fog::sky_average(&[]), 2000.0),
-                draw_distance_ft: 2000.0,
-                time_s: self.launched.elapsed().as_secs_f64(),
-                light: Light::default(),
-                backdrops: false,
-                hud: &mark,
-                layer: Some(&layer),
-                race: Default::default(),
-            };
-            r.render(&input);
-            if let Some((truck, rect)) = &pf.capture {
-                r.wait_idle();
-                if let Some((w, h, px)) = r.read_hidden_frame() {
-                    self.preview.keep_still(truck, *rect, w, h, &px);
-                }
-            }
+        if let Some(xf) = xf {
+            self.vr_pane_draw(&xf, &layer, &mark, &pf);
+        } else {
+            self.menus_draw(out, layer, &mark, &pf, (w, h), now);
         }
         for a in panel_actions {
             self.panel_action(a, event_loop);
@@ -751,14 +754,147 @@ impl Game {
         }
     }
 
-    /// The truck previews the screen asked for: loaded into the renderer when they changed, this frame's view.
-    fn preview_frame(&mut self, req: Option<&PreviewRequest>, dt: f64, map: StageMap, out: &mut DrawList) -> crate::menu_preview::PreviewFrame {
-        let reqs: Vec<PreviewRequest> = req.into_iter().cloned().chain(self.frame_preview_second.take()).collect();
-        let look = if self.panels.as_ref().is_some_and(|p| p.settings.look.as_str() == "classic") { Look::Classic } else { Look::Enhanced };
-        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
-            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None };
+    /// The menus' picture on the window, unless it looks as the last one drawn.
+    fn menus_draw(&mut self, out: DrawList, layer: Layer2d, mark: &Hud, pf: &crate::menu_preview::PreviewFrame, (w, h): (u32, u32), now: Instant) {
+        // A frame that looks as the last one drawn is not drawn (`MenuIdle`); a live truck preview, a still to read
+        // back, a hidden run and a window that gave no picture last time always are.
+        let picture = MenuPicture::of(out, (w, h));
+        let (ui_changed, ui_busy) = self.renderer.as_ref().map_or((true, false), |r| r.ui_changed());
+        let changed = self.idle.shown.as_ref() != Some(&picture) || ui_changed;
+        let live = picture.world.is_some();
+        if changed || ui_busy || live || matches!(self.phase, Phase::Loading(_)) {
+            self.idle.active = Some(now);
+        }
+        let hidden_window = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
+        let draw = changed || live || self.idle.force || hidden_window || pf.capture.is_some() || self.args.hidden();
+        if draw {
+            self.idle.force = false;
+            self.idle.shown = Some(picture);
+        }
+        if let Some(r) = self.renderer.as_mut().filter(|_| draw) {
+            // A still preview is drawn once into the hidden picture and read back (`menu_preview`).
+            r.draw_offscreen = self.args.hidden() || pf.capture.is_some();
+            // Options' V-sync, at once (render/xr/xr-host.js reads it every frame); `--vsync` overrides it.
+            r.set_vsync(crate::app::wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.panels.as_ref().is_none_or(|p| p.settings.vsync)));
+            r.set_forest_model_ft(self.panels.as_ref().map_or(omc_rules::settings::EVO_FOREST_MODEL_FT, |p| p.settings.evo_forest_model_ft) as f32);
+            let input = FrameInput {
+                camera: pf.camera,
+                trucks: &pf.trucks,
+                moved: &pf.moved,
+                start_lights_on: false,
+                fog: omc_render::fog::weather_fog(0, omc_render::fog::sky_average(&[]), 2000.0),
+                draw_distance_ft: 2000.0,
+                time_s: self.launched.elapsed().as_secs_f64(),
+                light: Light::default(),
+                backdrops: false,
+                hud: mark,
+                layer: Some(&layer),
+                race: Default::default(),
+            };
+            r.render(&input);
+            if let Some((truck, rect)) = &pf.capture {
+                r.wait_idle();
+                if let Some((w, h, px)) = r.read_hidden_frame() {
+                    self.preview.keep_still(truck, *rect, w, h, &px);
+                }
+            }
+        }
+    }
+
+    /// The headset's frame begun, and its lasers on the menus' pane taken as the mouse and the menus' keys (OMC's own,
+    /// `vr_pane`). None when there is nothing to draw: the session ended (the window's menus again).
+    fn vr_pane_input(&mut self) -> Option<omc_render::xr::XrFrameState> {
+        let xf = self.renderer.as_mut().and_then(|r| r.xr_begin_frame(self.vr.calibration))?;
+        if xf.session_exited {
+            self.leave_vr();
+            return None;
+        }
+        // Only from a located head: before the session runs the pose is the default (vr.rs `recenter`).
+        if (!self.vr.calibrated || xf.recentered) && xf.tracked {
+            self.vr.recenter(xf.head_pos_m, xf.head_quat);
+        }
+        let (w, h) = self.renderer.as_ref()?.size();
+        let p = self.pane_lasers.step(&xf, &crate::vr_pane::pane([w, h], &[]), [w, h]);
+        self.cursor = p.pointer;
+        // A press on the panels (egui) is theirs, as the window's mouse is (`Panels::on_window_event`).
+        let panels_take = self.panels.as_ref().is_some_and(|p| p.wants_pointer());
+        if p.pressed && !panels_take {
+            self.input.pressed = true;
+            self.input.down = true;
+        }
+        if p.released {
+            self.input.down = false;
+        }
+        self.input.wheel += p.wheel;
+        if p.accept {
+            self.input.keys.push(Key::Nav(NavPress::Accept));
+        }
+        if p.back {
+            self.input.keys.push(Key::Nav(NavPress::Back));
+        }
+        if p.recenter {
+            self.vr.calibrated = false;
+        }
+        if p.pressed || p.released || p.pointer.is_some() || p.wheel != 0.0 {
+            self.idle.wake(&mut self.pacer);
+        }
+        if let (Some(panels), Some(window)) = (self.panels.as_mut(), self.window.as_ref()) {
+            let button = if p.pressed { Some(true) } else if p.released { Some(false) } else { None };
+            panels.laser(window, p.pointer, button, p.wheel);
+        }
+        self.vr.beams = p.beams;
+        self.vr.hit_dot_m = p.dot;
+        Some(xf)
+    }
+
+    /// The menus in the headset: their picture on the pane, the previews seen through its windows, the lasers.
+    fn vr_pane_draw(&mut self, xf: &omc_render::xr::XrFrameState, layer: &Layer2d, mark: &Hud, pf: &crate::menu_preview::PreviewFrame) {
+        let time_s = self.launched.elapsed().as_secs_f64();
+        let Some(r) = self.renderer.as_mut() else { return };
+        r.draw_offscreen = self.args.hidden();
+        let (w, h) = r.size();
+        let pane = crate::vr_pane::pane([w, h], &pf.windows);
+        r.draw_menu_pane(layer, mark);
+        let input = FrameInput {
+            camera: pf.camera,
+            trucks: &pf.trucks,
+            moved: &pf.moved,
+            start_lights_on: false,
+            fog: omc_render::fog::weather_fog(0, omc_render::fog::sky_average(&[]), 2000.0),
+            draw_distance_ft: 2000.0,
+            time_s,
+            light: Light::default(),
+            backdrops: false,
+            hud: mark,
+            layer: None,
+            race: Default::default(),
         };
-        self.preview.frame(renderer, vfs, look, &reqs, (dt, map), out)
+        let xr_in = omc_render::xr::XrRenderInput {
+            seat_pos_scene: [0.0, 5.2, 0.0],
+            seat_quat: [0.0, 0.0, 0.0, 1.0],
+            calibration: self.vr.calibration,
+            eyes: xf.eyes,
+            idle_stage: true,
+            cab: None,
+            boards: &[],
+            beams: &self.vr.beams,
+            hit_dot_m: self.vr.hit_dot_m,
+            pane: Some(&pane),
+        };
+        r.render_xr(&input, &xr_in);
+    }
+
+    /// The truck previews the screen asked for: loaded into the renderer when they changed, this frame's view (each, as
+    /// windows in the headset's pane).
+    fn preview_frame(&mut self, req: Option<&PreviewRequest>, dt: f64, map: StageMap, out: &mut DrawList, headset: bool) -> crate::menu_preview::PreviewFrame {
+        let reqs: Vec<PreviewRequest> = req.into_iter().cloned().chain(self.frame_preview_second.take()).collect();
+        let default_settings = omc_rules::settings::Settings::default();
+        let settings = self.panels.as_ref().map(|p| &p.settings).unwrap_or(&default_settings);
+        let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
+            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None, windows: Vec::new() };
+        };
+        self.preview.frame(renderer, vfs, look, settings, &reqs, (dt, map), out, headset)
     }
 
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
@@ -825,6 +961,13 @@ impl Game {
             MenuAction::Net(r) => {
                 self.net_request(r);
                 self.net_outs();
+            }
+            MenuAction::ToggleVr => {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    self.leave_vr();
+                } else {
+                    self.enter_vr();
+                }
             }
             MenuAction::Quit => event_loop.exit(),
         }
@@ -1021,6 +1164,13 @@ impl Game {
                 Ok(r) => self.start_replay(r, None, None, None),
                 Err(e) => self.alert(&e),
             },
+            PanelAction::ToggleVr => {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                    self.leave_vr();
+                } else {
+                    self.enter_vr();
+                }
+            }
             _ => {}
         }
     }
@@ -1145,10 +1295,11 @@ impl Game {
             r.unload_track();
         }
         self.preview.forget();
-        self.phase = Phase::Loading(Box::new(Loading { request: req, rx, board, art, began: Instant::now(), synced: None }));
+        self.phase = Phase::Loading(Box::new(Loading { request: req, rx, board, art, began: Instant::now(), race: None, syncing: false }));
     }
 
-    /// The loading board's bar moves through the game's messages while the race builds; the race starts when it is in.
+    /// The loading board's bar moves through the game's messages while the race builds; once it is built its GPU side
+    /// loads behind the board, and the race starts when that is in.
     fn poll_loading(&mut self) {
         if self.poll_sync() {
             return;
@@ -1158,27 +1309,38 @@ impl Game {
         let k = ((l.began.elapsed().as_secs_f64() / 0.25) as usize).min(LOAD_MESSAGES.len() - 1);
         l.board.bar = Some((k as i64 + 1, LOAD_STEPS));
         // race.js `board.step(t(text))`.
-        l.board.message = strings.tr(LOAD_MESSAGES[k]);
+        if !l.syncing {
+            l.board.message = strings.tr(LOAD_MESSAGES[k]);
+        }
+        if l.race.is_some() {
+            if self.renderer.as_ref().is_some_and(|r| r.race_load_ready()) {
+                self.start_loaded_race();
+            }
+            return;
+        }
         let got = match l.rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(_) => Err(strings.tr("The race could not be built.")),
         };
-        // A network race waits for every machine to have loaded (the `sync` barrier), behind the board.
-        if let (Ok(b), true) = (&got, l.request.net.is_some()) {
-            let _ = b;
-            let Ok(built) = got else { return };
-            l.board.message = format!("{}…", self.panels.as_ref().map(|p| p.strings().tr("Waiting for other players")).unwrap_or_default());
-            l.synced = Some(built);
-            if let Some(g) = self.net.borrow_mut().game.as_mut() {
-                g.session.race_sync(crate::net::now_ms());
+        let net = l.request.net.is_some();
+        let loaded = got.and_then(|(race, times, built)| self.load_race(race, times, built));
+        let Phase::Loading(l) = &mut self.phase else { return };
+        match loaded {
+            Ok(race) => {
+                l.race = Some(race);
+                // A network race waits for every machine to have loaded (the `sync` barrier), behind the board, while
+                // its GPU side loads.
+                if net {
+                    l.syncing = true;
+                    l.board.message = format!("{}…", strings.tr("Waiting for other players"));
+                    if let Some(g) = self.net.borrow_mut().game.as_mut() {
+                        g.session.race_sync(crate::net::now_ms());
+                    }
+                }
             }
-            return;
-        }
-        let Phase::Loading(l) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
-        match got {
-            Ok((race, times, built)) => self.start_race(race, times, built, l.request),
             Err(e) => {
+                self.phase = Phase::Menus;
                 eprintln!("{}: {e}", crate::product::NAME);
                 self.alert(&e);
             }
@@ -1189,7 +1351,7 @@ impl Game {
     /// start positions): the board says who it still waits for. True while it waits.
     fn poll_sync(&mut self) -> bool {
         let Phase::Loading(l) = &mut self.phase else { return false };
-        if l.synced.is_none() {
+        if !l.syncing {
             return false;
         }
         let mut synced = false;
@@ -1212,7 +1374,7 @@ impl Game {
                         }
                     }
                     if synced && l.request.net.as_ref().is_some_and(|p| p.host) {
-                        let (Some(p), Some((_, _, built))) = (l.request.net.as_ref(), l.synced.as_ref()) else { return true };
+                        let (Some(p), Some((_, built))) = (l.request.net.as_ref(), l.race.as_ref()) else { return true };
                         // Indexed by vehicle number, index 0 unused: 9 entries as the classic packet has them, more in
                         // a big room.
                         let classic = p.policy != "smooth";
@@ -1238,46 +1400,83 @@ impl Game {
         if !synced {
             return true;
         }
-        let Phase::Loading(l) = std::mem::replace(&mut self.phase, Phase::Menus) else { return true };
-        let l = *l;
-        if let Some((race, times, built)) = l.synced {
-            self.start_race(race, times, built, l.request);
-        }
-        true
+        // Every machine has loaded: the race starts once its own GPU side is in (`poll_loading`).
+        l.syncing = false;
+        false
     }
 
-    fn start_race(&mut self, mut race: Race, times: LoadTimes, built: Built, request: RaceRequest) {
-        let (Some(window), Some(renderer), Some(panels)) = (self.window.take(), self.renderer.take(), self.panels.take()) else { return };
+    /// The race built (`poll_loading`): its own side made, and its GPU side loading behind the board (`App::begin_load`),
+    /// with the window, the renderer and the panels still the menus'.
+    fn load_race(&mut self, race: Race, times: LoadTimes, built: Built) -> Result<(Box<App>, Built), String> {
+        let Phase::Loading(l) = &self.phase else { return Err("the race was not loading".into()) };
+        let request = l.request.clone();
+        let mut app = self.race_app(race, times, &built, &request)?;
+        let (Some(window), Some(renderer)) = (self.window.as_ref(), self.renderer.as_mut()) else { return Err("no window".into()) };
+        app.begin_load(window, renderer)?;
+        Ok((app, built))
+    }
+
+    /// A race built at once (a fly-by, a replay): its GPU side loaded as it starts.
+    fn start_race_now(&mut self, race: Race, times: LoadTimes, built: Built, request: RaceRequest) {
+        match self.race_app(race, times, &built, &request) {
+            Ok(app) => self.start_race(app, built, request),
+            Err(e) => self.alert(&e),
+        }
+    }
+
+    /// The race's own side, made as the menus hand it over: its settings are the menus' until the panels themselves
+    /// follow (`start_race`).
+    fn race_app(&mut self, mut race: Race, times: LoadTimes, built: &Built, request: &RaceRequest) -> Result<Box<App>, String> {
+        let settings = self.panels.as_ref().ok_or("no menus")?.settings.clone();
         // The install's folder for the result videos.
         if let Some(m) = self.menu_sound.as_ref() {
             race.sound.install = m.install();
         }
         let mut args = self.args.clone();
-        args.camera_system = panels.settings.camera_system_id().to_string();
-        args.backdrops = panels.settings.backdrops;
+        args.camera_system = settings.camera_system_id().to_string();
+        args.backdrops = settings.backdrops;
         args.shot = None;
         args.bench = None;
         let mut app = Box::new(App::new(args, self.launched, race, times));
+        app.shell.settings = settings;
+        let tournament = self.data.as_ref().and_then(|d| d.tournament.as_ref()).map(|t| t.run.clone());
+        if self.side.replaying {
+            self.side.replaying = false;
+            app.menu_flow = Some(MenuFlow { replay_only: true, ..Default::default() });
+        } else if self.side.fly_by.take().is_some() {
+            app.menu_race_from(request, built.clone(), &self.catalog, None);
+            if let Some(f) = app.menu_flow.as_mut() {
+                f.fly_by = true;
+            }
+        } else {
+            app.menu_race_from(request, built.clone(), &self.catalog, tournament);
+            app.resume = self.side.resume.take();
+        }
+        Ok(app)
+    }
+
+    /// The loaded race starts (`poll_loading`): the window, the renderer and the panels go to it.
+    fn start_loaded_race(&mut self) {
+        let Phase::Loading(l) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
+        let l = *l;
+        if let Some((app, built)) = l.race {
+            self.start_race(app, built, l.request);
+        }
+    }
+
+    fn start_race(&mut self, mut app: Box<App>, built: Built, request: RaceRequest) {
+        let (Some(window), Some(renderer), Some(mut panels)) = (self.window.take(), self.renderer.take(), self.panels.take()) else { return };
+        // The settings the race's load wrote (the graphics Auto picked for this machine, a stored preset's switches)
+        // stay the menus' after the race, as they did when the race wrote them into the panels' own.
+        panels.settings = std::mem::take(&mut app.shell.settings);
         app.shell = panels;
+        app.vr = std::mem::take(&mut self.vr);
         // race.js and replay.js each make their own FPS counter (`createFpsCounter`): a race starts with a fresh one.
         if let Some(ui) = app.shell.ui.as_mut() {
             ui.fps = omc_ui::panels::fps_counter::FpsCounter::new(app.shell.settings.fps_counter);
         }
         // The menus' mixer goes to the race (its jukebox plays on); the menu music stops.
         app.audio.sound = self.menu_sound.as_mut().and_then(|m| m.take_for_race());
-        let tournament = self.data.as_ref().and_then(|d| d.tournament.as_ref()).map(|t| t.run.clone());
-        if self.side.replaying {
-            self.side.replaying = false;
-            app.menu_flow = Some(MenuFlow { replay_only: true, ..Default::default() });
-        } else if self.side.fly_by.take().is_some() {
-            app.menu_race_from(&request, built.clone(), &self.catalog, None);
-            if let Some(f) = app.menu_flow.as_mut() {
-                f.fly_by = true;
-            }
-        } else {
-            app.menu_race_from(&request, built.clone(), &self.catalog, tournament);
-            app.resume = self.side.resume.take();
-        }
         if let Err(e) = app.attach(window, renderer) {
             eprintln!("{}: {e}", crate::product::NAME);
             self.exit_code = 1;
@@ -1313,13 +1512,22 @@ impl Game {
             self.save_data();
         }
         let detached = r.app.detach();
+        self.vr = std::mem::take(&mut r.app.vr);
         // The mixer back to the menus, and their music.
         if let Some(m) = self.menu_sound.as_mut() {
             m.give_back(r.app.audio.sound.take());
         }
         let Some((window, mut renderer)) = detached else { return };
         renderer.unload_track();
-        let shell = std::mem::replace(&mut r.app.shell, crate::panels::Shell::load());
+        let mut shell = std::mem::replace(&mut r.app.shell, crate::panels::Shell::load());
+        // The race's seat is no longer the headset's (Options' Headset tab).
+        if let Some(ui) = shell.ui.as_mut() {
+            ui.vr_seat_truck = None;
+        }
+        // The race's laser leaves the panels, and the menus' lasers start over: a trigger or button still held from the
+        // race (the throttle at the finish, A on End race) does nothing on their pane until let go.
+        shell.laser_gone();
+        self.pane_lasers.reset();
         self.panels = Some(shell);
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -1392,6 +1600,99 @@ impl Game {
             }
             None => {}
         }
+    }
+
+    /// Enters VR mode (Mock if `--vr-mock`, else OpenXR on the existing or recreated Vulkan device).
+    fn enter_vr(&mut self) {
+        let scale = self.panels.as_ref().map_or(1.0, |p| p.settings.vr.render_scale);
+        if self.args.vr_mock {
+            if let Some(r) = self.renderer.as_mut() {
+                r.enter_mock_xr(scale);
+            }
+            self.headset_switched();
+            return;
+        }
+        let has_bridge = self.renderer.as_ref().is_some_and(|r| r.has_openxr_bridge());
+        if has_bridge {
+            let res = self.renderer.as_mut().unwrap().enter_openxr(scale);
+            match res {
+                Ok(()) => self.headset_switched(),
+                Err(e) => self.alert(&format!("{}: {e}", self.tr("VR did not start"))),
+            }
+            return;
+        }
+        // Renderer was created without the OpenXR Vulkan bridge (e.g. DX12 or plain desktop):
+        // recreate it on the existing window with `XrMode::OpenXr`. The desktop renderer goes first, and its surface
+        // with it: a second Vulkan surface configured on the window while the first still is gives the window a second
+        // tearing control (V-sync off) or FIFO object (on), a Wayland protocol error, and the compositor drops the
+        // game's connection (every surface lost; the next `configure` stopped the game with "Surface does not support
+        // the adapter's queue family"). Should the headset's not open, the desktop's is opened again.
+        let Some(window) = self.window.clone() else { return };
+        let (filtered, shader_cache) = self
+            .panels
+            .as_ref()
+            .map(|p| (p.settings.look.as_str() != "classic", p.settings.pipeline_cache))
+            .unwrap_or((true, true));
+        self.preview.forget();
+        // A race loading behind the board loads again on the new renderer.
+        let mut loading = None;
+        if let Some(mut old) = self.renderer.take() {
+            loading = old.cancel_race_load();
+            old.wait_idle();
+        }
+        let open = |xr| crate::app::open_renderer_on_window(window.clone(), &self.args, filtered, shader_cache, None, xr, scale);
+        let (renderer, failed) = match open(omc_render::xr::XrMode::OpenXr) {
+            Ok(r) => (Some(r), None),
+            Err(e) => match open(omc_render::xr::XrMode::Off) {
+                Ok(r) => (Some(r), Some(e)),
+                Err(again) => {
+                    eprintln!("{}: {again}", crate::product::NAME);
+                    (None, Some(e))
+                }
+            },
+        };
+        if let Some(r) = renderer {
+            if let Some(panels) = self.panels.as_mut() {
+                panels.attach(&window, &r);
+                if let Some(ui) = panels.ui.as_mut() {
+                    ui.vr_available = self.vr_available;
+                }
+            }
+            self.renderer = Some(r);
+        }
+        if let (Some(load), Some(r)) = (loading, self.renderer.as_mut()) {
+            r.begin_race_load(load);
+        }
+        self.headset_switched();
+        if let Some(e) = failed {
+            self.alert(&format!("{}: {e}", self.tr("VR did not start")));
+        }
+    }
+
+    /// Leaves VR mode and returns to the flat desktop menus.
+    fn leave_vr(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.leave_xr();
+        }
+        self.headset_switched();
+    }
+
+    /// The headset came on or went off: the menus' truck previews load again for the pictures now drawn (the eyes' or
+    /// the window's), the lasers start over, and the window's menus are drawn again whatever they show.
+    fn headset_switched(&mut self) {
+        self.preview.forget();
+        if let (Some(r), Phase::Menus) = (self.renderer.as_mut(), &self.phase) {
+            r.unload_track();
+        }
+        self.pane_lasers.reset();
+        if let Some(p) = self.panels.as_mut() {
+            p.laser_gone();
+        }
+        self.vr.drop_lasers();
+        self.cursor = None;
+        self.input = Input::default();
+        self.idle.shown = None;
+        self.idle.force = true;
     }
 }
 
@@ -1490,7 +1791,7 @@ impl Game {
                     game_mode: String::new(),
                 };
                 let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
-                self.start_race(race, times, built, request);
+                self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),
         }
@@ -1529,7 +1830,7 @@ impl Game {
                     game_mode: String::new(),
                 });
                 let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
-                self.start_race(race, times, built, request);
+                self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),
         }
@@ -1650,8 +1951,12 @@ impl ApplicationHandler for Game {
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_) | WindowEvent::Focused(_)) {
             self.idle.force = true;
         }
+        // In the headset the window shows the eyes: its mouse is not the menus' (the lasers are, `vr_pane`), but for the
+        // mock headset's look and trigger.
+        let headset = self.renderer.as_ref().is_some_and(|r| r.xr_active());
+        let mouse = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::MouseInput { .. });
         let taken = match (self.panels.as_mut(), self.window.as_ref()) {
-            (Some(p), Some(w)) => p.on_window_event(w, &event, self.modifiers),
+            (Some(p), Some(w)) if !(headset && mouse) => p.on_window_event(w, &event, self.modifiers),
             _ => false,
         };
         match event {
@@ -1668,8 +1973,28 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.vr_mouse_held && self.renderer.as_ref().is_some_and(|r| r.xr_is_mock()) {
+                    if let Some(prev) = self.window_cursor {
+                        self.vr.mock_yaw -= (position.x as f32 - prev[0]) * 0.005;
+                        self.vr.mock_pitch = (self.vr.mock_pitch - (position.y as f32 - prev[1]) * 0.005).clamp(-1.2, 1.2);
+                        if let Some(r) = self.renderer.as_mut() {
+                            r.xr_set_mock_pose([0.0; 3], self.vr.mock_yaw, self.vr.mock_pitch);
+                        }
+                    }
+                }
+                self.window_cursor = Some([position.x as f32, position.y as f32]);
+                if !headset {
+                    self.cursor = self.window_cursor;
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.window_cursor = None;
+                if !headset {
+                    self.cursor = None;
+                }
+                self.vr_mouse_held = false;
+            }
             // A key or a click skips a start video, Escape the rest of them.
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat && self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
                 if let Some(m) = self.menu_sound.as_mut() {
@@ -1682,7 +2007,15 @@ impl ApplicationHandler for Game {
                 }
             }
             _ if taken => {}
+            WindowEvent::MouseInput { state, button, .. } if headset => {
+                if button == MouseButton::Left {
+                    self.vr_mouse_held = state == ElementState::Pressed;
+                } else if let (MouseButton::Right, Some(r)) = (button, self.renderer.as_mut()) {
+                    r.xr_set_mock_trigger(state == ElementState::Pressed);
+                }
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.vr_mouse_held = state == ElementState::Pressed;
                 self.input.down = state == ElementState::Pressed;
                 if state == ElementState::Pressed {
                     self.input.pressed = true;
@@ -1717,10 +2050,14 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
-                let limit = self.menu_interval_ms(hz);
-                if self.pacer.take(limit, self.launched) {
+                if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
                     self.menus_frame(event_loop);
+                } else {
+                    let hz = self.window.as_ref().and_then(|w| crate::app::refresh_hz(w));
+                    let limit = self.menu_interval_ms(hz);
+                    if self.pacer.take(limit, self.launched) {
+                        self.menus_frame(event_loop);
+                    }
                 }
             }
             _ => {}
@@ -1732,9 +2069,14 @@ impl ApplicationHandler for Game {
             Phase::Racing(r) => r.app.about_to_wait(event_loop),
             _ => {
                 if let Some(w) = &self.window {
-                    let limit = self.menu_interval_ms(crate::app::refresh_hz(w));
-                    let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
-                    self.pacer.ask(limit, self.launched, event_loop, w, hidden);
+                    if self.renderer.as_ref().is_some_and(|r| r.xr_active()) {
+                        event_loop.set_control_flow(ControlFlow::Poll);
+                        w.request_redraw();
+                    } else {
+                        let limit = self.menu_interval_ms(crate::app::refresh_hz(w));
+                        let hidden = self.renderer.as_ref().is_some_and(|r| r.surface_hidden());
+                        self.pacer.ask(limit, self.launched, event_loop, w, hidden);
+                    }
                 }
             }
         }

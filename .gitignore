@@ -8,3 +8,5 @@
 # graphify's local knowledge graph (graphify update .).
 /graphify-out/
 /target-linux/
+# Python's cache from running the material packs' generate.py (assets/materials/pbrgen.py).
+__pycache__/

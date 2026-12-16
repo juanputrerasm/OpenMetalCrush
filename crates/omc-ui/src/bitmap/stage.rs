@@ -4,8 +4,8 @@
 //! bottom are laid over with invisible hotspots, and the screen's content goes in panels on the art's own empty areas.
 //! Modern: a plain stage that draws what the art would (the title, the labels baked into the art, the bottom bar's
 //! buttons with their names). Without the backdrop the screen falls back to the modern skin. The stage scales to the
-//! window. The headset button is the browser's and not drawn; the window button beside the X is OMC's own full screen (F11
-//! too).
+//! window. The headset button (Enter VR) shows when OpenXR or mock VR is available; the window button beside the X is
+//! OMC's own full screen (F11 too).
 
 use super::context::{MenuContext, MenuAction};
 use super::draw::Image;
@@ -158,10 +158,24 @@ pub fn stage_label(ui: &mut Ui, ctx: &MenuContext, text: &str, r: [f32; 4]) {
     ui.text_clipped(FontKind::Label, x.round(), (r[1] + (r[3] - h) / 2.0).round(), &text, colors::GOLD, None);
 }
 
-/// Where a screen's own corner button goes (`utility_rect`'s `right`): left of POD Manager, however long a language
-/// words it, and never nearer the corner than OpenMTM2's 96 px.
+/// Where a screen's own corner button goes (`utility_rect`'s `right`): left of POD Manager (and Enter VR), however
+/// long a language words them, and never nearer the corner than OpenMTM2's 96 px.
 pub fn corner_right(ui: &Ui, ctx: &MenuContext) -> f32 {
-    96f32.max(10.0 + ui.utility_rect(10.0, &ctx.tr("POD Manager"))[2] + 8.0)
+    let mut right = vr_right(ui, ctx);
+    if ctx.vr_available {
+        right += ui.utility_rect(right, &vr_label(ctx))[2] + 8.0;
+    }
+    96f32.max(right)
+}
+
+/// Where Enter VR goes (`utility_rect`'s `right`): left of POD Manager.
+fn vr_right(ui: &Ui, ctx: &MenuContext) -> f32 {
+    10.0 + ui.utility_rect(10.0, &ctx.tr("POD Manager"))[2] + 8.0
+}
+
+/// The headset button's label: Enter VR, or Leave VR in the headset.
+fn vr_label(ctx: &MenuContext) -> String {
+    ctx.tr(if ctx.vr_active { "Leave VR" } else { "Enter VR" })
 }
 
 /// Draws the frame under the screen's content; the bar's action when one was pressed.
@@ -245,9 +259,16 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     if spec.options && ui.button("frame.pods", ui.utility_rect(10.0, &pods), &pods, ButtonStyle::Utility, true) {
         ctx.actions.push(MenuAction::OpenPodManager);
     }
+    // Enter VR left of POD Manager when a headset (or the mock one) is there (OMC only).
+    if ctx.vr_available {
+        let vr_label = vr_label(ctx);
+        if ui.button("frame.vr", ui.utility_rect(vr_right(ui, ctx), &vr_label), &vr_label, ButtonStyle::Utility, true) {
+            ctx.actions.push(MenuAction::ToggleVr);
+        }
+    }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    // Left of POD Manager, however long a language words it.
+    // Left of POD Manager (and Enter VR), however long a language words them.
     let back_label = ctx.tr("Back");
     let back_right = corner_right(ui, ctx);
     if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {

@@ -41,24 +41,50 @@ pub struct RenderVisuals {
     /// The weather the race begins in (`in_weather`): the rain's and snow's fields are built at the start in rain or
     /// snow, else as a weather first needs them (precipitation.rs `FieldRecipe`).
     pub weather: i32,
-    /// OMC only (settings `rtShadows`): the sun's shadows of solid things by ray queries (rt_shadows.rs, view.wgsl's
-    /// `RT_SHADOWS`). The renderer clears it where the device has no ray queries (`Renderer::usable`), so a set never
-    /// asks for shaders the device cannot run.
-    pub rt_shadows: bool,
-    /// OMC only (settings `rtAo`): ray-traced ambient occlusion (view.wgsl's `RT_AO`), only with `rt_shadows`.
-    pub rt_ao: bool,
-    /// OMC only (settings `rtGi`, `rtReflections`): one bounce of light (view.wgsl's `RT_GI`) and traced reflections
-    /// (`RT_REFLECT`), only with `rt_shadows`. Any of the occlusion, the bounce and the reflections reads the surfaces the
-    /// rays hit (`RT_HIT`), the cut-outs' alpha too.
-    pub rt_gi: bool,
-    pub rt_reflections: bool,
-    pub rt_vehicle_lights: bool,
+    /// Ground-Truth Ambient Occlusion (half-res horizon integration + depth-aware bilateral apply).
+    pub gtao: bool,
+    /// Screen-Space Reflections on Reflective water and Rain puddles (active only when water or puddles is enabled).
+    pub ssr: bool,
+    /// Temporal Super Resolution (per-object motion vectors, native-res history accumulation, mip bias, RCAS).
+    pub taau: bool,
+    /// RCAS sharpening strength (0.0 to 1.0) when `taau` is active.
+    pub sharpness: f32,
+    /// Hardware ray tracing's parts (rt.rs, docs/RAY_TRACING.md), as the graphics card can draw them (`traced`).
+    pub rt: RtSwitches,
+    /// The realistic sky in the painted one's place (real_sky.rs, docs/SKY.md), and its clouds' step (omc-rules
+    /// `sky::cloud_level`: 0 none).
+    pub sky: bool,
+    pub clouds: u32,
+    /// Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md), and surface relief scale percent.
+    pub pbr: bool,
+    pub pbr_relief_percent: u32,
+    /// "Realistic water" (water_real.wgsl, docs/WATER.md): with Reflective water in the enhanced look, the water mirrors
+    /// the world drawn mirrored in its plane, and its bed takes the waves' light.
+    pub water_real: bool,
+}
+
+/// Hardware ray tracing's switches (Options, Advanced; an OpenMetalCrush desktop addition): the sun's shadow, the
+/// reflections, the ambient occlusion, one-bounce global illumination and the lamps' shadows, each by rays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RtSwitches {
+    pub shadows: bool,
+    pub reflections: bool,
+    pub ambient_occlusion: bool,
+    pub gi: bool,
+    pub lamp_shadows: bool,
+}
+
+impl RtSwitches {
+    /// Whether any part traces rays.
+    pub fn any(&self) -> bool {
+        self.shadows || self.reflections || self.ambient_occlusion || self.gi || self.lamp_shadows
+    }
 }
 
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false, rt_ao: false, rt_gi: false, rt_reflections: false, rt_vehicle_lights: false }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false }
     }
 }
 
@@ -66,10 +92,11 @@ impl RenderVisuals {
     /// The switches of `settings` for a race in the enhanced look (`enhanced`) or the classic one.
     pub fn from_settings(settings: &Settings, enhanced: bool) -> RenderVisuals {
         let on = visual_settings(settings);
+        let taau = settings.taau;
         RenderVisuals {
             on,
             light: on.light && enhanced,
-            aa: aa_for(settings),
+            aa: if taau { AaChoice::Taa } else { aa_for(settings) },
             render_scale: render_scale(settings.render_scale) as f32,
             weather_level: weather_level(settings),
             box_grain: settings.ground_box_grain,
@@ -78,13 +105,35 @@ impl RenderVisuals {
             pools: on.lamps,
             backdrops: settings.backdrops,
             weather: 0,
-            // Drawn only in the enhanced look, where the sun casts at all.
-            rt_shadows: settings.rt_shadows && enhanced,
-            rt_ao: settings.rt_ao && settings.rt_shadows && enhanced,
-            rt_gi: settings.rt_gi && settings.rt_shadows && enhanced,
-            rt_reflections: settings.rt_reflections && settings.rt_shadows && enhanced,
-            rt_vehicle_lights: settings.rt_vehicle_lights && enhanced,
+            gtao: settings.ambient_occlusion,
+            ssr: settings.screen_space_reflections && (on.water || on.puddles),
+            taau,
+            sharpness: if taau { omc_rules::options_lists::sharpness_amount(settings.sharpness) } else { 0.0 },
+            rt: RtSwitches {
+                shadows: settings.rt_shadows,
+                reflections: settings.rt_reflections,
+                ambient_occlusion: settings.rt_ambient_occlusion,
+                gi: settings.rt_gi,
+                lamp_shadows: settings.rt_lamp_shadows,
+            },
+            sky: settings.realistic_sky,
+            clouds: omc_rules::sky::cloud_level(settings),
+            pbr: settings.pbr_materials && enhanced,
+            pbr_relief_percent: settings.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH),
+            water_real: settings.realistic_water && on.water && enhanced,
         }
+    }
+
+    /// These switches as a graphics card draws them that can trace rays (`can`) or not (rt.rs `can_trace`): without, no
+    /// part of ray tracing; with, the traced reflections take the screen-space ones' place.
+    pub fn traced(mut self, can: bool) -> RenderVisuals {
+        if !can {
+            self.rt = RtSwitches::default();
+        }
+        if self.rt.reflections {
+            self.ssr = false;
+        }
+        self
     }
 
     /// These switches for a race begun in `weather` (game/weather.js): the pools are summed too where the weather lights
@@ -123,23 +172,22 @@ impl RenderVisuals {
         if self.on.lamps {
             d.push("START_LAMPS");
         }
-        if self.rt_shadows {
+        // Hardware ray tracing (rt.wgsl): the sun's shadow, the reflections, the lamps' shadows by rays.
+        if self.rt.shadows {
             d.push("RT_SHADOWS");
-            if self.rt_ao {
-                d.push("RT_AO");
-            }
-            if self.rt_ao || self.rt_gi || self.rt_reflections {
-                d.push("RT_HIT");
-            }
-            if self.rt_gi {
-                d.push("RT_GI");
-            }
-            if self.rt_reflections {
-                d.push("RT_REFLECT");
-            }
         }
-        if self.rt_vehicle_lights && self.pools {
-            d.push("RT_VEHICLE_LIGHTS");
+        if self.rt.ambient_occlusion {
+            d.push("RT_AO");
+        }
+        if self.rt.reflections {
+            d.push("RT_REFLECTIONS");
+        }
+        if self.rt.lamp_shadows && self.pools {
+            d.push("RT_LAMP_SHADOWS");
+        }
+        // The realistic sky (real_sky.rs): what mirrors the sky reads its round picture in the painted one's place.
+        if self.sky {
+            d.push("REALISTIC_SKY");
         }
         d
     }
@@ -163,33 +211,36 @@ mod tests {
         assert_eq!(RenderVisuals::from_settings(&Settings { render_scale: 0.75, ..Default::default() }, true).render_scale, 0.75);
     }
 
-    /// Ray-traced shadows are asked only in the enhanced look, and add their define.
+    /// Hardware ray tracing switches work independently and add their defines.
     #[test]
-    fn rt_shadows_need_the_enhanced_look() {
+    fn rt_switches_add_defines_independently() {
         let s = Settings { rt_shadows: true, ..Default::default() };
         assert_eq!(RenderVisuals::from_settings(&s, true).defines(), ["RT_SHADOWS"]);
-        assert!(RenderVisuals::from_settings(&s, false).defines().is_empty());
-        assert!(!RenderVisuals::from_settings(&Settings::default(), true).rt_shadows, "off by default");
-        let ao = Settings { rt_shadows: true, rt_ao: true, ..Default::default() };
-        assert_eq!(RenderVisuals::from_settings(&ao, true).defines(), ["RT_SHADOWS", "RT_AO", "RT_HIT"]);
-        assert!(RenderVisuals::from_settings(&Settings { rt_ao: true, ..Default::default() }, true).defines().is_empty(), "the occlusion needs the shadows");
-        let both = Settings { rt_shadows: true, rt_gi: true, rt_reflections: true, ..Default::default() };
-        assert_eq!(RenderVisuals::from_settings(&both, true).defines(), ["RT_SHADOWS", "RT_HIT", "RT_GI", "RT_REFLECT"]);
-        let mirror = Settings { rt_shadows: true, rt_reflections: true, ..Default::default() };
-        assert_eq!(RenderVisuals::from_settings(&mirror, true).defines(), ["RT_SHADOWS", "RT_HIT", "RT_REFLECT"]);
-        assert!(RenderVisuals::from_settings(&Settings { rt_gi: true, rt_reflections: true, ..Default::default() }, true).defines().is_empty(), "both need the shadows");
+        assert!(!RenderVisuals::from_settings(&Settings::default(), true).rt.any(), "off by default");
+        let ao = Settings { rt_ambient_occlusion: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&ao, true).defines(), ["RT_AO"]);
+        let gi = Settings { rt_gi: true, ..Default::default() };
+        assert!(RenderVisuals::from_settings(&gi, true).rt.gi);
+        let refl = Settings { rt_reflections: true, ..Default::default() };
+        assert_eq!(RenderVisuals::from_settings(&refl, true).defines(), ["RT_REFLECTIONS"]);
+        assert!(RenderVisuals::from_settings(&refl, true).traced(false).defines().is_empty());
     }
 
+    /// "Realistic water" is Reflective water's by default: it needs Reflective water and the enhanced look (so the
+    /// game's own picture, the default, has none), and adds no world define (only the water's and the bed's own programs
+    /// change).
     #[test]
-    fn vehicle_lights_are_independent_and_only_compile_with_pools() {
-        let s = Settings { rt_vehicle_lights: true, ..Default::default() };
-        let mut v = RenderVisuals::from_settings(&s, true);
-        assert!(v.defines().is_empty());
-        v.pools = true;
-        assert_eq!(v.defines(), ["POOLS", "RT_VEHICLE_LIGHTS"]);
-        v.rt_shadows = true;
-        assert_eq!(v.defines(), ["POOLS", "RT_SHADOWS", "RT_VEHICLE_LIGHTS"]);
-        assert!(!RenderVisuals::from_settings(&s, false).rt_vehicle_lights);
+    fn realistic_water_is_reflective_waters_by_default() {
+        assert!(!RenderVisuals::from_settings(&Settings::default(), true).water_real, "not without Reflective water");
+        let on = Settings { enhanced_water: true, ..Default::default() };
+        assert!(RenderVisuals::from_settings(&on, true).water_real);
+        assert!(!RenderVisuals::from_settings(&on, false).water_real, "the classic look draws the game's water");
+        assert!(RenderVisuals::from_settings(&on, true).defines().is_empty());
+        let off = Settings { realistic_water: false, ..on.clone() };
+        assert!(!RenderVisuals::from_settings(&off, true).water_real, "switched off, Reflective water's own");
+        let mut max = Settings::default();
+        omc_rules::settings::apply_open_mtm2(&mut max);
+        assert!(RenderVisuals::from_settings(&max, true).water_real, "Setup's Enhanced graphics");
     }
 
     #[test]
@@ -206,5 +257,68 @@ mod tests {
         assert_eq!(off.in_weather(7).defines(), ["POOLS"]);
         let lamps = RenderVisuals::from_settings(&Settings { truck_lamps: true, ..Default::default() }, true);
         assert_eq!(lamps.in_weather(0).defines(), ["POOLS", "START_LAMPS"]);
+    }
+
+    /// Ray tracing is off by default, each part its own switch, nothing of it on a card that cannot trace, and the
+    /// traced reflections take the screen-space ones' place.
+    #[test]
+    fn ray_tracing_is_off_by_default_and_only_where_the_card_traces() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.rt.any());
+        let all = Settings { rt_shadows: true, rt_reflections: true, rt_ambient_occlusion: true, rt_lamp_shadows: true, enhanced_water: true, screen_space_reflections: true, truck_lamps: true, ..Default::default() };
+        let v = RenderVisuals::from_settings(&all, true);
+        assert!(v.rt.shadows && v.rt.reflections && v.rt.ambient_occlusion && v.rt.lamp_shadows && v.ssr);
+        let traced = v.traced(true);
+        assert!(!traced.ssr && traced.rt == v.rt);
+        for d in ["RT_SHADOWS", "RT_REFLECTIONS", "RT_LAMP_SHADOWS"] {
+            assert!(traced.defines().contains(&d), "{d}");
+        }
+        let plain = v.traced(false);
+        assert!(!plain.rt.any() && plain.ssr);
+        assert!(!plain.defines().iter().any(|d| d.starts_with("RT_")));
+        // Reflections also apply to glossy paint and CP3 materials even without water or puddles; the lamps' shadows need
+        // the lamps' light.
+        let dry = RenderVisuals::from_settings(&Settings { rt_reflections: true, ..Default::default() }, true);
+        assert!(dry.rt.reflections);
+        let unlit = RenderVisuals::from_settings(&Settings { rt_lamp_shadows: true, ..Default::default() }, true).traced(true);
+        assert!(unlit.rt.lamp_shadows && !unlit.defines().contains(&"RT_LAMP_SHADOWS"));
+    }
+
+    /// The realistic sky is off by default; on, it has the clouds' step the settings ask for, and what mirrors the sky
+    /// takes its define.
+    #[test]
+    fn the_realistic_sky_is_off_by_default_and_carries_its_clouds() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.sky && off.clouds == 0 && !off.defines().contains(&"REALISTIC_SKY"));
+        let on = RenderVisuals::from_settings(&Settings { realistic_sky: true, cloud_quality: 3, ..Default::default() }, false);
+        assert!(on.sky && on.clouds == 3 && on.defines().contains(&"REALISTIC_SKY"));
+        let clear = RenderVisuals::from_settings(&Settings { realistic_sky: true, cloud_quality: 0, ..Default::default() }, true);
+        assert!(clear.sky && clear.clouds == 0);
+    }
+
+    #[test]
+    fn desktop_enhancements_default_off_and_gate_cleanly() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.gtao && !off.ssr && !off.taau && off.sharpness == 0.0);
+
+        let taau = RenderVisuals::from_settings(&Settings { aa: AaChoice::Msaa, taau: true, sharpness: 60, ..Default::default() }, true);
+        assert!(taau.taau && taau.aa == AaChoice::Taa && (taau.sharpness - 0.6).abs() < 1e-6);
+
+        let ssr_no_water = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, ..Default::default() }, true);
+        assert!(!ssr_no_water.ssr);
+        let ssr_water = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, enhanced_water: true, ..Default::default() }, true);
+        assert!(ssr_water.ssr);
+        let ssr_puddles = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, rain_puddles: true, ..Default::default() }, true);
+        assert!(ssr_puddles.ssr);
+    }
+
+    #[test]
+    fn pbr_materials_are_off_by_default_and_enable_rt_reflections() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.pbr);
+        let on = RenderVisuals::from_settings(&Settings { pbr_materials: true, rt_reflections: true, pbr_material_strength: 140, ..Default::default() }, true);
+        assert!(on.pbr && on.rt.reflections && on.pbr_relief_percent == 140);
+        let classic = RenderVisuals::from_settings(&Settings { pbr_materials: true, ..Default::default() }, false);
+        assert!(!classic.pbr, "classic look stays faithful without PBR");
     }
 }

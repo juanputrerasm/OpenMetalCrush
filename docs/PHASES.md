@@ -5,7 +5,7 @@ OpenMetalCrush (OMC) is the Rust port of OpenMTM2. It has the same features as t
 how it is checked, and where it stands. `docs/PARITY.md` holds the detailed status of each part; this page is the
 overview.
 
-Last updated: 2026-11-29.
+Last updated: 2026-12-08.
 
 ## Goals
 
@@ -110,7 +110,8 @@ first frame.
 - the graphics presets and Auto;
 - Natural light and sun shadows, Glossy paint, lens effects, and anti-aliasing (MSAA, FXAA, SMAA, TAA);
 - the ground: Smooth terrain, ground detail, rain puddles and snow cover;
-- particles, tire tracks, truck lamps and track lights;
+- particles, tire tracks (deep snow ploughed by them, and the hollows a truck leaves in it), truck lamps and track
+  lights;
 - the sky, fog and weather (volumetric fog, rain, snow, lightning);
 - water, ice and waterfalls;
 - CP4's lakes, vegetation and fog volumes;
@@ -119,7 +120,7 @@ first frame.
 
 Each part's cost is measured with GPU timers.
 
-**Left:** drawing deep snow ploughed by ruts. The smaller gaps are listed in PARITY.md.
+**Left:** the smaller gaps listed in PARITY.md.
 
 ### Phase 6: Multiplayer (in progress)
 

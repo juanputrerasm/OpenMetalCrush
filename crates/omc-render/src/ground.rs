@@ -11,6 +11,13 @@
 //! - **"Ground detail"** (`createGroundDetail`), **"Rain puddles"** and **"Snow cover"** (render/ground-surface.js):
 //!   compiled in by their switches (`GroundKey`), each Off drawing the ground without them. The weather's clocks are
 //!   ground-surface.js `set` and `update` (`GroundClock`).
+//! - **PBR material layers** (docs/PBR_MATERIALS.md): an OpenMetalCrush desktop addition with no OpenMTM2
+//!   counterpart. Each slot's values (rows 1 and 2 of `place`) and, where a material pack gives its ground texture
+//!   maps, a normal and an ORM map from one texture array (row 3, `upload_terrain_maps`), laid over the tile or over
+//!   the world. The ground boxes' faces take both as the ground does. The ground (not the boxes) blends the materials
+//!   of neighbouring cells across their edges (`cell_map`; docs/PBR_MATERIALS.md, "Where materials meet"), and takes
+//!   the ruts the tires leave in soft ground as ground pressed down, from the soft ground's map (tire_tracks.rs
+//!   `SoftMap`, bound by `set_ruts`; docs/PBR_MATERIALS.md, "Ruts in soft ground").
 //!
 //! The pipelines are built on a thread while the track loads (`prepare`), as the world's are.
 
@@ -122,18 +129,28 @@ pub struct GroundKey {
     pub snow: bool,
     /// "Reflective water" dresses the ground (not the boxes) as the water's bed (water.rs `Bed`, group 2).
     pub water_bed: bool,
+    /// "Realistic water"'s bed: clearer water over it and the waves' light on it (`WATER_BED_REAL`).
+    pub water_real: bool,
     /// The puddles read the waves the trucks stir (water_ripples.rs through water.rs `Bed`, group 2: `GFX_RIPPLES`).
     pub ripples: bool,
     /// With the volume and the backdrops drawn, the ground and the boxes faded into them too (`FADE_SOLID`).
     pub fade: bool,
+    /// Screen-Space Reflections on Rain puddles (`SSR` define and group 3 binding).
+    pub ssr: bool,
+    /// Physically based terrain material layers (`GROUND_PBR` define, per-slot properties in rows 1 to 3 of `place`, the
+    /// terrain maps at binding 17, the soft ground's map at binding 18).
+    pub pbr: bool,
 }
 
 impl GroundKey {
     /// The shader's defines for the ground (`boxes` false) or the ground boxes.
     pub fn shader_defines(&self, boxes: bool) -> Vec<&'static str> {
-        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "RT_SHADOWS" | "RT_VEHICLE_LIGHTS" | "RT_AO" | "RT_HIT" | "RT_GI" | "RT_REFLECT")).collect();
+        let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "REALISTIC_SKY" | "RT_SHADOWS" | "RT_REFLECTIONS" | "RT_LAMP_SHADOWS")).collect();
         if self.detail && (!boxes || self.box_grain) {
             d.push("GROUND_DETAIL");
+        }
+        if self.pbr {
+            d.push("GROUND_PBR");
         }
         if self.puddles {
             d.push("GROUND_WET");
@@ -149,9 +166,15 @@ impl GroundKey {
         } else {
             if self.water_bed {
                 d.push("WATER_BED");
+                if self.water_real {
+                    d.push("WATER_BED_REAL");
+                }
             }
             if self.ripples && self.puddles {
                 d.push("GROUND_RIPPLES");
+            }
+            if self.ssr && self.puddles {
+                d.push("SSR");
             }
         }
         d
@@ -173,13 +196,30 @@ struct GroundUniform {
     horizon: [f32; 4],
     mud: [f32; 4],
     stack_sides: [f32; 4],
-    /// The grain's share map over the ground (`share_map`): its corner (scene x, z), and 1 over its width and depth in
-    /// feet; all 0 where there is none.
+    /// The cells' map over the ground (`cell_map`): its corner (scene x, z), and 1 over its width and depth in feet; all 0
+    /// where there is none.
     share_map: [f32; 4],
+    /// With PBR material layers, the soft ground's map (`set_ruts`): its corner (scene x, z), 1 while it is drawn, 1
+    /// over its width (feet); all 0 where there is none.
+    ruts: [f32; 4],
+    /// With PBR material layers, how the ground's materials blend across its cells (`cell_map`): how much of its cell a
+    /// tile spans, 1 where the cells' map names the cells' slots, 1 where `place` holds the materials' looks; all 0
+    /// where it does not.
+    cells: [f32; 4],
 }
 
-/// The ground's bind group layout (ground.wgsl group 1).
-pub fn bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
+/// The ground's bind group layout (ground.wgsl group 1); with `pbr` (PBR material layers, `GROUND_PBR`) also the terrain
+/// maps' array (binding 17), bound whether or not the track has maps, and the soft ground's map (binding 18), bound
+/// whether or not it is made, so that the layout is the key's alone. Without them the ground reads 16 sampled textures
+/// in its fragment stage at the least (5 in the view's group, 11 here: wgpu's default
+/// `max_sampled_textures_per_shader_stage`), and the two maps make 18 (2 more each with Reflective water's bed and
+/// Screen-Space Reflections): a desktop adapter's limits, which the renderer asks for, hold them.
+pub fn bind_layout(d: &wgpu::Device, pbr: bool) -> wgpu::BindGroupLayout {
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ground"), entries: &layout_entries(pbr) })
+}
+
+/// The entries of `bind_layout`.
+fn layout_entries(pbr: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
     let f = wgpu::ShaderStages::FRAGMENT;
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
     let tex = |binding: u32, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
@@ -191,34 +231,148 @@ pub fn bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
     let sampler = |binding: u32| wgpu::BindGroupLayoutEntry { binding, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
     let d2 = wgpu::TextureViewDimension::D2;
     let arr = wgpu::TextureViewDimension::D2Array;
-    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("ground"),
-        entries: &[
-            tex(0, arr),
-            sampler(1),
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: vf,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            },
-            tex(3, d2),
-            tex(4, d2),
-            sampler(5),
-            sampler(6),
-            tex(7, d2),
-            tex(8, d2),
-            tex(9, d2),
-            sampler(10),
-            tex(11, arr),
-            sampler(12),
-            // The other stacks (`uDetTiles1` to 3) and the table of which stack and layer a slot is in (`uDetPlace`).
-            tex(13, arr),
-            tex(14, arr),
-            tex(15, arr),
-            tex(16, d2),
-        ],
-    })
+    let mut entries = vec![
+        tex(0, arr),
+        sampler(1),
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: vf,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        },
+        tex(3, d2),
+        tex(4, d2),
+        sampler(5),
+        sampler(6),
+        tex(7, d2),
+        tex(8, d2),
+        tex(9, d2),
+        sampler(10),
+        tex(11, arr),
+        sampler(12),
+        // The other stacks (`uDetTiles1` to 3) and the table of which stack and layer a slot is in (`uDetPlace`).
+        tex(13, arr),
+        tex(14, arr),
+        tex(15, arr),
+        tex(16, d2),
+    ];
+    if pbr {
+        // The terrain maps (`GroundPbrMaps`): a normal and an ORM a pair.
+        entries.push(tex(TERRAIN_MAPS_BINDING, arr));
+        // The soft ground's map (tire_tracks.rs `SoftMap`).
+        entries.push(tex(RUT_MAP_BINDING, d2));
+    }
+    entries
+}
+
+/// The terrain maps' binding in group 1 (ground.wgsl `terrain_maps`), with `GROUND_PBR`.
+const TERRAIN_MAPS_BINDING: u32 = 17;
+/// The soft ground's map's binding in group 1 (ground.wgsl `rut_map`), with `GROUND_PBR`.
+const RUT_MAP_BINDING: u32 = 18;
+/// The rows of the table of slots (`place`): where each slot's tile is; with PBR material layers its values in rows 1
+/// and 2, its terrain maps in row 3, its material's look in row 4 (`material_looks`) and its material in row 5
+/// (`SlotMaterials`).
+const PLACE_ROWS_PBR: u32 = 6;
+
+/// The slope variance a terrain normal map's alpha holds at its fullest (ground.wgsl `MAP_VAR_MAX`): alpha 255 is none,
+/// 0 this much.
+pub const MAP_VAR_MAX: f32 = 4.0;
+
+/// The terrain maps as a texture array with their smaller copies, each made on the CPU from the one above (`map_mip`),
+/// and the pairs it holds: the track's maps, or a 1 x 1 pair of nothing (0 pairs) where there are none or they do not
+/// fit the card. A normal map's alpha is its own (OMC only): how much its slopes vary within a texel, which its smaller
+/// copies average away and the ground's shader puts back as roughness; none in the map itself.
+fn upload_terrain_maps(d: &wgpu::Device, q: &wgpu::Queue, maps: Option<&crate::scene::GroundPbrMaps>) -> (wgpu::TextureView, u64, u32) {
+    let limits = d.limits();
+    let usable = maps.filter(|m| {
+        let bytes = m.side as usize * m.side as usize * 4;
+        m.side > 0 && !m.layers.is_empty() && m.layers.len() % 2 == 0 && m.side <= limits.max_texture_dimension_2d && m.layers.len() as u32 <= limits.max_texture_array_layers && m.layers.iter().all(|l| l.len() == bytes)
+    });
+    let blank = [vec![128, 128, 255, 255], vec![255, 255, 0, 0]];
+    let (side, layers): (u32, Vec<&[u8]>) = match usable {
+        Some(m) => (m.side, m.layers.iter().map(|l| l.as_slice()).collect()),
+        None => (1, blank.iter().map(|l| l.as_slice()).collect()),
+    };
+    let mips = 32 - side.leading_zeros();
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("terrain maps"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers.len() as u32 },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = 0u64;
+    for (layer, px) in layers.iter().enumerate() {
+        let normal = layer % 2 == 0;
+        let mut level = px.to_vec();
+        if normal {
+            for t in level.as_chunks_mut::<4>().0 {
+                t[3] = 255;
+            }
+        }
+        let mut s = side;
+        for mip in 0..mips {
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: mip, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                &level,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 4), rows_per_image: Some(s) },
+                wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+            );
+            bytes += level.len() as u64;
+            if mip + 1 < mips {
+                level = map_mip(&level, s, normal);
+                s = (s / 2).max(1);
+            }
+        }
+    }
+    let pairs = if usable.is_some() { (layers.len() / 2) as u32 } else { 0 };
+    (tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes, pairs)
+}
+
+/// A square map layer `side` across halved: each texel the mean of the four under it, a normal's put back to unit
+/// length and kept facing out (`upload_terrain_maps`). A normal's alpha keeps the variance of the slopes it stands
+/// for: the mean of the four's own and how far their slopes spread about their mean (as LEAN mapping keeps it), so a
+/// bumpy map seen far off is drawn as rough as its bumps make it, not as a smooth face.
+fn map_mip(level: &[u8], side: u32, normal: bool) -> Vec<u8> {
+    let (s, n) = (side as usize, (side as usize / 2).max(1));
+    let mut out = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let mut sum = [0f32; 4];
+            let mut slopes = [[0f32; 2]; 4];
+            let mut variance = 0.0;
+            for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                let (sx, sy) = ((x * 2 + dx).min(s - 1), (y * 2 + dy).min(s - 1));
+                let t = &level[(sy * s + sx) * 4..(sy * s + sx) * 4 + 4];
+                for (c, v) in sum.iter_mut().enumerate() {
+                    *v += t[c] as f32 / 4.0;
+                }
+                if normal {
+                    let [nx, ny, nz] = [t[0], t[1], t[2]].map(|v| v as f32 / 255.0 * 2.0 - 1.0);
+                    slopes[k] = [nx / nz.max(0.1), ny / nz.max(0.1)];
+                    variance += (1.0 - t[3] as f32 / 255.0) * MAP_VAR_MAX / 4.0;
+                }
+            }
+            if normal {
+                let mean = [0, 1].map(|c| slopes.iter().map(|sl| sl[c]).sum::<f32>() / 4.0);
+                variance += slopes.iter().map(|sl| (sl[0] - mean[0]).powi(2) + (sl[1] - mean[1]).powi(2)).sum::<f32>() / 4.0;
+                sum[3] = (1.0 - (variance / MAP_VAR_MAX).min(1.0)) * 255.0;
+                let [nx, ny, nz] = [sum[0], sum[1], sum[2]].map(|v| v / 255.0 * 2.0 - 1.0);
+                let nz = nz.max(0.01);
+                let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                for (c, v) in [nx, ny, nz].into_iter().enumerate() {
+                    sum[c] = (v * inv * 0.5 + 0.5) * 255.0;
+                }
+            }
+            for c in 0..4 {
+                out[(y * n + x) * 4 + c] = sum[c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// The ground's two pipelines (the ground, the ground boxes) for one `GroundKey`.
@@ -244,9 +398,10 @@ impl GroundPipelines {
     }
 
     fn build(d: &wgpu::Device, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, vertex: wgpu::VertexBufferLayout, key: GroundKey) -> Result<GroundPipelines, String> {
-        let layout = bind_layout(d);
+        let layout = bind_layout(d, key.pbr);
         let bed = crate::water::bed_layout(d);
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed)], immediate_size: 0 });
+        let ssr = (key.ssr && key.puddles).then(|| crate::ssr::layout(d));
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ground"), bind_group_layouts: &[Some(view_layout), Some(&layout), (key.water_bed || key.ripples).then_some(&bed), ssr.as_ref()], immediate_size: 0 });
         // Faded: source alpha over what is there, the picture's alpha kept (`fadesToBackdrop`).
         let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
@@ -548,24 +703,134 @@ pub struct Ground {
     /// The puddle map and the cloud noise, for what goes under the puddles (ground-surface.js `pools`: the ruts), with
     /// "Rain puddles" on a level that has puddles. The same textures the ground reads.
     pools: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// What its bind group binds, kept to make it again over another soft ground's map (`set_ruts`), and which map it
+    /// binds now (0: none).
+    parts: GroupParts,
+    rut_map: u64,
     pub bytes: u64,
 }
 
-/// The grain's share map's texel, feet: a cell of the game's ground (`share_map`).
-const SHARE_CELL_FT: f32 = 32.0;
-/// The share map's widest side, texels; a wider world takes wider texels.
-const SHARE_MAP_MAX: f32 = 1024.0;
+/// What the ground's bind group binds (`Ground::new`): its views and samplers by binding, and with PBR material layers
+/// what stands in the soft ground's map's place until it is made (a texel of untouched ground).
+struct GroupParts {
+    views: Vec<(u32, wgpu::TextureView)>,
+    samplers: Vec<(u32, wgpu::Sampler)>,
+    no_ruts: Option<wgpu::TextureView>,
+}
 
-/// OMC only (user, 2026-12-05; OpenMTM2 takes each tile's share as it is, docs/OPENMTM2_BUGS.md): the grain's share
-/// over the ground `mesh`, a texel a 32 ft cell, so that ground.wgsl blends it across a cell between two kinds of
-/// ground (snow beside dirt) instead of changing it at the cell's edge. Each texel holds the mean share of the
-/// triangles whose middle falls in it, red the share times green, green 1 where any does (0 round the edge and in the
-/// holes, which the blend leaves out). `slot_share` is each atlas slot's share, 0 to 255. Returns the texels' width,
-/// depth, bytes, and the uniform's `share_map`.
-fn share_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[u8]) -> Option<(u32, u32, Vec<u8>, [f32; 4])> {
+impl GroupParts {
+    /// The bind group over `uniform` and the soft ground's map `ruts` (or none, the stand-in).
+    fn group(&self, d: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, ruts: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        let mut entries: Vec<wgpu::BindGroupEntry> = vec![wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() }];
+        entries.extend(self.views.iter().map(|(b, v)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::TextureView(v) }));
+        entries.extend(self.samplers.iter().map(|(b, s)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::Sampler(s) }));
+        if let Some(blank) = &self.no_ruts {
+            entries.push(wgpu::BindGroupEntry { binding: RUT_MAP_BINDING, resource: wgpu::BindingResource::TextureView(ruts.unwrap_or(blank)) });
+        }
+        entries.sort_by_key(|e| e.binding);
+        d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ground"), layout, entries: &entries })
+    }
+}
+
+/// The cells' map's texel, feet: a cell of the game's ground (`cell_map`).
+const CELL_FT: f32 = 32.0;
+/// The cells' map's widest side, texels; a wider world takes wider texels.
+const CELL_MAP_MAX: f32 = 1024.0;
+/// A cell's slot where ground.wgsl blends none (`NO_MAT`): no ground, or a tile that lies in a way the shader cannot
+/// follow past its cell. Also the most slots a cell can name (13 bits).
+const NO_MATERIAL: u16 = 8191;
+/// A triangle's tile that lies over its cell in none of the eight ways (`tile_turn`).
+const UNKNOWN_TURN: u8 = 8;
+/// The texels a tile's side has at the level of its stack ground.wgsl reads its colour from where materials meet
+/// (`ground_mat_blend`: a texel about 2 ft).
+const BROAD_TEXELS: usize = 16;
+
+/// OMC only: each slot's material for ground.wgsl's blend between the cells' materials (row 5 of `place`): the first
+/// slot whose PBR values and terrain maps (rows 1 to 3) are the slot's own (`NO_MATERIAL` past the slots a cell can
+/// name), and whether its maps lie over the tile, so that how a cell turns the tile matters to them.
+struct SlotMaterials {
+    rep: Vec<u16>,
+    tile_mapped: Vec<bool>,
+}
+
+/// Each slot's material from its rows 1 to 3 of `place` (`slot_pbr_rows`).
+fn slot_materials(rows: &[[u8; 12]]) -> SlotMaterials {
+    let mut first: std::collections::HashMap<[u8; 12], u16> = std::collections::HashMap::new();
+    let rep = rows.iter().enumerate().map(|(s, r)| *first.entry(*r).or_insert(s.min(NO_MATERIAL as usize) as u16)).collect();
+    let tile_mapped = rows.iter().map(|r| r[9] & 3 != 0 && r[9] & 4 == 0).collect();
+    SlotMaterials { rep, tile_mapped }
+}
+
+/// The cells' map (`cell_map`).
+struct CellMap {
+    width: u32,
+    height: u32,
+    /// Four bytes a texel (ground.wgsl `shares`).
+    texels: Vec<u8>,
+    /// The uniform's `share_map`.
+    at: [f32; 4],
+    /// A texel's side, feet.
+    cell_ft: f32,
+    /// How much of its cell a tile spans, the mean of the triangles whose tile lies in one of the eight ways (MTM2's
+    /// tiles span 60 of their 64 texels over a cell); 1 where none does.
+    span: f32,
+    /// Each slot's cells: those whose ground it is the most of.
+    slot_cells: Vec<u32>,
+}
+
+/// Twice a triangle's area in its cell, from its corners' places there (0 to 1 a side): under `TINY_AREA`, no
+/// triangle to fit a tile's turn to, or to count toward its cell's slot.
+fn cell_area(f: [[f32; 2]; 3]) -> f32 {
+    ((f[1][0] - f[0][0]) * (f[2][1] - f[0][1]) - (f[2][0] - f[0][0]) * (f[1][1] - f[0][1])).abs()
+}
+const TINY_AREA: f32 = 1e-6;
+
+/// How a triangle's tile lies over its cell (ground.wgsl `cell_local`), from its corners' places in the cell `f` (0 to
+/// 1 along scene x and z) and on the tile `l`: the place on the tile is 0.5 + turn((f - 0.5) * span), turn one of the
+/// eight ways a square goes onto itself (bit 1 the axes swapped, 2 the tile's first axis mirrored, 4 its second).
+/// Returns the turn and the span, or None where the tile lies some other way (turned part way, or off its cell's
+/// middle).
+fn tile_turn(f: [[f32; 2]; 3], l: [[f32; 2]; 3]) -> Option<(u8, f32)> {
+    let e = [[f[1][0] - f[0][0], f[1][1] - f[0][1]], [f[2][0] - f[0][0], f[2][1] - f[0][1]]];
+    let g = [[l[1][0] - l[0][0], l[1][1] - l[0][1]], [l[2][0] - l[0][0], l[2][1] - l[0][1]]];
+    let det = e[0][0] * e[1][1] - e[1][0] * e[0][1];
+    if det.abs() < TINY_AREA || !det.is_finite() {
+        return None;
+    }
+    // The tile's place per the cell's: m[r][c] how the tile's axis r runs along the cell's axis c.
+    let m = [
+        [(g[0][0] * e[1][1] - g[1][0] * e[0][1]) / det, (g[1][0] * e[0][0] - g[0][0] * e[1][0]) / det],
+        [(g[0][1] * e[1][1] - g[1][1] * e[0][1]) / det, (g[1][1] * e[0][0] - g[0][1] * e[1][0]) / det],
+    ];
+    let swap = m[0][1].abs() + m[1][0].abs() > m[0][0].abs() + m[1][1].abs();
+    let (a, b, off) = if swap { (m[0][1], m[1][0], m[0][0].abs() + m[1][1].abs()) } else { (m[0][0], m[1][1], m[0][1].abs() + m[1][0].abs()) };
+    let span = (a.abs() + b.abs()) / 2.0;
+    if !(0.5..=1.1).contains(&span) || off > 0.05 * span || (a.abs() - b.abs()).abs() > 0.05 * span {
+        return None;
+    }
+    let turn = swap as u8 | ((a < 0.0) as u8) << 1 | ((b < 0.0) as u8) << 2;
+    // Centred on the cell: the middle's place on the tile as the turn and span put it.
+    let mid = |v: [[f32; 2]; 3], k: usize| (v[0][k] + v[1][k] + v[2][k]) / 3.0;
+    let d = [(mid(f, 0) - 0.5) * span, (mid(f, 1) - 0.5) * span];
+    let d = if swap { [d[1], d[0]] } else { d };
+    let at = [0.5 + d[0] * a.signum(), 0.5 + d[1] * b.signum()];
+    ((at[0] - mid(l, 0)).abs() < 0.05 && (at[1] - mid(l, 1)).abs() < 0.05).then_some((turn, span))
+}
+
+/// OMC only, a map a texel a 32 ft cell over the ground `mesh`, of what lies in each cell: from the triangles whose
+/// middle falls in it, red the mean of their slots' grain shares (`slot_share`, 0 to 255; user, 2026-12-05: OpenMTM2
+/// takes each tile's share as it is, docs/OPENMTM2_BUGS.md) times green, green 1 where any does (0 round the edge and in
+/// the holes). So ground.wgsl blends the grain across a cell between two kinds of ground (snow beside dirt) instead of
+/// changing it at the cell's edge. With `slots` (PBR material layers; docs/PBR_MATERIALS.md, "Where materials meet")
+/// blue and alpha name the slot most of the cell's triangles take (13 bits, `NO_MATERIAL` where none) and how its tile
+/// turns over the cell (alpha's top 3 bits, `tile_turn`), so that ground.wgsl can read a cell's tile, its material's
+/// maps too, past the cell's edge: `NO_MATERIAL` also where the tile lies in none of the eight ways, or the texels are
+/// wider than a cell. A triangle of no area counts toward its cell's grain share only.
+fn cell_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[u8], slots_named: bool) -> Option<CellMap> {
     let (pos, uv) = (&mesh.positions, &mesh.uvs);
     let n = pos.len() / 3;
-    if n == 0 || uv.len() < n * 2 || slot_share.is_empty() || tiles.width == 0 || tiles.height == 0 {
+    let slots = (tiles.slots as usize).max(slot_share.len());
+    if n == 0 || uv.len() < n * 2 || slots == 0 || tiles.width == 0 || tiles.height == 0 {
         return None;
     }
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
@@ -579,8 +844,8 @@ fn share_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[
     if !(lo[0] < hi[0] && lo[1] < hi[1]) {
         return None;
     }
-    let mut cell = SHARE_CELL_FT;
-    while ((hi[0] - lo[0]).max(hi[1] - lo[1]) / cell) + 2.0 > SHARE_MAP_MAX {
+    let mut cell = CELL_FT;
+    while ((hi[0] - lo[0]).max(hi[1] - lo[1]) / cell) + 2.0 > CELL_MAP_MAX {
         cell *= 2.0;
     }
     // A texel of nothing round the edge, so the map's repeat brings in nothing from the far side.
@@ -588,38 +853,198 @@ fn share_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[
     let (w, h) = (((hi[0] - origin[0]) / cell).ceil() as usize + 1, ((hi[1] - origin[1]) / cell).ceil() as usize + 1);
     let (atlas_u, tile_u) = atlas_uniforms(tiles);
     let cols = tile_u[1].max(1.0) as usize;
+    // Only a game's cell has a tile whose turn the shader follows.
+    let turns = slots_named && cell == CELL_FT;
     let mut sum = vec![0u32; w * h];
     let mut count = vec![0u32; w * h];
+    // Each cell's slot and turn most of its triangles take (slot * 16 + turn), by a running majority (Boyer and
+    // Moore's): a cell holds one or two; and how many triangles of some area it has.
+    let mut lead = vec![0u32; w * h];
+    let mut votes = vec![0u32; w * h];
+    let mut voters = vec![0u32; w * h];
+    let (mut span_sum, mut spans) = (0.0f64, 0u32);
     let tri = |i: usize| -> usize { mesh.indices.get(i).map_or(i, |&k| k as usize) };
     let tris = if mesh.indices.is_empty() { n / 3 } else { mesh.indices.len() / 3 };
     for t in 0..tris {
-        let (a, b, c) = (tri(t * 3), tri(t * 3 + 1), tri(t * 3 + 2));
-        if a.max(b).max(c) >= n {
+        let corners = [tri(t * 3), tri(t * 3 + 1), tri(t * 3 + 2)];
+        if corners.iter().any(|&c| c >= n) {
             continue;
         }
-        let mid = |o: usize, stride: usize, data: &[f32]| (data[a * stride + o] + data[b * stride + o] + data[c * stride + o]) / 3.0;
+        let mid = |o: usize, stride: usize, data: &[f32]| corners.iter().map(|&c| data[c * stride + o]).sum::<f32>() / 3.0;
         let (x, z) = (mid(0, 3, pos), mid(2, 3, pos));
-        let (u, v) = (mid(0, 2, uv), mid(1, 2, uv));
-        let (px, py) = (u * atlas_u[0], v * atlas_u[1]);
+        let (px, py) = (mid(0, 2, uv) * atlas_u[0], mid(1, 2, uv) * atlas_u[1]);
         if !(px >= 0.0 && py >= 0.0 && x.is_finite() && z.is_finite()) {
             continue;
         }
-        let slot = (py / atlas_u[2]).floor() as usize * cols + (px / atlas_u[2]).floor() as usize;
-        let Some(&share) = slot_share.get(slot) else { continue };
+        let (cx, cy) = ((px / atlas_u[2]).floor(), (py / atlas_u[2]).floor());
+        let slot = cy as usize * cols + cx as usize;
+        if slot >= slots {
+            continue;
+        }
         let (i, j) = (((x - origin[0]) / cell) as usize, ((z - origin[1]) / cell) as usize);
-        if i < w && j < h {
-            sum[j * w + i] += share as u32;
-            count[j * w + i] += 1;
+        if i >= w || j >= h {
+            continue;
+        }
+        let k = j * w + i;
+        sum[k] += slot_share.get(slot).copied().unwrap_or(0) as u32;
+        count[k] += 1;
+        let (x0, z0) = (origin[0] + i as f32 * cell, origin[1] + j as f32 * cell);
+        let f = corners.map(|c| [(pos[c * 3] - x0) / cell, (pos[c * 3 + 2] - z0) / cell]);
+        let area = cell_area(f);
+        if area.is_nan() || area < TINY_AREA {
+            continue;
+        }
+        let mut turn = 0;
+        if turns {
+            let l = corners.map(|c| [(uv[c * 2] * atlas_u[0] - cx * atlas_u[2] - atlas_u[3]) / tile_u[0], (uv[c * 2 + 1] * atlas_u[1] - cy * atlas_u[2] - atlas_u[3]) / tile_u[0]]);
+            turn = match tile_turn(f, l) {
+                Some((t, span)) => {
+                    span_sum += span as f64;
+                    spans += 1;
+                    t
+                }
+                None => UNKNOWN_TURN,
+            };
+        }
+        let key = (slot as u32) << 4 | turn as u32;
+        voters[k] += 1;
+        if votes[k] == 0 {
+            lead[k] = key;
+            votes[k] = 1;
+        } else if lead[k] == key {
+            votes[k] += 1;
+        } else {
+            votes[k] -= 1;
         }
     }
-    let mut texels = vec![0u8; w * h * 2];
+    let mut slot_cells = vec![0u32; slots];
+    let mut texels = vec![0u8; w * h * 4];
     for k in 0..w * h {
+        let (mut named, mut turn) = (NO_MATERIAL, 0u8);
         if count[k] > 0 {
-            texels[k * 2] = ((sum[k] as f32 / count[k] as f32).round()).min(255.0) as u8;
-            texels[k * 2 + 1] = 255;
+            texels[k * 4] = ((sum[k] as f32 / count[k] as f32).round()).min(255.0) as u8;
+            texels[k * 4 + 1] = 255;
+        }
+        if voters[k] > 0 {
+            let (slot, t) = ((lead[k] >> 4) as usize, (lead[k] & 15) as u8);
+            slot_cells[slot] += 1;
+            if turns && t != UNKNOWN_TURN && slot < NO_MATERIAL as usize {
+                (named, turn) = (slot as u16, t);
+            }
+        }
+        texels[k * 4 + 2] = (named & 255) as u8;
+        texels[k * 4 + 3] = (named >> 8) as u8 | turn << 5;
+    }
+    Some(CellMap {
+        width: w as u32,
+        height: h as u32,
+        texels,
+        at: [origin[0], origin[1], 1.0 / (cell * w as f32), 1.0 / (cell * h as f32)],
+        cell_ft: cell,
+        span: if spans > 0 { (span_sum / spans as f64) as f32 } else { 1.0 },
+        slot_cells,
+    })
+}
+
+/// A slot's PBR values and terrain maps, rows 1 to 3 of `place` (ground.wgsl `ground_mat`): row 1 its roughness, metal,
+/// clear coat and half its normal strength; row 2 its wet roughness, its wet darkening over 0.6, its AO strength and its
+/// reflectance; row 3 its pair of maps, which of the two it has (1 normal, 2 ORM) and 4 over the world, then the feet a
+/// world map repeats over in 64ths, low byte first (flags 0: no maps). A slot with no values of its own takes its
+/// `.TTY`'s preset's.
+fn slot_pbr_rows(tiles: &GroundTiles, map_pairs: u32, s: usize) -> [u8; 12] {
+    let to_b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let p = tiles.pbr_slots.get(s).copied().unwrap_or_else(|| {
+        let tty = tiles.slot_values.get(s).copied().unwrap_or(0) as i32;
+        let m = omc_rules::materials::ResolvedMaterial::ground_preset(omc_rules::materials::tty_surface_preset(tty));
+        crate::scene::GroundSlotPbr {
+            roughness: m.roughness,
+            metallic: m.metallic,
+            clearcoat: m.clearcoat,
+            normal_strength: m.normal_strength,
+            wet_roughness: m.wet_roughness,
+            wet_darken: m.wet_darken,
+            ao_strength: m.ao_strength,
+            reflectance: m.reflectance,
+            map: None,
+        }
+    });
+    let mut r = [0u8; 12];
+    r[..8].copy_from_slice(&[
+        to_b(p.roughness),
+        to_b(p.metallic),
+        to_b(p.clearcoat),
+        to_b(p.normal_strength * 0.5),
+        to_b(p.wet_roughness),
+        to_b(p.wet_darken / 0.6),
+        to_b(p.ao_strength),
+        to_b(p.reflectance),
+    ]);
+    if let Some(m) = p.map.filter(|m| m.pair < map_pairs && (m.normal || m.orm)) {
+        let feet = (m.feet.max(0.0) * 64.0).round().clamp(1.0, 65535.0) as u32;
+        r[8..].copy_from_slice(&[m.pair as u8, m.normal as u8 | (m.orm as u8) << 1 | (m.world as u8) << 2, (feet & 255) as u8, (feet >> 8) as u8]);
+    }
+    r
+}
+
+/// Each slot's material's look (row 4 of `place`, ground.wgsl `ground_mat_blend`), as the shader reads its tiles'
+/// colour where materials meet, `BROAD_TEXELS` a side (their stack's smaller copies, `renderer::downsample`), linear: rgb
+/// the mean, a byte a channel, and alpha four times how far its colours spread about it (the root of the mean squared
+/// distance), each tile weighed by the cells it covers (`CellMap::slot_cells`; a material that covers none, its tiles
+/// evenly). None where the tiles are not stacked.
+fn material_looks(stacks: &GroundStacks, materials: &SlotMaterials, slot_cells: &[u32]) -> Option<Vec<[u8; 4]>> {
+    let lut: [f32; 256] = std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0));
+    // A tile's broad texels' mean colour and mean squared colour.
+    let tile_look = |s: usize| -> Option<([f64; 3], f64)> {
+        let at = stacks.place.get(s * 4..s * 4 + 3)?;
+        let st = stacks.stacks.get(at[0] as usize)?;
+        let mut side = st.side as usize;
+        let layer = at[1] as usize | (at[2] as usize) << 8;
+        let mut px = st.data.get(layer * side * side * 4..(layer + 1) * side * side * 4)?.to_vec();
+        while side > BROAD_TEXELS {
+            px = crate::renderer::downsample(&px, side as u32, side as u32, (side / 2) as u32, (side / 2) as u32);
+            side /= 2;
+        }
+        let (mut sum, mut sq) = ([0f64; 3], 0f64);
+        for t in px.as_chunks::<4>().0 {
+            for (c, v) in sum.iter_mut().enumerate() {
+                let l = lut[t[c] as usize] as f64;
+                *v += l;
+                sq += l * l;
+            }
+        }
+        let n = (px.len() / 4).max(1) as f64;
+        Some((sum.map(|v| v / n), sq / n))
+    };
+    if stacks.stacks.is_empty() {
+        return None;
+    }
+    let mut by_rep: std::collections::HashMap<u16, ([f64; 3], f64, f64)> = std::collections::HashMap::new();
+    for (s, &rep) in materials.rep.iter().enumerate() {
+        if let Some((mean, sq)) = tile_look(s) {
+            let w = slot_cells.get(s).copied().unwrap_or(0) as f64 + 1e-3;
+            let e = by_rep.entry(rep).or_insert(([0.0; 3], 0.0, 0.0));
+            for c in 0..3 {
+                e.0[c] += mean[c] * w;
+            }
+            e.1 += sq * w;
+            e.2 += w;
         }
     }
-    Some((w as u32, h as u32, texels, [origin[0], origin[1], 1.0 / (cell * w as f32), 1.0 / (cell * h as f32)]))
+    Some(
+        materials
+            .rep
+            .iter()
+            .map(|rep| match by_rep.get(rep) {
+                Some((sum, sq, w)) => {
+                    let mean = sum.map(|v| v / w);
+                    let spread = (sq / w - mean.iter().map(|v| v * v).sum::<f64>()).max(0.0).sqrt();
+                    let b = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    [b(mean[0]), b(mean[1]), b(mean[2]), b(spread * 4.0)]
+                }
+                None => [0; 4],
+            })
+            .collect(),
+    )
 }
 
 /// The most stacks the ground reads (ground-detail.js `MAX_STACKS`).
@@ -763,16 +1188,53 @@ impl Ground {
         } else {
             vec![0]
         };
-        // The table of where each slot's tile is (red its stack, green and blue its layer), its share in alpha
-        // (ground.wgsl `tile_read`, `det_share`), a texel a slot.
+        // The terrain maps (PBR material layers), and how many pairs of them the card took.
+        let (terrain_maps, map_pairs) = if key.pbr {
+            let (view, b, pairs) = upload_terrain_maps(d, q, tiles.pbr_maps.as_ref());
+            bytes += b;
+            (Some(view), pairs)
+        } else {
+            (None, 0)
+        };
+        // How many slots the table of slots holds, and with PBR material layers each one's values and maps (rows 1 to 3)
+        // and material.
+        let slot_count = stacks.map_or(0, |s| s.place.len() / 4).max(shares.len()).max(tiles.slots as usize).max(1);
+        let pbr_rows: Vec<[u8; 12]> = if key.pbr { (0..slot_count).map(|s| slot_pbr_rows(tiles, map_pairs, s)).collect() } else { Vec::new() };
+        let materials = key.pbr.then(|| slot_materials(&pbr_rows));
+        // What lies in each cell of the ground: the grain's share, blended across the cells, and with PBR material layers
+        // the cell's material, blended across their edges (`cell_map`).
+        let cells = scene.ground.and_then(|g| scene.terrain.get(g)).filter(|_| key.detail || key.pbr).and_then(|m| cell_map(m, tiles, &shares, key.pbr));
+        let looks = match (&materials, &cells, stacks) {
+            (Some(m), Some(c), Some(s)) => material_looks(s, m, &c.slot_cells),
+            _ => None,
+        };
+        // The table of where each slot's tile is (row 0: red stack, green+blue layer, alpha grain share), plus with PBR
+        // material layers its values and maps in rows 1 to 3 (`slot_pbr_rows`), its material's look in row 4
+        // (`material_looks`), and in row 5 its material, low byte first, and 1 where its maps lie over the tile
+        // (`SlotMaterials`).
         let places = |d: &wgpu::Device, q: &wgpu::Queue, place: &[u8]| {
-            let slots = (place.len() / 4).max(shares.len());
-            let mut texels = vec![0u8; slots * 4];
-            texels[..place.len() / 4 * 4].copy_from_slice(&place[..place.len() / 4 * 4]);
-            for (k, &v) in shares.iter().enumerate() {
+            let slots = slot_count;
+            let rows: u32 = if key.pbr { PLACE_ROWS_PBR } else { 1 };
+            let mut texels = vec![0u8; slots * rows as usize * 4];
+            let copy_len = (place.len() / 4 * 4).min(slots * 4);
+            texels[..copy_len].copy_from_slice(&place[..copy_len]);
+            for (k, &v) in shares.iter().enumerate().take(slots) {
                 texels[k * 4 + 3] = v;
             }
-            texture_2d(d, q, "ground tile places", slots as u32, 1, wgpu::TextureFormat::Rgba8Unorm, &texels)
+            if let Some(m) = &materials {
+                for (s, r) in pbr_rows.iter().enumerate().take(slots) {
+                    for row in 0..3 {
+                        let o = (row + 1) * slots * 4 + s * 4;
+                        texels[o..o + 4].copy_from_slice(&r[row * 4..row * 4 + 4]);
+                    }
+                    if let Some(c) = looks.as_ref().and_then(|c| c.get(s)) {
+                        texels[slots * 16 + s * 4..slots * 16 + s * 4 + 4].copy_from_slice(c);
+                    }
+                    let rep = m.rep[s];
+                    texels[slots * 20 + s * 4..slots * 20 + s * 4 + 3].copy_from_slice(&[(rep & 255) as u8, (rep >> 8) as u8, m.tile_mapped[s] as u8]);
+                }
+            }
+            texture_2d(d, q, "ground tile places", slots as u32, rows, wgpu::TextureFormat::Rgba8Unorm, &texels)
         };
         let (tile_views, place, tile_sampler) = match (stacks, input.atlas_texture) {
             (Some(s), _) => {
@@ -823,7 +1285,7 @@ impl Ground {
         let weathered = key.puddles || key.snow;
         // The noises (render/noise-textures.js): repeating, filtered, with their smaller copies; the detail noise read
         // across a slant by eight samples.
-        let (cloud, detail) = if let Some(n) = input.noise.filter(|_| key.detail || weathered) {
+        let (cloud, detail) = if let Some(n) = input.noise.filter(|_| key.detail || weathered || key.pbr) {
             (n.cloud.clone(), n.detail.clone())
         } else {
             let one = texture_2d(d, q, "ground no noise", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[128; 4]);
@@ -843,14 +1305,19 @@ impl Ground {
         };
         let noise_sampler = repeat("ground noise", 1);
         let detail_sampler = repeat("ground detail noise", 8);
-        // The grain's share over the ground, blended across the cells (`share_map`).
-        let map_of_shares = scene.ground.and_then(|g| scene.terrain.get(g)).filter(|_| key.detail).and_then(|m| share_map(m, tiles, &shares));
-        let (shares_view, share_map_u) = match &map_of_shares {
-            Some((w, h, texels, u)) => {
-                bytes += texels.len() as u64;
-                (texture_2d(d, q, "ground grain share map", *w, *h, wgpu::TextureFormat::Rg8Unorm, texels), *u)
+        // The cells' map (`cell_map`), or a texel of no ground.
+        let (shares_view, share_map_u) = match &cells {
+            Some(c) => {
+                bytes += c.texels.len() as u64;
+                (texture_2d(d, q, "ground cells", c.width, c.height, wgpu::TextureFormat::Rgba8Unorm, &c.texels), c.at)
             }
-            None => (texture_2d(d, q, "ground grain share map", 1, 1, wgpu::TextureFormat::Rg8Unorm, &[0, 0]), [0.0; 4]),
+            None => (texture_2d(d, q, "ground cells", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 255, 31]), [0.0; 4]),
+        };
+        // With PBR material layers, the materials blended across the cells' edges where the map names the game's cells'
+        // slots (ground.wgsl `ground_mat_blend`), by their looks where `place` holds them.
+        let cells_u = match &cells {
+            Some(c) if key.pbr && c.cell_ft == CELL_FT => [c.span, 1.0, looks.is_some() as u32 as f32, 0.0],
+            _ => [0.0; 4],
         };
         let gw = &scene.ground_weather;
         let map = |label: &str, m: Option<&(u32, Vec<u8>)>| match m.filter(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize) {
@@ -874,7 +1341,7 @@ impl Ground {
             ..Default::default()
         });
         let blank_sky;
-        let sky_view = match input.sky.filter(|_| key.puddles) {
+        let sky_view = match input.sky.filter(|_| key.puddles || key.pbr) {
             Some(v) => v,
             None => {
                 let (v, _, _) = crate::renderer::upload_array(d, q, &TextureArray { width: 1, height: 1, layers: vec![vec![0; 4]] });
@@ -898,6 +1365,7 @@ impl Ground {
             gfx_has: [0.0, gw.snow_depth as u32 as f32, (gw.puddles.is_some() && key.puddles) as u32 as f32, gw.shelter.is_some() as u32 as f32],
             mud: [gw.ground_tone[0], gw.ground_tone[1], gw.ground_tone[2], 0.0],
             share_map: share_map_u,
+            cells: cells_u,
             ..Default::default()
         };
         let uniform_buf = d.create_buffer(&wgpu::BufferDescriptor {
@@ -907,29 +1375,25 @@ impl Ground {
             mapped_at_creation: false,
         });
         q.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&uniform));
-        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ground"),
-            layout: &pipelines.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(tile_view(0)) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&tile_sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&cloud) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&detail) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&noise_sampler) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&detail_sampler) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&shares_view) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&puddles) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&shelter) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&map_sampler) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(sky_view) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&sky_sampler) },
-                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(tile_view(1)) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(tile_view(2)) },
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(tile_view(3)) },
-                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&place) },
-            ],
-        });
+        let mut views = vec![
+            (0, tile_view(0).clone()),
+            (3, cloud.clone()),
+            (4, detail.clone()),
+            (7, shares_view),
+            (8, puddles.clone()),
+            (9, shelter),
+            (11, sky_view.clone()),
+            (13, tile_view(1).clone()),
+            (14, tile_view(2).clone()),
+            (15, tile_view(3).clone()),
+            (16, place),
+        ];
+        views.extend(terrain_maps.map(|v| (TERRAIN_MAPS_BINDING, v)));
+        // With PBR material layers, untouched ground where the soft ground's map is not yet made (pbr_ruts.rs
+        // `SOFT_MAP`: no cut, no berm, no mud, all the light left).
+        let no_ruts = key.pbr.then(|| texture_2d(d, q, "no ruts", 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 0, 255]));
+        let parts = GroupParts { views, samplers: vec![(1, tile_sampler), (5, noise_sampler), (6, detail_sampler), (10, map_sampler), (12, sky_sampler)], no_ruts };
+        let group = parts.group(d, &pipelines.layout, &uniform_buf, None);
         let contact_on = pipelines.contact.is_some();
         let pools = (key.puddles && gw.puddles.as_ref().is_some_and(|(s, v)| *s > 0 && v.len() == (*s * *s) as usize)).then(|| (puddles.clone(), cloud.clone()));
         let mut clock = GroundClock::new(key.puddles, key.snow);
@@ -960,8 +1424,35 @@ impl Ground {
             }),
             shade_count: 0,
             pools,
+            parts,
+            rut_map: 0,
             bytes,
         }
+    }
+
+    /// With PBR material layers, the soft ground's map the ruts drew (tire_tracks.rs `Ruts::soft_map`: its view and
+    /// which map it is), or none, and where it lies (`Ruts::soft_uniform`: its corner, scene x and z, 1 while it is drawn,
+    /// 1 over its width): its bind group made again when the map is another. Without them, nothing.
+    pub fn set_ruts(&mut self, d: &wgpu::Device, map: Option<(&wgpu::TextureView, u64)>, at: [f32; 4]) {
+        if !self.pipelines.key.pbr {
+            return;
+        }
+        let id = map.map_or(0, |m| m.1);
+        if id != self.rut_map {
+            self.group = self.parts.group(d, &self.pipelines.layout, &self.uniform_buf, map.map(|m| m.0));
+            self.rut_map = id;
+        }
+        self.uniform.ruts = if map.is_some() { at } else { [0.0; 4] };
+    }
+
+    /// The sky the ground's light reflects (its puddles' mirror, its PBR light): the dome's art, or a texel of nothing.
+    pub fn sky_view(&self) -> &wgpu::TextureView {
+        self.parts.views.iter().find(|(b, _)| *b == 11).map(|(_, v)| v).expect("the sky is bound")
+    }
+
+    /// The sky's colour over its top this frame (`uGfxSkyCap`), linear.
+    pub fn sky_cap(&self) -> [f32; 4] {
+        self.uniform.sky_cap
     }
 
     /// Its pipelines, kept for the next race (`Renderer::load_track`).
@@ -1090,6 +1581,23 @@ impl Ground {
         self.runs.chunks.iter().map(|c| ([c.x as f32, (c.low + c.high) / 2.0, -c.z as f32], [half, (c.high - c.low) / 2.0, half])).collect()
     }
 
+    /// Which copies of each chunk a view (`view_proj`) can see any of, a bit a copy (`copies` the frame's world copies):
+    /// for a view with no Skip hidden scenery of its own (renderer.rs, the water's mirror, cut at the water's plane, where
+    /// a chunk wholly under the water is left out too).
+    pub fn chunks_seen(&self, view_proj: &glam::Mat4, copies: &[[f32; 4]; 9]) -> Vec<u16> {
+        let frustum = crate::occlusion::Frustum::new(view_proj);
+        let half = (CHUNK_FT / 2.0) as f32;
+        self.runs
+            .chunks
+            .iter()
+            .map(|c| {
+                let mid = glam::Vec3::new(c.x as f32, (c.low + c.high) / 2.0, -c.z as f32);
+                let size = glam::Vec3::new(half, (c.high - c.low) / 2.0, half);
+                copies.iter().enumerate().filter(|(_, copy)| frustum.meets_box(mid + glam::Vec3::new(copy[0], 0.0, copy[1]), size)).fold(0u16, |m, (k, _)| m | 1 << k)
+            })
+            .collect()
+    }
+
     /// Whether chunk `c` is drawn in copy `k` this frame: within the view's range (`seen`).
     pub fn chunk_drawn(&self, c: usize, k: usize, copies: &[[f32; 4]; 9]) -> bool {
         let (Some(ch), Some(copy)) = (self.runs.chunks.get(c), copies.get(k)) else { return false };
@@ -1098,8 +1606,9 @@ impl Ground {
     }
 
     /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs).
+    /// `fine_within`: a chunk is drawn fine only where its nearest edge is this near the eye too, feet (a mirror's).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>, fine_within: Option<f64>) -> (u32, u64) {
         let (eye_game, draw_distance_ft) = (self.eye_game, self.draw_distance_ft);
         let (mut calls, mut tris) = (0u32, 0u64);
         let shown: Vec<u32> = (0..if self.single_copy { 1 } else { 9 }).filter(|&k| k == 0 || copies[k as usize][3] != 0.0).collect();
@@ -1107,6 +1616,9 @@ impl Ground {
         pass.set_bind_group(1, &self.group, &[]);
         if let (Some(b), true) = (bed, self.pipelines.key.water_bed || self.pipelines.key.ripples) {
             pass.set_bind_group(2, b, &[]);
+        }
+        if let (Some(s), true) = (ssr, self.pipelines.key.ssr && self.pipelines.key.puddles) {
+            pass.set_bind_group(3, s, &[]);
         }
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1158,7 +1670,9 @@ impl Ground {
                 }
                 // A chunk any of which lies where the far fade is: blended (`reachesFade`).
                 use_pipe(pass, if fading.is_some_and(|(_, (start, _))| away + c.radius >= start) { 2 } else { 0 });
-                run(pass, if near[k as usize] { &c.fine } else { &c.coarse }, k);
+                let half = CHUNK_FT / 2.0;
+                let fine = near[k as usize] && fine_within.is_none_or(|r| (dx.abs() - half).max(0.0).hypot((dz.abs() - half).max(0.0)) < r);
+                run(pass, if fine { &c.fine } else { &c.coarse }, k);
             }
         }
         (calls, tris)
@@ -1169,10 +1683,9 @@ impl Ground {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_grain_share_map_holds_each_cells_share_and_none_round_it() {
-        // Two cells side by side, x 0 to 32 on slot 0 (share 255), 32 to 64 on slot 1 (share 51); a 2 by 1 atlas of
-        // 64-texel tiles without padding.
+    /// Two cells side by side, x 0 to 32 on slot 0, 32 to 64 on slot 1, each its tile's texels `0.1` to `0.9` (the first
+    /// axis along scene x, the second against scene z); a 2 by 1 atlas of 64-texel tiles without padding.
+    fn two_cells() -> (GroundTiles, crate::scene::SceneMesh) {
         let tiles = GroundTiles { width: 128, height: 64, tile_side: 64, padding: 0, slots: 2, ..Default::default() };
         let quad = |x: f32, u: f32| -> (Vec<f32>, Vec<f32>) {
             (vec![x, 0.0, 0.0, x + 32.0, 0.0, 0.0, x, 0.0, -32.0, x + 32.0, 0.0, -32.0], vec![u + 0.05, 0.1, u + 0.45, 0.1, u + 0.05, 0.9, u + 0.45, 0.9])
@@ -1185,15 +1698,108 @@ mod tests {
             let b = k as u32 * 4;
             indices.extend([b, b + 1, b + 2, b + 1, b + 3, b + 2]);
         }
-        let mesh = crate::scene::SceneMesh { positions, uvs, indices, ..Default::default() };
-        let (w, h, texels, u) = share_map(&mesh, &tiles, &[255, 51]).expect("a map");
-        assert_eq!((w, h), (4, 3), "the two cells and a texel of nothing round them");
-        assert_eq!((u[0], u[1]), (-32.0, -64.0));
-        let at = |i: usize, j: usize| [texels[(j * w as usize + i) * 2], texels[(j * w as usize + i) * 2 + 1]];
-        assert_eq!(at(1, 1), [255, 255]);
-        assert_eq!(at(2, 1), [51, 255]);
-        assert_eq!(at(0, 1), [0, 0]);
-        assert_eq!(at(1, 0), [0, 0]);
+        (tiles, crate::scene::SceneMesh { positions, uvs, indices, ..Default::default() })
+    }
+
+    #[test]
+    fn the_cells_map_holds_each_cells_grain_share_and_none_round_it() {
+        let (tiles, mesh) = two_cells();
+        let c = cell_map(&mesh, &tiles, &[255, 51], false).expect("a map");
+        let w = c.width as usize;
+        assert_eq!((c.width, c.height, c.cell_ft), (4, 3, 32.0), "the two cells and a texel of nothing round them");
+        assert_eq!((c.at[0], c.at[1]), (-32.0, -64.0));
+        let at = |i: usize, j: usize| <[u8; 4]>::try_from(&c.texels[(j * w + i) * 4..(j * w + i) * 4 + 4]).unwrap();
+        // Without PBR material layers, no slots.
+        assert_eq!(at(1, 1), [255, 255, 255, 31]);
+        assert_eq!(at(2, 1), [51, 255, 255, 31]);
+        assert_eq!(at(0, 1), [0, 0, 255, 31]);
+        assert_eq!(at(1, 0), [0, 0, 255, 31]);
+        assert_eq!(c.slot_cells, vec![1, 1]);
+    }
+
+    #[test]
+    fn the_cells_map_names_each_cells_slot_and_how_its_tile_turns() {
+        let (tiles, mesh) = two_cells();
+        let c = cell_map(&mesh, &tiles, &[0], true).expect("a map");
+        let w = c.width as usize;
+        let at = |i: usize, j: usize| <[u8; 4]>::try_from(&c.texels[(j * w + i) * 4..(j * w + i) * 4 + 4]).unwrap();
+        // The tiles span 0.8 of their cells, the second axis against the cell's (scene z): turn 4.
+        assert!((c.span - 0.8).abs() < 1e-4, "{}", c.span);
+        assert_eq!(at(1, 1), [0, 255, 0, 4 << 5]);
+        assert_eq!(at(2, 1), [0, 255, 1, 4 << 5]);
+        assert_eq!(at(0, 1), [0, 0, 255, 31]);
+        // A world too wide for 32 ft texels names no slots.
+        let mut far = mesh.clone();
+        far.positions[0] = -40_000.0;
+        let c = cell_map(&far, &tiles, &[0], true).expect("a map");
+        assert!(c.cell_ft > CELL_FT && c.texels.chunks(4).all(|t| t[2..] == [255, 31]));
+    }
+
+    #[test]
+    fn a_triangle_of_no_area_does_not_name_its_cells_slot() {
+        // One cell: first a triangle of no area on slot 1, then half the cell on slot 0.
+        let (tiles, _) = two_cells();
+        let positions = vec![0.0, 0.0, 0.0, 16.0, 0.0, -16.0, 32.0, 0.0, -32.0, 0.0, 0.0, 0.0, 32.0, 0.0, 0.0, 0.0, 0.0, -32.0];
+        let uvs = vec![0.6, 0.2, 0.7, 0.5, 0.8, 0.8, 0.05, 0.1, 0.45, 0.1, 0.05, 0.9];
+        let mesh = crate::scene::SceneMesh { positions, uvs, ..Default::default() };
+        let c = cell_map(&mesh, &tiles, &[0], true).expect("a map");
+        let k = (c.width as usize + 1) * 4;
+        assert_eq!(c.texels[k..k + 4], [0, 255, 0, 4 << 5]);
+        assert_eq!(c.slot_cells, vec![1, 0]);
+    }
+
+    #[test]
+    fn a_tiles_turn_over_its_cell_is_one_of_eight_or_none() {
+        // A triangle's corners in its cell, and where each lands on the tile under each of the eight turns.
+        let f = [[0.1f32, 0.2], [0.9, 0.3], [0.4, 0.8]];
+        for turn in 0u8..8 {
+            let span = 0.9375;
+            let l = f.map(|p| {
+                let d = [(p[0] - 0.5) * span, (p[1] - 0.5) * span];
+                let d = if turn & 1 != 0 { [d[1], d[0]] } else { d };
+                [0.5 + d[0] * if turn & 2 != 0 { -1.0 } else { 1.0 }, 0.5 + d[1] * if turn & 4 != 0 { -1.0 } else { 1.0 }]
+            });
+            let (t, s) = tile_turn(f, l).expect("a turn");
+            assert_eq!(t, turn);
+            assert!((s - span).abs() < 1e-5);
+        }
+        // Turned part way round, or off the cell's middle: none.
+        let a = 0.3f32;
+        let turned = f.map(|p| [0.5 + ((p[0] - 0.5) * a.cos() - (p[1] - 0.5) * a.sin()), 0.5 + ((p[0] - 0.5) * a.sin() + (p[1] - 0.5) * a.cos())]);
+        assert_eq!(tile_turn(f, turned), None);
+        assert_eq!(tile_turn(f, f.map(|p| [p[0] + 0.2, p[1]])), None);
+        assert_eq!(tile_turn([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]], f), None);
+    }
+
+    #[test]
+    fn slots_of_one_material_name_the_first_of_them() {
+        let world = [100, 0, 0, 80, 120, 100, 200, 97, 0, 7, 0, 8];
+        let tile = [100, 0, 0, 80, 120, 100, 200, 97, 1, 3, 0, 8];
+        let m = slot_materials(&[world, tile, world, [0; 12], tile]);
+        assert_eq!(m.rep, vec![0, 1, 0, 3, 1]);
+        assert_eq!(m.tile_mapped, vec![false, true, false, false, true]);
+    }
+
+    #[test]
+    fn a_materials_look_is_its_tiles_read_broadly_weighed_by_their_cells() {
+        // Slots 0 and 2 one material, two flat greys over 3 cells and 1; slot 1 another covering none, a checkerboard of
+        // 32 texels a side that the broad read takes as one grey.
+        let flat = |v: u8| [v, v, v, 255].repeat(4);
+        let checker: Vec<u8> = (0..32 * 32).flat_map(|i| if (i % 32 + i / 32) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+        let stacks = GroundStacks {
+            stacks: vec![GroundStack { side: 2, slots: 2, data: [flat(100), flat(140)].concat() }, GroundStack { side: 32, slots: 1, data: checker }],
+            place: vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0],
+        };
+        let m = SlotMaterials { rep: vec![0, 1, 0], tile_mapped: vec![false; 3] };
+        let c = material_looks(&stacks, &m, &[3, 0, 1]).expect("looks");
+        assert_eq!(c[0], c[2]);
+        let (a, b) = (srgb_to_linear(100.0 / 255.0) as f64, srgb_to_linear(140.0 / 255.0) as f64);
+        let mean = (3.0 * a + b) / 4.0;
+        let spread = (3.0 * (0.75 * (a - mean).powi(2) + 0.25 * (b - mean).powi(2))).sqrt();
+        assert!((c[0][0] as f64 - mean * 255.0).abs() <= 1.0, "{:?} {mean}", c[0]);
+        assert!((c[0][3] as f64 - spread * 4.0 * 255.0).abs() <= 1.0, "{:?} {spread}", c[0]);
+        let grey = (srgb_to_linear(127.0 / 255.0) * 255.0).round() as u8;
+        assert_eq!(c[1], [grey, grey, grey, 0]);
     }
 
     #[test]
@@ -1275,7 +1881,7 @@ mod tests {
             }
         }
         let atlas = TextureArray { width: 8, height: 4, layers: vec![px] };
-        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], stacks: None };
+        let tiles = GroundTiles { width: 8, height: 4, tile_side: 2, padding: 1, slots: 2, slot_values: vec![], pbr_slots: vec![], pbr_maps: None, stacks: None };
         let s = stack_layers(&atlas, &tiles).unwrap();
         assert_eq!((s.stacks.len(), s.stacks[0].side, s.stacks[0].slots), (1, 2, 2));
         assert_eq!(s.stacks[0].data.iter().step_by(4).copied().collect::<Vec<_>>(), [9, 10, 17, 18, 13, 14, 21, 22]);
@@ -1286,11 +1892,77 @@ mod tests {
 
     #[test]
     fn the_switches_compile_in_their_parts() {
-        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false };
+        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, water_real: false, ripples: false, fade: false, ssr: false, pbr: false };
         assert_eq!(key.shader_defines(false), ["NATURAL_LIGHT"]);
+        let bed = GroundKey { water_bed: true, water_real: true, ..key.clone() };
+        assert_eq!(bed.shader_defines(false), ["NATURAL_LIGHT", "WATER_BED", "WATER_BED_REAL"]);
+        assert_eq!(bed.shader_defines(true), ["NATURAL_LIGHT", "BOXES"], "the boxes are no bed");
+        let pbr_key = GroundKey { pbr: true, ..key.clone() };
+        assert_eq!(pbr_key.shader_defines(false), ["NATURAL_LIGHT", "GROUND_PBR"]);
         let all = GroundKey { detail: true, puddles: true, snow: true, ..key };
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
         let all = GroundKey { box_grain: true, ..all };
         assert_eq!(all.shader_defines(true), ["NATURAL_LIGHT", "GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "BOXES"]);
+    }
+
+    #[test]
+    fn a_terrain_maps_smaller_copies_keep_its_normals_whole() {
+        // Two normals leaning opposite ways (x -0.6 and +0.6) in a 2 x 2 normal map: their average is straight up, of
+        // length 0.8, made whole again; an ORM map is averaged as it is.
+        let n = |x: f32| [((x * 0.5 + 0.5) * 255.0).round() as u8, 128, ((0.8f32 * 0.5 + 0.5) * 255.0).round() as u8, 255];
+        let level: Vec<u8> = [n(-0.6), n(0.6), n(-0.6), n(0.6)].concat();
+        let down = map_mip(&level, 2, true);
+        assert_eq!(down.len(), 4);
+        assert!((down[0] as i32 - 128).abs() <= 1 && (down[1] as i32 - 128).abs() <= 1 && down[2] >= 254, "{down:?}");
+        // What the average smoothed away it keeps as variance: slopes of -0.75 and +0.75 about a mean of 0, so 0.5625,
+        // in the alpha as a share of MAP_VAR_MAX; a copy of that copy keeps it, its texels all alike.
+        let variance = |t: &[u8]| (1.0 - t[3] as f32 / 255.0) * MAP_VAR_MAX;
+        assert!((variance(&down) - 0.5625).abs() < 0.02, "{down:?}");
+        let again = map_mip(&[down.clone(), down.clone(), down.clone(), down].concat(), 2, true);
+        assert!((variance(&again) - 0.5625).abs() < 0.03, "{again:?}");
+        let orm: Vec<u8> = [[200, 100, 0, 255], [100, 50, 255, 255], [200, 100, 0, 255], [100, 50, 255, 255]].concat();
+        assert_eq!(map_mip(&orm, 2, false), [150, 75, 128, 255]);
+    }
+
+    /// Without PBR material layers the ground binds what it always did; with them the terrain maps and the soft ground's
+    /// map besides, and its shader reads the soft ground's map only then.
+    #[test]
+    fn the_soft_grounds_map_is_bound_only_with_pbr() {
+        let bindings = |pbr: bool| layout_entries(pbr).iter().map(|e| e.binding).collect::<Vec<_>>();
+        assert_eq!(bindings(false), (0..=16).collect::<Vec<u32>>());
+        assert_eq!(bindings(true), (0..=18).collect::<Vec<u32>>());
+        let src = GROUND.1;
+        let maps = src.find("@group(1) @binding(17)").unwrap();
+        let (begins, ends) = (src[..maps].rfind("#ifdef GROUND_PBR").unwrap(), maps + src[maps..].find("#endif").unwrap());
+        let ruts = src.find("@group(1) @binding(18) var rut_map").unwrap();
+        assert!(begins < ruts && ruts < ends && !src[begins..ruts].contains("#endif"), "the soft ground's map is GROUND_PBR's alone");
+    }
+
+    /// The numbers ground.wgsl's ruts in soft ground take are the rules' (`const NAME: f32 = value;`).
+    #[test]
+    fn the_shader_has_the_ruts_numbers() {
+        use omc_rules::particles::{PLOUGH_MAP, RUT};
+        use omc_rules::pbr_ruts::{SOFT_LOOK, SOFT_MAP};
+        let src = GROUND.1;
+        let get = |name: &str| -> f64 {
+            let key = format!("const {name}: ");
+            let line = src.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("no {name}"));
+            line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap_or_else(|_| panic!("{name}"))
+        };
+        let close = |name: &str, want: f64| assert!((get(name) - want).abs() < 1e-6, "{name}: {} against {want}", get(name));
+        close("RUT_CUT_FT", SOFT_MAP.cut_ft);
+        close("RUT_BERM_FT", SOFT_MAP.berm_ft);
+        close("RUT_TEXEL_FT", SOFT_MAP.texel_ft);
+        close("RUT_EDGE", PLOUGH_MAP.edge);
+        close("RUT_AO_PER_FT", SOFT_LOOK.ao_per_ft);
+        close("RUT_SMOOTHER", SOFT_LOOK.smoother);
+        close("RUT_PRESSED_DARK", SOFT_LOOK.pressed_dark);
+        close("RUT_MUD_WET", SOFT_LOOK.mud_wet);
+        close("RUT_POOL_RAMP", SOFT_LOOK.pool_ramp);
+        close("RUT_UNDER_WATER_0", RUT.under_water[0]);
+        close("RUT_UNDER_WATER_1", RUT.under_water[1]);
+        close("RUT_UNDER_WATER_FT", RUT.under_water_ft);
+        // The relief fades as the ground's own (`pbr_fade`).
+        assert!(src.contains(&format!("let pbr_fade = 1.0 - smoothstep({:.1}, {:.1}, pbr_dist);", SOFT_LOOK.relief_ft[0], SOFT_LOOK.relief_ft[1])));
     }
 }

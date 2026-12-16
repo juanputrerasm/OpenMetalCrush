@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Black Stallion Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Black Stallion truck body (STALLION.TRK): gloss black paint with a fine metallic flake under a deep clear coat, with door and tailgate lines, tinted glass in rubber gaskets, a black mesh grille in a chrome surround, a chrome front bumper with dark slots, chrome headlamp housings, matte wheel wells with chrome shocks, painted steel frame rail skirts with an open tube truss, a satin hard bed cover, and headlamps, amber corner lamps, red tail and stop lamps that glow only at dusk and night. Lettering and the grid graphics stay flat paint. Built from procedural shapes and noise only; contains no game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Black Stallion body sheet 1 (left cab, fender and bed side, frame skirt, headlamp, grille, windshield, bed cover)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "STALLION",
+        "texture": "STALLIO1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/STALLIO1_N.png",
+        "ormMap": "maps/STALLIO1_ORM.png",
+        "emissiveMap": "maps/STALLIO1_E.png"
+      }
+    },
+    {
+      "name": "Black Stallion body sheet 2 (right cab, fender and bed side, tailgate and lamps, front bumper, rear window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "STALLION",
+        "texture": "STALLIO2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/STALLIO2_N.png",
+        "ormMap": "maps/STALLIO2_ORM.png",
+        "emissiveMap": "maps/STALLIO2_E.png"
+      }
+    }
+  ]
+}

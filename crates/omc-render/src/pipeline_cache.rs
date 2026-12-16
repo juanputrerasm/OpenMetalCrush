@@ -11,8 +11,28 @@ use std::sync::OnceLock;
 /// The run's cache, and the device it was made on: a pipeline of another device gets none.
 struct Installed {
     device: wgpu::Device,
+    /// The driver's handle of `device` (`raw_device`).
+    raw: Option<u64>,
     cache: wgpu::PipelineCache,
     key: String,
+}
+
+/// The driver's handle of `device` where a cache can be opened (Vulkan), to tell devices apart: wgpu compares devices
+/// by an id each `wgpu::Instance` counts from the same start, so the headset's device (made on an instance of its own,
+/// xr/openxr_backend.rs, as Enter VR opens it in place of the desktop's) is equal to the desktop's, and was handed the
+/// desktop's cache (wgpu-core: "Cannot get non-existent resource PipelineCacheId").
+fn raw_device(device: &wgpu::Device) -> Option<u64> {
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+    {
+        use ash::vk::Handle;
+        // SAFETY: only reads the device's handle; nothing is made, changed or destroyed through it.
+        unsafe { device.as_hal::<wgpu_hal::api::Vulkan>() }.map(|d| d.raw_device().handle().as_raw())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 static CACHE: OnceLock<Installed> = OnceLock::new();
@@ -22,7 +42,7 @@ pub type CacheLoad = fn(&str) -> Option<Vec<u8>>;
 
 /// The cache for a pipeline built on `device`, when one was opened for it.
 pub fn get(device: &wgpu::Device) -> Option<&'static wgpu::PipelineCache> {
-    CACHE.get().filter(|c| &c.device == device).map(|c| &c.cache)
+    CACHE.get().filter(|c| &c.device == device && c.raw == raw_device(device)).map(|c| &c.cache)
 }
 
 /// Whether `adapter` can have one: its backend has a cache key (Vulkan) and the feature.
@@ -39,7 +59,7 @@ pub fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo, load: CacheLoad) {
     // SAFETY: `data` is only ever bytes `PipelineCache::get_data` returned (written by `wrap`, checked by `unwrap`);
     // wgpu checks its own header against this adapter and falls back to an empty cache when they do not match.
     let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("omc pipeline cache"), data, fallback: true }) };
-    let _ = CACHE.set(Installed { device: device.clone(), cache, key });
+    let _ = CACHE.set(Installed { device: device.clone(), raw: raw_device(device), cache, key });
 }
 
 /// The cache's name and its bytes to save, wrapped (`wrap`), when one is open.
@@ -95,5 +115,29 @@ mod tests {
         assert_eq!(unwrap(&other), None, "not ours");
         assert_eq!(unwrap(&[]), None);
         assert_eq!(unwrap(&wrap(&[])), None, "empty");
+    }
+
+    /// A Vulkan device with the pipeline cache, on a `wgpu::Instance` of its own (as Enter VR opens the headset's).
+    fn vulkan_device() -> Option<(wgpu::Device, wgpu::AdapterInfo)> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        if !supported(&adapter) {
+            return None;
+        }
+        let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: wgpu::Features::PIPELINE_CACHE, ..Default::default() })).ok()?;
+        Some((device, adapter.get_info()))
+    }
+
+    /// The headset's device, opened after the desktop's on another instance, has the desktop's id in wgpu: it must not
+    /// be handed the desktop's cache. Skipped without a Vulkan device that keeps one.
+    #[test]
+    fn another_instances_device_gets_no_cache() {
+        let Some((first, info)) = vulkan_device() else { return };
+        open(&first, &info, |_| None);
+        let Some((second, _)) = vulkan_device() else { return };
+        assert!(get(&first).is_some(), "the device that opened the cache uses it");
+        assert!(get(&second).is_none(), "another device gets none");
     }
 }

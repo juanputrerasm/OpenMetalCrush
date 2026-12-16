@@ -42,6 +42,8 @@ struct OverUniform {
 
 /// Bytes between the two uniform slots (the scene's pass and the small picture's).
 const SLOT: u64 = 256;
+/// Where the headset's second eye's two slots start: after the first eye's (the scene's) and the mirror's.
+const SECOND_EYE: u64 = SLOT * 3;
 
 /// What a picture the particles draw over is: its format (without the sRGB encoding where it has one), samples, and
 /// whether it is the lens's half floats.
@@ -198,8 +200,8 @@ impl Particles {
         let vertex = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         let puffs = buf("puffs", (PUFF_POOL * std::mem::size_of::<PuffInstance>()) as u64, vertex);
         let streaks = buf("streaks", (STREAK_POOL * std::mem::size_of::<StreakInstance>()) as u64, vertex);
-        // The scene's, the small picture's and the rear-view mirror's.
-        let uniform = buf("particles uniform", SLOT * 3, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        // The scene's, the small picture's and the rear-view mirror's, then the headset's second eye's two.
+        let uniform = buf("particles uniform", SECOND_EYE + SLOT * 2, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let noise_tex = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("puff noise"),
             size: wgpu::Extent3d { width: NOISE_SIDE, height: NOISE_SIDE, depth_or_array_layers: NOISE_SIDE },
@@ -334,10 +336,54 @@ impl Particles {
         view_group: &wgpu::BindGroup,
         timer: Option<&crate::timing::GpuTimer>,
     ) -> u32 {
-        let (puffs, streaks) = (self.puff_count as usize, self.streak_count as usize);
-        // Drawn once: the next frame draws what is uploaded for it.
+        let draws = self.draw_view(d, q, encoder, (view_m, proj), size, view, resolve, depth, view_group, timer, 0);
+        self.drawn();
+        draws
+    }
+
+    /// `draw` for one of the headset's eyes (`eye` 0 or 1), each with uniform slots of its own: both eyes draw the
+    /// frame's particles, and `drawn` ends the frame after the second.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_eye(
+        &mut self,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        (view_m, proj): (Mat4, Mat4),
+        size: [u32; 2],
+        view: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        depth: &wgpu::TextureView,
+        view_group: &wgpu::BindGroup,
+        eye: usize,
+    ) -> u32 {
+        let base = if eye == 0 { 0 } else { SECOND_EYE };
+        self.draw_view(d, q, encoder, (view_m, proj), size, view, resolve, depth, view_group, None, base)
+    }
+
+    /// Drawn once: the next frame draws what is uploaded for it.
+    pub fn drawn(&mut self) {
         self.puff_count = 0;
         self.streak_count = 0;
+    }
+
+    /// One view's particles, its uniforms in the two slots from byte `base`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view(
+        &mut self,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        (view_m, proj): (Mat4, Mat4),
+        size: [u32; 2],
+        view: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        depth: &wgpu::TextureView,
+        view_group: &wgpu::BindGroup,
+        timer: Option<&crate::timing::GpuTimer>,
+        base: u64,
+    ) -> u32 {
+        let (puffs, streaks) = (self.puff_count as usize, self.streak_count as usize);
         let heavy = self.heavy && puffs > 0;
         if heavy {
             self.small_at(d, size);
@@ -347,7 +393,7 @@ impl Particles {
         let p = proj;
         let lens = [p.x_axis.x, p.y_axis.y, p.z_axis.z, p.w_axis.z];
         let ev = self.eye_velocity;
-        let base = OverUniform {
+        let scene = OverUniform {
             size: [size[0] as f32, size[1] as f32, 1.0, (self.clock % 1000.0) as f32],
             eye_velocity: [ev[0] as f32, ev[1] as f32, ev[2] as f32, size[1] as f32],
             right: world.x_axis.to_array(),
@@ -356,10 +402,10 @@ impl Particles {
             lens,
         };
         let mut slots = [0u8; (SLOT * 2) as usize];
-        slots[..std::mem::size_of::<OverUniform>()].copy_from_slice(bytemuck::bytes_of(&base));
-        let small_u = OverUniform { size: [size[0] as f32 / OVER.shrink as f32, size[1] as f32 / OVER.shrink as f32, OVER.shrink as f32, base.size[3]], ..base };
+        slots[..std::mem::size_of::<OverUniform>()].copy_from_slice(bytemuck::bytes_of(&scene));
+        let small_u = OverUniform { size: [size[0] as f32 / OVER.shrink as f32, size[1] as f32 / OVER.shrink as f32, OVER.shrink as f32, scene.size[3]], ..scene };
         slots[SLOT as usize..SLOT as usize + std::mem::size_of::<OverUniform>()].copy_from_slice(bytemuck::bytes_of(&small_u));
-        q.write_buffer(&self.uniform, 0, &slots);
+        q.write_buffer(&self.uniform, base, &slots);
         // Two groups: the small picture's pass reads none (it draws into it), the scene's pass reads it.
         let group_with = |small: &wgpu::TextureView| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -401,7 +447,7 @@ impl Particles {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, view_group, &[]);
-            pass.set_bind_group(1, small_group.as_ref(), &[SLOT as u32]);
+            pass.set_bind_group(1, small_group.as_ref(), &[(base + SLOT) as u32]);
             if !self.target.lens {
                 pass.set_pipeline(&self.depth_fill);
                 pass.draw(0..3, 0..1);
@@ -428,7 +474,7 @@ impl Particles {
             multiview_mask: None,
         });
         pass.set_bind_group(0, view_group, &[]);
-        pass.set_bind_group(1, &group, &[0]);
+        pass.set_bind_group(1, &group, &[base as u32]);
         if streaks > 0 {
             pass.set_pipeline(&self.streak);
             pass.set_vertex_buffer(0, self.streaks.slice(..));

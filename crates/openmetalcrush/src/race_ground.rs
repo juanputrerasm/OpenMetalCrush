@@ -60,6 +60,17 @@ impl RaceGround {
         self.drawn.as_ref().filter(|d| d.has_snow()).map(|d| d.snow_at(x, z))
     }
 
+    /// For tests: level ground at height 0 whose first cell (game x and z 0 to 32 ft) is drawn with snow settling
+    /// `snow_ft` deep on it.
+    #[cfg(test)]
+    pub fn snowy_cell(snow_ft: f32) -> RaceGround {
+        use omc_rules::terrain_relief::{CELL_FT, GRID};
+        let c = CELL_FT as f32;
+        let positions = [0.0, 0.0, 0.0, c, 0.0, 0.0, 0.0, 0.0, -c, c, 0.0, -c];
+        let drawn = DrawnGround::new(&positions, &[0, 1, 2, 1, 3, 2], &[snow_ft; 4]);
+        RaceGround { relief: create_relief(ReliefHeights::Feet(&vec![0.0; GRID * GRID]), None), smoothed: false, drawn, water_level_ft: None }
+    }
+
     /// In Snow the water is ice, level over its bed (race.js `weatherScene.weather === 5 ? build.waterLevelFt`): a wheel
     /// over it is left alone.
     pub fn ice_level_ft(&self, weather: i32) -> Option<f64> {

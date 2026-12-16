@@ -72,6 +72,16 @@ pub fn hud_text_scale(percent: u32) -> f64 {
     f64::from(percent.clamp(HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX)) / 100.0
 }
 
+/// RCAS sharpening slider range and step (percent, 0 to 100) for temporal upscaling (TAAU).
+pub const SHARPNESS_MIN: u32 = 0;
+pub const SHARPNESS_MAX: u32 = 100;
+pub const SHARPNESS_STEP: u32 = 10;
+
+/// RCAS sharpening strength, 0.0 (off) to 1.0 (strongest).
+pub fn sharpness_amount(percent: u32) -> f32 {
+    percent.clamp(SHARPNESS_MIN, SHARPNESS_MAX) as f32 / 100.0
+}
+
 /// The map's see-through share (`render/minimap.js` `MAP_TRANSPARENCY_MAX`, `mapTransparency`).
 pub const MAP_TRANSPARENCY_MAX: f64 = 0.9;
 pub fn map_transparency(v: f64) -> f64 {

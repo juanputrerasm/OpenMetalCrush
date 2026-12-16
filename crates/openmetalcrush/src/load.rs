@@ -5,7 +5,7 @@
 
 use crate::app::Race;
 use crate::cli::Args;
-use crate::track_scene::{adapt_with, Look};
+use crate::track_scene::{adapt_with_pbr, Look, PbrAdapt};
 use omc_assets::install::{find_case_insensitive, mount_file, mount_install};
 use omc_assets::pod_set::PodSet;
 use omc_assets::session::{session_init, InitOptions};
@@ -114,7 +114,15 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     omc_rules::graphics::apply_graphics(&mut settings, &hardware);
     settings.rain_puddles |= args.puddles;
     let visuals = omc_rules::visuals::track_visuals(&settings, weather, None);
-    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level) };
+    let extra_packs: Vec<PathBuf> = args.material_packs.iter().map(PathBuf::from).collect();
+    let pbr = if settings.pbr_materials || args.dump_materials.is_some() {
+        Some(crate::storage::Storage::new().load_material_packs(&settings, &extra_packs, Some(&folder)))
+    } else {
+        None
+    };
+    let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
+    let pbr_active = settings.pbr_materials;
+    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
     track_race(&vfs, o, times)
 }
 
@@ -168,6 +176,10 @@ pub struct TrackRace<'a> {
     pub original_backdrops: bool,
     /// Options' "OpenMTM2 font in-game" (`systemFont`): the HUD's fonts in OpenMTM2's own.
     pub system_font: bool,
+    /// Physically based material layer packs (`pbrMaterials`, docs/PBR_MATERIALS.md), None when PBR is off.
+    pub pbr: Option<omc_assets::materials::MaterialPackSet>,
+    /// Optional `--dump-materials <path>`: writes a clean-room starter pack manifest for the loaded track.
+    pub dump_materials: Option<(PathBuf, omc_assets::materials::MaterialPackSet)>,
 }
 
 /// `race`'s build once the archives are mounted (also a replay from the menus, `replay_race`).
@@ -280,9 +292,23 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     times.lap("session", &mut clock);
 
     let look = t.look;
+    if let Some((path, packs)) = &t.dump_materials {
+        let template = omc_assets::materials::dump_track_material_template(&sit, &build.render, &packs.stack);
+        match serde_json::to_string_pretty(&template) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(path, format!("{json}\n")) {
+                    eprintln!("materials: failed to write {}: {e}", path.display());
+                } else {
+                    eprintln!("materials: wrote starter manifest ({} rules) to {}", template.rules.len(), path.display());
+                }
+            }
+            Err(e) => eprintln!("materials: failed to serialize template: {e}"),
+        }
+    }
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
     // weather" draws it veiled in every weather (weather-scene.js `skyShown`).
-    let mut adapted = adapt_with(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1);
+    let pbr_adapt = t.pbr.as_ref().map(|packs| PbrAdapt { packs, track: Some(&sit) });
+    let mut adapted = adapt_with_pbr(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1, pbr_adapt.as_ref());
     // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp`).
     let blimp = adapted.scene.blimp.is_some() && t.blimp.is_some_and(|d| omc_rules::blimp::has_blimp(d, &race_line_mode));
     if !blimp {

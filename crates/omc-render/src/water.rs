@@ -199,6 +199,8 @@ pub struct Water {
     dt: f64,
     /// The track's plane this frame: its corner (scene x, z), side and level now.
     plane: [f32; 4],
+    /// Where the track's water can show, for "Realistic water"'s mirror (`mirror_reach`); None where that is not known.
+    wet: Option<WetTiles>,
     /// The track's water now (bob and all), the eye's water (a lake's over its tiles), how far the eye is under it.
     pub(crate) level_now: Option<f64>,
     eye_water: Option<f64>,
@@ -218,9 +220,14 @@ pub fn bed_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
             wgpu::BindGroupLayoutEntry { binding: 2, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             wgpu::BindGroupLayoutEntry { binding: 3, visibility: f, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             wgpu::BindGroupLayoutEntry { binding: 4, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            wgpu::BindGroupLayoutEntry { binding: 5, visibility: f, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 6, visibility: f, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
         ],
     })
 }
+
+/// The bed's uniform (water_bed.wgsl `Bed`), floats.
+const BED_FLOATS: usize = 20;
 
 /// The ground under the water as its bed (water-surface.js `dressBed`, water_bed.wgsl): made with "Reflective water"
 /// for the ground's shader (ground.rs `GroundKey::water_bed`), whether the track has water or not (no water: no bed).
@@ -230,8 +237,9 @@ pub struct Bed {
 }
 
 impl Bed {
-    /// `ripples` the ripples' field as the puddles read it (`Water::ripple_view`), where there is one.
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, ripples: Option<&wgpu::TextureView>) -> Bed {
+    /// `ripples` the ripples' field as the puddles read it (`Water::ripple_view`), where there is one; `caustics` with
+    /// "Realistic water", whose bed takes the waves' light (water_surface.rs `caustic_levels`).
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, ripples: Option<&wgpu::TextureView>, caustics: bool) -> Bed {
         let noise = crate::water_surface::wave_noise();
         let tex = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("wave noise"),
@@ -265,8 +273,22 @@ impl Bed {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("water bed"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        q.write_buffer(&uniform, 0, bytemuck::cast_slice(&[-1e6f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("water bed"), size: (BED_FLOATS * 4) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mut start = [0f32; BED_FLOATS];
+        start[..3].copy_from_slice(&[-1e6, 0.0, 1.0]);
+        q.write_buffer(&uniform, 0, bytemuck::cast_slice(&start));
+        // The waves' light on the bed (water_surface.rs `caustic_levels`), a texel of the mean light without it.
+        let caustic_view = crate::water_surface::caustic_texture(d, q, caustics);
+        let caustic_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("water bed caustics"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let (blank, _) = crate::water_surface::ground_texture(d, q, None, 0.0);
         let ripple_sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("water bed ripples"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let view = tex.create_view(&Default::default());
@@ -279,6 +301,8 @@ impl Bed {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(ripples.unwrap_or(&blank)) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&ripple_sampler) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&caustic_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&caustic_sampler) },
             ],
         });
         Bed { uniform, group }
@@ -288,7 +312,12 @@ impl Bed {
     pub fn write(&self, q: &wgpu::Queue, water: Option<&Water>, weather: i32) {
         let (level, clock) = water.map(|w| (w.level_now.map(|l| l as f32).unwrap_or(-1e6), w.clock as f32 % 4096.0)).unwrap_or((-1e6, 0.0));
         let r = water.map(|w| w.ripple_at).unwrap_or([0.0; 4]);
-        q.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[level, clock, (weather != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]));
+        let mut u = [0f32; BED_FLOATS];
+        u[..8].copy_from_slice(&[level, clock, (weather != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]);
+        if let Some(c) = water.and_then(|w| w.surface.as_ref()).filter(|s| s.realistic).map(|s| s.caustic_frame(weather)) {
+            u[8..].copy_from_slice(bytemuck::cast_slice(&c));
+        }
+        q.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&u));
     }
 }
 
@@ -395,6 +424,123 @@ pub(crate) fn sheet_pipeline(d: &wgpu::Device, pl: &wgpu::PipelineLayout, module
     })
 }
 
+/// What of the mirror's picture "Realistic water" can read (`Water::mirror_reach`): the whole, none of it (the water is out
+/// of view), or within a square of it (left, bottom, right, top, -1 to 1 up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MirrorReach {
+    Whole,
+    Nothing,
+    Within([f32; 4]),
+}
+
+/// The ground map's side, feet (water_surface.rs `ground_at`), and the squares a side it is taken in for where the water
+/// can show (`WetTiles`), each 128 feet.
+const WET_MAP_FT: f32 = 8192.0;
+const WET_TILES: usize = 64;
+/// How far over its lowest ground the water's level must be for a square to hold water, feet, and how far over the
+/// level's own a texel's ground may stand and still be in a square's wet part.
+const WET_MARGIN_FT: f32 = 1.0;
+const WET_PART_FT: f32 = 3.0;
+
+/// Where the track's water can show (OMC's own, for "Realistic water"'s mirror, docs/WATER.md): the ground map in
+/// `WET_TILES` squares a side, row by row along game z, each with the lowest ground it reads (the map's texels about it,
+/// as the water reads them filtered) and the part of it (game x from, to, z from, to) where the ground is under the
+/// track's water's `level` and `WET_PART_FT`; each lake's square (scene x from, to, z from, to) and level.
+struct WetTiles {
+    low: Vec<f32>,
+    part: Vec<[f32; 4]>,
+    level: f32,
+    lakes: Vec<[f32; 5]>,
+}
+
+impl WetTiles {
+    /// From the ground map (`side` texels a side, feet, row by row along game z), the track's water's level and the
+    /// lakes' sheets.
+    fn new(side: usize, heights: &[f32], level: f32, lakes: &[LakeSheet]) -> WetTiles {
+        let side = side.max(1);
+        let per = side as f32 / WET_TILES as f32;
+        let texel = WET_MAP_FT / side as f32;
+        let mut low = vec![f32::MAX; WET_TILES * WET_TILES];
+        let mut part = vec![[0.0f32; 4]; WET_TILES * WET_TILES];
+        for (i, (l, w)) in low.iter_mut().zip(part.iter_mut()).enumerate() {
+            let (tx, tz) = ((i % WET_TILES) as f32, (i / WET_TILES) as f32);
+            // The texels whose middles lie within a texel of the square.
+            let span = |t: f32| ((t * per - 1.0).floor().max(0.0) as usize, ((((t + 1.0) * per + 1.0).ceil()) as usize).min(side));
+            let ((x0, x1), (z0, z1)) = (span(tx), span(tz));
+            let mut b = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+            for z in z0..z1 {
+                for x in x0..x1 {
+                    let Some(h) = heights.get(z * side + x) else { continue };
+                    *l = l.min(*h);
+                    if *h < level + WET_PART_FT {
+                        // The texel and a texel round it (the filtered map), feet.
+                        b = [b[0].min((x as f32 - 1.0) * texel), b[1].max((x as f32 + 2.0) * texel), b[2].min((z as f32 - 1.0) * texel), b[3].max((z as f32 + 2.0) * texel)];
+                    }
+                }
+            }
+            let (s0, s1) = (tx * WET_MAP_FT / WET_TILES as f32, tz * WET_MAP_FT / WET_TILES as f32);
+            let tile = WET_MAP_FT / WET_TILES as f32;
+            *w = [b[0].max(s0), b[1].min(s0 + tile), b[2].max(s1), b[3].min(s1 + tile)];
+        }
+        let lakes = lakes
+            .iter()
+            .filter(|l| l.positions.len() >= 3)
+            .map(|l| {
+                let mut r = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, l.level_ft];
+                for p in l.positions.as_chunks::<3>().0 {
+                    r = [r[0].min(p[0]), r[1].max(p[0]), r[2].min(p[2]), r[3].max(p[2]), r[4]];
+                }
+                r
+            })
+            .collect();
+        WetTiles { low, part, level, lakes }
+    }
+
+    /// Whether the line from `eye` (game x, height, z) to the water at `to` (game x, z) and height `level` may pass over
+    /// the ground: hidden only where it runs under a square's lowest ground. The squares are those of the copy whose
+    /// corner is `under` (game x, z), repeated round it where the world `wraps`; past the map without, nothing hides.
+    fn seen(&self, eye: [f32; 3], to: [f32; 2], level: f32, under: [f32; 2], wraps: bool) -> bool {
+        let tile = WET_MAP_FT / WET_TILES as f32;
+        let (dx, dz) = (to[0] - eye[0], to[1] - eye[2]);
+        let steps = ((dx.hypot(dz) / (tile * 0.5)).ceil() as usize).clamp(1, 256);
+        // Not the last half square: the water's own.
+        for s in 1..steps {
+            let t = s as f32 / steps as f32;
+            let (mut x, mut z) = (eye[0] + dx * t - under[0], eye[2] + dz * t - under[1]);
+            if wraps {
+                (x, z) = (x.rem_euclid(WET_MAP_FT), z.rem_euclid(WET_MAP_FT));
+            } else if !(0.0..WET_MAP_FT).contains(&x) || !(0.0..WET_MAP_FT).contains(&z) {
+                continue;
+            }
+            let (i, j) = (((x / tile) as usize).min(WET_TILES - 1), ((z / tile) as usize).min(WET_TILES - 1));
+            if eye[1] + (level - eye[1]) * t < self.low[j * WET_TILES + i] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Widens `b` (left, bottom, right, top, -1 to 1 up) to hold the square with corners `corners` (scene x, z) at height
+/// `y` as `view_proj` shows it, cut where it passes behind the eye.
+fn square_bounds(view_proj: &glam::Mat4, corners: [[f32; 2]; 4], y: f32, b: &mut [f32; 4]) {
+    const NEAR_W: f32 = 1e-3;
+    let c = corners.map(|[x, z]| *view_proj * glam::Vec4::new(x, y, z, 1.0));
+    let mut take = |p: glam::Vec4| {
+        let (x, y) = (p.x / p.w, p.y / p.w);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    for i in 0..4 {
+        let (p, q) = (c[i], c[(i + 1) % 4]);
+        if p.w >= NEAR_W {
+            take(p);
+        }
+        if (p.w >= NEAR_W) != (q.w >= NEAR_W) {
+            take(p + (q - p) * ((NEAR_W - p.w) / (q.w - p.w)));
+        }
+    }
+}
+
 impl Water {
     /// The water of `scene` (None where there is none) for a race's picture `target`: `view_layout` is the world's group 0
     /// (the view and the sun's shadows), `defines` the race's switches.
@@ -408,6 +554,7 @@ impl Water {
             return Ok(None);
         }
         let mut bytes = 0u64;
+        let wet = surface.filter(|s| s.realistic).and_then(|s| s.ground.zip(scene.level_ft)).map(|((side, heights), level)| WetTiles::new(side, heights, level, &lakes));
         let (mut game, mut surface_pass, mut ripples, mut land, mut underwater) = (None, None, None, None, None);
         match surface.filter(|_| has_water) {
             Some(inputs) => {
@@ -480,6 +627,7 @@ impl Water {
             })
             .collect();
         Ok(Some(Water {
+            wet,
             game,
             surface: surface_pass,
             ripples,
@@ -654,8 +802,13 @@ impl Water {
             };
             wf.frame(q, f.camera.position, dt, weather, sun_light, to_sun.to_array(), sky, ground, f.draw_distance_ft as f64, &water);
         }
-        // The land in the water, but not from under it, nor on ice: the light as the water reckons its daylight.
-        if let Some(l) = self.land.as_mut() {
+        // The land in the water, but not from under it, nor on ice: the light as the water reckons its daylight. Not
+        // where "Realistic water" mirrors the world's mirrored picture this frame, which shows the land itself.
+        let mirrored = self.surface.as_ref().is_some_and(|s| s.mirrors());
+        if mirrored {
+            self.land_on = false;
+        }
+        if let Some(l) = self.land.as_mut().filter(|_| !mirrored) {
             let pi = std::f32::consts::PI;
             let sky = if natural { lit.sky.map(|c| c / pi) } else { [f.light.ambient / pi; 3] };
             let horizon = fog.color.map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) });
@@ -672,7 +825,7 @@ impl Water {
             self.land_on = l.render(q, encoder, eye, if frozen { None } else { self.level_now.map(|v| v as f32) }, &light, timer);
         }
         if self.ripples.is_some() || self.land.is_some() {
-            q.submit(Some(enc.finish()));
+            crate::queue_gate::submit(q, Some(enc.finish()));
         }
         // The surface's numbers for the frame, with the ripples and the land as they now are.
         let (dt, plane, land_on, ripple_at) = (self.dt, self.plane, self.land_on, self.ripple_at);
@@ -739,24 +892,94 @@ impl Water {
     }
 
     /// MTM2's water reflections (water-mirror.js): the level of the game's water to mirror the world in this frame, or
-    /// None (no game's water, Snow's ice, "Reflective water" mirrors in its own way).
+    /// None (no game's water, Snow's ice, "Reflective water" mirrors in its own way). "Realistic water" (OMC's own)
+    /// mirrors the world's mirrored picture too.
     pub fn mirror_level(&self, weather: i32) -> Option<f32> {
-        self.game.as_ref()?;
+        if self.game.is_none() && !self.realistic() {
+            return None;
+        }
         if weather == rules::SNOW || self.level_ft.is_none() {
             return None;
         }
         self.level_now.map(|l| l as f32)
     }
 
-    /// The mirrored world's picture the game's water shows (a new one when the screen's size changed).
-    pub fn set_mirror(&mut self, d: &wgpu::Device, view: Option<&wgpu::TextureView>) {
+    /// What of the mirror's picture "Realistic water" can read this frame (renderer.rs "water mirror"): the water's
+    /// squares and the lakes the view `view_proj` from `eye` (scene feet) meets and the ground does not wholly hide, at
+    /// the track's water `level`, in each copy of the world drawn (`copies`, the first the one under the eye), cut at the
+    /// eye's plane and taken onto the picture, with `margin` (in the picture's -1 to 1 across and up) round them for the
+    /// waves' turn of what they mirror. The whole of it where the water runs off the ground map.
+    pub fn mirror_reach(&self, view_proj: &glam::Mat4, eye: glam::Vec3, copies: &[[f32; 4]; 9], level: f32, margin: [f32; 2]) -> MirrorReach {
+        let Some(wet) = &self.wet else { return MirrorReach::Whole };
+        let frustum = crate::occlusion::Frustum::new(view_proj);
+        let tile = WET_MAP_FT / WET_TILES as f32;
+        // The ground the eye's lines are read over: the copy under the eye, the others its repeats.
+        let wraps = copies.iter().skip(1).any(|c| c[3] != 0.0);
+        let under = [copies[0][0], -copies[0][1]];
+        // Left, bottom, right, top.
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut add = |x: [f32; 2], z: [f32; 2], y: f32, ground: bool| {
+            let mid = glam::Vec3::new((x[0] + x[1]) / 2.0, y, (z[0] + z[1]) / 2.0);
+            let half = glam::Vec3::new((x[1] - x[0]) / 2.0, 1.0, (z[1] - z[0]) / 2.0);
+            if !frustum.meets_box(mid, half) {
+                return;
+            }
+            // Seen at its middle or near a corner past the ground (game x, z).
+            let inset = 0.1 * (x[1] - x[0]);
+            let points = [[mid.x, -mid.z], [x[0] + inset, -(z[0] + inset)], [x[1] - inset, -(z[0] + inset)], [x[0] + inset, -(z[1] - inset)], [x[1] - inset, -(z[1] - inset)]];
+            if ground && !points.iter().any(|p| wet.seen([eye.x, eye.y, -eye.z], *p, y, under, wraps)) {
+                return;
+            }
+            square_bounds(view_proj, [[x[0], z[0]], [x[1], z[0]], [x[1], z[1]], [x[0], z[1]]], y, &mut b);
+        };
+        for copy in copies.iter().enumerate().filter(|(k, c)| *k == 0 || c[3] != 0.0).map(|(_, c)| c) {
+            for (i, low) in wet.low.iter().enumerate() {
+                if *low >= level + WET_MARGIN_FT {
+                    continue;
+                }
+                let (tx, tz) = (i % WET_TILES, i / WET_TILES);
+                if tx == 0 || tz == 0 || tx == WET_TILES - 1 || tz == WET_TILES - 1 {
+                    return MirrorReach::Whole;
+                }
+                // Its wet part while the water stands no higher than it was made for, else all of it; game x and z to
+                // scene x and z (-game z), in the copy.
+                let (gx, gz) = (tx as f32 * tile, tz as f32 * tile);
+                let [x0, x1, z0, z1] = if level < wet.level + WET_PART_FT - WET_MARGIN_FT && wet.part[i][0] < wet.part[i][1] { wet.part[i] } else { [gx, gx + tile, gz, gz + tile] };
+                add([x0 + copy[0], x1 + copy[0]], [copy[1] - z1, copy[1] - z0], level, true);
+            }
+            for l in &wet.lakes {
+                add([l[0] + copy[0], l[1] + copy[0]], [l[2] + copy[1], l[3] + copy[1]], l[4], false);
+            }
+        }
+        let r = [(b[0] - margin[0]).max(-1.0), (b[1] - margin[1]).max(-1.0), (b[2] + margin[0]).min(1.0), (b[3] + margin[1]).min(1.0)];
+        if r[0] >= r[2] || r[1] >= r[3] {
+            return MirrorReach::Nothing;
+        }
+        MirrorReach::Within(r)
+    }
+
+    /// "Realistic water" draws the open water (water_surface.rs `SurfaceInputs::realistic`).
+    pub fn realistic(&self) -> bool {
+        self.surface.as_ref().is_some_and(|s| s.realistic)
+    }
+
+    /// The mirrored world's picture the game's water shows (a new one when the screen's size changed), and "Realistic
+    /// water"'s: the same picture with its smaller ones (`levels` of them, `size` texels the first).
+    pub fn set_mirror(&mut self, d: &wgpu::Device, view: Option<&wgpu::TextureView>, all: Option<(&wgpu::TextureView, &wgpu::TextureView, [u32; 2], u32)>) {
         if let Some(g) = self.game.as_mut() {
             g.group = g.parts.group(d, &g.uniform, view);
+        }
+        if let Some(s) = self.surface.as_mut().filter(|s| s.realistic) {
+            let (v, size, levels) = all.map_or((None, [1, 1], 1), |(v, depth, size, levels)| (Some((v, depth)), size, levels));
+            s.set_mirror(d, v, size, levels);
         }
     }
 
     /// This frame's mirrored camera (its projection times its view), or None where the mirror is not drawn.
     pub fn mirror_matrix(&mut self, q: &wgpu::Queue, m: Option<glam::Mat4>) {
+        if let Some(s) = self.surface.as_mut() {
+            s.mirror_matrix(m);
+        }
         if let Some(g) = self.game.as_mut() {
             if let Some(m) = m {
                 g.u.mirror = m.to_cols_array();
@@ -805,8 +1028,8 @@ impl Water {
 
     /// Draws the water into the world's pass (`draw_world`, after the sky and before the blended scenery); `group0` is
     /// the world's view group.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, weather: i32) -> (u32, u64) {
-        let (mut calls, mut triangles) = self.draw_water(pass, group0, weather);
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
+        let (mut calls, mut triangles) = self.draw_water(pass, group0, ssr, weather);
         // The falls after the water and the lakes (waterfalls.js `WATERFALL_ORDER`).
         if let Some(wf) = &self.falls {
             let (c, t) = wf.draw(pass, group0);
@@ -816,10 +1039,10 @@ impl Water {
         (calls, triangles)
     }
 
-    fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, weather: i32) -> (u32, u64) {
+    fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
         let (mut calls, mut triangles) = (0u32, 0u64);
         if let Some(s) = &self.surface {
-            return s.draw(pass, group0, weather == rules::SNOW, self.level_ft.is_some());
+            return s.draw(pass, group0, ssr, weather == rules::SNOW, self.level_ft.is_some());
         }
         let Some(g) = &self.game else { return (0, 0) };
         pass.set_bind_group(0, group0, &[]);

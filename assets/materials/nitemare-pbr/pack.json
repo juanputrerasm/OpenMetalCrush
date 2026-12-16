@@ -1,0 +1,58 @@
+{
+  "format": "omc-material-layer",
+  "version": 1,
+  "name": "Nitemare Clean-Room PBR Layer",
+  "author": "OpenMetalCrush",
+  "description": "Original clean-room PBR material layer for the stock Nitemare truck body (NITEMARE.TRK), matched to the real truck: gloss red paint, possibly a candy so lightly metallic, under a deep clear coat with door gaps, a softly crowned hood and a stamped tailgate, the airbrushed white flamed ends and dripping lettering kept flat under the clear, glossy tinted glass in rubber gaskets, round mirrors, recessed wheel wells with painted tube crossmembers and polished chrome shocks, a silver painted crosshair grille with black mesh, a silver painted front bumper, painted steel frame rails and roll bar lattice, a grained vinyl bed cover, painted-on headlamps that glow at night, and night-only tail lamps. Tires and running gear are left to the shared packs. Contains zero copyrighted game data.",
+  "priority": 25,
+  "rules": [
+    {
+      "name": "Nitemare body sheet 1 (right cab side, both bed sides, frame, roll bar, grille, headlamps, bed cover)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "NITEMARE",
+        "texture": "NITEMAR1"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/NITEMAR1_N.png",
+        "ormMap": "maps/NITEMAR1_ORM.png",
+        "emissiveMap": "maps/NITEMAR1_E.png"
+      }
+    },
+    {
+      "name": "Nitemare body sheet 2 (left cab side, hood, windshield, tailgate, bumper, rear window)",
+      "target": {
+        "scope": "truck-body",
+        "truck": "NITEMARE",
+        "texture": "NITEMAR2"
+      },
+      "layer": {
+        "preset": "automotive-paint",
+        "roughness": 0.2,
+        "metallic": 0.11,
+        "clearcoat": 0.95,
+        "clearcoatRoughness": 0.05,
+        "normalStrength": 0.92,
+        "aoStrength": 0.8,
+        "wetRoughness": 0.25,
+        "wetDarken": 0.04,
+        "emissiveNightOnly": true,
+        "autoSynthesize": false,
+        "normalMap": "maps/NITEMAR2_N.png",
+        "ormMap": "maps/NITEMAR2_ORM.png",
+        "emissiveMap": "maps/NITEMAR2_E.png"
+      }
+    }
+  ]
+}

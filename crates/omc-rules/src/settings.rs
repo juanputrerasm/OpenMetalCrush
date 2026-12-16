@@ -4,7 +4,7 @@
 //! Pure: no IO. The app stores the JSON in the platform's config folder (`openmetalcrush/src/storage.rs`). The JSON is
 //! OpenMTM2's own shape (its keys, its values), so a file exported by OpenMTM2 reads here and one written here reads
 //! there. What OpenMetalCrush does not port keeps its place in `extra` untouched: the browser-only settings
-//! (`touchControls`, `offline`, `vr`, `installTipSeen`, `copyVideos`; docs/PARITY.md) and keys of a newer release.
+//! (`touchControls`, `offline`, `installTipSeen`, `copyVideos`; docs/PARITY.md) and keys of a newer release.
 //!
 //! The one desktop addition is `mounts` (stored as `omcMounts`): the install folder and the add-on archives as paths,
 //! the desktop's counterpart of OpenMTM2's OPFS copy, which is never exported in an options file.
@@ -583,20 +583,41 @@ pub struct Settings {
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
     pub graphics_api: GraphicsApi,
-    /// OMC only (user, 2026-12-07; not in OpenMTM2): the sun's shadows of solid things by ray queries where the graphics
-    /// card has them (omc-render rt_shadows.rs); the cut-outs keep the shadow maps. Off by default; from the next start.
+    /// OMC desktop graphics additions (not in OpenMTM2): GTAO screen-space ambient occlusion, screen-space reflections
+    /// for reflective water and rain puddles, temporal upscaling (TAAU) with per-object motion vectors and native
+    /// history accumulation, and RCAS sharpening intensity (0 to 100 percent).
+    pub ambient_occlusion: bool,
+    pub screen_space_reflections: bool,
+    pub taau: bool,
+    pub sharpness: u32,
+    /// OMC desktop graphics additions (not in OpenMTM2), on graphics cards with hardware ray tracing: the sun's shadow,
+    /// the reflections on water, puddles, glossy paint and shiny materials, the ambient occlusion, one-bounce global
+    /// illumination and the lamps' shadows by rays (omc-render rt.rs, docs/RAY_TRACING.md). Each is off by default and
+    /// takes effect from the next race.
     pub rt_shadows: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, ambient occlusion by short rays (view.wgsl `rt_ao`). Off by
-    /// default.
-    pub rt_ao: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, one bounce of light off what is near (view.wgsl
-    /// `rt_bounce`). Off by default.
-    pub rt_gi: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, what glossy paint, Community Patch 3's shiny materials and
-    /// rain puddles mirror traced against the world (view.wgsl `rt_reflect`). Off by default.
     pub rt_reflections: bool,
-    /// Independent hard shadows from vehicle light pools; off by default.
-    pub rt_vehicle_lights: bool,
+    #[serde(alias = "rtAo")]
+    pub rt_ambient_occlusion: bool,
+    pub rt_gi: bool,
+    pub rt_lamp_shadows: bool,
+    /// OMC desktop graphics additions (not in OpenMTM2): the realistic sky in place of the game's painted one, and the
+    /// weather's clouds in it at a quality step (0 none to 3 High; omc-rules `sky`, docs/SKY.md). Off by default, from
+    /// the next race.
+    pub realistic_sky: bool,
+    pub cloud_quality: u32,
+    /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
+    /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
+    /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
+    /// water_surface.rs, docs/WATER.md). On by default, so it is Enhanced graphics' water wherever Reflective water is on
+    /// (High, Max, Setup's Enhanced; user, 2026-12-13); the game's own picture has no Reflective water. From the next
+    /// race.
+    pub realistic_water: bool,
+    /// OMC desktop graphics additions (not in OpenMTM2): physically based material layers over stock models, trucks
+    /// and terrain (omc-rules `materials`, docs/PBR_MATERIALS.md). Off by default, from the next race.
+    pub pbr_materials: bool,
+    pub pbr_auto_maps: bool,
+    pub pbr_material_strength: u32,
+    pub pbr_packs: Vec<String>,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -631,6 +652,8 @@ pub struct Settings {
     pub fly_controls: FlyControls,
     /// One of `LANGUAGES` by id; `None` until Setup picks it from the system's.
     pub language: Option<String>,
+    /// Headset mode preferences (`vr::settings`, OpenMTM2 `game/vr/settings.js`).
+    pub vr: crate::vr::settings::VrSettings,
     /// The desktop's install folder and add-on archives, as paths (never exported).
     #[serde(rename = "omcMounts")]
     pub mounts: Mounts,
@@ -796,11 +819,22 @@ impl Default for Settings {
             occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
+            ambient_occlusion: false,
+            screen_space_reflections: false,
+            taau: false,
+            sharpness: 50,
             rt_shadows: false,
-            rt_ao: false,
-            rt_gi: false,
             rt_reflections: false,
-            rt_vehicle_lights: false,
+            rt_ambient_occlusion: false,
+            rt_gi: false,
+            rt_lamp_shadows: false,
+            realistic_sky: false,
+            cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
+            realistic_water: true,
+            pbr_materials: false,
+            pbr_auto_maps: true,
+            pbr_material_strength: crate::materials::DEFAULT_PBR_STRENGTH,
+            pbr_packs: Vec::new(),
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,
@@ -832,6 +866,7 @@ impl Default for Settings {
             physics: Physics::Auto,
             fly_controls: FlyControls::Traxx,
             language: None,
+            vr: crate::vr::settings::VrSettings::default(),
             mounts: Mounts::default(),
             extra: Map::new(),
         }
@@ -931,6 +966,14 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     }
     stored.remove("films");
     stored.remove("copyFilms");
+    // OMC 0.8.0's Ray-traced vehicle lights (shadows from the trucks' light pools) are the lamps' shadows here
+    // (docs/RAY_TRACING.md), which shadow every ground light. A save that has none takes them from it; the old key stays
+    // in `extra`, untouched.
+    if !stored.contains_key("rtLampShadows") {
+        if let Some(v) = stored.get("rtVehicleLights").filter(|v| v.is_boolean()).cloned() {
+            stored.insert("rtLampShadows".into(), v);
+        }
+    }
     if !stored.get("aa").and_then(Value::as_str).is_some_and(|id| AaChoice::parse(id).is_some()) {
         stored.remove("aa");
     }
@@ -1263,6 +1306,18 @@ mod tests {
         assert!(!second.show_hidden_tracks);
     }
 
+    /// OMC 0.8.0's Ray-traced vehicle lights carry over as the lamps' shadows, unless the save has those; the old key is
+    /// kept as it was.
+    #[test]
+    fn vehicle_lights_from_0_8_0_become_the_lamps_shadows() {
+        let old = load(json!({ "version": SETTINGS_VERSION, "rtVehicleLights": true }));
+        assert!(old.rt_lamp_shadows);
+        assert_eq!(old.extra.get("rtVehicleLights"), Some(&Value::Bool(true)));
+        let both = load(json!({ "version": SETTINGS_VERSION, "rtVehicleLights": true, "rtLampShadows": false }));
+        assert!(!both.rt_lamp_shadows);
+        assert!(!load(json!({ "version": SETTINGS_VERSION })).rt_lamp_shadows);
+    }
+
     #[test]
     fn backdrops_stay_off_by_default_and_a_saved_choice_sticks() {
         assert!(!Settings::default().backdrops);
@@ -1541,7 +1596,7 @@ mod tests {
         assert_eq!(s.sound.master, 1.0);
         // The browser's settings stay as they were, for a file taken back to OpenMTM2.
         assert_eq!(s.extra["touchControls"], "on");
-        assert_eq!(s.extra["vr"], json!({ "hud": false }));
+        assert!(!s.vr.hud);
         assert_eq!(Settings::from_json("{ not json"), Settings::default());
         assert_eq!(Settings::migrate(json!([1, 2])), Settings::default());
     }
