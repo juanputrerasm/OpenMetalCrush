@@ -2013,6 +2013,7 @@ impl App {
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.
         run.renderer.draw_offscreen = self.args.hidden() || (self.args.shot.is_some() && self.args.bench.is_some_and(|secs| since_first >= settle + secs));
         // The panels' egui pass, drawn over the HUD; their actions are the screen flow's.
+        let hide_cursor = !self.paused && self.replay.is_none() && self.prompt.is_none() && !self.shell.blocks_game_input();
         let (pause_menu, prompt, strings) = (&mut self.pause_menu, &mut self.prompt, self.shell.strings());
         let show_pause = self.paused && self.replay.is_none() && !self.shell.console.is_open();
         let mut picked = None;
@@ -2033,6 +2034,9 @@ impl App {
         let actions = self.shell.frame_with(&run.window, &mut run.renderer, &mut self.pads, &hud, |ctx| {
             if let Some(c) = chat.as_mut() {
                 c.ui(ctx, net.as_ref().map(|n| n.borrow()).as_deref(), &mut chat_settings, &chat_t);
+            }
+            if hide_cursor {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
             }
             if show_pause {
                 picked = pause_menu.show(ctx, &strings, &buttons);
