@@ -246,7 +246,7 @@ fn the_helicopter_sets_the_truck_down_on_a_surface_models_deck() {
     assert!(on_deck(y), "OpenMTM2 physics, a CP4 track: {y}");
     let y = heli_rest_height(deck_session("cp4", json!({})));
     assert!(on_deck(y), "CommPatch4 physics: {y}");
-    // No triangles (MTM2's physics; Classic boxes): the terrain, as in OpenMTM2.
+    // MTM2 Classic uses the deck's solid collision box to set the drop height.
     let y = heli_rest_height(deck_session("mtm2", json!({})));
-    assert!(y < 112.0, "MTM2 physics: {y}");
+    assert!(on_deck(y), "MTM2 physics: {y}");
 }
