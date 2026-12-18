@@ -308,6 +308,11 @@ impl Audio {
     fn decode(&self, name: &str) -> Option<Arc<Sample>> {
         let from = |file: crate::mixer::SoundFile| -> Option<Arc<Sample>> {
             let data = StaticSoundData::from_cursor(Cursor::new(file.bytes)).ok()?;
+            // A header-only WAV (Shenandoah's SHENANDO.WAV is 60 bytes with an empty data chunk) decodes to no frames;
+            // kira's looped transport would spin forever on a zero-length loop, so treat it as unplayable.
+            if data.frames.is_empty() {
+                return None;
+            }
             let duration = data.duration().as_secs_f64();
             let loop_s = loop_seconds(file.klp, duration, file.source_rate.map(f64::from), data.sample_rate as f64).map(|r| (r.start, r.end));
             Some(Arc::new(Sample { data, loop_s }))
@@ -358,6 +363,9 @@ impl Audio {
         let mut settings = StaticSoundSettings::new().playback_rate(o.rate.max(1e-3));
         let mut start_at = o.offset_s.max(0.0);
         let frames = data.frames.len();
+        if frames == 0 {
+            return None;
+        }
         let region = if o.looped { Some(loop_frames(loop_s, data.sample_rate, frames)) } else { None };
         if let Some(r) = region {
             settings = settings.loop_region(r.region());
@@ -781,6 +789,27 @@ mod tests {
         fn module(&self, _: &str) -> Option<Vec<u8>> {
             None
         }
+    }
+
+    /// A source whose WAV has a valid header and an empty data chunk (Shenandoah's SHENANDO.WAV).
+    struct Empty;
+    impl SampleSource for Empty {
+        fn sound(&self, _: &str, _: bool) -> Option<SoundFile> {
+            Some(SoundFile { bytes: wav(0), format: "wav", source_rate: Some(22050), klp: None })
+        }
+        fn module(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_zero_frame_sample_is_unplayable() {
+        let mut a = Audio::mock(Box::new(Empty), Volumes::default());
+        assert!(!a.has_sample("SHENANDO.WAV"));
+        assert!(a.play("SHENANDO.WAV", &PlayOptions::looped(1.0)).is_none());
+        assert!(a.play("SHENANDO.WAV", &PlayOptions::default()).is_none());
+        let pcm = Pcm { rate: 22050, channels: 1, samples: Vec::new(), loop_from_frame: None };
+        assert!(a.play_pcm(Arc::new(pcm), &PlayOptions::looped(1.0)).is_none());
     }
 
     #[test]
