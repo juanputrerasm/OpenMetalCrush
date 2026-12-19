@@ -292,9 +292,91 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
             distance: s.distance as f32,
             decay: 0.0,
             intensity: s.intensity as f32,
-            colour: f32s(tl::POOL_COLOUR),
+            colour: f32s(s.colour),
         })
         .collect()
+}
+
+/// Custom Patch: the projected colour of an existing animated TRK lamp.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeaconLamp {
+    pub lamp: usize,
+    pub colour: [f64; 3],
+}
+
+const BEACON_STRENGTH: f64 = tl::POOL_STRENGTH * 0.5;
+const BEACON_RANGE_FT: f32 = 95.0;
+const BEACON_SLOTS: usize = 4;
+
+/// Project the original beacon phases onto surrounding terrain, models and other trucks using the
+/// same surface-light and optional ray-traced visibility path as the headlights. Do not change the
+/// original sprites or beams, or invent a phase when a lamp is off.
+pub fn beacon_pools(pose: &TruckPose, list: &[tl::Lamp], beacons: &[BeaconLamp], state: &LampState, knocks: &[Knock], daylight: f64, clock_ms: f64) -> Vec<omc_render::renderer::PoolLight> {
+    let m = &pose.matrix;
+    let turn = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]) };
+    let state = LampState { cockpit: false, ..*state };
+    let active: Vec<_> = beacons.iter().filter_map(|b| {
+        let lamp = list.get(b.lamp)?;
+        let level = tl::lamp_level(lamp, &state);
+        (level > 0.0 && tl::blink_on(lamp, clock_ms)).then_some((b, lamp, level))
+    }).collect();
+    let count = active.len().max(1) as f64;
+    let individual = active.into_iter().map(|(b, lamp, level)| {
+        let knock = knocks.get(b.lamp).copied().unwrap_or_default();
+        // The ray-traced emitter is a little above the lens to avoid the cab roof occluding it.
+        let mut local = std::array::from_fn(|j| lamp.pos[j] + knock.pos[j]);
+        local[1] += 1.2;
+        let at = turn(local);
+        let spinning = lamp.spin.abs() > 1e-6;
+        let aim = if spinning {
+            tl::lamp_direction(tl::lamp_heading(lamp, clock_ms / 1000.0) + knock.heading, (lamp.pitch + knock.pitch).min(-0.35))
+        } else {
+            [0.0, -1.0, 0.0]
+        };
+        let dir = turn(aim);
+        let pos: [f64; 3] = std::array::from_fn(|j| pose.pos[j] + at[j]);
+        let target: [f64; 3] = std::array::from_fn(|j| pos[j] + dir[j] * 10.0);
+        omc_render::renderer::PoolLight {
+            vehicle: true,
+            position: f32s([pos[0], pos[1], -pos[2]]),
+            target: f32s([target[0], target[1], -target[2]]),
+            angle: if spinning { 1.35 } else { 2.35 },
+            penumbra: if spinning { 1.0 } else { 0.6 },
+            distance: BEACON_RANGE_FT,
+            decay: 0.0,
+            intensity: (BEACON_STRENGTH * level * tl::headlight_reach(daylight) / count) as f32,
+            colour: f32s(b.colour),
+        }
+    });
+    // Merge matching colour and aim into one light. The retail truck has seven rotors but only
+    // three distinct beams; this preserves all colours without seven separate GPU light queries.
+    let mut groups: Vec<omc_render::renderer::PoolLight> = Vec::new();
+    for light in individual {
+        let same = |a: &omc_render::renderer::PoolLight| {
+            let delta2: f32 = (0..3).map(|i| ((a.target[i] - a.position[i]) - (light.target[i] - light.position[i])).powi(2)).sum();
+            a.colour == light.colour && a.angle == light.angle && delta2 < 1.0
+        };
+        if let Some(group) = groups.iter_mut().find(|a| same(a)) {
+            let total = group.intensity + light.intensity;
+            let share = light.intensity / total;
+            for i in 0..3 {
+                group.position[i] += (light.position[i] - group.position[i]) * share;
+                group.target[i] += (light.target[i] - group.target[i]) * share;
+            }
+            group.intensity = total;
+        } else {
+            groups.push(light);
+        }
+    }
+    groups
+}
+
+/// Keep a bounded number of beacon lights, prioritising those nearest the camera.
+pub fn nearest_beacon_pools(mut lights: Vec<omc_render::renderer::PoolLight>, camera: [f64; 3]) -> Vec<omc_render::renderer::PoolLight> {
+    let distance = |p: &omc_render::renderer::PoolLight| (f64::from(p.position[0]) - camera[0]).hypot(f64::from(p.position[2]) + camera[2]);
+    lights.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    lights.truncate(BEACON_SLOTS);
+    lights
 }
 
 /// Custom Patch: dim only the projected rear lights, not their visible lenses.
@@ -344,6 +426,26 @@ mod tests {
     }
 
     #[test]
+    fn beacon_surface_light_follows_original_phases_and_colours() {
+        let lamp = tl::Lamp { kind: -1, pos: [1.0, 8.0, 2.0], spin: std::f64::consts::TAU, ms_on: 300.0, ms_off: 700.0, ..Default::default() };
+        let beacons = [BeaconLamp { lamp: 0, colour: [1.0, 0.0, 0.0] }, BeaconLamp { lamp: 1, colour: [0.0, 0.0, 1.0] }];
+        let lamps = [lamp, tl::Lamp { spin: 0.0, ..lamp }];
+        let state = LampState { night: true, cockpit: true, ..Default::default() };
+        let p = pose(10.0);
+        let on = beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 0.0);
+        assert_eq!(on.len(), 2);
+        assert_eq!(on[0].colour, [1.0, 0.0, 0.0]);
+        assert_eq!(on[1].colour, [0.0, 0.0, 1.0]);
+        assert!(on.iter().all(|l| l.vehicle && l.position[1] > 8.0 && l.position[2] == -12.0));
+        assert!((on.iter().map(|l| f64::from(l.intensity)).sum::<f64>() - BEACON_STRENGTH).abs() < 1e-6);
+        assert!(beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 300.0).is_empty());
+        assert!(beacon_pools(&p, &lamps, &beacons, &LampState::default(), &[], 0.0, 0.0).is_empty());
+        let turned = beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 250.0);
+        assert!(turned[0].target[0] > on[0].target[0]);
+        assert_eq!(turned[1].target, on[1].target);
+    }
+
+    #[test]
     fn rear_lights_follow_switch_brake_and_reverse_even_in_cockpit() {
         let tail = tl::Lamp { kind: 1, pos: [2.0, 3.0, -8.0], ..Default::default() };
         let reverse = tl::Lamp { kind: 5, ..tail };
@@ -365,6 +467,35 @@ mod tests {
     }
 
     #[test]
+    fn coloured_headlights_reach_the_renderer_in_races_and_replays() {
+        let head = tl::Lamp { kind: 0, cone_length: 75.0, cone_base: 0.7, cone_rim: 11.0, radius: 1.25, ..Default::default() };
+        let red = tl::Lamp { beam_tone: Some([1.0, 0.0, 0.0]), ..head };
+        let blue = tl::Lamp { beam_tone: Some([0.0, 0.0, 1.0]), ..head };
+        let p = pose(40.0);
+        let state = LampState { lamps: 2, night: true, ..Default::default() };
+        let draws = truck_lamps(0, &p, &[red, blue, head], &state, &[], [0.0, 0.0, 100.0], 0.0, Some(RichLamps { daylight: 0.0, air: 1.0 }));
+        assert_eq!(draws.len(), 3);
+        assert!(draws.iter().all(|d| d.beam.is_some()));
+        assert_eq!(draws[0].tone, [1.0, 0.0, 0.0]);
+        assert_eq!(draws[1].tone, [0.0, 0.0, 1.0]);
+        assert_eq!(draws[2].tone, [1.0, 0.92, 0.8]);
+        let trucks = [pool_truck(&p, 2, &[red]), pool_truck(&pose(80.0), 2, &[blue]), pool_truck(&pose(120.0), 2, &[head])];
+        for rich in [false, true] {
+            let pools = ground_pools(&trucks, rich, 7, [0.0; 3]);
+            assert_eq!(pools[0].colour, [1.0, 0.0, 0.0]);
+            assert_eq!(pools[1].colour, [0.0, 0.0, 1.0]);
+            assert_eq!(pools[2].colour, f32s(tl::POOL_COLOUR));
+            assert_eq!(pools[0].intensity, pools[1].intensity);
+            assert_eq!(pools[1].intensity, pools[2].intensity);
+            assert_eq!(pools[3].intensity, 0.0);
+        }
+        let replay = tl::PoolTruck { own_pool: false, matrix: None, ..trucks[0] };
+        let pools = ground_pools(&[replay], true, 7, [0.0; 3]);
+        assert_eq!(pools[0].colour, [1.0, 0.0, 0.0]);
+        assert_eq!(pools[0].distance, tl::DEFAULT_POOL_DISTANCE as f32);
+    }
+
+    #[test]
     fn the_pools_are_in_the_scene_only_while_a_lamp_is_lit() {
         let head = tl::Lamp { kind: 0, pos: [1.0, 3.0, 8.0], cone_length: 75.0, cone_base: 0.5, cone_rim: 10.0, ..Default::default() };
         let trucks = [pool_truck(&pose(40.0), 0, &[head]), pool_truck(&pose(80.0), 0, &[head])];
@@ -379,9 +510,8 @@ mod tests {
         let lit = [pool_truck(&pose(40.0), 2, &[head]), trucks[1]];
         let day = ground_pools(&lit, true, 0, [0.0; 3]);
         assert_eq!(day.len(), 4);
-        // By day a lit pool stays faint, under a tenth of the pools' strength (0.25 at OpenMTM2's 2.4; PR #13 raised it).
-        let faint = (0.25 / 2.4 * tl::POOL_STRENGTH) as f32;
-        assert!(day[0].intensity > 0.0 && day[0].intensity < faint && day[1..].iter().all(|p| p.intensity == 0.0));
-        assert!((f64::from(day[0].distance) - 75.0 * tl::POOL_REACH).abs() < 1e-3, "its cones' length times POOL_REACH");
+        let day_strength = tl::POOL_STRENGTH * tl::headlight_reach(omc_rules::weather::weather_look(0).light);
+        assert!((f64::from(day[0].intensity) - day_strength).abs() < 1e-6 && day[1..].iter().all(|p| p.intensity == 0.0));
+        assert!((f64::from(day[0].distance) - head.cone_length * tl::POOL_REACH).abs() < 1e-3, "the configured pool reach");
     }
 }

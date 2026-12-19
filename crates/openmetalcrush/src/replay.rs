@@ -238,6 +238,7 @@ pub struct ReplayScene<'a> {
     pub lamps: &'a [Vec<omc_rules::truck_lights::Lamp>],
     /// Each model's 4x4 Evolution lens groups' glows (`RaceLooks::truck_glows`).
     pub glows: &'a [Vec<(usize, f64)>],
+    pub beacons: &'a [Vec<crate::race_looks::BeaconLamp>],
     /// Options, Effects, for what the trucks throw up ("Replay effects" with "Rich particles": `effects`).
     pub flags: crate::race_effects::Flags,
     /// "Truck lamps", with the weather's daylight (`race_looks::truck_lamps`).
@@ -790,24 +791,33 @@ impl ReplayView {
         let headlights = omc_rules::weather::weather_look(s.weather).headlights;
         let lit = omc_rules::truck_lights::weather_lamps(s.weather);
         let lamp_state = omc_rules::truck_lights::LampState { lamps: omc_rules::truck_lights::lamps_at_start(lit), night: headlights, ..Default::default() };
-        // The pools on the ground (replay.js `weatherScene.update`): the weather's lamps on every truck, the game's pool.
+        // Preserve the replay's original pool geometry, but use the truck's authored headlight colour.
         let pool_trucks: Vec<omc_rules::truck_lights::PoolTruck> = poses
             .iter()
-            .flatten()
-            .map(|p| omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, pool: None, matrix: None })
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let p = p.as_ref()?;
+                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(list));
+                Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, pool, matrix: None })
+            })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, s.rich_lamps.is_some(), s.weather, camera.position);
         // The sparks' light in the dark (tire-effects.js `sparkLight`).
         pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
         let mut lamps = Vec::new();
         let mut glows = Vec::new();
+        let mut beacons = Vec::new();
         for (k, (i, pose)) in poses.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i, p))).enumerate() {
             let Some(list) = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)) else { continue };
             lamps.extend(crate::race_looks::truck_lamps(k, pose, list, &lamp_state, self.bodies.knocks(i), camera.position, self.clock * 1000.0, s.rich_lamps));
+            if let Some((rich, b)) = s.rich_lamps.zip(self.slot_models.get(i).and_then(|m| s.beacons.get(*m))).filter(|(_, b)| !b.is_empty()) {
+                beacons.extend(crate::race_looks::beacon_pools(pose, list, b, &lamp_state, self.bodies.knocks(i), rich.daylight, self.clock * 1000.0));
+            }
             if let Some(g) = self.slot_models.get(i).and_then(|m| s.glows.get(*m)).filter(|g| !g.is_empty()) {
                 glows.extend(crate::race_looks::evo_glows(k, pose, list, g, &lamp_state, camera.position, self.clock * 1000.0));
             }
         }
+        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
         // Dust, tracks, spray and sparks, as in the race, read off the film (replay.js `tireFx.update`, `hit`): only as
         // the film plays forward; played backward, or jumped about in, nothing new is thrown. The port's own with "Rich
         // particles", the game's without (`classic`).

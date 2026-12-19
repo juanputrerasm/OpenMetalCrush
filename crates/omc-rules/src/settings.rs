@@ -519,6 +519,9 @@ pub struct Settings {
     /// Mouse wheel zoom is independent of mouse look.
     pub mouse_wheel_zoom: bool,
     pub mouse_wheel_zoom_reverse: bool,
+    /// Shared keyboard/gamepad Look Back behavior for each camera group.
+    pub momentary_cockpit_look_back: bool,
+    pub momentary_external_look_back: bool,
     pub free_look_invert: bool,
     pub free_look_hold: bool,
     pub free_look_drag: bool,
@@ -747,6 +750,8 @@ impl Default for Settings {
             free_look: true,
             mouse_wheel_zoom: true,
             mouse_wheel_zoom_reverse: false,
+            momentary_cockpit_look_back: true,
+            momentary_external_look_back: true,
             free_look_invert: false,
             free_look_hold: false,
             free_look_drag: false,
@@ -1368,6 +1373,17 @@ mod tests {
         assert!(load(json!({ "version": 13, "view": 1, "groundBoxGrain": true })).ground_box_grain);
         assert_eq!(d.cpr_skill, CprSkill::Rookie);
         assert!(d.free_look);
+    }
+
+    #[test]
+    fn look_back_modes_default_to_hold_and_persist_independently() {
+        let old = load(json!({ "freeLook": false }));
+        assert!(old.momentary_cockpit_look_back && old.momentary_external_look_back);
+        for (cockpit, external) in [(true, true), (true, false), (false, true), (false, false)] {
+            let settings = Settings { momentary_cockpit_look_back: cockpit, momentary_external_look_back: external, ..Default::default() };
+            let saved = Settings::from_json(&settings.to_json());
+            assert_eq!((saved.momentary_cockpit_look_back, saved.momentary_external_look_back), (cockpit, external));
+        }
     }
 
     #[test]

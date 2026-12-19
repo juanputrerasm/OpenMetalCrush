@@ -164,7 +164,7 @@ pub struct App {
     last_drawn_ms: Option<f64>,
     /// The display's refresh interval, ms, and when it was last asked of the monitor.
     refresh_ms: (Option<f64>, Option<Instant>),
-    /// The last frame's time since the one before as the FPS counter takes it, seconds (`counted_frame_ms`).
+    /// Real elapsed time between redraws for the FPS counter, independent of the simulation clock.
     counted_dt: f64,
     /// The harness's weather change was made (`OMC_SHOT_WEATHER`).
     weather_shot: bool,
@@ -800,7 +800,7 @@ impl App {
             return;
         }
         if !combination && (b.is("viewForward", &name) || b.is("viewBackward", &name)) {
-            self.rig.select_direction(b.is("viewBackward", &name));
+            self.rig.press_direction(b.is("viewBackward", &name));
             return;
         }
         // A watched race: B the free camera, Left and Right the truck watched (not in GOLD's slew mode).
@@ -1270,12 +1270,14 @@ impl App {
         let refresh = vsync.then_some(()).and(self.refresh_ms.0).zip(last).and_then(|(interval, last)| omc_rules::frame_limit::refresh_time(now_ms, last, interval));
         let ms = omc_rules::frame_limit::frame_time(refresh, last.unwrap_or(f64::NEG_INFINITY), now_ms);
         self.last_drawn_ms = Some(ms);
-        // The FPS counter's time: under the frame rate limit a frame on the refreshes either side of the interval reads
-        // as the interval (`counted_frame_ms`).
-        let since = last.map_or(0.0, |last| ms - last);
-        let counted = omc_rules::frame_limit::counted_frame_ms(since, limit_ms(&self.args, &self.shell.settings), refresh.and(self.refresh_ms.0));
-        self.counted_dt = (counted / 1e3).min(0.1);
         (ms, last)
+    }
+
+    /// Custom Patch: FIFO presentation still supplies V-sync. Also pace rendering to the actual display refresh
+    /// so a compositor or driver that lets submissions run ahead cannot leave the race running uncapped.
+    fn pacing_interval_ms(&self) -> f64 {
+        let hz = self.refresh_ms.0.map(|ms| 1000.0 / ms);
+        display_limit_ms(&self.args, &self.shell.settings, hz)
     }
 
     /// One frame (race.js `loop`).
@@ -1283,6 +1285,12 @@ impl App {
         let began = Instant::now();
         self.sync_strings();
         let gap_ms = self.last_frame_began.map_or(0.0, |t| (began - t).as_secs_f64() * 1e3);
+        // Count real time, including waits and stalls, rather than snapped or clamped simulation time.
+        self.counted_dt = gap_ms / 1000.0;
+        // Apply the setting before the replay/video early returns as well as in a live race.
+        if let Some(run) = self.run.as_mut() {
+            run.renderer.set_vsync(wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.shell.settings.vsync));
+        }
         // The frame's time (frame-limit.js `frameTime`): with V-sync on, the display's refresh the frame is drawn for, not
         // the moment its code started, which moves a few ms with whatever ran before it while the pictures are still a
         // whole refresh apart. The race is drawn at it, and moved by it.
@@ -1334,7 +1342,7 @@ impl App {
         let (mut said, mut keep) = (None, None);
         let pad_zoom = self.pads.pad().filter(|_| self.pad_driving()).map_or(0.0, |p| self.gamepad.camera(Some(p), &self.pad_settings.bindings).zoom);
         self.gold.pad_zoom(pad_zoom);
-        self.overlay = self.gold.frame(dt, &self.name, self.triangles_loaded, 0, &mut said, &mut keep);
+        self.overlay = self.gold.frame(dt, self.counted_dt, &self.name, self.triangles_loaded, 0, &mut said, &mut keep);
         if let Some(f) = self.flyer.as_ref().filter(|f| f.enabled() && f.list_shown()) {
             self.overlay.push(f.list_title());
             self.overlay.extend(f.key_lines());
@@ -1365,21 +1373,29 @@ impl App {
         let camera_held = |id: &str| self.keyboard.held(id) || pad.is_some_and(|p| {
             omc_rules::input::pad_bindings::pad_held(&p.pressed, ps.bindings.buttons(id))
         });
+        // The shared behavior checkboxes take effect immediately when Options is closed mid-race.
+        self.rig.settings.momentary_cockpit_look_back = self.shell.settings.momentary_cockpit_look_back;
+        self.rig.settings.momentary_external_look_back = self.shell.settings.momentary_external_look_back;
         let camera_keys = if camera_input {
             ViewKeys {
+                race_direction_controls: true,
                 view_left: camera_held("viewLeft"),
                 view_right: camera_held("viewRight"),
                 camera_up: camera_held("cameraUp"),
                 camera_down: camera_held("cameraDown"),
                 zoom_in: camera_held("zoomIn"),
                 zoom_out: camera_held("zoomOut"),
-                shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
+                // GOLD's legacy zoom keys are only available in solo races. Outside Z-mode, Shift
+                // is just an ordinary key and must not disable keyboard or gamepad camera tilt.
+                legacy_zoom_shift: self.net.is_none() && self.gold.legacy_zoom_shift(
+                    self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
+                ),
                 look_forward: camera_held("viewForward"),
-                // External direction changes are latched on the press, not while held.
-                look_back: self.rig.view == 0 && camera_held("viewBackward"),
+                look_back: camera_held("viewBackward"),
             }
         } else {
-            ViewKeys::default()
+            // A blocked input (pause, chat, or other UI) also releases a temporary rear view.
+            ViewKeys { race_direction_controls: true, ..Default::default() }
         };
         let held = self.keyboard.sample();
         let mut drive = drive_input(held, pad_sample, ps.steering);
@@ -1796,10 +1812,13 @@ impl App {
             .map(|(i, p)| crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice())))
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
+        // Use exactly the same frame clock for the beacon's visible lamps and surface illumination.
+        self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
         pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
         // Custom patch: reserve at most four rear lights, nearest the camera first.
         let mut rear_pools = Vec::new();
+        let mut beacons = Vec::new();
         if self.shell.settings.truck_lamps {
             let daylight = omc_rules::weather::weather_look(self.weather).light;
             let mut rear = Vec::new();
@@ -1810,16 +1829,20 @@ impl App {
                     lamps: self.lamps.get(i).copied().unwrap_or(0),
                     braking: tf.is_some_and(|t| t.brake_rear > omc_rules::truck_lights::BRAKE_ON),
                     reverse: tf.is_some_and(|t| t.gear == 2),
+                    night: omc_rules::weather::weather_look(self.weather).headlights,
                     ..Default::default()
                 };
                 rear.extend(crate::race_looks::rear_pools(pose, list, &state, self.body_dents.knocks(i), daylight, self.lamp_clock_ms));
+                if let Some(b) = self.slot_models.get(i).and_then(|&m| self.looks.truck_beacons.get(m)).filter(|b| !b.is_empty()) {
+                    beacons.extend(crate::race_looks::beacon_pools(pose, list, b, &state, self.body_dents.knocks(i), daylight, self.lamp_clock_ms));
+                }
             }
             let distance = |p: &omc_render::renderer::PoolLight| (p.position[0] as f64 - camera.position[0]).hypot(p.position[2] as f64 + camera.position[2]);
             rear.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
             rear_pools.extend(rear.into_iter().take(4));
         }
+        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
-        self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
         let looks = crate::race_looks::frame_looks(
@@ -2225,8 +2248,10 @@ impl App {
             }
         }
         // The FPS counter, over half a second.
-        self.fps.0 += dt;
-        self.fps.1 += 1;
+        self.fps.0 += self.counted_dt;
+        if !stats.skipped && self.counted_dt > 0.0 {
+            self.fps.1 += 1;
+        }
         if self.fps.2.elapsed().as_secs_f64() >= 0.5 {
             self.fps_shown = Some(self.fps.1 as f64 / self.fps.0.max(1e-6));
             self.fps = (0.0, 0, Instant::now());
@@ -2611,14 +2636,20 @@ impl ApplicationHandler for App {
                 }
             }
             // Drawn once due under Options' frame rate limit (`FramePacer`).
-            WindowEvent::RedrawRequested if self.run.is_some() && self.pacer.take(limit_ms(&self.args, &self.shell.settings), self.launched) => self.frame(event_loop),
+            WindowEvent::RedrawRequested if self.run.is_some() => {
+                let interval = self.pacing_interval_ms();
+                if self.pacer.take(interval, self.launched) {
+                    self.frame(event_loop);
+                }
+            }
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(r) = &self.run {
-            self.pacer.ask(limit_ms(&self.args, &self.shell.settings), self.launched, event_loop, &r.window, r.renderer.surface_hidden());
+            let interval = self.pacing_interval_ms();
+            self.pacer.ask(interval, self.launched, event_loop, &r.window, r.renderer.surface_hidden());
         }
     }
 
@@ -2921,6 +2952,7 @@ impl App {
             trucks: &self.truck_models,
             lamps: &self.looks.truck_lamps,
             glows: &self.looks.truck_glows,
+            beacons: &self.looks.truck_beacons,
             flags: crate::race_effects::Flags::of(&self.shell.settings),
             rich_lamps: self.shell.settings.truck_lamps.then(|| crate::race_looks::RichLamps::in_weather(self.weather)),
             ground_down: self.ground_clock.down,
@@ -3059,8 +3091,8 @@ impl App {
                     if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
                         match action {
                             "recenterCamera" => self.rig.recenter_camera(),
-                            "viewForward" => self.rig.select_direction(false),
-                            "viewBackward" => self.rig.select_direction(true),
+                            "viewForward" => self.rig.press_direction(false),
+                            "viewBackward" => self.rig.press_direction(true),
                             _ => {}
                         }
                     }
@@ -3577,20 +3609,25 @@ pub(crate) fn limit_ms(args: &Args, settings: &omc_rules::settings::Settings) ->
     omc_rules::frame_limit::limit_interval_ms(settings)
 }
 
+/// Custom Patch: combine the user's explicit limit with a V-sync pacing ceiling at the current monitor's refresh.
+/// Hidden render/benchmark jobs have no display to synchronize to. If the visible window's refresh is unknown,
+/// use 60 Hz until the OS supplies a valid value. The actual FIFO present mode remains enabled separately.
+pub(crate) fn display_limit_ms(args: &Args, settings: &omc_rules::settings::Settings, refresh_hz: Option<f64>) -> f64 {
+    let limit = limit_ms(args, settings);
+    if args.hidden() || !wanted_vsync(args.vsync, args.bench.is_some(), settings.vsync) {
+        return limit;
+    }
+    let hz = refresh_hz.filter(|hz| hz.is_finite() && *hz > 0.0).unwrap_or(60.0);
+    limit.max(1000.0 / hz)
+}
+
 /// The menus' highest frame rate (user, 2026-11-28): a menu screen has nothing that needs more, and an uncapped one
 /// keeps a GPU busy for nothing.
 pub(crate) const MENU_FPS_MAX: f64 = 75.0;
 
-/// The menus' frame interval in ms: Options' frame rate limit when it is lower, else `MENU_FPS_MAX`. With V-sync on a
-/// display at `MENU_FPS_MAX` or under already holds them there, and the cap is left out: the limiter would skip a
-/// refresh that came a little early.
+/// The menus respect the lowest of the display ceiling (if V-sync is on), the explicit limit, and MENU_FPS_MAX.
 pub(crate) fn menu_limit_ms(args: &Args, settings: &omc_rules::settings::Settings, refresh_hz: Option<f64>) -> f64 {
-    let limit = limit_ms(args, settings);
-    let vsync = wanted_vsync(args.vsync, args.bench.is_some(), settings.vsync);
-    if vsync && refresh_hz.is_some_and(|hz| hz > 0.0 && hz <= MENU_FPS_MAX + 0.5) {
-        return limit;
-    }
-    limit.max(1000.0 / MENU_FPS_MAX)
+    display_limit_ms(args, settings, refresh_hz).max(1000.0 / MENU_FPS_MAX)
 }
 
 /// The window's display refresh rate, Hz, when the system says it.
@@ -3631,12 +3668,15 @@ mod key_tests {
         let args = crate::cli::parse(std::iter::empty()).unwrap();
         let mut s = omc_rules::settings::Settings::default();
         let cap = 1000.0 / 75.0;
+        s.vsync = false;
         assert!((menu_limit_ms(&args, &s, Some(144.0)) - cap).abs() < 1e-9);
         assert!((menu_limit_ms(&args, &s, None) - cap).abs() < 1e-9);
-        // V-sync on a 60 or 75 Hz display: the display holds the menus there, no limiter.
+        // V-sync on a 60 or 75 Hz display: the software ceiling backs up FIFO.
         s.vsync = true;
-        assert_eq!(menu_limit_ms(&args, &s, Some(60.0)), 0.0);
-        assert_eq!(menu_limit_ms(&args, &s, Some(74.97)), 0.0);
+        assert!((menu_limit_ms(&args, &s, Some(60.0)) - 1000.0 / 60.0).abs() < 1e-9);
+        assert!((menu_limit_ms(&args, &s, Some(74.97)) - 1000.0 / 74.97).abs() < 1e-9);
+        assert!((menu_limit_ms(&args, &s, Some(144.0)) - cap).abs() < 1e-9);
+        assert!((menu_limit_ms(&args, &s, None) - 1000.0 / 60.0).abs() < 1e-9);
         s.vsync = false;
         assert!((menu_limit_ms(&args, &s, Some(60.0)) - cap).abs() < 1e-9);
         s.fps_limit = true;
@@ -3644,6 +3684,44 @@ mod key_tests {
         assert!((menu_limit_ms(&args, &s, Some(144.0)) - 1000.0 / 30.0).abs() < 1e-9);
         s.fps_limit_value = 144;
         assert!((menu_limit_ms(&args, &s, Some(144.0)) - cap).abs() < 1e-9);
+    }
+
+    #[test]
+    fn vsync_caps_the_race_at_the_current_monitor_even_if_the_driver_runs_ahead() {
+        let mut args = crate::cli::parse(std::iter::empty()).unwrap();
+        let mut s = omc_rules::settings::Settings::default();
+        s.vsync = true;
+        s.fps_limit = false;
+        // Simulate an unblocked, extremely fast redraw loop on common monitor refresh rates.
+        for hz in [59.94, 60.0, 75.0, 120.0, 144.0, 165.0, 240.0] {
+            let interval = display_limit_ms(&args, &s, Some(hz));
+            assert!((interval - 1000.0 / hz).abs() < 1e-9);
+            let mut limiter = omc_rules::frame_limit::FrameLimiter::default();
+            let count = (0..100_000).filter(|i| limiter.take(*i as f64 / 10.0, interval)).count();
+            assert!((count as f64 / 10.0 - hz).abs() <= 0.2, "{hz}: {count}");
+        }
+        for hz in [None, Some(f64::NAN), Some(0.0)] {
+            assert_eq!(display_limit_ms(&args, &s, hz), 1000.0 / 60.0);
+        }
+        // The existing explicit limiter wins if lower; it may not exceed the display with V-sync on.
+        s.fps_limit = true;
+        s.fps_limit_value = 30;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 1000.0 / 30.0);
+        s.fps_limit_value = 144;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 1000.0 / 60.0);
+        s.vsync = false;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 1000.0 / 144.0);
+        s.fps_limit = false;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 0.0);
+        // Command-line overrides and hidden runs keep working.
+        args.vsync = Some(true);
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 1000.0 / 60.0);
+        args.hidden = true;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 0.0);
+        args.hidden = false;
+        args.vsync = Some(false);
+        s.vsync = true;
+        assert_eq!(display_limit_ms(&args, &s, Some(60.0)), 0.0);
     }
 
     #[test]

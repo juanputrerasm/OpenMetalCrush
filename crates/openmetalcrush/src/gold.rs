@@ -103,6 +103,12 @@ impl Gold {
         self.z_mode || self.z_cameras
     }
 
+    /// Custom Patch: Shift reserves the vertical camera controls only while legacy Z-mode zoom is available.
+    /// The plain Shift key must not suppress camera tilt in normal driving.
+    pub fn legacy_zoom_shift(&self, shift_held: bool) -> bool {
+        shift_held && self.z_keys()
+    }
+
     fn zoom_text(&self) -> String {
         format!("Zoom {}x", (self.zoom() * 100.0).round() / 100.0)
     }
@@ -281,7 +287,7 @@ impl Gold {
     }
 
     /// Per frame (`afterRender` and `stepHold`): the held zoom, and the overlay's lines (FRAME's rate, Z mode's panel).
-    pub fn frame(&mut self, dt: f64, level: &str, triangles: u64, models: usize, flash: &mut Option<String>, keep: &mut Option<f64>) -> Vec<String> {
+    pub fn frame(&mut self, dt: f64, counted_dt: f64, level: &str, triangles: u64, models: usize, flash: &mut Option<String>, keep: &mut Option<f64>) -> Vec<String> {
         if dt > 0.0 {
             let shift = self.down.contains("ShiftLeft") || self.down.contains("ShiftRight");
             if self.hold_way != 0.0 && !(self.z_keys() && (self.z_mode || shift)) {
@@ -317,7 +323,9 @@ impl Gold {
                     *keep = Some(self.zoom_value);
                 }
             }
-            self.frame_s += (dt - self.frame_s) * 0.1;
+        }
+        if counted_dt > 0.0 {
+            self.frame_s += (counted_dt - self.frame_s) * 0.1;
         }
         let mut lines = Vec::new();
         if self.fps {
@@ -398,6 +406,24 @@ mod tests {
         typed(&mut g, "GOLD", &mut ask);
         assert!(!g.slew && g.autopilot == 0);
         assert!(sent.iter().any(|s| s == "Autopilot(Some(0))") && sent.iter().any(|s| s == "Slew(Some(false))"));
+    }
+
+    #[test]
+    fn shift_only_reserves_camera_tilt_when_z_zoom_is_enabled() {
+        let mut g = Gold::new(false, ZOOM_ONE);
+        assert!(!g.legacy_zoom_shift(false));
+        assert!(!g.legacy_zoom_shift(true), "normal racing must not reserve Shift");
+        g.gold = true;
+        assert!(!g.legacy_zoom_shift(true), "GOLD alone is not Z-mode");
+        g.z_mode = true;
+        assert!(g.legacy_zoom_shift(true));
+        assert!(!g.legacy_zoom_shift(false), "preserve the existing unshifted camera handling");
+        g.z_mode = false;
+        assert!(!g.legacy_zoom_shift(true), "leaving Z-mode restores normal camera controls");
+
+        let option = Gold::new(true, ZOOM_ONE);
+        assert!(option.legacy_zoom_shift(true), "the Z-mode cameras option keeps legacy Shift zoom");
+        assert!(!option.legacy_zoom_shift(false));
     }
 
     #[test]

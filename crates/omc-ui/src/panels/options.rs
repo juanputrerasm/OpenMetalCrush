@@ -288,18 +288,15 @@ impl OptionsPanel {
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
-        // The ordinary Options pages keep their original size. Keys uses the available screen height (up to
-        // a comfortable desktop maximum) and a wide, compact two-column layout. Scroll remains available on
-        // small windows or with larger UI fonts.
+        // Every Options page shares the larger Keys dialog geometry. The active tab and sub-tab
+        // never affect the window size or position. Scroll remains available on small windows or
+        // with larger UI fonts.
         let screen = ctx.content_rect();
-        let margin = ctx.global_style().spacing.window_margin.sum();
-        let keys_page = TABS.get(self.tab).copied() == Some("Keys");
-        let (max_width, max_height, edge) = if keys_page { (1320.0, 1200.0, 24.0) } else { (820.0, 560.0, 32.0) };
-        // The title bar over the content (a line of text and its padding).
-        let title_h = 28.0;
+        let (max_width, max_height, edge) = (1320.0, 1200.0, 24.0);
+        // egui 0.37 fixed_size is the outer size, including frame and title bar.
         let size = egui::vec2(
-            ((screen.width() - edge).min(max_width) - margin.x).max(160.0),
-            ((screen.height() - edge - title_h).min(max_height) - margin.y).max(120.0),
+            (screen.width() - edge).clamp(1.0, max_width),
+            (screen.height() - edge).clamp(1.0, max_height),
         );
         egui::Window::new(t.s("Options"))
             .id(Id::unique("omc-options"))
@@ -610,6 +607,7 @@ impl OptionsPanel {
                         row(ui, &t.s("Direct Camera Selection"), Some(&hint), |ui| {
                             ui.add(egui::Label::new("1-0 / Numpad 1-0").truncate()).on_hover_text(hint.as_str());
                         });
+                        look_back_options(ui, t, &mut self.draft);
                     }
                     control_heading(ui, &t.s(action.group.label()));
                     group = Some(action.group);
@@ -643,11 +641,12 @@ impl OptionsPanel {
         for id in pad_actions() {
             let action = ACTIONS.iter().find(|a| a.id == id).expect("pad action has a shared label");
             if group != Some(action.group) {
-                control_heading(ui, &t.s(action.group.label()));
-                if action.group == ActionGroup::Camera {
+                if group == Some(ActionGroup::Camera) {
+                    look_back_options(ui, t, s);
                     ui.checkbox(&mut s.pad_camera_rotation, t.s("Enable Right Stick Camera Control"))
                         .on_hover_text(t.s("Disables both axes of the right stick for camera rotation only. Camera buttons, zoom and quick chat still work."));
                 }
+                control_heading(ui, &t.s(action.group.label()));
                 group = Some(action.group);
             }
             let label = action.label;
@@ -1489,7 +1488,18 @@ const JSON: &[FileFilter<'static>] = &[("Settings", &["json"])];
 
 const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
 
-/// The Keys section headings use a separate real bold face, keeping the normal binding rows compact.
+/// Both device pages edit these same two camera behavior settings.
+fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {
+    control_heading(ui, &t.s("Camera Behavior"));
+    ui.checkbox(&mut s.momentary_cockpit_look_back, t.s("Momentary Look Back (Cockpit)"));
+    ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind you from the cockpit; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
+    ui.add_space(5.0);
+    ui.checkbox(&mut s.momentary_external_look_back, t.s("Momentary Look Back (External Views)"));
+    ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind the truck in external views; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
+    ui.add_space(5.0);
+}
+
+/// The section headings use a separate real bold face, keeping the ordinary rows compact.
 fn control_heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     let size = egui::TextStyle::Body.resolve(ui.style()).size + 2.0;
@@ -1622,37 +1632,49 @@ mod tests {
         }
     }
 
-    /// Every tab and sub-tab drawn once, headless.
-    /// The dialog is never wider or taller than the window, and stays centred on it (`.options-modal`), whatever the
-    /// tab and however long its hints.
+    /// Cycle through every Options page and sub-page without changing the outer dialog.
+    /// The large shared rectangle stays centred and fits small screens, too.
     #[test]
     fn the_dialog_fits_the_window_on_every_page() {
         let mut host = Host::default();
         let strings = Strings::default();
+        let subs = [("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
         for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (900.0, 600.0), (640.0, 480.0)] {
             let ctx = Context::default();
             OptionsPanel::install_fonts(&ctx);
             let mut panel = OptionsPanel::new();
             panel.open(&Settings::default(), &mut host, None, None);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
-            for (tab, name) in TABS.iter().enumerate() {
+            let mut reference: Option<egui::Rect> = None;
+            // Include a second visit to Game after cycling all pages.
+            for tab in (0..TABS.len()).chain(std::iter::once(0)) {
+                let name = TABS[tab];
+                let count = subs.iter().find(|(page, _)| *page == name).map(|(_, n)| *n).unwrap_or(1);
                 panel.tab = tab;
-                for _ in 0..3 {
-                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-                    let mut out = ctx.run_pass(input, |ctx| {
-                        panel.show(ctx, &strings, &mut host);
-                    });
-                    out.textures_delta.clear();
+                for sub in 0..count {
+                    panel.sub.insert(name, sub);
+                    for _ in 0..3 {
+                        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                        let mut out = ctx.run_pass(input, |ctx| {
+                            panel.show(ctx, &strings, &mut host);
+                        });
+                        out.textures_delta.clear();
+                    }
+                    let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
+                    assert!(screen.contains_rect(rect), "{name}/{sub} at {w}x{h}: {rect:?}");
+                    assert!(rect.width() <= 1321.0, "{name}/{sub}: {rect:?}");
+                    if w >= 1280.0 && h >= 720.0 {
+                        assert!(rect.width() > 1000.0, "{name}/{sub} should use the wider dialog: {rect:?}");
+                        assert!(rect.height() >= (h - 56.0).min(1200.0), "{name}/{sub} should use nearly all available height: {rect:?}");
+                    }
+                    assert!((rect.center().x - w / 2.0).abs() < 1.0, "{name}/{sub} not centred: {rect:?}");
+                    if let Some(first) = reference {
+                        assert!((rect.min - first.min).length() <= 1.0 && (rect.max - first.max).length() <= 1.0,
+                            "{name}/{sub} at {w}x{h} moved or resized the dialog: first={first:?}, current={rect:?}");
+                    } else {
+                        reference = Some(rect);
+                    }
                 }
-                let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
-                assert!(screen.contains_rect(rect), "{name} at {w}x{h}: {rect:?}");
-                let max_width = if *name == "Keys" { 1320.0 } else { 820.0 };
-                assert!(rect.width() <= max_width + 1.0, "{name}: {rect:?}");
-                if *name == "Keys" && w >= 1280.0 && h >= 720.0 {
-                    assert!(rect.width() > 1000.0, "Keys should use the wider dialog: {rect:?}");
-                    assert!(rect.height() >= (h - 56.0).min(1200.0), "Keys should use nearly all available height: {rect:?}");
-                }
-                assert!((rect.center().x - w / 2.0).abs() < 1.0, "{name} not centred: {rect:?}");
             }
         }
     }

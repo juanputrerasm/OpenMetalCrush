@@ -45,6 +45,8 @@ pub struct Lamp {
     pub cone_rim: f64,
     /// The lens bitmap's radius, feet.
     pub radius: f64,
+    /// Explicit coloured headlight cone art; None preserves the standard warm-white beam and pool.
+    pub beam_tone: Option<[f64; 3]>,
 }
 
 /// What a lamp's brightness depends on: the switch, the brakes, the gear, the viewer sitting in this truck's cockpit,
@@ -203,7 +205,7 @@ pub fn lens_faces_viewer(light: &Lamp, viewer: [f64; 3]) -> bool {
 /// reversing lamp's white; none for another kind, which keeps its art's colour.
 pub fn lamp_tone(light: &Lamp) -> Option<[f64; 3]> {
     match light.kind {
-        0 | 3 => Some([1.0, 0.92, 0.8]),
+        0 | 3 => Some(light.beam_tone.unwrap_or([1.0, 0.92, 0.8])),
         1 => Some([1.0, 0.045, 0.02]),
         5 => Some([1.0, 0.97, 0.92]),
         _ => None,
@@ -304,6 +306,7 @@ pub struct HeadlightPool {
     pub dir: [f64; 3],
     pub angle: f64,
     pub reach: f64,
+    pub colour: [f64; 3],
 }
 
 /// `headlightPool`: none for a truck whose lamps throw no beam.
@@ -329,7 +332,13 @@ pub fn headlight_pool(lights: &[Lamp]) -> Option<HeadlightPool> {
     let cone_length = lamps.iter().map(|l| l.cone_length).fold(f64::NEG_INFINITY, f64::max);
     let angle = lamps.iter().map(|l| (l.cone_rim.max(l.cone_base) + spread).atan2(l.cone_length)).fold(f64::NEG_INFINITY, f64::max);
     // Custom patch: broaden the surface pool without changing the visible lamp cone or its aim.
-    Some(HeadlightPool { pos, dir, angle: (angle * 2.5).clamp(0.85, std::f64::consts::PI / 3.0), reach: cone_length * POOL_REACH })
+    // Keep the existing single pool and its intensity. For mixed colours, blend the selected lamps in linear RGB.
+    let colour = if lamps.iter().any(|l| l.beam_tone.is_some()) {
+        std::array::from_fn(|k| lamps.iter().map(|l| l.beam_tone.unwrap_or(POOL_COLOUR)[k]).sum::<f64>() / n)
+    } else {
+        POOL_COLOUR
+    };
+    Some(HeadlightPool { pos, dir, angle: (angle * 2.5).clamp(0.85, std::f64::consts::PI / 3.0), reach: cone_length * POOL_REACH, colour })
 }
 
 /// Custom patch: stronger surface illumination, independent of the visible beam and lens glow.
@@ -377,6 +386,7 @@ pub struct PoolSlot {
     pub angle: f64,
     pub distance: f64,
     pub intensity: f64,
+    pub colour: [f64; 3],
 }
 
 /// `placeHeadlightPools`: whether the pools are shown (all of them while any is lit, none while none is: a shader
@@ -401,7 +411,7 @@ pub fn place_headlight_pools(trucks: &[PoolTruck], env: &PoolEnv, slots: usize) 
                 let turn = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]) };
                 let (at, way, far) = (turn(pool.pos), turn(pool.dir), pool.reach);
                 let (x, y, z) = (t.pos[0] + at[0], t.pos[1] + at[1], t.pos[2] + at[2]);
-                return PoolSlot { position: [x, y, -z], target: [x + way[0] * far, y + way[1] * far, -(z + way[2] * far)], angle: pool.angle, distance: far, intensity: reach };
+                return PoolSlot { position: [x, y, -z], target: [x + way[0] * far, y + way[1] * far, -(z + way[2] * far)], angle: pool.angle, distance: far, intensity: reach, colour: pool.colour };
             }
             let (fx, fz) = (t.heading.sin(), t.heading.cos());
             PoolSlot {
@@ -410,6 +420,7 @@ pub fn place_headlight_pools(trucks: &[PoolTruck], env: &PoolEnv, slots: usize) 
                 angle: DEFAULT_POOL_ANGLE,
                 distance: DEFAULT_POOL_DISTANCE,
                 intensity: reach,
+                colour: t.pool.map_or(POOL_COLOUR, |p| p.colour),
             }
         })
         .collect();
@@ -607,7 +618,7 @@ mod tests {
     }
 
     // tests/lamp-knock.test.mjs
-    const HEADLIGHT: Lamp = Lamp { kind: 0, pos: [1.0, 3.0, 8.0], heading: 0.0, pitch: 0.0, spin: 0.0, ms_on: 0.0, ms_off: 0.0, cone_length: 75.0, cone_base: 0.0, cone_rim: 0.0, radius: 0.5 };
+    const HEADLIGHT: Lamp = Lamp { kind: 0, pos: [1.0, 3.0, 8.0], heading: 0.0, pitch: 0.0, spin: 0.0, ms_on: 0.0, ms_off: 0.0, cone_length: 75.0, cone_base: 0.0, cone_rim: 0.0, radius: 0.5, beam_tone: None };
 
     #[test]
     fn a_lamp_near_the_zone_turns_and_moves_one_farther_is_left_alone() {

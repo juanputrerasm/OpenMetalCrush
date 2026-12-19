@@ -29,6 +29,8 @@ pub fn rig_settings(s: &Settings, camera_system: Option<&str>) -> RigSettings {
         short_view_cycle: s.short_view_cycle.then(|| s.short_views.clone()),
         camera_clearance: s.camera_clearance,
         follow_slope: s.camera_follow_slope,
+        momentary_cockpit_look_back: s.momentary_cockpit_look_back,
+        momentary_external_look_back: s.momentary_external_look_back,
         chase_fov: Some(s.chase_fov),
         tilt_swap: s.camera_tilt_swap,
         inertia_lens: s.inertia_lens,
@@ -146,10 +148,12 @@ mod tests {
         assert_eq!(draw_distance_ft(&s), 256.0 * 32.0);
         s.short_view_cycle = true;
         s.camera_tilt_swap = true;
+        s.momentary_external_look_back = false;
         let r = rig_settings(&s, Some("mtm2"));
         assert_eq!(r.camera_system, "mtm2");
         assert_eq!(r.short_view_cycle, Some(vec![0, 1, 2]));
         assert!(r.tilt_swap);
+        assert!(r.momentary_cockpit_look_back && !r.momentary_external_look_back);
         let p = PadSettings::of(&s);
         assert!((p.rumble_strength - 0.7).abs() < 1e-9);
     }
