@@ -29,6 +29,8 @@ pub struct Quad {
     pub dst: [f32; 4],
     pub color: [u8; 4],
     pub smooth: bool,
+    /// Turn the sampled image a quarter turn counterclockwise inside dst.
+    pub rotate_ccw: bool,
     pub clip: Option<[f32; 4]>,
 }
 

@@ -24,6 +24,7 @@ pub struct ChatLine {
     pub from: Option<u32>,
     pub name: String,
     pub text: String,
+    pub priority: bool,
     pub private: bool,
     pub team: bool,
     pub quick: bool,

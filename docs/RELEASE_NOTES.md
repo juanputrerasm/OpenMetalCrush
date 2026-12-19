@@ -1,3 +1,19 @@
+# OpenMetalCrush · Unreleased
+
+## Classic menus
+
+- Use the funnels on the Races screen to search by name or narrow the list by track type. Hide either
+  filter to browse without it, then reopen it to pick up where you left off. Your choices survive a restart.
+- In Multiplayer, look for a green exclamation mark beside high-priority messages. The checkbox plays a
+  different sound when you turn priority on or off. Private messages appear in blue.
+- In the Garage, click a tire or suspension label to change the setting. A wheel nut marks your selection.
+- Hover over buttons for silent visual feedback. The new window controls activate when you release the
+  mouse button, so you can drag away to cancel.
+
+# OpenMetalCrush 0.8.0
+
+- The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
+
 # OpenMetalCrush 0.7.5
 
 OpenMetalCrush is a desktop port of OpenMTM2, the open reimplementation of Monster Truck Madness 2. It is written

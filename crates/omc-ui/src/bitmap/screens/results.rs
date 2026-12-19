@@ -10,7 +10,7 @@ use crate::bitmap::context::{MenuContext, PreviewRequest, RaceResults};
 use crate::bitmap::context::GameData;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
-use crate::bitmap::ui::{colors, FontKind, Ui, HARD_SHADOW};
+use crate::bitmap::ui::{colors, Align, FontKind, Ui, HARD_SHADOW};
 use omc_rules::catalog::Catalog;
 use omc_rules::hall_of_fame::{add_entry, HallEntry};
 use omc_rules::profile::record_race;
@@ -114,6 +114,7 @@ pub fn note_text(note: &str, ctx: &MenuContext) -> String {
 
 pub struct Results {
     cheered: bool,
+    reveal_player: bool,
 }
 
 impl Results {
@@ -122,7 +123,7 @@ impl Results {
         let summit = ctx.results.is_some_and(|r| r.request.mode == "summit");
         // The crowd cheers while the player's win is shown (0x519212).
         let cheered = crowd_cheers(me, summit) && !ctx.data.settings.sound.muted;
-        Results { cheered }
+        Results { cheered, reveal_player: true }
     }
 }
 
@@ -163,20 +164,28 @@ impl Screen for Results {
         } else {
             ([172.0, 80.0], [172.0, 134.0], [476.0, 80.0], [476.0, 134.0], [24.0, 80.0, 140.0, 106.0], [328.0, 80.0, 140.0, 106.0])
         };
-        // `.stage-panel-firstName` and the others: 15 px Arial on 25 px lines in #f4e66a over the art, 13 px on 18 px
+        // `.stage-panel-firstName` and the others: 15 px Arial on 25 px lines in yellow over the art, 13 px on 18 px
         // lines on the modern stage; `.winner-label` white, at least 46 px wide.
         let (font, lh) = if out.art { (FontKind::ArialPx(15, false), 25.0) } else { (FontKind::ArialPx(13, false), 18.0) };
+        let yellow = winner_color(out.art);
+        let displayed_cells = |r: &ResultRow| {
+            let mut cells = winner_cells(r, summit, extension, req.laps, req.difficulty as i32, pts(r));
+            if out.art {
+                for i in [5, 6] { cells[i] = short_time(&cells[i]).to_owned(); }
+            }
+            cells
+        };
         for (row, name_at, stats_at) in [(sorted.first(), first_name, first_stats), (sorted.get(1), second_name, second_stats)] {
             let Some(r) = row else { continue };
-            let c = winner_cells(r, summit, extension, req.laps, req.difficulty as i32, pts(r));
+            let c = displayed_cells(r);
             for (i, l) in [r.name.clone(), r.truck_name.clone(), ctx.tr(&c[3])].iter().enumerate() {
-                ui.text_shadowed(font, name_at[0], name_at[1] + i as f32 * lh, l, WINNER, HARD_SHADOW);
+                ui.text_shadowed(font, name_at[0], name_at[1] + i as f32 * lh, l, yellow, HARD_SHADOW);
             }
             let p = if c[4].is_empty() { pts(r).unwrap_or(0).to_string() } else { c[4].clone() };
             let lap = if c[6].is_empty() { "-".to_string() } else { c[6].clone() };
             let time = if c[5].is_empty() { "-".to_string() } else { ctx.tr(&c[5]) };
             for (i, (label, value)) in [("Points", p), ("Lap", lap), ("Time", time)].iter().enumerate() {
-                winner_stat(ui, font, [stats_at[0], stats_at[1] + i as f32 * lh], &ctx.tr(label), value);
+                winner_stat(ui, font, [stats_at[0], stats_at[1] + i as f32 * lh], &ctx.tr(label), value, yellow);
             }
         }
         // First place crowned on the globe, second standing in the garage, drawn once (`createPreviewSlot`).
@@ -214,33 +223,23 @@ impl Screen for Results {
         let cells: Vec<Vec<String>> = sorted
             .iter()
             .map(|r| {
-                let mut c = winner_cells(r, summit, extension, req.laps, req.difficulty as i32, pts(r)).to_vec();
+                let mut c = displayed_cells(r).to_vec();
                 for i in [0, 3, 5] {
                     c[i] = ctx.tr(&c[i]);
                 }
                 if r.left {
                     c[1] = ctx.t("<<1>> (autopilot)", &[&c[1]]);
                 }
-                if out.art {
-                    c[0] = String::new();
-                }
                 c
             })
             .collect();
         let player_row = sorted.iter().position(|r| r.player);
-        // `.winners-table`: 10 px.
-        ui.list_in(FontKind::Px(10), "results.table", table, &cells, &COLS[..6], player_row, true);
         if out.art {
-            // The place icons in the first column.
-            let rh = ui.line_height(FontKind::Px(10)) + 3.0;
-            for (i, r) in sorted.iter().enumerate().take((table[3] / rh) as usize) {
-                if let Some(img) = ctx.art.ui_image(&format!("RESULT{}", r.place)) {
-                    let h = rh.min(img.height as f32);
-                    ui.picture_fit(&img, [table[0] + 3.0, table[1] + i as f32 * rh, 40.0, h]);
-                } else {
-                    ui.text(FontKind::Body, table[0] + 3.0, table[1] + i as f32 * rh + 1.0, &ctx.tr(&ordinal(r.place)), colors::WHITE);
-                }
-            }
+            let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", sorted[k].place));
+            ui.list_rows(FontKind::Px(12), "results.table", table, &cells, &COLS[..6], player_row, true, self.reveal_player, Some(&mut icon));
+            self.reveal_player = false;
+        } else {
+            ui.list_in(FontKind::Px(10), "results.table", table, &cells, &COLS[..6], player_row, true);
         }
         // A mode's breakdown of the player's score (Freestyle's categories), under the table (`.result-detail`: a grid
         // of 170 px columns at least, 10 px apart, 11 px, #f2c14e, 4 px below).
@@ -256,7 +255,11 @@ impl Screen for Results {
             below = top + me.detail.len().div_ceil(cols) as f32 * lh + 2.0;
         }
         if let Some(n) = &res.note {
-            ui.text(FontKind::Small, table[0], below, &note_text(n, ctx), colors::GOLD);
+            if out.art {
+                ui.text_in_shadowed(FontKind::PxBold(11), [table[0], below.max(389.0), table[2], 17.0], &note_text(n, ctx), colors::GOLD, Align::Left, HARD_SHADOW);
+            } else {
+                ui.text(FontKind::Small, table[0], below, &note_text(n, ctx), colors::GOLD);
+            }
         }
         Nav::Stay
     }
@@ -266,14 +269,23 @@ impl Screen for Results {
 const DETAIL: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
 
 /// The Winner's Circle's yellow (`.stage-panel-firstName`).
-pub const WINNER: [u8; 4] = [0xf4, 0xe6, 0x6a, 255];
+pub fn winner_color(art: bool) -> [u8; 4] {
+    if art { [255, 255, 0, 255] } else { [0xf4, 0xe6, 0x6a, 255] }
+}
+
+pub fn short_time(value: &str) -> &str {
+    match value.as_bytes() {
+        [b'0', b'0'..=b'9', b':', ..] => &value[1..],
+        _ => value,
+    }
+}
 
 /// A `.winner-line` with its `.winner-label`: the label white, then the value in the yellow.
-pub fn winner_stat(ui: &mut Ui, font: FontKind, at: [f32; 2], label: &str, value: &str) {
+pub fn winner_stat(ui: &mut Ui, font: FontKind, at: [f32; 2], label: &str, value: &str, yellow: [u8; 4]) {
     let label = format!("{label}: ");
     let w = ui.text_width(font, &label).max(46.0);
     ui.text_shadowed(font, at[0], at[1], &label, colors::WHITE, HARD_SHADOW);
-    ui.text_shadowed(font, at[0] + w, at[1], value, WINNER, HARD_SHADOW);
+    ui.text_shadowed(font, at[0] + w, at[1], value, yellow, HARD_SHADOW);
 }
 
 /// The columns under the headings RESULTS.BMP paints.
@@ -282,6 +294,12 @@ const COLS: [f32; 7] = [47.0, 95.0, 146.0, 90.0, 57.0, 55.0, 70.0];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standings_trim_only_minute_padding() {
+        assert_eq!(["00:21.50", "01:05.25", "10:05.25", "0/3", "DQ", ""].map(short_time),
+            ["0:21.50", "1:05.25", "10:05.25", "0/3", "DQ", ""]);
+    }
 
     #[test]
     fn points_follow_the_places() {

@@ -254,6 +254,7 @@ pub struct Chat {
     pub name: String,
     pub text: String,
     pub private: bool,
+    pub priority: bool,
     /// A quick message (0x0d).
     pub quick: bool,
     /// Ours, shown here as sent.
@@ -852,13 +853,13 @@ impl LegacySession {
                 let text = format!("{} has joined team {}.", self.players[who].name, u64::from(team) + 1);
                 self.notice("joinTeam", text, None);
             }
-            Packet::Chat { private, text, .. } => {
+            Packet::Chat { private, text, flag } => {
                 let name = self.players[who].name.clone();
-                self.emit(LegacyEvent::Chat(Chat { from, name, text, private: private != 0, quick: false, own: false }));
+                self.emit(LegacyEvent::Chat(Chat { from, name, text, private: private != 0, priority: flag != 0, quick: false, own: false }));
             }
             Packet::Quick { text } => {
                 let name = self.players[who].name.clone();
-                self.emit(LegacyEvent::Chat(Chat { from, name, text, private: false, quick: true, own: false }));
+                self.emit(LegacyEvent::Chat(Chat { from, name, text, private: false, priority: false, quick: true, own: false }));
             }
             Packet::Ridicule { n } => {
                 let name = self.players[who].name.clone();
@@ -1006,17 +1007,21 @@ impl LegacySession {
     }
     /// `chat(text, to)`: to everyone, or privately to one player (0x80), 81 characters at most; shown here too.
     pub fn chat(&mut self, text: &str, to: Option<u32>) {
+        self.chat_priority(text, to, false);
+    }
+
+    pub fn chat_priority(&mut self, text: &str, to: Option<u32>, priority: bool) {
         let t: String = text.chars().take(81).collect();
-        self.send(to, Packet::Chat { flag: 0, private: u8::from(to.is_some()), text: t.clone() });
+        self.send(to, Packet::Chat { flag: u8::from(priority), private: u8::from(to.is_some()), text: t.clone() });
         let name = self.local().name.clone();
-        self.emit(LegacyEvent::Chat(Chat { from: self.me, name, text: t, private: to.is_some(), quick: false, own: true }));
+        self.emit(LegacyEvent::Chat(Chat { from: self.me, name, text: t, private: to.is_some(), priority, quick: false, own: true }));
     }
     /// `quick(text)`: a quick message (0x0d, the game's `<<1>> says "<<2>>"`), 43 characters at most; shown here too.
     pub fn quick(&mut self, text: &str) {
         let t: String = text.chars().take(43).collect();
         self.send(None, Packet::Quick { text: t.clone() });
         let name = self.local().name.clone();
-        self.emit(LegacyEvent::Chat(Chat { from: self.me, name, text: t, private: false, quick: true, own: true }));
+        self.emit(LegacyEvent::Chat(Chat { from: self.me, name, text: t, private: false, priority: false, quick: true, own: true }));
     }
     /// `canTeamChat()`: never in a classic game.
     pub fn can_team_chat(&self) -> bool {

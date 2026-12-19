@@ -168,6 +168,7 @@ pub fn corner_right(ui: &Ui, ctx: &MenuContext) -> f32 {
 pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     let backdrop = if ui.skin == Skin::Classic { spec.backdrop.and_then(|b| ctx.art.ui_image(b)) } else { None };
     let art = backdrop.is_some();
+    let show_pods = spec.options && matches!(spec.current, Some(BarAction::Drivers | BarAction::Races));
     if !art {
         ui.skin = Skin::Modern;
     }
@@ -186,7 +187,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let title = ctx.tr(spec.title);
         let (mut font, title) = if spec.plain_title { (FontKind::TitlePlain, title) } else { (FontKind::Title, title.to_uppercase()) };
         // A title too long for the room left of the corner buttons (a translation) is drawn smaller to fit.
-        let corner = if spec.options { ui.utility_rect(10.0, &ctx.tr("POD Manager"))[0] } else { ui.window_rect()[0] };
+        let corner = if show_pods { ui.utility_rect(10.0, &ctx.tr("POD Manager"))[0] } else { ui.options_rect()[0] };
         let corner = if spec.bar == Bar::None { corner - 120.0 } else { corner };
         let room = corner - 22.0 - 12.0;
         let wide = ui.text_width(font, &title);
@@ -207,8 +208,23 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         if art && *modern_only {
             continue;
         }
-        let enabled = *act != BarAction::Go || spec.go_enabled;
-        let style = if art {
+        let current = art && spec.current == Some(*act);
+        let enabled = (*act != BarAction::Go || spec.go_enabled) && !current;
+        let ignition = match *button {
+            "startWeb" => Some(62.0), "startDemo" => Some(214.0), "startManual" => Some(382.0), _ => None,
+        };
+        let sheet = if art {
+            match *button {
+                _ if ignition.is_some() => Some("SMREDBTN"),
+                "driver" => Some("DRVRGBTN"), "races" => Some("RACESBTN"), "garage" => Some("GARAGBTN"),
+                "multi" => Some("MULTIBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
+                "hall" => Some("HALLGBTN"), "replay" => Some("REPLYBTN"), "startDriver" => Some("ODRIVBTN"),
+                _ => None,
+            }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
+        } else { None };
+        let style = if art && matches!(*button, "go" | "startDriver" | "hall") {
+            ButtonStyle::AnimatedGo
+        } else if art {
             ButtonStyle::Hotspot
         } else {
             ButtonStyle::Bar { current: spec.current == Some(*act), go: *button == "go", primary: *button == "startDriver" }
@@ -216,40 +232,60 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         // The buttons' sounds (`data-menu-sound`): GO and Race Again GOOFF, the Web Page an ordinary press, the others
         // STARTOFF.
         let sound = match act {
+            _ if art && ignition.is_some() => super::ui::IGNITION_SOUND,
             BarAction::Go | BarAction::Again => "GOOFF",
             BarAction::Web => super::ui::PRESS_SOUND,
             _ => "STARTOFF",
         };
-        if ui.button_sound(&format!("bar.{button}"), button_rect(button), &ctx.tr(label), style, enabled, sound) {
+        let mut rect = button_rect(button);
+        if let Some(x) = ignition.filter(|_| art) {
+            rect = [x, 405.0, 50.0, 50.0];
+        } else if sheet.is_some() {
+            let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
+            rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
+            // Bilinear filtering spreads the bright baked bevel half a texel into the black gutter.
+            // Cover it under the current tab without moving the sprite or its hit target.
+            if current && matches!(*button, "driver" | "races" | "garage" | "multi") {
+                ui.fill([x - 0.5, rect[1] - 0.5, rect[2] + 1.0, rect[3] + 1.0], [0, 0, 0, 255]);
+            }
+        }
+        if ui.button_art(&format!("bar.{button}"), rect, &ctx.tr(label), style, enabled, sound, sheet.as_ref()) {
             action = Some(*act);
         }
     }
-    // `.stage-utilities` 10 px from the top right; `.stage-back` 96 px from the right.
-    // The X that quits the game at the corner of every screen, Options left of it (OMC only, user 2026-11-30 and
-    // 2026-12-03): `ui.quit` makes the menus ask whether to quit.
-    if ui.button("frame.quit", ui.quit_rect(), "X", ButtonStyle::Close, true) {
+    // The window controls share a fixed row above Options.
+    let exit = art.then(|| ctx.art.ui_image("EXITBTN")).flatten();
+    let style = if exit.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Close };
+    if ui.button_art("frame.quit", ui.quit_rect(), "X", style, true, super::ui::PRESS_SOUND, exit.as_ref()) {
         ui.quit = true;
     }
-    // Between Options and the X on every screen (OMC only, user 2026-12-14): full screen or windowed, as F11.
+    if art {
+        if let Some(img) = ctx.art.ui_image("MINIMIZE") {
+            if ui.button_art("frame.minimize", ui.classic_corner(1), &ctx.tr("Minimize"), ButtonStyle::Hotspot, true, super::ui::PRESS_SOUND, Some(&img)) {
+                ctx.actions.push(MenuAction::Minimize);
+            }
+        }
+    }
+    // Full screen or windowed, as F11.
     let window_label = ctx.tr(if ctx.fullscreen { "Windowed" } else { "Fullscreen" });
-    if ui.button("frame.window", ui.window_rect(), &window_label, ButtonStyle::Window { fullscreen: ctx.fullscreen }, true) {
+    let window = art.then(|| ctx.art.ui_image(if ctx.fullscreen { "RESTBTN" } else { "MAXBTN" })).flatten();
+    let style = if window.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Window { fullscreen: ctx.fullscreen } };
+    if ui.button_art("frame.window", ui.window_rect(), &window_label, style, true, super::ui::PRESS_SOUND, window.as_ref()) {
         ctx.actions.push(MenuAction::ToggleFullscreen);
     }
-    // Options is the gear left of the window button, and POD Manager takes Options' old place (OMC only, user
-    // 2026-12-14).
     let options = ctx.tr("Options");
-    if spec.options && ui.button("frame.options", ui.gear_rect(), &options, ButtonStyle::Gear, true) {
+    let options_art = (art && spec.options).then(|| ctx.art.ui_image("OPTNBTN")).flatten();
+    if spec.options && ui.button_art("frame.options", ui.options_rect(), &options, ButtonStyle::Options, true, super::ui::PRESS_SOUND, options_art.as_ref()) {
         ctx.actions.push(MenuAction::OpenOptions);
     }
     let pods = ctx.tr("POD Manager");
-    if spec.options && ui.button("frame.pods", ui.utility_rect(10.0, &pods), &pods, ButtonStyle::Utility, true) {
+    if show_pods && ui.button("frame.pods", ui.utility_rect(10.0, &pods), &pods, ButtonStyle::Utility, true) {
         ctx.actions.push(MenuAction::OpenPodManager);
     }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    // Left of POD Manager, however long a language words it.
     let back_label = ctx.tr("Back");
-    let back_right = corner_right(ui, ctx);
+    let back_right = if show_pods { corner_right(ui, ctx) } else { 10.0 };
     if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {
         back = true;
     }

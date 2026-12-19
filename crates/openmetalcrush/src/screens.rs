@@ -81,7 +81,18 @@ impl ArtCache {
 
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
-        self.image(format!("ui:{}", name.to_uppercase()), |v| ui_art::ui_image(v, name))
+        self.image(format!("ui:{}", name.to_uppercase()), |v| {
+            let image = ui_art::ui_image(v, name);
+            // Prefer custom POD strips, with built-in art for the extra window controls.
+            let bundled: &[u8] = match name {
+                "MAXBTN" => include_bytes!("../../../assets/ui/MAXBTN.png"),
+                "RESTBTN" => include_bytes!("../../../assets/ui/RESTBTN.png"),
+                "OPTNBTN" => include_bytes!("../../../assets/ui/OPTNBTN.png"),
+                _ => return image,
+            };
+            image.filter(|i| if name == "OPTNBTN" { i.width >= 80 && i.height >= 76 } else { i.width == 20 && i.height >= 80 })
+                .or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())
+        })
     }
     fn track_picture(&mut self, stem: &str) -> Option<Image> {
         self.image(format!("track:{}", stem.to_uppercase()), |v| ui_art::track_picture(v, stem))
@@ -764,6 +775,11 @@ impl Game {
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
         match a {
             MenuAction::StartRace(req) => self.start_loading(req),
+            MenuAction::Minimize => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(true);
+                }
+            }
             MenuAction::ToggleFullscreen => {
                 if let Some(w) = &self.window {
                     w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) });
@@ -784,6 +800,7 @@ impl Game {
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
+                    ui.options.has_results = self.results.is_some();
                     ui.open_options(window, &mut self.pads, &adapter, &settings, None, None, false);
                 }
             }
@@ -792,6 +809,7 @@ impl Game {
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
+                    ui.options.has_results = self.results.is_some();
                     ui.open_options(window, &mut self.pads, &adapter, &settings, Some("Extensions"), Some(&id), false);
                 }
             }
@@ -981,6 +999,7 @@ impl Game {
             }
             PanelAction::Go(s) => {
                 let route = match s {
+                    PanelScreen::WinnersCircle => Route::Results,
                     PanelScreen::HallOfFame => Route::Hall,
                     PanelScreen::Start => Route::Start,
                     PanelScreen::About => Route::About,
@@ -1570,7 +1589,7 @@ fn result_rows(view: &omc_sim::session::RaceView, built: &Built, catalog: &Catal
 
 /// The menus' frame as the renderer's 2D layer.
 fn to_layer(d: &DrawList) -> Layer2d {
-    let q = |x: &omc_ui::bitmap::draw::Quad| Sprite { image: x.image, src: x.src, dst: x.dst, color: x.color, smooth: x.smooth, clip: x.clip };
+    let q = |x: &omc_ui::bitmap::draw::Quad| Sprite { rotate_ccw: x.rotate_ccw, image: x.image, src: x.src, dst: x.dst, color: x.color, smooth: x.smooth, clip: x.clip };
     Layer2d {
         images: d.images.iter().map(|i| SpriteImage { id: i.id, width: i.width, height: i.height, rgba: i.rgba.clone() }).collect(),
         under: d.under.iter().map(q).collect(),
@@ -1595,8 +1614,8 @@ fn open_url(url: &str) {
 /// A key as the menus read it.
 fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
     Some(match code {
-        KeyCode::ArrowUp => Key::Nav(NavPress::Move(Dir::Up)),
-        KeyCode::ArrowDown => Key::Nav(NavPress::Move(Dir::Down)),
+        KeyCode::ArrowUp => Key::Arrow(Dir::Up),
+        KeyCode::ArrowDown => Key::Arrow(Dir::Down),
         KeyCode::ArrowLeft => Key::Nav(NavPress::Move(Dir::Left)),
         KeyCode::ArrowRight => Key::Nav(NavPress::Move(Dir::Right)),
         KeyCode::Enter | KeyCode::NumpadEnter => Key::Nav(NavPress::Accept),
@@ -1668,8 +1687,14 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some([position.x as f32, position.y as f32]);
+                if self.input.down { self.input.drag_path.push(self.cursor); }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                if self.input.down { self.input.drag_path.push(None); }
+            }
             // A key or a click skips a start video, Escape the rest of them.
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat && self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
                 if let Some(m) = self.menu_sound.as_mut() {
@@ -1686,7 +1711,9 @@ impl ApplicationHandler for Game {
                 self.input.down = state == ElementState::Pressed;
                 if state == ElementState::Pressed {
                     self.input.pressed = true;
+                    self.input.drag_path.clear();
                 }
+                self.input.drag_path.push(self.cursor);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.input.wheel += match delta {
@@ -1759,7 +1786,7 @@ mod tests {
 
     #[test]
     fn idle_menus_draw_only_a_new_picture() {
-        let quad = omc_ui::bitmap::draw::Quad { image: 1, src: [0.0; 4], dst: [0.0, 0.0, 10.0, 10.0], color: [255; 4], smooth: false, clip: None };
+        let quad = omc_ui::bitmap::draw::Quad { rotate_ccw: false, image: 1, src: [0.0; 4], dst: [0.0, 0.0, 10.0, 10.0], color: [255; 4], smooth: false, clip: None };
         let image = Image::new(1, 1, 1, vec![0; 4]);
         let list = |dst_x: f32, img: &Image| {
             let mut d = DrawList::default();

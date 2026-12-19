@@ -85,11 +85,11 @@ struct Layout {
 impl Layout {
     /// The classic art's places (DRIVER.BMP's boxes).
     const CLASSIC: Layout = Layout {
-        name: [35.0, 156.0, 184.0, 26.0],
-        skill: [35.0, 217.0, 184.0, 26.0],
+        name: [36.0, 160.0, 181.0, 26.0],
+        skill: [36.0, 221.0, 181.0, 26.0],
         message: [35.0, 280.0, 184.0, 52.0],
-        truck: [354.0, 156.0, 242.0, 26.0],
-        preview: [354.0, 199.0, 242.0, 184.0],
+        truck: [355.0, 160.0, 239.0, 25.0],
+        preview: [355.0, 201.0, 239.0, 180.0],
         foot: None,
         labels: [("Player Name", [35.0, 134.0, 184.0, 18.0]), ("Skill Level", [35.0, 195.0, 184.0, 18.0]), ("Select Truck", [354.0, 134.0, 242.0, 18.0])],
     };

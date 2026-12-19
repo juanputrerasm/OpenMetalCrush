@@ -2,7 +2,7 @@
 //! on the art, the picked entry's driver, truck and figures, and its truck crowned in the preview opening. The
 //! tournaments that were finished are listed after the tracks.
 
-use super::results::{winner_stat, WINNER};
+use super::results::{short_time, winner_color, winner_stat};
 use super::Screen;
 use crate::bitmap::context::{MenuContext, PreviewRequest};
 use crate::bitmap::menus::Nav;
@@ -39,11 +39,16 @@ impl Screen for Hall {
         let names: Vec<String> = self.boards.iter().map(|b| b.1.clone()).collect();
         if ui.select("hall.tracks", [82.0, 401.0, 181.0, 25.0], &names, &mut self.track, !names.is_empty()) {
             self.selected = 0;
+            ui.scroll_list_to("hall.table", 0);
         }
         let Some((file, _, mode)) = self.boards.get(self.track).cloned() else { return Nav::Stay };
         let rows = top_for(&ctx.data.hall, &file, &mode);
         self.selected = self.selected.min(rows.len().saturating_sub(1));
-        let skill = |d: i32| usize::try_from(d).ok().and_then(|d| DIFFICULTIES.get(d)).map(|s| ctx.tr(s)).unwrap_or_default();
+        let skill = |ctx: &MenuContext, d: i32| usize::try_from(d).ok().and_then(|d| DIFFICULTIES.get(d)).map(|s| ctx.tr(s)).unwrap_or_default();
+        let time = |seconds: f64| {
+            let text = format_race_time(seconds);
+            if out.art { short_time(&text).to_owned() } else { text }
+        };
         let cells: Vec<Vec<String>> = rows
             .iter()
             .enumerate()
@@ -52,9 +57,9 @@ impl Screen for Hall {
                     ctx.tr(&ordinal(i as u32 + 1)),
                     e.name.clone(),
                     ctx.catalog.truck_name(&e.truck),
-                    skill(e.difficulty),
+                    skill(ctx, e.difficulty),
                     if e.points > 0.0 { (e.points as i64).to_string() } else { String::new() },
-                    if e.time > 0.0 { format_race_time(e.time) } else { String::new() },
+                    if e.time > 0.0 { time(e.time) } else { String::new() },
                 ]
             })
             .collect();
@@ -70,23 +75,29 @@ impl Screen for Hall {
                 x += w;
             }
         }
-        // `.hall-results`: 11 px.
-        let ev = ui.list_in(FontKind::Px(11), "hall.table", table, &cells, &[54.0, 120.0, 149.0, 125.0, 60.0], Some(self.selected), true);
+        let widths = [54.0, 120.0, 149.0, 125.0, 60.0];
+        let ev = if out.art {
+            let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", k + 1));
+            ui.list_rows(FontKind::Px(12), "hall.table", table, &cells, &widths, Some(self.selected), true, false, Some(&mut icon))
+        } else {
+            ui.list_in(FontKind::Px(11), "hall.table", table, &cells, &widths, Some(self.selected), true)
+        };
         if let Some(k) = ev.clicked {
             self.selected = k;
         }
         if let Some(e) = entry {
             // `.stage-panel-hallInfo` and `.stage-panel-hallStats`: 15 px Arial on 25 px lines in the Winner's Circle's
             // yellow, the labels white (hall.js `showSelected`).
+            let yellow = winner_color(out.art);
             let (font, lh) = (FontKind::ArialPx(15, false), 25.0);
-            for (i, line) in [e.name.clone(), ctx.catalog.truck_name(&e.truck), skill(e.difficulty)].iter().enumerate() {
-                ui.text_shadowed(font, 62.0, 137.0 + i as f32 * lh, line, WINNER, HARD_SHADOW);
+            for (i, line) in [e.name.clone(), ctx.catalog.truck_name(&e.truck), skill(ctx, e.difficulty)].iter().enumerate() {
+                ui.text_shadowed(font, 62.0, 137.0 + i as f32 * lh, line, yellow, HARD_SHADOW);
             }
-            winner_stat(ui, font, [227.0, 137.0], &ctx.tr("Points"), &(e.points as i64).to_string());
-            let t = if e.time > 0.0 { format_race_time(e.time) } else { String::new() };
-            winner_stat(ui, font, [227.0, 137.0 + 2.0 * lh], &ctx.tr("Time"), &t);
+            winner_stat(ui, font, [227.0, 137.0], &ctx.tr("Points"), &(e.points as i64).to_string(), yellow);
+            let t = if e.time > 0.0 { time(e.time) } else { String::new() };
+            winner_stat(ui, font, [227.0, 137.0 + 2.0 * lh], &ctx.tr("Time"), &t, yellow);
             if !e.truck.is_empty() {
-                ctx.preview = Some(PreviewRequest { truck: e.truck.clone(), rect: [398.0, 75.0, 194.0, 146.0], mode: "crown", control: Default::default() });
+                ctx.preview = Some(PreviewRequest { truck: e.truck.clone(), rect: if out.art { [397.0, 74.0, 194.0, 145.0] } else { [398.0, 75.0, 194.0, 146.0] }, mode: "crown", control: Default::default() });
             }
         }
         Nav::Stay

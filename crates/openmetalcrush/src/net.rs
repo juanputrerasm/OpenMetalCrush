@@ -583,10 +583,10 @@ impl Net {
                 self.out.push(NetOut::Go(Route::NetConnect));
             }
             NetRequest::ApplyRaceConfig => self.apply_race_config(env),
-            NetRequest::Chat { text, to } => {
+            NetRequest::Chat { text, to, priority } => {
                 let text = text.trim().to_string();
                 if let (false, Some(g)) = (text.is_empty(), self.game.as_mut()) {
-                    g.session.chat(&text, to);
+                    if priority { g.session.priority_chat(&text, to); } else { g.session.chat(&text, to); }
                 }
             }
             NetRequest::Go => {
@@ -947,7 +947,7 @@ impl Net {
                     if c.private && !c.own {
                         g.last_private = Some((c.from, c.name.clone()));
                     }
-                    g.say(ChatLine { from: Some(c.from), name: c.name, text: c.text, private: c.private, team: c.team, quick: c.quick, own: c.own, ..Default::default() });
+                    g.say(ChatLine { from: Some(c.from), name: c.name, text: c.text, private: c.private, priority: c.priority, team: c.team, quick: c.quick, own: c.own, ..Default::default() });
                 }
                 // `code` and `who` let the race announce a player leaving once.
                 GameEvent::Notice { code, text, name } => g.say(ChatLine { text, notice: true, code: Some(code.to_string()), who: name, ..Default::default() }),

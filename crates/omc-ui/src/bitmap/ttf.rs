@@ -523,7 +523,7 @@ impl SystemFonts {
             let Some(g) = self.glyph(&mut atlas, l.pick, l.glyph, size, blur * scale) else { continue };
             let pen = (offset[0] + (x + l.x) * scale).round();
             let dst = [pen + g.left as f32, baseline + g.top as f32, g.w as f32, g.h as f32];
-            out.push(Quad { image: PENDING_ATLAS, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth: false, clip });
+            out.push(Quad { rotate_ccw: false, image: PENDING_ATLAS, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth: false, clip });
         }
         width
     }

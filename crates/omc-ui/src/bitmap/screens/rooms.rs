@@ -319,7 +319,7 @@ impl Screen for Rooms {
             Self::net(ctx, NetRequest::RefreshRooms);
         }
         let r = if out.art { CLASSIC_REGION } else { MODERN_REGION };
-        ui.panel(r);
+        if out.art { ui.fill(r, [16, 20, 28, 255]); } else { ui.panel(r); }
         let (x, mut y, w) = (r[0] + 10.0, r[1] + 8.0, r[2] - 20.0);
         // `.net-server-row`: the server's name and address, Change server at the right.
         ui.text_in(FontKind::Bold, [x, y, w - 130.0, ROW], &rooms.server_line, colors::WHITE, Align::Left);

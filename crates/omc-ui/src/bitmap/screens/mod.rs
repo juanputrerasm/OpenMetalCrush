@@ -35,7 +35,7 @@ pub trait Screen {
 /// The screen for a route, made afresh (`router._show`).
 pub fn make(route: &Route, ctx: &mut MenuContext) -> Box<dyn Screen> {
     match route {
-        Route::Start => Box::new(start::Start),
+        Route::Start => Box::new(start::Start::default()),
         Route::Drivers => Box::new(drivers::Drivers::new(ctx)),
         Route::Races => Box::new(races::Races::new(ctx)),
         Route::Garage => Box::new(garage::Garage::new(ctx)),

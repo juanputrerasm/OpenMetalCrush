@@ -185,7 +185,7 @@ pub enum NetRequest {
     /// The host's track, laps and weather from the Races screen (`applyRaceConfig`).
     ApplyRaceConfig,
     /// A line to everyone, or privately to a player (`session.chat(text, to)`).
-    Chat { text: String, to: Option<u32> },
+    Chat { text: String, to: Option<u32>, priority: bool },
     /// GO: the host starts, a guest is Ready or not (`netGo`).
     Go,
     /// Leave the game (`leaveNet`): to the room list from a room, to Connect from a classic game.

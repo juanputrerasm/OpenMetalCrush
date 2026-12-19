@@ -119,7 +119,15 @@ pub fn ui_image(vfs: &PodSet, name: &str) -> Option<Image> {
         return None;
     }
     let bytes = vfs.read(&format!("UI\\{}.BMP", name.to_uppercase())).ok()??;
-    decode_bmp(&bytes)
+    let mut image = decode_bmp(&bytes)?;
+    if name.ends_with("BTN") {
+        for pixel in image.rgba.chunks_exact_mut(4) {
+            if pixel[..3] == [255, 0, 255] {
+                pixel[3] = 0;
+            }
+        }
+    }
+    Some(image)
 }
 
 /// `uiText`: `UI\<name>.TXT` as Latin-1 text with its line ends kept.
@@ -341,6 +349,17 @@ mod tests {
         // An install whose POD.INI names a UI.POD it no longer has keeps its fonts and loading screens.
         if let Some(start) = ui_image(&i.pods, "START") {
             assert_eq!((start.width, start.height), (640, 480));
+        }
+        for name in ["READYBTN", "NREDYBTN", "GOBTN"] {
+            if let Some(sheet) = ui_image(&i.pods, name) {
+                assert_eq!(sheet.width, 115);
+                assert!(sheet.height >= 160);
+                for frame in 0..4 {
+                    let corner = 4 * frame * 40 * sheet.width;
+                    assert_eq!(sheet.rgba[corner + 3], 0, "{name} frame {frame}");
+                    assert_eq!(sheet.rgba[corner + 4 * (20 * sheet.width + 57) + 3], 255);
+                }
+            }
         }
         let font = bitmap_font(&i.pods, "FNT1_480").expect("FNT1_480");
         assert!(font.line_height > 6 && font.glyphs.len() > 90);

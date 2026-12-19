@@ -2,8 +2,7 @@
 //!
 //! The start and menu music is SOUND\SPLASH.WAV from MUSIC.POD, with the loop points in its KLP. It plays under the
 //! menus and stops for a race; while the jukebox plays in its place it is silent. The interface sounds are UI.POD's:
-//! an ordinary button says CONOPTUP when pressed, a button may name its own sound (or "none"), and the pointer coming
-//! onto a button says MOUSEON. The bitmap menus call `play_menu_sound` with those.
+//! an ordinary button says CONOPTUP when pressed, a button may name its own sound (or "none"), and hovering is silent. The bitmap menus call `play_menu_sound` with those.
 
 use crate::mixer::{Bus, Mixer, PlayOptions, VoiceId};
 use crate::settings::SoundSettings;
@@ -13,10 +12,6 @@ pub const MENU_MUSIC: &str = "SPLASH";
 /// A button pressed, unless it names its own sound.
 pub const PRESS_SOUND: &str = "CONOPTUP";
 pub const PRESS_GAIN: f64 = 0.6;
-/// The pointer coming onto a button.
-pub const HOVER_SOUND: &str = "MOUSEON";
-pub const HOVER_GAIN: f64 = 0.35;
-
 /// Play a menu sound, unless muted or the button's sound is "none" (`playMenuSound`).
 pub fn play_menu_sound(mixer: &mut dyn Mixer, settings: &SoundSettings, name: &str, gain: f64) -> Option<VoiceId> {
     if settings.volumes.muted || name.is_empty() || name == "none" {

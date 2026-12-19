@@ -116,6 +116,7 @@ pub trait PanelHost {
 /// A screen the Options footer leaves for (after asking about unsaved changes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
+    WinnersCircle,
     HallOfFame,
     Start,
     About,

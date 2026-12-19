@@ -206,7 +206,7 @@ impl Menus {
             Multi => self.go(if ctx.net.game.is_some() { Route::Multiplayer } else { Route::NetConnect }, true, ctx),
             Continue => self.go(Route::Races, true, ctx),
             Demo => self.go_demo(ctx),
-            Web => ctx.actions.push(MenuAction::OpenUrl("https://openmtm2.github.io".into())),
+            Web => ctx.actions.push(MenuAction::OpenUrl("https://mtm2.com/".into())),
             Manual => self.go(Route::Manual { topic: None }, false, ctx),
             Replay => {
                 if ctx.results.is_some_and(|r| r.replay) {

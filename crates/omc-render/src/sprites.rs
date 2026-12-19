@@ -32,13 +32,15 @@ pub struct Sprite {
     pub color: [u8; 4],
     /// Filtered when scaled (the art); off, each texel a block (the bitmap fonts).
     pub smooth: bool,
+    /// Turn the sampled image a quarter turn counterclockwise inside dst.
+    pub rotate_ccw: bool,
     /// Drawn only inside this window rectangle `[x, y, w, h]` (a list's rows).
     pub clip: Option<[f32; 4]>,
 }
 
 impl Sprite {
     pub fn solid(dst: [f32; 4], color: [u8; 4]) -> Sprite {
-        Sprite { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None }
+        Sprite { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None }
     }
 }
 
@@ -247,7 +249,12 @@ impl SpritePass {
                 let c = s.color.map(|v| v as f32 / 255.0);
                 let v = |px: f32, py: f32, u: f32, vv: f32| Vertex { pos: [px, py], uv: [u, vv], color: c };
                 let first = verts.len() as u32;
-                verts.extend([v(x, y, u0, v0), v(x + w, y, u1, v0), v(x + w, y + h, u1, v1), v(x, y, u0, v0), v(x + w, y + h, u1, v1), v(x, y + h, u0, v1)]);
+                let [tl, tr, br, bl] = if s.rotate_ccw {
+                    [v(x, y, u1, v0), v(x + w, y, u1, v1), v(x + w, y + h, u0, v1), v(x, y + h, u0, v0)]
+                } else {
+                    [v(x, y, u0, v0), v(x + w, y, u1, v0), v(x + w, y + h, u1, v1), v(x, y + h, u0, v1)]
+                };
+                verts.extend([tl, tr, br, tl, br, bl]);
                 match out.last_mut() {
                     Some(b) if b.image == image && b.smooth == s.smooth && b.clip == clip && b.first + b.count == first => b.count += 6,
                     _ => out.push(Batch { image, smooth: s.smooth, clip, first, count: 6 }),

@@ -7,16 +7,20 @@
 
 use super::Screen;
 use crate::bitmap::context::MenuContext;
+use crate::bitmap::draw::Image;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, stage_label, BarAction, FrameSpec};
 use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Skin, Ui, SOFT_SHADOW};
 use omc_rules::menu_data::{evo_slider_reading, garage_summary, EVO_GARAGE_SLIDERS, EVO_TREADS};
 use omc_rules::profile::{Garage as Setup, DEFAULT_EVO_GARAGE};
 
-const TIRE_CUT_DOTS: [[f32; 2]; 3] = [[459.0, 45.0], [428.0, 96.0], [408.0, 160.0]];
+const TIRE_CUT_DOTS: [[f32; 2]; 3] = [[459.0, 46.0], [428.0, 94.0], [409.0, 161.0]];
+// Right edges of the painted words in GARAGE.BMP. Studded has no painted label.
+const CUT_ENDS: [f32; 3] = [551.0, 503.0, 478.0];
+const SUSPENSION_ENDS: [f32; 3] = [514.0, 577.0, 613.0];
 const STUDDED_DOT: [f32; 2] = [500.0, 160.0];
-const SUSPENSION_DOTS: [[f32; 2]; 3] = [[447.0, 277.0], [490.0, 320.0], [546.0, 345.0]];
-const SLIDER_RECT: [f32; 4] = [44.0, 346.0, 280.0, 22.0];
+const SUSPENSION_DOTS: [[f32; 2]; 3] = [[447.0, 278.0], [492.0, 320.0], [546.0, 345.0]];
+const SLIDER_RECT: [f32; 4] = [62.0, 347.0, 245.0, 21.0];
 const EXTRA_RECT: [f32; 4] = [20.0, 58.0, 372.0, 258.0];
 /// The slider's two ends add up to this: it runs the other way from the setting.
 const TRANSFER_ENDS: f64 = 600.0 + 2000.0;
@@ -90,26 +94,38 @@ const TRANSFER_BOX: [f32; 4] = [32.0, 326.0, 576.0, 42.0];
 const RING_ARC: ([f32; 2], f32) = ([160.0, 126.0], 70.0);
 
 /// A ring: the art's own circle, lit when chosen; the modern stage draws a tick box in it.
-fn ring(ui: &mut Ui, key: &str, c: [f32; 2], on: bool) -> bool {
+fn ring(ui: &mut Ui, key: &str, c: [f32; 2], end: f32, on: bool, radio: Option<&Image>) -> bool {
+    if ui.skin_is_classic() {
+        let r = [c[0] - 12.0, c[1] - 12.0, 25.0, 25.0];
+        return ui.button_art_hit(key, r, [r[0], r[1], end - r[0], r[3]], "", ButtonStyle::ToggleArt { selected: on }, true, "RADIOOFF", radio);
+    }
     let r = [c[0] - 13.0, c[1] - 13.0, 26.0, 26.0];
     if on {
         ui.frame_rect([r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], colors::GOLD);
         ui.frame_rect(r, colors::GOLD);
         ui.frame_rect([r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0], [0xf2, 0xc1, 0x4e, 140]);
     }
-    if !ui.skin_is_classic() {
-        ui.frame_rect([r[0] + 6.0, r[1] + 6.0, 14.0, 14.0], [0x6c, 0x7f, 0xb3, 255]);
-        if on {
-            ui.fill([r[0] + 7.0, r[1] + 7.0, 12.0, 12.0], colors::GOLD);
-        }
+    ui.frame_rect([r[0] + 6.0, r[1] + 6.0, 14.0, 14.0], [0x6c, 0x7f, 0xb3, 255]);
+    if on {
+        ui.fill([r[0] + 7.0, r[1] + 7.0, 12.0, 12.0], colors::GOLD);
     }
-    ui.button(key, r, "", ButtonStyle::Hotspot, true)
+    ui.button_art_hit(key, r, [r[0], r[1], end - r[0], r[3]], "", ButtonStyle::Hotspot, true, "RADIOOFF", None)
 }
 
 /// The transfer gear's slider, with its sounds.
 fn transfer_slider(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup, r: [f32; 4]) {
     let mut slider = TRANSFER_ENDS - setup.transfer_setting as f64;
-    if ui.slider("garage.transfer", r, 600.0, 2000.0, 100.0, &mut slider, true) {
+    let before = slider;
+    if ui.skin_is_classic() {
+        for (name, x, delta) in [("LEFT", r[0] - 21.0, -100.0), ("RIGHT", r[0] + r[2], 100.0)] {
+            let img = ctx.art.ui_image(name);
+            if ui.button_art(name, [x, r[1], 21.0, 21.0], "", ButtonStyle::Hotspot, true, "none", img.as_ref()) {
+                slider = (slider + delta).clamp(600.0, 2000.0);
+            }
+        }
+    }
+    ui.slider("garage.transfer", r, 600.0, 2000.0, 100.0, &mut slider, true);
+    if slider != before {
         let next = (TRANSFER_ENDS - slider) as i32;
         ctx.sounds.push((if next < setup.transfer_setting { "SLIDERUP" } else { "SLIDERDN" }, 0.65));
         setup.transfer_setting = next;
@@ -143,25 +159,15 @@ impl Screen for Garage {
         }
         let mut setup = ctx.data.profiles.current_driver().garage.clone();
         let before = setup.clone();
-        self.cut_rings(ui, &mut setup, &cuts);
+        let radio = ctx.art.ui_image("RADIOBTN");
+        self.cut_rings(ui, &mut setup, &cuts, &CUT_ENDS, radio.as_ref());
         for (i, c) in SUSPENSION_DOTS.iter().enumerate() {
-            if ring(ui, &format!("garage.susp.{i}"), *c, setup.suspension as usize == i) {
+            if ring(ui, &format!("garage.susp.{i}"), *c, SUSPENSION_ENDS[i], setup.suspension as usize == i, radio.as_ref()) {
                 setup.suspension = i as u8;
             }
         }
         transfer_slider(ui, ctx, &mut setup, SLIDER_RECT);
-        // The reading beside the slider (`regions.summary`). On the art it keeps clear of the painted "SUSPENSION", which
-        // starts at x 398: the game's font is wider than the page's, so it is centred in the free part and steps down to
-        // the small font when the body font does not fit there.
-        let summary = garage_summary(&setup).to_lowercase();
-        if out.art {
-            let free = [328.0, 342.0, 68.0, 30.0];
-            // `.garage-summary`: bold white, lower case, centred, the soft shadow.
-            let font = if ui.text_width(FontKind::Bold, &summary) <= free[2] { FontKind::Bold } else { FontKind::PxBold(11) };
-            ui.text_in_shadowed(font, free, &summary, colors::WHITE, Align::Centre, SOFT_SHADOW);
-        } else {
-            ui.text_in_shadowed(FontKind::Bold, [328.0, 342.0, 104.0, 30.0], &summary, colors::WHITE, Align::Centre, SOFT_SHADOW);
-        }
+        ui.text_in(FontKind::Px(12), [334.0, 347.0, 34.0, 21.0], &setup.transfer_setting.to_string(), [0, 255, 0, 255], Align::Left);
         // The settings box: the art's free part.
         match self.game.as_deref() {
             Some("EVO1" | "EVO2") => evo_panel(ui, ctx, &mut setup, EXTRA_RECT),
@@ -175,11 +181,11 @@ impl Screen for Garage {
 
 impl Garage {
     /// The tire cut's rings (an Evolution vehicle's four treads on the art).
-    fn cut_rings(&self, ui: &mut Ui, setup: &mut Setup, cuts: &[[f32; 2]]) {
+    fn cut_rings(&self, ui: &mut Ui, setup: &mut Setup, cuts: &[[f32; 2]], ends: &[f32], radio: Option<&Image>) {
         let evo = matches!(self.game.as_deref(), Some("EVO1" | "EVO2"));
         for (i, c) in cuts.iter().enumerate() {
             let on = if evo { setup.evo.tread as usize == i } else { setup.tire_cut as usize == i };
-            if ring(ui, &format!("garage.cut.{i}"), *c, on) {
+            if ring(ui, &format!("garage.cut.{i}"), *c, ends.get(i).copied().unwrap_or(c[0] + 13.0), on, radio) {
                 if evo {
                     setup.evo.tread = i as u8;
                     if i <= 2 {
@@ -229,9 +235,11 @@ impl Garage {
                 for (text, r) in &labels {
                     stage_label(ui, ctx, text, *r);
                 }
-                self.cut_rings(ui, &mut setup, &cuts);
+                let label_end = |r: [f32; 4]| r[0] + r[2];
+                let ends: Vec<_> = cuts.iter().zip(TIRE_CUTS).map(|(c, n)| label_end(names_at(c, ui, n))).collect();
+                self.cut_rings(ui, &mut setup, &cuts, &ends, None);
                 for (i, c) in susp.iter().enumerate() {
-                    if ring(ui, &format!("garage.susp.{i}"), *c, setup.suspension as usize == i) {
+                    if ring(ui, &format!("garage.susp.{i}"), *c, label_end(names_at(c, ui, SUSPENSIONS[i])), setup.suspension as usize == i, None) {
                         setup.suspension = i as u8;
                     }
                 }
@@ -502,6 +510,45 @@ mod tests {
 
     fn truck(file: &str, game: Option<&str>) -> CatalogTruck {
         CatalogTruck { file: file.into(), name: file.into(), game: game.map(String::from), ..Default::default() }
+    }
+
+    #[test]
+    fn garage_rings_are_silent_on_hover_and_play_the_air_tool_on_press() {
+        use crate::bitmap::draw::DrawList;
+        use crate::bitmap::ui::{Input, StageMap, UiState};
+        for skin in [Skin::Classic, Skin::Modern] {
+            for pressed in [false, true] {
+                let mut state = UiState::default();
+                let input = Input { pointer: Some([530.0, 46.0]), pressed, ..Default::default() };
+                let mut out = DrawList::default();
+                let fonts = Default::default();
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), skin);
+                assert_eq!(ring(&mut ui, "garage.cut.0", TIRE_CUT_DOTS[0], CUT_ENDS[0], false, None), pressed);
+                ui.finish();
+                assert_eq!(state.sounds, if pressed { vec![("RADIOOFF", 0.6)] } else { vec![] });
+            }
+        }
+    }
+
+    #[test]
+    fn classic_arrows_step_the_transfer_gear_and_stop_at_the_ends() {
+        use crate::bitmap::draw::DrawList;
+        use crate::bitmap::ui::{Input, StageMap, UiState};
+        let mut h = Harness::new();
+        let mut setup = h.data.profiles.current_driver().garage.clone();
+        let mut state = UiState::default();
+        for (start, x, expected) in [(1500, 50.0, 1600), (1500, 318.0, 1400), (2000, 50.0, 2000), (600, 318.0, 600)] {
+            setup.transfer_setting = start;
+            for down in [true, false] {
+                let input = Input { pointer: Some([x, 355.0]), pressed: down, down, ..Default::default() };
+                let mut out = DrawList::default();
+                let fonts = Default::default();
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+                h.with(&NetView::default(), |ctx| transfer_slider(&mut ui, ctx, &mut setup, SLIDER_RECT));
+                ui.finish();
+                assert_eq!(setup.transfer_setting, if down { start } else { expected });
+            }
+        }
     }
 
     #[test]

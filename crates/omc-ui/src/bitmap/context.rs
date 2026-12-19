@@ -191,11 +191,12 @@ pub enum MenuAction {
     OpenOptions,
     /// The window button between Options and the X (OMC only, user 2026-12-14): full screen or windowed.
     ToggleFullscreen,
+    Minimize,
     /// The POD Manager button where Options was (OMC only, user 2026-12-14).
     OpenPodManager,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).
     OpenExtensionOptions(String),
-    /// The Web Page button: openmtm2.github.io in the system's browser.
+    /// The Web Page button: mtm2.com in the system's browser.
     OpenUrl(String),
     /// The results' Instant Replay.
     InstantReplay,

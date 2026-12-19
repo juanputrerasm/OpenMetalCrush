@@ -231,7 +231,7 @@ impl MenuPreview {
         for r in reqs.iter().filter(|r| r.mode == "still") {
             if let Some(img) = l.stills.get(&r.truck) {
                 out.use_image(img);
-                out.over.push(Quad { image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: map.to_window(r.rect), color: [255; 4], smooth: true, clip: None });
+                out.over.push(Quad { rotate_ccw: false, image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: map.to_window(r.rect), color: [255; 4], smooth: true, clip: None });
             }
         }
         // This frame's view: a still not drawn yet (read back after the frame), else the live one.

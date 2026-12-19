@@ -14,6 +14,7 @@
 use super::net_kit::{field_entered, padlock, speaker};
 use super::Screen;
 use crate::bitmap::context::{MenuAction, MenuContext};
+use crate::bitmap::draw::Image;
 use crate::bitmap::menus::{modal_box, Nav, Route};
 use crate::bitmap::nav::Rect;
 use crate::bitmap::net::{LobbyView, NetRequest};
@@ -38,15 +39,15 @@ struct Regions {
 
 const CLASSIC: Regions = Regions {
     players: [33.0, 116.0, 573.0, 66.0],
-    info: [380.0, 36.0, 226.0, 52.0],
-    connect: [432.0, 192.0, 86.0, 20.0],
-    disconnect: [520.0, 192.0, 86.0, 20.0],
+    info: [380.0, 53.0, 226.0, 46.0],
+    connect: [432.0, 192.0, 87.0, 20.0],
+    disconnect: [520.0, 192.0, 87.0, 20.0],
     messages: [33.0, 236.0, 573.0, 94.0],
     send_to: [33.0, 372.0, 150.0, 20.0],
-    private: [187.0, 372.0, 22.0, 20.0],
+    private: [188.0, 373.0, 20.0, 20.0],
     entry: [211.0, 372.0, 334.0, 20.0],
-    send: [549.0, 372.0, 57.0, 20.0],
-    go: [508.0, 408.0, 118.0, 44.0],
+    send: [551.0, 373.0, 55.0, 20.0],
+    go: [508.0, 410.0, 115.0, 40.0],
 };
 
 const MODERN: Regions = Regions {
@@ -77,7 +78,7 @@ pub struct Multiplayer {
     entry: String,
     /// Who the line goes to (`sendTo`): a player's id, or everyone.
     send_to: Option<u32>,
-    private: bool,
+    priority: bool,
     /// The host asked to remove this player: `(dpid, name)` (`showConfirm`).
     kick: Option<(u32, String)>,
     /// The lists' scroll, rows from the top (players) and lines from the bottom (messages), and the info box's.
@@ -92,7 +93,7 @@ impl Multiplayer {
         if ctx.net.game.is_some() {
             ctx.actions.push(MenuAction::Net(NetRequest::ApplyRaceConfig));
         }
-        Multiplayer { entry: String::new(), send_to: None, private: false, kick: None, players_top: 0.0, messages_up: 0.0, info_top: 0.0 }
+        Multiplayer { entry: String::new(), send_to: None, priority: false, kick: None, players_top: 0.0, messages_up: 0.0, info_top: 0.0 }
     }
 
     fn net(ctx: &mut MenuContext, r: NetRequest) {
@@ -152,10 +153,11 @@ impl Multiplayer {
                 x += 17.0;
             }
             let cells = [&p.level, &p.truck, &p.latency, &p.status];
-            ui.text_in(ROW_FONT, [x, y, (cell_end - x).max(0.0), row_h], &p.label, colors::TEXT, Align::Left);
+            let ink = if art && !p.local { [0, 0, 0, 255] } else { colors::TEXT };
+            ui.text_in(ROW_FONT, [x, y, (cell_end - x).max(0.0), row_h], &p.label, ink, Align::Left);
             let mut cx = r[0] + widths[0];
             for (i, c) in cells.iter().enumerate() {
-                ui.text_in(ROW_FONT, [cx + 4.0, y, widths[i + 1] - 8.0, row_h], c, colors::TEXT, Align::Left);
+                ui.text_in(ROW_FONT, [cx + 4.0, y, widths[i + 1] - 8.0, row_h], c, ink, Align::Left);
                 cx += widths[i + 1];
             }
             y += row_h;
@@ -167,7 +169,7 @@ impl Multiplayer {
         // `.net-lobby .stage-panel-info`: black at 0.55, padding 3 px 6 px; 11 px on 1.4 lines with a shadow.
         ui.fill(r, [0, 0, 0, 140]);
         let inner = [r[0] + 6.0, r[1] + 3.0, r[2] - 12.0, r[3] - 6.0];
-        let lh = 11.0 * 1.4;
+        let lh = if ui.skin_is_classic() { 13.0 } else { 11.0 * 1.4 };
         let mut lines = 1 + 1 + usize::from(g.room.is_some()) + usize::from(!g.mode.is_empty());
         let computers = g.rooms && !g.room.as_ref().is_some_and(|room| room.classic);
         lines += usize::from(computers);
@@ -235,7 +237,7 @@ impl Multiplayer {
     }
 
     /// `addLine`'s table: who sent each line and the line, the newest at the bottom.
-    fn messages(&mut self, ui: &mut Ui, ctx: &MenuContext, g: &LobbyView, r: Rect, art: bool) {
+    fn messages(&mut self, ui: &mut Ui, ctx: &mut MenuContext, g: &LobbyView, r: Rect, art: bool) {
         let lh = ui.line_height(ROW_FONT);
         let name_w = (r[2] * 0.27).floor();
         let mut top = r[1];
@@ -263,7 +265,8 @@ impl Multiplayer {
                 (who, ui.wrap(ROW_FONT, &l.text, r[2] - name_w - 8.0), *l)
             })
             .collect();
-        let row_h = lh + 2.0;
+        let badge = if art { ctx.art.ui_image("WARNICON") } else { None };
+        let row_h = if art { (lh + 2.0).max(17.0) } else { lh + 2.0 };
         let total: f32 = rows.iter().map(|(_, t, _)| t.len().max(1) as f32 * row_h).sum();
         let max_up = (total - area[3]).max(0.0);
         self.messages_up = (self.messages_up - Self::wheel_over(ui, r) * row_h * 3.0).clamp(0.0, max_up);
@@ -273,32 +276,53 @@ impl Multiplayer {
             let h = text.len().max(1) as f32 * row_h;
             if y + h > area[1] && y < area[1] + area[3] {
                 let clip = Some(area);
-                let (name_c, text_c) = if l.notice {
+                let (name_c, text_c) = if art {
+                    let ink = if l.priority { [176, 0, 0, 255] } else if l.private { [0, 0, 192, 255] } else { [0, 0, 0, 255] };
+                    (ink, ink)
+                } else if l.notice {
                     (NOTICE_COLOR, NOTICE_COLOR)
                 } else if l.private {
                     (NAME_COLOR, PRIVATE_COLOR)
                 } else {
                     (NAME_COLOR, colors::TEXT)
                 };
-                let who = ui.ellipsize(ROW_FONT, who, name_w - 8.0);
-                ui.text_clipped(ROW_FONT, r[0] + 4.0, y + 1.0, &who, name_c, clip);
+                let icon = badge.as_ref().filter(|_| l.priority);
+                if let Some(img) = icon {
+                    // Clip the badge with its first line when scrolling wrapped messages.
+                    let start = (area[1] - y).clamp(0.0, 16.0);
+                    let end = (area[1] + area[3] - y).clamp(0.0, 16.0);
+                    if end > start {
+                        ui.image(img, [0.0, start, 16.0, end - start], [r[0] + name_w - 16.0, y + start, 16.0, end - start], false);
+                    }
+                }
+                let who = ui.ellipsize(ROW_FONT, who, name_w - 8.0 - if icon.is_some() { 16.0 } else { 0.0 });
+                let baseline = y + (row_h - lh) * 0.5;
+                ui.text_clipped(ROW_FONT, r[0] + 4.0, baseline, &who, name_c, clip);
                 for (i, t) in text.iter().enumerate() {
-                    ui.text_clipped(ROW_FONT, r[0] + name_w + 4.0, y + 1.0 + i as f32 * row_h, t, text_c, clip);
+                    ui.text_clipped(ROW_FONT, r[0] + name_w + 4.0, baseline + i as f32 * row_h, t, text_c, clip);
                 }
             }
             y += h;
         }
     }
 
-    /// `send`: the line, privately to the player picked when Private is ticked.
+    /// `send`: the line, recipient and priority are independent.
     fn send(&mut self, ctx: &mut MenuContext) {
         let text = self.entry.trim().to_string();
         if text.is_empty() {
             return;
         }
-        let to = if self.private { self.send_to } else { None };
-        Self::net(ctx, NetRequest::Chat { text, to });
+        let to = self.send_to;
+        Self::net(ctx, NetRequest::Chat { text, to, priority: self.priority });
         self.entry.clear();
+    }
+}
+
+fn priority_check(ui: &mut Ui, selected: &mut bool, sheet: Option<&Image>) {
+    let sound = if *selected { "CHECKOFF" } else { "CHECKON" };
+    let style = ButtonStyle::ToggleArt { selected: *selected };
+    if ui.button_art("mp.private", CLASSIC.private, "", style, true, sound, sheet) {
+        *selected = !*selected;
     }
 }
 
@@ -325,10 +349,16 @@ impl Screen for Multiplayer {
         self.info(ui, ctx, &g, rg.info);
         // On the art its own Connect, Disconnect and Send buttons (transparent over them); Connect is never on.
         let plain = if art { ButtonStyle::Hotspot } else { ButtonStyle::Normal };
-        if !art {
+        let mut sheet = |name: &str| if art { ctx.art.ui_image(name) } else { None };
+        let connect = sheet("CONBTN");
+        let disconnect = sheet("DSCONBTN");
+        let send = sheet("SENDBTN");
+        if art {
+            ui.button_art("mp.connect", rg.connect, "", plain, false, "STARTOFF", connect.as_ref());
+        } else {
             ui.button("mp.connect", rg.connect, &ctx.tr("Connect"), ButtonStyle::Normal, false);
         }
-        if ui.button_sound("mp.disconnect", rg.disconnect, &if art { String::new() } else { ctx.tr("Disconnect") }, plain, true, "STARTOFF") {
+        if ui.button_art("mp.disconnect", rg.disconnect, &if art { String::new() } else { ctx.tr("Disconnect") }, plain, true, "STARTOFF", disconnect.as_ref()) {
             ui.blocked = outer;
             Self::net(ctx, NetRequest::Disconnect);
             return Nav::Stay;
@@ -344,35 +374,31 @@ impl Screen for Multiplayer {
         let mut at = self.send_to.and_then(|d| others.iter().position(|o| o.0 == d)).map_or(0, |i| i + 1);
         if ui.select("mp.sendto", rg.send_to, &names, &mut at, true) {
             self.send_to = at.checked_sub(1).map(|i| others[i].0);
-            self.private = self.send_to.is_some();
+
         }
-        // Private: on the art the box is its own (the control over it is transparent).
+        // Priority is independent of the recipient.
         if art {
-            if ui.button("mp.private", rg.private, "", ButtonStyle::Hotspot, true) {
-                self.private = !self.private;
-            }
+            let sheet = ctx.art.ui_image("STDCHECK");
+            priority_check(ui, &mut self.priority, sheet.as_ref());
         } else {
             let pr = rg.private;
-            ui.checkbox("mp.private", [pr[0] + (pr[2] - 12.0) / 2.0, pr[1], 12.0, pr[3]], "", &mut self.private, true);
+            ui.checkbox("mp.private", [pr[0] + (pr[2] - 12.0) / 2.0, pr[1], 12.0, pr[3]], "", &mut self.priority, true);
         }
         let entered = field_entered(ui, "mp.entry", rg.entry, &mut self.entry, CHAT_MAX_CLASSIC);
-        if ui.button("mp.send", rg.send, &if art { String::new() } else { ctx.tr("Send") }, plain, true) || entered {
+        let can_send = !art || !ui.editing_text("mp.entry").unwrap_or(&self.entry).trim().is_empty();
+        if ui.button_art("mp.send", rg.send, &if art { String::new() } else { ctx.tr("Send") }, plain, can_send, crate::bitmap::ui::PRESS_SOUND, send.as_ref()) || entered {
             self.send(ctx);
         }
         // GO: the host starts (what stops it said on the button), a guest is Ready or not.
         let go_label = ctx.tr(if g.is_host { "GO" } else if g.ready { "Not Ready" } else { "Ready" });
         let go_r = rg.go;
-        if art && !g.is_host {
-            if let Some(img) = ctx.art.ui_image(if g.ready { "NREDYBTN" } else { "READYBTN" }) {
-                let h = 115.0 * img.height as f32 / img.width.max(1) as f32;
-                ui.picture(&img, [go_r[0] + 2.0, go_r[1] + 2.0, 115.0, h]);
-            }
-        }
-        if ui.button_sound("mp.go", go_r, if art { "" } else { &go_label }, plain, true, "GOOFF") {
+        let sheet = art.then(|| ctx.art.ui_image(if g.is_host { "GOBTN" } else if g.ready { "NREDYBTN" } else { "READYBTN" })).flatten();
+        let blocked = g.is_host && g.go_problem.is_some();
+        let go_style = if art && g.is_host { ButtonStyle::AnimatedGo } else { plain };
+        if ui.button_art("mp.go", go_r, &go_label, go_style, !art || !blocked, "GOOFF", sheet.as_ref()) {
             Self::net(ctx, NetRequest::Go);
         }
-        if g.is_host && g.go_problem.is_some() {
-            // `.net-go.blocked { opacity: 0.6 }`.
+        if !art && blocked {
             ui.round_box(go_r, 3.0, 0.0, [0, 0, 0, 102], [0, 0, 0, 102], [0; 4], None);
         }
         ui.blocked = outer;
@@ -399,6 +425,33 @@ mod tests {
     use super::super::net_kit::test_support::Harness;
     use super::*;
     use crate::bitmap::net::{NetView, PlayerRow};
+
+    #[test]
+    fn priority_check_uses_blue_hover_frames_and_only_sounds_on_toggle() {
+        use crate::bitmap::draw::DrawList;
+        use crate::bitmap::ui::{Input, Skin, StageMap, UiState};
+        let sheet = Image::new(8, 20, 100, vec![0; 20 * 100 * 4]);
+        let fonts = Default::default();
+        let mut selected = false;
+        for (hover, pressed, row, sound) in [
+            (false, false, 0, None),
+            (true, false, 2, None),
+            (true, true, 2, Some("CHECKON")),
+            (false, false, 1, None),
+            (true, false, 3, None),
+            (true, true, 3, Some("CHECKOFF")),
+        ] {
+            let input = Input { pointer: hover.then_some([198.0, 383.0]), pressed, ..Default::default() };
+            let mut state = UiState::default();
+            let mut out = DrawList::default();
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+            priority_check(&mut ui, &mut selected, Some(&sheet));
+            ui.finish();
+            assert_eq!(out.over[0].src, [0.0, row as f32 * 20.0, 20.0, 20.0]);
+            assert_eq!(state.sounds, sound.map(|s| (s, 0.6)).into_iter().collect::<Vec<_>>());
+        }
+        assert!(!selected);
+    }
 
     fn game(host: bool) -> NetView {
         let players = vec![
@@ -431,10 +484,10 @@ mod tests {
         assert!(a.contains(&MenuAction::Net(NetRequest::Go)), "{a:?}");
         s.entry = "hi".into();
         s.send_to = Some(2);
-        s.private = true;
+        s.priority = true;
         let send = MODERN.send;
         let (_, a) = h.frame(&mut s, &net, Some([send[0] + 5.0, send[1] + 5.0]), "", vec![]);
-        assert!(a.contains(&MenuAction::Net(NetRequest::Chat { text: "hi".into(), to: Some(2) })), "{a:?}");
+        assert!(a.contains(&MenuAction::Net(NetRequest::Chat { text: "hi".into(), to: Some(2), priority: true })), "{a:?}");
         assert!(s.entry.is_empty());
         // The host's x on Ben's row asks first, then removes him.
         s.kick = Some((2, "Ben".into()));

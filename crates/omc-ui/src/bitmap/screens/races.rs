@@ -34,8 +34,7 @@ pub struct Races {
     game_mode: String,
     laps: String,
     filter: String,
-    /// The Type button's choice at the filter's end: the list's tracks of that type alone (OMC only, user 2026-12-14).
-    type_filter: Option<String>,
+    last_selection: Option<(String, usize, usize)>,
     spectator: bool,
     selected_opponents: Vec<String>,
     /// A drag strip's one computer truck, kept apart from the list for the other tracks.
@@ -91,8 +90,8 @@ impl Races {
             track: String::new(),
             game_mode,
             laps: String::new(),
-            filter: String::new(),
-            type_filter: None,
+            filter: ctx.data.settings.track_filter.clone(),
+            last_selection: None,
             spectator,
             selected_opponents: selected,
             drag_opponents: None,
@@ -148,7 +147,7 @@ impl Races {
 
     /// The length box's value in the mode: an extension's declared setting, else the track's laps (`lengthFor`).
     fn length_for(&self, ctx: &MenuContext, t: &CatalogTrack) -> u32 {
-        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or_else(|| ctx.data.settings.race_length(&t.race_type, t.default_laps))
+        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or_else(|| ctx.data.settings.track_length(&t.file, &t.race_type, t.default_laps))
     }
 
     fn opponents_now(&mut self, ctx: &mut MenuContext, t: &CatalogTrack) -> Vec<String> {
@@ -166,6 +165,17 @@ impl Races {
             self.drag_opponents = Some(pick);
         }
         self.drag_opponents.clone().unwrap_or_default()
+    }
+
+    // Only an edit should override the defaults. Browsing tracks also calls remember().
+    fn edit_length(&mut self, ctx: &mut MenuContext) {
+        if self.game_mode == "default" {
+            if let Ok(length @ 1..=99) = self.laps.parse::<u32>() {
+                ctx.data.settings.track_lengths.insert(self.track.clone(), length);
+                ctx.data.dirty.settings = true;
+            }
+        }
+        self.remember(ctx);
     }
 
     /// `remember`: the choices into the settings and the race to start.
@@ -304,31 +314,50 @@ impl Screen for Races {
         let r = |classic: [f32; 4], modern: [f32; 4]| if art { classic } else { modern };
         let list_r = r([42.0, 141.0, 274.0, 189.0], [42.0, 122.0, 274.0, 208.0]);
         let mode_label = r([237.0, 349.0, 58.0, 24.0], [150.0, 350.0, 70.0, 24.0]);
-        let mode_r = r([300.0, 349.0, 109.0, 24.0], [222.0, 350.0, 94.0, 24.0]);
-        let preview_r = [342.0, 124.0, 258.0, 210.0];
+        let mode_r = r([300.0, 350.0, 109.0, 26.0], [222.0, 350.0, 94.0, 24.0]);
+        let preview_r = r([343.0, 123.0, 255.0, 208.0], [342.0, 124.0, 258.0, 210.0]);
         // The modern stage centres Computer Opponents over the picture (OMC, user 2026-12-14).
-        let opp_r = r([343.0, 81.0, 132.0, 38.0], [preview_r[0] + (preview_r[2] - 200.0) / 2.0, 84.0, 200.0, 32.0]);
+        let opp_r = r([343.0, 83.0, 129.0, 32.0], [preview_r[0] + (preview_r[2] - 200.0) / 2.0, 84.0, 200.0, 32.0]);
         let length_label = [48.0, 350.0, 58.0, 24.0];
-        let length_r = [106.0, 350.0, 38.0, 24.0];
+        let length_r = r([107.0, 350.0, 35.0, 20.0], [106.0, 350.0, 38.0, 24.0]);
         let weather_label = [427.0, 349.0, 58.0, 24.0];
-        let weather_r = [489.0, 349.0, 109.0, 24.0];
-        // Above the list: the track picked, which the filter or the scrolling may have taken out of sight.
-        let selected_text = format!("{}: {} - {}", ctx.tr("Selected"), track.name, type_label(ctx, &track));
-        // `.race-length-label.race-track-selected` in the `selected` region on both stages.
-        ui.text_in_shadowed(FontKind::Bold, [42.0, 88.0, 296.0, 24.0], &selected_text, colors::WHITE, Align::Left, SOFT_SHADOW);
-        // The filter and the list.
-        // `.race-track-filter`: 22 px, #10141f with a #6c7fb3 edge, 700 0.88 em text 6 px in; its placeholder #b8c0d8.
-        // The Type button at the box's end (OMC only, user 2026-12-14): the track types listed, All first to clear it.
+        let weather_r = r([487.0, 350.0, 110.0, 26.0], [489.0, 349.0, 109.0, 24.0]);
+        if !art {
+            let selected_text = format!("{}: {} - {}", ctx.tr("Selected"), track.name, type_label(ctx, &track));
+            ui.text_in_shadowed(FontKind::Bold, [42.0, 88.0, 296.0, 24.0], &selected_text, colors::WHITE, Align::Left, SOFT_SHADOW);
+        }
         let type_caption = ctx.tr("Type");
         let type_w = (ui.text_width(FontKind::Body, &type_caption) + 26.0).max(52.0);
-        let filter_r = [list_r[0], list_r[1], list_r[2] - type_w, 22.0];
-        ui.text_field_styled("races.filter", filter_r, &mut self.filter, 40, FontKind::Filter, [0x10, 0x14, 0x1f, 255], [0x6c, 0x7f, 0xb3, 255], 7.0);
-        let typed = ui.editing_text("races.filter").map(String::from).unwrap_or_else(|| self.filter.clone());
-        if typed.is_empty() {
-            let lh = ui.line_height(FontKind::Filter);
-            ui.text(FontKind::Filter, filter_r[0] + 7.0, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), &ctx.tr("Filter tracks"), [0xb8, 0xc0, 0xd8, 255]);
+        let filter_r = if art { [42.0, 98.0, 152.0, 22.0] } else { [list_r[0], list_r[1], list_r[2] - type_w, 22.0] };
+        if !art || ctx.data.settings.track_filter_open {
+            ui.text_field_styled("races.filter", filter_r, &mut self.filter, 40, FontKind::Filter, [0x10, 0x14, 0x1f, 255], [0x6c, 0x7f, 0xb3, 255], 7.0);
         }
-        let words: Vec<String> = typed.to_lowercase().split_whitespace().map(String::from).collect();
+        let typed = ui.editing_text("races.filter").map(String::from).unwrap_or_else(|| self.filter.clone());
+        if ctx.data.settings.track_filter != typed {
+            ctx.data.settings.track_filter.clone_from(&typed);
+            ctx.data.dirty.settings = true;
+        }
+        if typed.is_empty() && (!art || ctx.data.settings.track_filter_open) {
+            let lh = ui.line_height(FontKind::Filter);
+            ui.text(FontKind::Filter, filter_r[0] + 7.0, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), &ctx.tr("Filter tracks"), if art { [187, 187, 187, 255] } else { [0xb8, 0xc0, 0xd8, 255] });
+        }
+        if art {
+            let search = [171.0, 124.0, 22.0, 17.0];
+            if ui.button("races.search", search, &ctx.tr("Filter tracks"), ButtonStyle::Hotspot, true) {
+                ctx.data.settings.track_filter_open = !ctx.data.settings.track_filter_open;
+                ctx.data.dirty.settings = true;
+                if ctx.data.settings.track_filter_open { ui.begin_text("races.filter", filter_r, &self.filter); }
+            }
+            ui.funnel(search, ctx.data.settings.track_filter_open);
+            let types = [294.0, 124.0, 22.0, 17.0];
+            if ui.button("races.types", types, &ctx.tr("Track Type"), ButtonStyle::Hotspot, true) {
+                ctx.data.settings.track_type_open = !ctx.data.settings.track_type_open;
+                ctx.data.dirty.settings = true;
+            }
+            ui.funnel(types, ctx.data.settings.track_type_open);
+        }
+        let query = if !art || ctx.data.settings.track_filter_open { typed.as_str() } else { "" };
+        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
         // A party mode is a filter too: only the tracks it can be played on are listed; a locked one alone.
         let extension = self.extension();
         let locked = extension.is_some_and(|e| e.track_locked);
@@ -340,28 +369,31 @@ impl Screen for Races {
                 types.push(l);
             }
         }
-        if self.type_filter.as_ref().is_some_and(|f| !types.contains(f)) {
-            self.type_filter = None;
-        }
-        let mut type_options = vec![ctx.tr("All")];
-        type_options.extend(types.iter().cloned());
-        let mut ti = self.type_filter.as_ref().and_then(|f| types.iter().position(|t| t == f)).map_or(0, |i| i + 1);
-        let type_r = [list_r[0] + list_r[2] - type_w, list_r[1], type_w, 22.0];
-        if ui.select_captioned("races.type", type_r, &type_options, &mut ti, true, Some((&type_caption, self.type_filter.is_some()))) {
-            self.type_filter = (ti > 0).then(|| types[ti - 1].clone());
+        let type_visible = !art || ctx.data.settings.track_type_open;
+        let mut ti = 0;
+        if type_visible {
+            let mut options = vec![ctx.tr("All")];
+            options.extend(types.iter().cloned());
+            ti = ctx.data.settings.track_type.as_ref().and_then(|f| types.iter().position(|t| t == f)).map_or(0, |i| i + 1);
+            let type_r = if art { [194.0, 98.0, 122.0, 22.0] } else { [list_r[0] + list_r[2] - type_w, list_r[1], type_w, 22.0] };
+            let caption = (!art).then_some((type_caption.as_str(), ti != 0));
+            if ui.select_captioned("races.type", type_r, &options, &mut ti, true, caption) {
+                ctx.data.settings.track_type = (ti > 0).then(|| types[ti - 1].clone());
+                ctx.data.dirty.settings = true;
+            }
         }
         let tracks: Vec<CatalogTrack> = playable_here
             .into_iter()
-            .filter(|t| self.type_filter.as_ref().is_none_or(|f| &type_label(ctx, t) == f))
+            .filter(|t| ti == 0 || type_label(ctx, t) == types[ti - 1])
             .filter(|t| {
                 let text = format!("{} {} {}", t.name, type_label(ctx, t), t.file).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             })
             .collect();
-        let mut rows_r = [list_r[0], list_r[1] + 22.0, list_r[2], list_r[3] - 22.0];
+        let mut rows_r = list_r;
         if !art {
-            rows_r[1] += 14.0;
-            rows_r[3] -= 14.0;
+            rows_r[1] += 36.0;
+            rows_r[3] -= 36.0;
             ui.panel([list_r[0], list_r[1] + 22.0, list_r[2], list_r[3] - 22.0]);
             // The `<thead>` the modern stage adds: `.race-track-table th`, centred over the 56% and 44% columns.
             let name_w = (list_r[2] * 0.56).round();
@@ -370,8 +402,23 @@ impl Screen for Races {
         }
         let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t)]).collect();
         let at = tracks.iter().position(|t| t.file == self.track);
-        // `.stage-panel-list .race-track-table`: 10 px, the name's column 56% of the width.
-        let ev = ui.list_in(FontKind::Px(10), "races.tracks", rows_r, &rows, &[(list_r[2] * 0.56).round() - 3.0], at, true);
+        // Reveal on entry, selection and filtering, leaving the wheel free between changes.
+        let selection = at.map(|k| (self.track.clone(), k, tracks.len()));
+        let reveal = self.last_selection != selection;
+        if reveal && at.is_none() { ui.scroll_list_to("races.tracks", 0); }
+        self.last_selection = selection;
+        let mut icon = |k: usize| {
+            let t = &tracks[k];
+            let map = t.map_bmp.as_ref().filter(|_| t.game == "MTM2");
+            t.ui_small.as_ref().or(map).or(t.logo_bmp.as_ref())
+                .and_then(|name| ctx.art.ui_image(name))
+                .or_else(|| ctx.art.ui_image("TN-NEW"))
+        };
+        let ev = if art {
+            ui.list_rows(FontKind::Px(12), "races.tracks", rows_r, &rows, &[114.0], at, true, reveal, Some(&mut icon))
+        } else {
+            ui.list_rows(FontKind::Px(10), "races.tracks", rows_r, &rows, &[(list_r[2] * 0.56).round() - 3.0], at, true, reveal, None)
+        };
         if let Some(k) = ev.clicked {
             let f = tracks[k].file.clone();
             self.choose_track(ctx, &f);
@@ -398,8 +445,22 @@ impl Screen for Races {
         // laps until End Race) greys the box too.
         let no_length = self.extension().is_some_and(|e| e.length.is_none());
         let off = self.is_free_roam(&track) || self.game_mode == "flyby" || no_length || (self.game_mode == "default" && Self::on_drag_strip(&track));
-        ui.text_in_shadowed(FontKind::Bold, length_label, &ctx.tr(ext::length_label(&track.race_type, &self.game_mode)), if off { colors::MUTED } else { colors::WHITE }, Align::Right, SOFT_SHADOW);
-        if off {
+        let label = |ui: &mut Ui, rect: [f32; 4], text: &str, muted: bool| {
+            if art {
+                let [x, y, w, h] = rect;
+                for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    ui.text_in(FontKind::Button, [x + dx, y + dy, w, h], text, [0, 0, 0, 255], Align::Right);
+                }
+            }
+            ui.text_in_shadowed(if art { FontKind::Button } else { FontKind::Bold }, rect, text,
+                if muted && !art { colors::MUTED } else { colors::WHITE }, Align::Right, SOFT_SHADOW);
+        };
+        label(ui, length_label, &ctx.tr(ext::length_label(&track.race_type, &self.game_mode)), off);
+        if off && art {
+            ui.fill(length_r, [0, 0, 0, 255]);
+            ui.field_border(length_r, colors::WHITE);
+            ui.text_in(FontKind::Body, length_r, &self.laps, colors::WHITE, Align::Centre);
+        } else if off {
             ui.fill(length_r, [0x0d, 0x10, 0x13, 160]);
             ui.text_in(FontKind::Body, length_r, &self.laps, colors::MUTED, Align::Centre);
         } else {
@@ -408,16 +469,21 @@ impl Screen for Races {
             let spin_r = [length_r[0] + length_r[2] - 13.0, length_r[1], 13.0, length_r[3]];
             if ui.text_field("races.laps", box_r, &mut self.laps, 2) {
                 self.laps.retain(|c| c.is_ascii_digit());
-                self.remember(ctx);
+                self.edit_length(ctx);
             }
             let step = ui.spin_buttons(spin_r);
+            if art {
+                // Share one inset border across the number and both arrows.
+                ui.fill([spin_r[0] - 2.0, spin_r[1], 2.0, spin_r[3]], [0, 0, 0, 255]);
+                ui.field_border(length_r, colors::WHITE);
+            }
             if step != 0 && ui.editing_text("races.laps").is_none() {
                 let now = self.laps.trim().parse::<i32>().ok().filter(|&v| v >= 1).unwrap_or_else(|| self.length_for(ctx, &track) as i32);
                 self.laps = (now + step).clamp(1, 99).to_string();
-                self.remember(ctx);
+                self.edit_length(ctx);
             }
         }
-        ui.text_in_shadowed(FontKind::Bold, mode_label, &ctx.tr("Mode"), colors::WHITE, Align::Right, SOFT_SHADOW);
+        label(ui, mode_label, &ctx.tr("Mode"), false);
         let list = modes(ctx);
         let names: Vec<String> = list.iter().map(|m| ctx.tr(&m.1)).collect();
         let mut mi = list.iter().position(|m| m.0 == self.game_mode).unwrap_or(0);
@@ -444,22 +510,22 @@ impl Screen for Races {
         let fixed = self.extension().and_then(|e| e.weather);
         let allowed = fixed.map_or_else(|| allowed_weathers(mask), |w| vec![w as _]);
         let mut labels: Vec<String> = allowed.iter().map(|&w| ctx.tr(WEATHER_NAMES[w as usize])).collect();
-        if allowed.len() > 1 {
-            labels.push(ctx.tr("Random"));
+        let offset = usize::from(allowed.len() > 1);
+        if offset != 0 {
+            labels.insert(0, format!("<{}>", ctx.tr("Random")));
         }
         let mut wi = match ctx.data.settings.weather {
-            WeatherChoice::Random if allowed.len() > 1 => allowed.len(),
             WeatherChoice::Random => 0,
             WeatherChoice::Fixed(w) => {
                 let chosen = resolve_weather(w as i32, mask);
-                allowed.iter().position(|&a| a == chosen).unwrap_or(0)
+                offset + allowed.iter().position(|&a| a == chosen).unwrap_or(0)
             }
         };
         if let Some(w) = fixed {
             wi = allowed.iter().position(|&a| a as u32 == w).unwrap_or(0);
         }
         if ui.select("races.weather", weather_r, &labels, &mut wi, fixed.is_none()) {
-            ctx.data.settings.weather = if wi >= allowed.len() { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi] as u32) };
+            ctx.data.settings.weather = if wi < offset { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi - offset] as u32) };
             ctx.data.dirty.settings = true;
             self.remember(ctx);
         }
@@ -488,9 +554,12 @@ impl Screen for Races {
         match &picture {
             Some(img) => {
                 ui.picture(img, preview_r);
-                // The track's place (the SIT's Race Track Locale), left of Zoom in the picture's bottom corner.
                 let locale = track.locale.trim();
-                if !locale.is_empty() {
+                if art && !locale.is_empty() {
+                    let side = [607.0, preview_r[1], 21.0, preview_r[3]];
+                    ui.round_box(side, 3.0, 0.0, [0, 0, 0, 191], [0, 0, 0, 191], [0; 4], None);
+                    ui.vertical_label(FontKind::PxBold(13), [side[0], side[1] + 4.0, side[2], side[3] - 8.0], locale, colors::WHITE);
+                } else if !locale.is_empty() {
                     let right = zoom_r.map(|z| z[0] - 6.0).unwrap_or(preview_r[0] + preview_r[2] - 4.0);
                     let w = (ui.text_width(FontKind::Bold, locale) + 12.0).min(right - preview_r[0] - 4.0);
                     let h = lh + 2.0;
@@ -538,7 +607,8 @@ impl Screen for Races {
         let solo = self.is_free_roam(&track) || self.game_mode == "flyby" || ext::solo_extension(self.extension());
         let style = if art { ButtonStyle::Hotspot } else { ButtonStyle::Opponents };
         let opponents_label = if art { String::new() } else { ctx.tr("Computer Opponents") };
-        if ui.button("races.opponents", opp_r, &opponents_label, style, !solo) {
+        let sheet = if art { ctx.art.ui_image("OPPBTN") } else { None };
+        if ui.button_art("races.opponents", opp_r, &opponents_label, style, !solo, crate::bitmap::ui::PRESS_SOUND, sheet.as_ref()) {
             let full = if Self::on_drag_strip(&track) { 2 } else { 8 };
             let initial = self.opponents_now(ctx, &track);
             // A team mode (Hockey, Soccer, Race & Rumble) also picks each truck's team, and its role where the mode has
@@ -642,4 +712,32 @@ fn zoom_dialog(ui: &mut Ui, ctx: &mut MenuContext, map: &str, text: Option<&str>
         ui.request_focus("races.zoom.ok");
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::net_kit::test_support::Harness;
+
+    #[test]
+    fn switching_tracks_restores_the_edited_length_in_the_box_and_race() {
+        let mut h = Harness::new();
+        for file in ["a.sit", "b.sit"] {
+            h.catalog.tracks.push(CatalogTrack { file: file.into(), race_type: "circuit".into(), default_laps: 3, ..Default::default() });
+        }
+        h.with(&Default::default(), |ctx| {
+            let mut menu = Races::new(ctx);
+            menu.choose_track(ctx, "a.sit");
+            ctx.data.dirty.settings = false;
+            menu.laps = "7".into();
+            menu.edit_length(ctx);
+            assert!(ctx.data.dirty.settings);
+            menu.choose_track(ctx, "b.sit");
+            assert_eq!(menu.laps, "3");
+            assert!(!ctx.data.settings.track_lengths.contains_key("b.sit"));
+            menu.choose_track(ctx, "a.sit");
+            assert_eq!(menu.laps, "7");
+            assert_eq!(ctx.race_config.as_ref().unwrap().laps, 7);
+        });
+    }
 }
