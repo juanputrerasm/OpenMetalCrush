@@ -175,7 +175,7 @@ pub fn sparks_for_hit_random(force: f64, share: f64, random: &mut dyn FnMut() ->
     if force.is_nan() || force < SPARK_HIT_FORCE {
         return 0;
     }
-    let n = (2 + (force / 1500.0).floor() as u32).min(10);
+    let n = (2.0 + (force / 1500.0).floor()).min(10.0) as u32;
     (0..n).filter(|_| random() < SPARK_HIT_CHANCE * share).count() as u32
 }
 
@@ -192,7 +192,7 @@ pub fn puffs_for_hit(force: f64) -> u32 {
     if force < 600.0 {
         0
     } else {
-        (1 + (force / 1500.0).floor() as u32).min(5)
+        (1.0 + (force / 1500.0).floor()).min(5.0) as u32
     }
 }
 
@@ -344,8 +344,12 @@ mod tests {
         assert_eq!(sparks_for_hit(5000.0, 30.0), 26);
         assert_eq!(many_sparks_for_hit(500.0), 0);
         assert_eq!(many_sparks_for_hit(100000.0), 28);
+        assert_eq!(sparks_for_hit_random(1e30, 1.0, &mut || 0.0), 10);
+        assert_eq!(sparks_for_hit_random(f64::INFINITY, 1.0, &mut || 0.0), 10);
         assert_eq!(puffs_for_hit(500.0), 0);
         assert_eq!(puffs_for_hit(100000.0), 5);
+        assert_eq!(puffs_for_hit(1e30), 5);
+        assert_eq!(puffs_for_hit(f64::INFINITY), 5);
     }
 
     #[test]
