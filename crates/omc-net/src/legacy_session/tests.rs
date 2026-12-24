@@ -756,8 +756,8 @@ fn cp4_original_physics_reaches_every_joiner_and_a_parallel_penalty_is_set_not_a
 }
 
 #[test]
-fn cp4_version_is_0x3404_and_every_player_is_readable() {
-    assert_eq!(Profile::Cp4.version(), 0x3404);
+fn cp4_version_is_0x3406_and_every_player_is_readable() {
+    assert_eq!(Profile::Cp4.version(), 0x3406);
     let l = Lobby::new(&["Host", "Ann"], false, |_, o| o.profile = Some(Profile::Cp4));
     assert_eq!(l.s[1].state().players.iter().filter(|p| p.unreadable).count(), 0);
 }

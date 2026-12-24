@@ -514,6 +514,15 @@
      "End the race from the pause menu: your best lap goes to the Hall of Fame.",
      "Time attack has no settings of its own."
     ]
+   },
+   {
+    "id": "tiny",
+    "extension": "tiny",
+    "title": "Tiny trucks",
+    "body": [
+     "The track's own race, on a circuit or a rally, with every truck a quarter of its size. Checkpoints, laps and the finish are as in any race.",
+     "The trucks are as heavy and as fast as ever, under any physics, but every bump is a hill to them. The cameras come in close to match."
+    ]
    }
   ]
  },

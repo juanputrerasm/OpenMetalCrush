@@ -53,8 +53,10 @@ pub const ACTIONS: &[Action] = &[
     a("viewRight", "Camera Right", Camera),
     a("cameraUp", "Camera Up", Camera),
     a("cameraDown", "Camera Down", Camera),
-    a("zoomIn", "Camera Zoom In", Camera),
-    a("zoomOut", "Camera Zoom Out", Camera),
+    a("zoomIn", "Camera Distance In", Camera),
+    a("zoomOut", "Camera Distance Out", Camera),
+    a("fovZoomIn", "Camera FOV Zoom In", Camera),
+    a("fovZoomOut", "Camera FOV Zoom Out", Camera),
     a("viewBackward", "Look Back", Camera),
     a("viewForward", "Look Forward", Camera),
     a("camera", "Camera", Camera),
@@ -111,6 +113,8 @@ pub fn default_keys(id: &str) -> &'static [&'static str] {
         "recenterCamera" => &["Delete"],
         "zoomIn" => &["NumpadMultiply"],
         "zoomOut" => &["NumpadDivide"],
+        "fovZoomIn" => &["Shift+Equal", "Shift+NumpadAdd"],
+        "fovZoomOut" => &["Shift+Minus", "Shift+NumpadSubtract"],
         // Held: the chase camera tilts (cameras.rs `CAMERA_PITCH_RATE`), as the game's keypad minus and plus.
         "cameraUp" => &["Minus", "NumpadSubtract"],
         "cameraDown" => &["Equal", "NumpadAdd"],
@@ -132,6 +136,12 @@ pub fn default_keys(id: &str) -> &'static [&'static str] {
     }
 }
 
+pub const FOV_ACTIONS: [&str; 2] = ["fovZoomIn", "fovZoomOut"];
+
+pub fn is_fov_action(id: &str) -> bool {
+    FOV_ACTIONS.contains(&id)
+}
+
 /// The bindings in force: every action's codes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bindings(pub BTreeMap<&'static str, Vec<String>>);
@@ -144,6 +154,11 @@ impl Bindings {
     /// Whether `code` is one of `id`'s keys.
     pub fn is(&self, id: &str, code: &str) -> bool {
         self.keys(id).iter().any(|c| c == code)
+    }
+
+    /// Shift is a modifier only for explicit FOV chords. Other held keys remain independent.
+    pub fn shift_fov_uses(&self, code: &str) -> bool {
+        FOV_ACTIONS.iter().any(|id| self.keys(id).iter().any(|c| c.strip_prefix("Shift+") == Some(code)))
     }
 }
 
@@ -183,7 +198,45 @@ pub fn merge_bindings(saved: Option<&BTreeMap<String, Vec<String>>>) -> Bindings
             merged.insert(id, available);
         }
     }
+    // A new FOV chord may share the original tilt key, but must never take an unrelated
+    // existing custom driving or menu key. Explicitly saved FOV bindings are respected.
+    for id in FOV_ACTIONS {
+        if saved.is_none_or(|s| !s.contains_key(id)) {
+            let available: Vec<String> = merged[id].iter().filter(|code| {
+                let base = code.strip_prefix("Shift+").unwrap_or(code);
+                !merged.iter().any(|(&other, keys)| other != id && keys.iter().any(|key| {
+                    key == *code || (!matches!(other, "cameraUp" | "cameraDown") && key == base)
+                }))
+            }).cloned().collect();
+            merged.insert(id, available);
+        }
+    }
     Bindings(merged)
+}
+
+/// Edit one alternative binding without replacing its siblings. None appends a new
+/// alternative; a selected slot replaces just that entry. Move the input
+/// from its old action, preserving the old action's other alternatives.
+pub fn edit_binding<T: Clone + Eq>(
+    bindings: &mut BTreeMap<&'static str, Vec<T>>, action: &'static str, slot: Option<usize>, input: T,
+) {
+    if !bindings.contains_key(action) || slot.is_some_and(|i| i >= bindings[action].len()) {
+        return;
+    }
+    for (&other, inputs) in bindings.iter_mut() {
+        if other != action {
+            inputs.retain(|v| v != &input);
+        }
+    }
+    let inputs = bindings.get_mut(action).unwrap();
+    if let Some(i) = slot {
+        if inputs[i] == input { return; }
+        if !inputs.contains(&input) {
+            inputs[i] = input;
+        }
+    } else if !inputs.contains(&input) {
+        inputs.push(input);
+    }
 }
 
 /// The action already using `code`, other than `except`, or None (`conflictFor`).
@@ -193,6 +246,14 @@ pub fn conflict_for(bindings: &Bindings, code: &str, except: &str) -> Option<&'s
 
 /// A readable name for a key code: "KeyW" is "W", "ArrowUp" is "Up Arrow" (`codeLabel`).
 pub fn code_label(code: &str) -> String {
+    if let Some(base) = code.strip_prefix("Shift+") {
+        let label = match base {
+            "Equal" => "+".into(),
+            "Minus" => "-".into(),
+            _ => code_label(base),
+        };
+        return format!("Shift + {label}");
+    }
     if let Some(r) = code.strip_prefix("Key") {
         return r.to_string();
     }
@@ -307,7 +368,7 @@ mod tests {
     fn camera_controls_are_in_opposite_pairs_on_both_pages() {
         let expected = [
             "viewLeft", "viewRight", "cameraUp", "cameraDown",
-            "zoomIn", "zoomOut", "viewBackward", "viewForward",
+            "zoomIn", "zoomOut", "fovZoomIn", "fovZoomOut", "viewBackward", "viewForward",
             "camera", "recenterCamera", "nextTruck", "dashboard",
             "toggleMirror", "recenter",
         ];
@@ -332,6 +393,33 @@ mod tests {
         assert!(migrated.keys("zoomIn").is_empty());
         assert_eq!(migrated.keys("zoomOut"), ["KeyJ"]);
         assert_eq!(migrated.0.len(), ACTIONS.len());
+    }
+
+    #[test]
+    fn fov_defaults_are_independent_and_preserve_custom_bindings() {
+        let b = merge_bindings(None);
+        assert_eq!(b.keys("fovZoomIn"), ["Shift+Equal", "Shift+NumpadAdd"]);
+        assert_eq!(b.keys("fovZoomOut"), ["Shift+Minus", "Shift+NumpadSubtract"]);
+        assert_eq!(b.keys("zoomIn"), ["NumpadMultiply"]);
+        assert!(b.shift_fov_uses("Equal"));
+        assert!(!b.shift_fov_uses("KeyW"));
+        let saved = BTreeMap::from([("handbrake".into(), vec!["Equal".into()]), ("fovZoomOut".into(), vec![])]);
+        let b = merge_bindings(Some(&saved));
+        assert_eq!(b.keys("fovZoomIn"), ["Shift+NumpadAdd"]);
+        assert!(b.keys("fovZoomOut").is_empty());
+    }
+
+    #[test]
+    fn fov_defaults_share_reversed_legacy_tilt_bindings() {
+        let saved = BTreeMap::from([
+            ("cameraUp".into(), vec!["NumpadAdd".into()]),
+            ("cameraDown".into(), vec!["NumpadSubtract".into()]),
+        ]);
+        let b = merge_bindings(Some(&saved));
+        assert_eq!(b.keys("cameraUp"), ["NumpadAdd"]);
+        assert_eq!(b.keys("cameraDown"), ["NumpadSubtract"]);
+        assert_eq!(b.keys("fovZoomIn"), ["Shift+Equal", "Shift+NumpadAdd"]);
+        assert_eq!(b.keys("fovZoomOut"), ["Shift+Minus", "Shift+NumpadSubtract"]);
     }
 
     #[test]

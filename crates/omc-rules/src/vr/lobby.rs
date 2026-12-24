@@ -72,7 +72,8 @@ impl LobbyState {
             .and_then(|f| raceable.iter().position(|t| t.file.eq_ignore_ascii_case(f)))
             .unwrap_or(0);
         let truck_index = saved_truck
-            .and_then(|f| trucks.iter().position(|t| t.file.eq_ignore_ascii_case(f)))
+            .and_then(|f| crate::truck_files::listed_truck(trucks, f))
+            .and_then(|found| trucks.iter().position(|t| t.file == found.file))
             .unwrap_or(0);
         let laps = raceable[track_index].default_laps.clamp(1, MAX_LENGTH);
         let most = MAX_OPPONENTS.min(trucks.len().saturating_sub(1));

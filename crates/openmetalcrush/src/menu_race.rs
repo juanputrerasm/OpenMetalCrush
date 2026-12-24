@@ -239,6 +239,9 @@ pub fn build_with(
     init.loose_wheels = omc_sim::init::LooseWheels(loose.map(|repair_s| serde_json::json!({ "mode": "loose-wheels", "repairS": repair_s })));
     // The settings the session takes (Options: driving, steering, Full Autopilot; `race_settings`).
     crate::race_settings::apply_to_init(&mut init, settings, req.demo, player_slot);
+    // A mode's trucks at another size (Tiny trucks; race.js `truckScale`).
+    let truck_scale = omc_rules::extensions::extension_truck_scale(extension);
+    init.truck_scale = Some(truck_scale);
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
@@ -275,6 +278,8 @@ pub fn build_with(
     if !settings.cp4_shadow_shells {
         adapted.scene.shadow_shells.clear();
     }
+    // Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
+    let crushed = settings.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
@@ -300,7 +305,7 @@ pub fn build_with(
     let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, omc_rules::options_lists::grass_level(settings), settings.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
     let ground = crate::race_ground::RaceGround::from_build(&build.render, &build.sim).map(std::sync::Arc::new);
-    let seats = crate::race_ground::seats(&build.render, &build.sim);
+    let seats: Vec<_> = crate::race_ground::seats(&build.render, &build.sim).into_iter().map(|s| s.scaled(truck_scale)).collect();
     // A drag race's strip lines (render/drag-beams.js), shown while Options' Drag beam lines is on.
     let ground_at = |x: f64, z: f64| match &ground {
         Some(g) => g.ground_at(x, z),
@@ -343,9 +348,11 @@ pub fn build_with(
         sky_average: adapted.sky_average,
         ambience: adapted.ambience.clone(),
         filtered: look == Look::Enhanced,
+        crushed,
         terrain,
         ground,
         seats,
+        evo_engines: build.render.trucks.iter().map(|t| t.evo_engine.clone()).collect(),
         hood_eyes: build.render.trucks.iter().map(|t| t.driver_head.map(omc_rules::cameras::evo_hood_eye)).collect(),
         straights,
         checkpoints,

@@ -16,10 +16,11 @@
 //! inches that is never drawn is added first. Some stretches of ground hold their water better than others, so puddles
 //! come in patches. The map keeps, per sample, how far the ground lies under its pool's surface or above it.
 //!
-//! The cover map (docs/VISUALS.md, "Under cover") is the height of the highest thing standing over each sample, and the
-//! shelter map says, from it and the ground, where the ground lies under cover.
+//! The cover map (docs/VISUALS.md, "Under cover") is coarse: one sample a 32 ft terrain cell, the height of the highest
+//! thing standing over that cell, from the level's ground-box cells and the bounding boxes of large static models (no
+//! triangle scan). The shelter map says, from it and the ground, where the ground lies under cover.
 
-use crate::terrain_relief::{world_noise, WORLD_FT};
+use crate::terrain_relief::{world_noise, CELL_FT, GRID, WORLD_FT};
 
 /// The ground map's samples a side, over one 8192 ft world (`GROUND_MAP_SIDE`).
 pub const GROUND_MAP_SIDE: usize = 1024;
@@ -361,72 +362,103 @@ pub fn build_puddle_map(ground: &[f32], options: &PuddleOptions) -> Vec<u8> {
 pub const NO_COVER_FT: f32 = -1000.0;
 /// What stands this far or more over the ground shelters it, feet (`COVER_CLEAR_FT`).
 pub const COVER_CLEAR_FT: f64 = 5.0;
-/// A thing narrower than this across its own footprint, feet, shelters nothing (`COVER_MIN_WIDTH_FT`).
-pub const COVER_MIN_WIDTH_FT: f64 = 14.0;
+/// A thing narrower than this across its own footprint, feet, shelters nothing (`COVER_MIN_WIDTH_FT`):
+/// only big models, at least a terrain cell wide.
+pub const COVER_MIN_WIDTH_FT: f64 = CELL_FT;
+/// The coarse cover map's samples a side: one per 32 ft terrain cell.
+pub const COVER_SIDE: usize = GRID;
 
-/// A set of triangles in the scene's axes (x, y up, z the game's mirrored) for `build_cover_map`: three numbers a
-/// point, three indices a triangle (or none: every three points are one), and a 4 x 4 column-major matrix that places
-/// them (or none).
+/// A level's ground-box layers for `build_cover_map`: `ra0` and `ra1` a value a terrain cell, `step_ft`
+/// feet a step from `base_ft`.
 #[derive(Debug, Clone, Copy)]
-pub struct CoverShape<'a> {
-    pub positions: &'a [f32],
-    pub indices: Option<&'a [u32]>,
-    pub matrix: Option<[f64; 16]>,
+pub struct GroundBoxCells<'a> {
+    pub ra0: &'a [u8],
+    pub ra1: &'a [u8],
+    pub step_ft: f64,
+    pub base_ft: f64,
 }
 
-/// The height of the highest thing over each sample, feet (`NO_COVER_FT` where there is none), `side` x `side`, row j
-/// along z (`buildCoverMap`). A sample is under a triangle that any part of its square lies under, and takes the
-/// triangle's highest point: cover is never missed between samples.
-pub fn build_cover_map(shapes: &[CoverShape], side: usize) -> Vec<f32> {
+/// A large static model's local bounds and the column-major scene matrix that places it, for
+/// `build_cover_map` (the scene's z is the game's mirrored).
+#[derive(Debug, Clone, Copy)]
+pub struct CoverBox {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub matrix: [f64; 16],
+}
+
+/// The coarse cover map, feet (`NO_COVER_FT` where nothing stands), `side` x `side` samples, row j along game z,
+/// one sample at the middle of its 32 ft cell (`buildCoverMap`). A cell with a ground box whose top stands clear of
+/// the ground is covered; a large model box whose horizontal footprint holds the cell's middle covers it to the
+/// model's highest point. No triangle scan; models narrower than `COVER_MIN_WIDTH_FT` are skipped.
+pub fn build_cover_map(ground_boxes: Option<GroundBoxCells>, ground_at: impl Fn(f64, f64) -> f64, boxes: &[CoverBox], side: usize) -> Vec<f32> {
     let mut out = vec![NO_COVER_FT; side * side];
     let step = WORLD_FT / side as f64;
-    let mut p = [[0f64; 3]; 3];
-    for shape in shapes {
-        let count = shape.indices.map_or(shape.positions.len() / 3, |i| i.len());
-        let mut t = 0;
-        while t + 2 < count {
-            for (k, pk) in p.iter_mut().enumerate() {
-                let v = shape.indices.map_or(t + k, |i| i[t + k] as usize) * 3;
-                let (x, y, z) = (shape.positions[v] as f64, shape.positions[v + 1] as f64, shape.positions[v + 2] as f64);
-                // To the map's own measure: samples across (game x) and down (game z, the scene's mirrored).
-                match &shape.matrix {
-                    Some(m) => {
-                        pk[0] = (m[0] * x + m[4] * y + m[8] * z + m[12]) / step;
-                        pk[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-                        pk[2] = -(m[2] * x + m[6] * y + m[10] * z + m[14]) / step;
-                    }
-                    None => *pk = [x / step, y, -z / step],
-                }
-            }
-            t += 3;
-            let top = p[0][1].max(p[1][1]).max(p[2][1]);
-            let i0 = p[0][0].min(p[1][0]).min(p[2][0]).floor() as i64;
-            let i1 = p[0][0].max(p[1][0]).max(p[2][0]).floor() as i64;
-            let j0 = p[0][2].min(p[1][2]).min(p[2][2]).floor() as i64;
-            let j1 = p[0][2].max(p[1][2]).max(p[2][2]).floor() as i64;
-            // A triangle on edge as seen from above covers nothing; one far larger than the world is not a thing in it.
-            let area = (p[1][0] - p[0][0]) * (p[2][2] - p[0][2]) - (p[2][0] - p[0][0]) * (p[1][2] - p[0][2]);
-            if area.abs() < 1e-6 || i1 - i0 > side as i64 || j1 - j0 > side as i64 {
+    if let Some(g) = ground_boxes {
+        let cells = (side * side).min(g.ra0.len()).min(g.ra1.len());
+        for k in 0..cells {
+            if g.ra0[k] == g.ra1[k] {
                 continue;
             }
-            let sign = if area > 0.0 { 1.0 } else { -1.0 };
-            for j in j0..=j1 {
-                for i in i0..=i1 {
-                    // The sample's middle, taken as inside when it is within half a square of each edge.
-                    let (cx, cz) = (i as f64 + 0.5, j as f64 + 0.5);
-                    let inside = (0..3).all(|k| {
-                        let (a, b) = (p[k], p[(k + 1) % 3]);
-                        let (ex, ez) = (b[0] - a[0], b[2] - a[2]);
-                        sign * (ex * (cz - a[2]) - ez * (cx - a[0])) >= -0.5 * (ex.abs() + ez.abs())
-                    });
-                    if !inside {
-                        continue;
-                    }
-                    let s = side as i64;
-                    let at = (j.rem_euclid(s) * s + i.rem_euclid(s)) as usize;
-                    if top > out[at] as f64 {
-                        out[at] = top as f32;
-                    }
+            let top = g.base_ft + g.ra1[k] as f64 * g.step_ft;
+            let (i, j) = (k % side, k / side);
+            if top - ground_at((i as f64 + 0.5) * step, (j as f64 + 0.5) * step) < COVER_CLEAR_FT {
+                continue;
+            }
+            if top as f32 > out[k] {
+                out[k] = top as f32;
+            }
+        }
+    }
+    for b in boxes {
+        if (b.max[0] - b.min[0]).min(b.max[2] - b.min[2]) < COVER_MIN_WIDTH_FT {
+            continue;
+        }
+        let m = &b.matrix;
+        let (a, bb, c, d) = (m[0], m[8], m[2], m[10]);
+        let det = a * d - bb * c;
+        if det.abs() < 1e-6 {
+            continue;
+        }
+        let mut top = f64::NEG_INFINITY;
+        let (mut x0, mut x1, mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for k in 0..8 {
+            let lx = if k & 1 != 0 { b.max[0] } else { b.min[0] };
+            let ly = if k & 2 != 0 { b.max[1] } else { b.min[1] };
+            let lz = if k & 4 != 0 { b.max[2] } else { b.min[2] };
+            let wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+            let wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+            let wz = -(m[2] * lx + m[6] * ly + m[10] * lz + m[14]);
+            top = top.max(wy);
+            x0 = x0.min(wx);
+            x1 = x1.max(wx);
+            z0 = z0.min(wz);
+            z1 = z1.max(wz);
+        }
+        if x1 - x0 > WORLD_FT || z1 - z0 > WORLD_FT {
+            continue;
+        }
+        let i0 = (x0 / step).floor() as i64;
+        let i1 = (x1 / step).floor() as i64;
+        let j0 = (z0 / step).floor() as i64;
+        let j1 = (z1 / step).floor() as i64;
+        for j in j0..=j1 {
+            let z = (j as f64 + 0.5) * step;
+            for i in i0..=i1 {
+                let x = (i as f64 + 0.5) * step;
+                let dx = x - m[12];
+                let dz = -z - m[14];
+                let lx = (d * dx - bb * dz) / det;
+                let lz = (-c * dx + a * dz) / det;
+                if lx < b.min[0] || lx > b.max[0] || lz < b.min[2] || lz > b.max[2] {
+                    continue;
+                }
+                if top - ground_at(x, z) < COVER_CLEAR_FT {
+                    continue;
+                }
+                let at = j.rem_euclid(side as i64) as usize * side + i.rem_euclid(side as i64) as usize;
+                if top as f32 > out[at] {
+                    out[at] = top as f32;
                 }
             }
         }
@@ -438,13 +470,13 @@ pub fn build_cover_map(shapes: &[CoverShape], side: usize) -> Vec<f32> {
 /// edge spread over a sample or so either way. `cover` is `build_cover_map`'s, `height_at(x, z)` the ground. None where
 /// nothing on the track gives shelter.
 pub fn build_shelter_map(cover: &[f32], height_at: impl Fn(f64, f64) -> f64, side: usize) -> Option<Vec<u8>> {
-    let step = WORLD_FT / side as f64;
     let mut hard = vec![0u8; side * side];
+    let step = WORLD_FT / side as f64;
     let mut any = false;
     for j in 0..side {
         for i in 0..side {
             let top = cover[j * side + i];
-            if top <= NO_COVER_FT || top as f64 - height_at((i as f64 + 0.5) * step, (j as f64 + 0.5) * step) < COVER_CLEAR_FT {
+            if top <= NO_COVER_FT || (top as f64) - height_at((i as f64 + 0.5) * step, (j as f64 + 0.5) * step) < COVER_CLEAR_FT {
                 continue;
             }
             hard[j * side + i] = 1;
@@ -455,25 +487,26 @@ pub fn build_shelter_map(cover: &[f32], height_at: impl Fn(f64, f64) -> f64, sid
         return None;
     }
     let mut out = vec![0u8; side * side];
+    let s = side as i64;
     for j in 0..side {
         for i in 0..side {
             let mut sum = 0u32;
             for dj in -1i64..=1 {
                 for di in -1i64..=1 {
-                    let jj = (j as i64 + dj + side as i64) as usize % side;
-                    let ii = (i as i64 + di + side as i64) as usize % side;
-                    sum += hard[jj * side + ii] as u32 * if di == 0 { 2 } else { 1 } * if dj == 0 { 2 } else { 1 };
+                    let a = (i as i64 + di).rem_euclid(s) as usize;
+                    let b = (j as i64 + dj).rem_euclid(s) as usize;
+                    sum += hard[b * side + a] as u32 * if di == 0 { 2 } else { 1 } * if dj == 0 { 2 } else { 1 };
                 }
             }
-            out[j * side + i] = js_round((sum as f64 / 16.0) * 255.0) as u8;
+            out[j * side + i] = ((sum as f64 / 16.0) * 255.0).round() as u8;
         }
     }
     Some(out)
 }
 
-/// What stands over the ground, the ground map's samples (track-build.js `cover`): `top` its height and `shelter`
-/// where the ground is under cover.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// The cover map and its shelter bytes: `side` samples a side (`COVER_SIDE`), `top` the cover height where
+/// something stands (`NO_COVER_FT` otherwise), `shelter` where the ground lies under cover.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cover {
     pub side: usize,
     pub top: Vec<f32>,
@@ -799,43 +832,50 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_map_holds_the_highest_thing_over_each_sample() {
-        let tri = [100.0, 40.0, -30.0, 300.0, 70.0, -30.0, 100.0, 70.0, -230.0];
-        let shape = CoverShape { positions: &tri, indices: None, matrix: None };
-        let cover = build_cover_map(&[shape], SIDE);
-        assert_eq!(cover[at(150.0, 80.0)], 70.0);
-        assert_eq!(cover[at(1000.0, 1000.0)], NO_COVER_FT);
-        assert_eq!(cover[at(97.0, 27.0)], 70.0);
-        let moved = CoverShape { matrix: Some([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1000., 0., 0., 1.]), ..shape };
-        let roof_p = [1100.0, 90.0, -60.0, 1200.0, 90.0, -60.0, 1100.0, 90.0, -160.0];
-        let roof = CoverShape { positions: &roof_p, indices: None, matrix: None };
-        let both = build_cover_map(&[moved, roof], SIDE);
-        assert_eq!(both[at(1150.0, 80.0)], 90.0);
-        assert_eq!(both[at(1250.0, 50.0)], 70.0);
-        let edge = [0.0, 0.0, -10.0, 0.0, 50.0, -10.0, 0.0, 50.0, -200.0];
-        assert!(build_cover_map(&[CoverShape { positions: &edge, indices: None, matrix: None }], SIDE).iter().all(|&v| v == NO_COVER_FT));
-        const { assert!(COVER_MIN_WIDTH_FT > 8.0 && COVER_MIN_WIDTH_FT < 20.0) };
+    fn the_coarse_cover_map_takes_ground_box_cells_and_large_model_boxes() {
+        let side = COVER_SIDE;
+        assert_eq!(side, 256);
+        assert_eq!(COVER_MIN_WIDTH_FT, 32.0);
+        let cells = side * side;
+        let ground = |_: f64, _: f64| 20.0;
+        let mut ra0 = vec![0u8; cells];
+        let mut ra1 = vec![0u8; cells];
+        let box_cell = 62 * side + 60;
+        ra0[box_cell] = 5;
+        ra1[box_cell] = 30;
+        let large = CoverBox { min: [-40.0, 0.0, -32.0], max: [40.0, 70.0, 32.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2300., 0., -3000., 1.] };
+        let narrow = CoverBox { min: [-10.0, 0.0, -50.0], max: [10.0, 80.0, 50.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 3000., 0., -3000., 1.] };
+        let low = CoverBox { min: [-40.0, 0.0, -40.0], max: [40.0, 3.0, 40.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 3600., 20., -3000., 1.] };
+        let cover = build_cover_map(Some(GroundBoxCells { ra0: &ra0, ra1: &ra1, step_ft: 2.0, base_ft: 0.0 }), ground, &[large, narrow, low], side);
+        let cell = |col: usize, row: usize| cover[row * side + col];
+        assert_eq!(cell(60, 62), 60.0);
+        assert_eq!(cell((2300.0 / 32.0) as usize, (3000.0 / 32.0) as usize), 70.0);
+        assert_eq!(cell(72, 93), 70.0);
+        assert_eq!(cell((3000.0 / 32.0) as usize, (3000.0 / 32.0) as usize), NO_COVER_FT);
+        assert_eq!(cell((3600.0 / 32.0) as usize, (3000.0 / 32.0) as usize), NO_COVER_FT);
+        let turned = CoverBox { min: [-20.0, 0.0, -100.0], max: [20.0, 60.0, 100.0], matrix: [0., 0., 1., 0., 0., 1., 0., 0., -1., 0., 0., 0., 2800., 0., -3400., 1.] };
+        let turned_cover = build_cover_map(None, ground, &[turned], side);
+        let turned_cell = |col: usize, row: usize| turned_cover[row * side + col];
+        assert_eq!(turned_cell((2800.0 / 32.0) as usize, (3400.0 / 32.0) as usize), 60.0);
+        assert_eq!(turned_cell((2800.0 / 32.0) as usize, (3600.0 / 32.0) as usize), NO_COVER_FT);
     }
 
     #[test]
     fn ground_lies_under_cover_where_something_stands_clear_over_it() {
+        let side = COVER_SIDE;
         let ground = |x: f64, _: f64| if x < 2000.0 { 20.0 } else { 100.0 };
-        let deck_p = [1600.0, 60.0, -1600.0, 2400.0, 60.0, -1600.0, 2400.0, 60.0, -2400.0, 1600.0, 60.0, -2400.0];
-        let idx = [0, 1, 2, 0, 2, 3];
-        let deck = CoverShape { positions: &deck_p, indices: Some(&idx), matrix: None };
-        let shelter = build_shelter_map(&build_cover_map(&[deck], SIDE), ground, SIDE).unwrap();
-        assert_eq!(shelter_at(Some(&shelter), 1800.0, 2000.0, SIDE), 1.0);
-        assert_eq!(shelter_at(Some(&shelter), 2200.0, 2000.0, SIDE), 0.0);
-        assert_eq!(shelter_at(Some(&shelter), 1000.0, 1000.0, SIDE), 0.0);
-        let edge = shelter_at(Some(&shelter), 1600.0, 2000.0, SIDE);
-        assert!(edge > 0.2 && edge < 0.8, "edge {edge}");
-        let low_p: Vec<f32> = deck_p.iter().enumerate().map(|(i, &v)| if i % 3 == 1 { 20.0 + COVER_CLEAR_FT as f32 - 1.0 } else { v }).collect();
-        let low = CoverShape { positions: &low_p, indices: Some(&idx), matrix: None };
-        assert!(build_shelter_map(&build_cover_map(&[low], SIDE), ground, SIDE).is_none());
-        assert_eq!(shelter_at(None, 0.0, 0.0, SIDE), 0.0);
-        // covered_at: under the deck at 30 ft, not over it at 70.
-        let top = build_cover_map(&[deck], SIDE);
-        let c = Cover { side: SIDE, top, shelter };
+        let deck = CoverBox { min: [-400.0, 0.0, -400.0], max: [400.0, 0.0, 400.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2000., 60., -2000., 1.] };
+        let shelter = build_shelter_map(&build_cover_map(None, ground, &[deck], side), ground, side).unwrap();
+        assert_eq!(shelter_at(Some(&shelter), 1800.0, 2000.0, side), 1.0);
+        assert_eq!(shelter_at(Some(&shelter), 2200.0, 2000.0, side), 0.0);
+        assert_eq!(shelter_at(Some(&shelter), 1000.0, 1000.0, side), 0.0);
+        let edge = shelter_at(Some(&shelter), 1600.0, 2000.0, side);
+        assert!(edge > 0.05 && edge < 0.95, "edge {edge}");
+        let low = CoverBox { matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2000., 20.0 + COVER_CLEAR_FT - 1.0, -2000., 1.], ..deck };
+        assert!(build_shelter_map(&build_cover_map(None, ground, &[low], side), ground, side).is_none());
+        assert_eq!(shelter_at(None, 0.0, 0.0, side), 0.0);
+        let top = build_cover_map(None, ground, &[deck], side);
+        let c = Cover { side, top, shelter };
         assert!(covered_at(Some(&c), 1800.0, 30.0, 2000.0));
         assert!(!covered_at(Some(&c), 1800.0, 70.0, 2000.0));
         assert!(!covered_at(None, 1800.0, 30.0, 2000.0));
@@ -878,16 +918,11 @@ mod tests {
         assert_eq!(fnv_f(&driven_map(&courses, SIDE)), 0xb8d06348);
         let p = build_puddle_map(&g, &PuddleOptions { water_level_ft: Some(25.0), courses: &courses, ..Default::default() });
         assert_eq!(fnv(&p), 0xeb8ce59e);
-        let deck = [1600.0, 90.0, -1600.0, 2400.0, 95.0, -1600.0, 2400.0, 90.0, -2400.0, 1600.0, 91.0, -2400.0];
-        let idx = [0, 1, 2, 0, 2, 3];
-        let tri = [100.0, 40.0, -30.0, 300.0, 70.0, -30.0, 100.0, 70.0, -230.0];
-        let shapes = [
-            CoverShape { positions: &deck, indices: Some(&idx), matrix: None },
-            CoverShape { positions: &tri, indices: None, matrix: Some([0.8, 0., 0.6, 0., 0., 1., 0., 0., -0.6, 0., 0.8, 0., 5000.5, 3., -5000.25, 1.]) },
-        ];
-        let c = build_cover_map(&shapes, SIDE);
-        assert_eq!(fnv_f(&c), 0x39e0f977);
-        assert_eq!(fnv(&build_shelter_map(&c, hill, SIDE).unwrap()), 0xc015045e);
+        let base = CoverBox { min: [-200.0, 0.0, -200.0], max: [200.0, 0.0, 200.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2000.0, 90.0, -2000.0, 1.] };
+        let roof = CoverBox { min: [-100.0, 0.0, -100.0], max: [100.0, 0.0, 100.0], matrix: [0.8, 0., 0.6, 0., 0., 1., 0., 0., -0.6, 0., 0.8, 0., 5000.5, 70.0, -5000.25, 1.] };
+        let c = build_cover_map(None, hill, &[base, roof], COVER_SIDE);
+        assert_eq!(fnv_f(&c), 0x14637e8d);
+        assert_eq!(fnv(&build_shelter_map(&c, hill, COVER_SIDE).unwrap()), 0xb87ac662);
     }
 
     /// How long the maps take on a 1024 map (`cargo test --release -p omc-rules ground_maps -- --ignored --nocapture`).
@@ -901,13 +936,12 @@ mod tests {
         let t = std::time::Instant::now();
         let _ = build_puddle_map(&g, &PuddleOptions { water_level_ft: Some(25.0), courses: &courses, ..Default::default() });
         let puddles = t.elapsed();
-        let deck = [1600.0, 90.0, -1600.0, 2400.0, 95.0, -1600.0, 2400.0, 90.0, -2400.0, 1600.0, 91.0, -2400.0];
-        let idx = [0, 1, 2, 0, 2, 3];
+        let deck = CoverBox { min: [-200.0, 0.0, -200.0], max: [200.0, 0.0, 200.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2000.0, 90.0, -2000.0, 1.] };
         let t = std::time::Instant::now();
-        let c = build_cover_map(&[CoverShape { positions: &deck, indices: Some(&idx), matrix: None }], SIDE);
+        let c = build_cover_map(None, hill, &[deck], COVER_SIDE);
         let cover = t.elapsed();
         let t = std::time::Instant::now();
-        let _ = build_shelter_map(&c, hill, SIDE);
+        let _ = build_shelter_map(&c, hill, COVER_SIDE);
         println!("ground {:?}, puddles {:?}, cover {:?}, shelter {:?}", ground, puddles, cover, t.elapsed());
     }
 }

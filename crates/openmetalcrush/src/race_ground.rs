@@ -103,9 +103,19 @@ pub struct Seat {
     pub hubs: [Option<[f64; 3]>; 4],
     pub radius: f64,
     pub tire: Option<(f64, f64)>,
+    /// The size its truck is drawn at against its own (`scaled`).
+    pub scale: f64,
 }
 
 impl Seat {
+    /// The seat of a truck at `s` times its size (Tiny trucks; race.js `seats`): an MTM truck's own tire is 3 by 4 ft.
+    pub fn scaled(self, s: f64) -> Seat {
+        if s == 1.0 {
+            return self;
+        }
+        let (r, w) = self.tire.unwrap_or((3.0, 4.0));
+        Seat { hubs: self.hubs.map(|h| h.map(|h| h.map(|v| v * s))), radius: self.radius * s, tire: Some((r * s, w * s)), scale: s }
+    }
     /// How much it throws against a stock truck (game/tire-effects.js `wheelShare`).
     pub fn wheels(&self) -> f64 {
         omc_rules::tire_effects::wheel_share(self.tire)
@@ -124,7 +134,7 @@ pub fn seats(render: &RenderData, sim: &omc_assets::sim_data::TrackSim) -> Vec<S
 fn seat_of(t: &TruckRender) -> Seat {
     let tire = t.parts.iter().find(|p| p.role == "tireRight").or_else(|| t.parts.iter().find(|p| p.role == "tireLeft"));
     let radius = tire_radius_ft(tire.and_then(|p| p.model.bounds).map(|b| (b.min[1], b.max[1])));
-    Seat { hubs: std::array::from_fn(|i| t.anchors.get(i).copied().flatten()), radius, tire: None }
+    Seat { hubs: std::array::from_fn(|i| t.anchors.get(i).copied().flatten()), radius, tire: None, scale: 1.0 }
 }
 
 /// A drawn truck's pose seated on the drawn ground (`conformPose`); `ice_level_ft` in Snow the water's level.

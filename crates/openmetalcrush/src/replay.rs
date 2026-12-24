@@ -28,7 +28,7 @@ use omc_render::fog::track_fog;
 use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
-use omc_rules::replay::{ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
+use omc_rules::replay::{classic_trucks, ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
 use omc_rules::replay_gates::{Gate, Passed, ReplayGates};
 use omc_rules::replay_sound::{ReplayExtras, ReplaySound};
 use omc_rules::sound_model::TruckSound;
@@ -67,6 +67,8 @@ pub struct ReplayFile {
     /// The race's surface models, as indices in its build's boxes (race.js `Object.assign(replay, { surfaceBoxes })`):
     /// a replay made here keeps them, a .rpl file does not carry them.
     pub surface_boxes: Option<Vec<usize>>,
+    /// The size a mode raced its trucks at (Tiny trucks; race.js `Object.assign(replay, { truckScale })`); 1 from a file.
+    pub truck_scale: f64,
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
@@ -115,6 +117,9 @@ pub fn record_reply(r: &mut ReplayRecorder, adv: &Advance, codes: &[u32]) {
     let boxes: Vec<MovedBox> = adv.boxes.iter().filter_map(|b| b.sit_index.map(|s| MovedBox { sit_index: s, pos: b.pos, euler: b.euler })).collect();
     let penalties = adv.race.as_ref().and_then(|r| r.penalties.as_ref()).map(|p| p.0.as_slice());
     let crush = (!adv.crush.is_empty()).then_some(adv.crush.as_slice());
+    if let Some(p) = &adv.parts {
+        r.note_parts(adv.time, &p.trucks);
+    }
     r.update(adv.time, &poses, &boxes, &|i| codes.get(i).copied().unwrap_or(0), crush, penalties);
 }
 
@@ -251,6 +256,9 @@ pub struct ReplayScene<'a> {
     pub fx_ground: crate::race_effects::GroundState,
     /// Options' Free mouse look (`replayFreeLook`), for the bar's box.
     pub free_look: bool,
+    /// The film's top-crush cars (`crushed_cars`), and the mode's dressing their bits are drawn with.
+    pub crushed: Option<&'a mut crate::crushed_cars::CrushedScene>,
+    pub still: omc_render::extensions::gpu::ExtensionFrame,
 }
 
 #[allow(dead_code)] // read by `ReplayAudio::hear`, which race_audio's mixer drives
@@ -266,12 +274,16 @@ pub struct FilmFrame {
     pub positions: Vec<[f64; 3]>,
     /// Lightning struck this frame while the film plays forward (replay.js `onLightning`): the thunder.
     pub thunder: bool,
+    /// The top-crush cars' crunches.
+    pub crunches: Vec<omc_rules::crush_effects::Crunch>,
 }
 
 /// The playback screen (replay.js `mount`).
 pub struct ReplayView {
     replay: MtmReplay,
     playback: Playback,
+    /// The catalogue's .TR2 trucks (`save`).
+    tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
     slot_models: Vec<usize>,
     names: Vec<String>,
     rig: CameraRig,
@@ -280,6 +292,8 @@ pub struct ReplayView {
     rate: f64,
     playing: bool,
     film_clock: Option<f64>,
+    /// The film's clock when its top-crush cars were last drawn.
+    crush_clock: f64,
     draw_anchor: Option<[f64; 3]>,
     sound: ReplaySound,
     gates: ReplayGates,
@@ -306,6 +320,8 @@ pub struct ReplayView {
     /// The film's damage (replay.js `syncDamage`): the codes followed, and the bodies dented.
     damage: crate::truck_damage::SimDamage,
     bodies: crate::truck_damage::BodyDents,
+    /// The flags its trucks fly, waving as the film plays on.
+    flags: crate::truck_flags::TruckFlags,
     /// Whether it plays over a paused race (the pause menu's), or on its own (a file).
     pub in_race: bool,
     /// What the trucks throw up and leave behind, read off the film ("Replay effects" with "Rich particles":
@@ -337,12 +353,11 @@ impl ReplayView {
         rig.view = start_view(o.stored_view);
         rig.replay_turn = 0.0;
         rig.replay_zoom = 1.0;
-        // The list names each driver with its truck: the catalogue's name, else the file's without ".TRK".
+        // The list names each driver with its truck: the catalogue's name, else the file's without its extension.
         let truck_titles = (0..replay.vehicles.len())
             .map(|i| {
                 o.truck_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| {
-                    let f = &replay.vehicles[i].truck;
-                    if f.to_uppercase().ends_with(".TRK") { f[..f.len() - 4].to_string() } else { f.clone() }
+                    omc_rules::truck_files::truck_stem(&replay.vehicles[i].truck).to_string()
                 })
             })
             .collect();
@@ -360,6 +375,7 @@ impl ReplayView {
         ReplayView {
             replay,
             playback,
+            tr2_trucks: o.tr2_trucks,
             slot_models,
             names,
             rig,
@@ -368,6 +384,7 @@ impl ReplayView {
             rate: 1.0,
             playing: true,
             film_clock: None,
+            crush_clock: 0.0,
             draw_anchor: None,
             sound: ReplaySound::new(vec![2.75; n]),
             gates: ReplayGates::new(gates.to_vec()),
@@ -383,6 +400,7 @@ impl ReplayView {
             held: Default::default(),
             bar_height: 0.0,
             damage: crate::truck_damage::SimDamage::new(n, true),
+            flags: Default::default(),
             bodies: Default::default(),
             in_race,
             effects: None,
@@ -476,7 +494,14 @@ impl ReplayView {
 
     /// Save the whole replay, or (`ring`) only its last 2240 records (`save`).
     fn save(&mut self, ring: bool) {
-        match save_rpl(&self.replay, ring) {
+        // The game knows no .TR2: its replay names each such truck's .TRK (replay.js `classicTrucks`).
+        let named = if ring { classic_trucks(self.replay.clone(), &self.tr2_trucks) } else { Some(self.replay.clone()) };
+        let Some(replay) = named else {
+            let text = self.strings.tr("Not saved: Monster Truck Madness 2 cannot load a .TR2 truck that has no .TRK.");
+            self.say(text, 4.0);
+            return;
+        };
+        match save_rpl(&replay, ring) {
             Ok(_) => {
                 let text = self.strings.tr("Replay saved");
                 self.say(text, 2.0);
@@ -676,15 +701,19 @@ impl ReplayView {
         // Damage is replayed from the codes: a zone that appears or worsens is pushed in; going back repairs first.
         self.damage.follow(&state.damage);
         let renderer = &mut *s.renderer;
-        self.bodies.update(&self.damage.views, &self.slot_models, s.trucks, s.lamps, |i, model, body| renderer.set_truck_body(i, model, body));
+        let parts: Vec<_> = state.parts.iter().map(|p| Some(*p)).collect();
+        self.bodies.update(&self.damage.views, &parts, &self.slot_models, s.trucks, s.lamps, |i, model, body| renderer.set_truck_body(i, model, body));
         let w = self.world_ft;
         let n = state.trucks.len();
         let target = self.rig.target.min(n.saturating_sub(1));
+        self.rig.truck_scale = s.seats.first().map_or(1.0, |s| s.scale);
         let mut poses: Vec<Option<TruckPose>> = state
             .trucks
             .iter()
-            .map(|t| {
-                t.map(|t| TruckPose { pos: t.pos, matrix: t.matrix, axles: [(0.0, REST_TRAVEL); 2], steer: t.steer, rear_steer: t.rear_steer, tire_angles: t.tires })
+            .enumerate()
+            .map(|(i, t)| {
+                let scale = self.slot_models.get(i).and_then(|&m| s.seats.get(m)).map_or(1.0, |s| s.scale);
+                t.map(|t| TruckPose { pos: t.pos, matrix: t.matrix, axles: [(0.0, REST_TRAVEL * scale); 2], steer: t.steer, rear_steer: t.rear_steer, tire_angles: t.tires, scale })
             })
             .collect();
         // Seated on the ground as its mesh is drawn, against the game's own ground under the wheel (replay.js `seat`).
@@ -772,8 +801,39 @@ impl ReplayView {
             passed = self.gates.pass(&sim_positions).get(target).copied().flatten();
         }
 
+        // The top-crush cars under the film's trucks (replay.js `crushedCars`): back in the film they are whole again, but
+        // for what it says of them, and nothing flies unless it plays forward.
+        let mut crunches = Vec::new();
+        let mut crush_sparks = Vec::new();
+        if let Some(cars) = s.crushed {
+            if self.clock < self.crush_clock - 1e-3 {
+                cars.reset();
+            }
+            self.crush_clock = self.clock;
+            let trucks = crate::crushed_cars::trucks_of(poses.iter().map(Option::as_ref), &self.slot_models, s.trucks, s.seats);
+            let from = poses.get(target).copied().flatten().map(|p| p.pos);
+            let floor = |x: f64, z: f64, _y: f64| s.ground.map_or_else(|| s.terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0), |g| g.ground_at(x, z));
+            let out = cars.frame(
+                &mut *s.renderer,
+                &omc_rules::crush_effects::CrushFrame {
+                    dt: if jumped { 0.0 } else { film_dt },
+                    shares: state.crush.as_deref().unwrap_or(&[]),
+                    trucks: &trucks,
+                    near: &|p| omc_render::frame::nearest_copy(p, from.unwrap_or(p), w),
+                    floor_at: &floor,
+                },
+                omc_rules::weather::weather_look(s.weather).light,
+            );
+            (crunches, crush_sparks) = (out.sounds, out.sparks);
+            let mut frame = s.still;
+            frame.lit.extend_from_slice(&cars.extra.lit);
+            frame.sprites.extend_from_slice(&cars.extra.sprites);
+            s.renderer.upload_extension_scene(&frame);
+        }
+
         let trucks: Vec<TruckDraw> =
             poses.iter().enumerate().filter_map(|(i, p)| p.map(|pose| TruckDraw { model: self.slot_models.get(i).copied().unwrap_or(0), pose })).collect();
+        self.flags.update(poses.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))).enumerate().map(|(at, (i, p))| (i, at, p)), &self.slot_models, s.trucks, &self.bodies, camera.position, None, film_dt);
         // The shade under the trucks with Natural light (replay.js `contactShade`), on the drawn ground or the ice.
         let weather = self.replay.weather as i32;
         let ice = s.terrain.and_then(|t| t.water_level_ft).filter(|_| weather == 5);
@@ -797,19 +857,26 @@ impl ReplayView {
             .enumerate()
             .filter_map(|(i, p)| {
                 let p = p.as_ref()?;
-                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(list));
-                Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, pool, matrix: None })
+                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(&omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i))))
+                    .map(|h| omc_rules::truck_lights::HeadlightPool { pos: h.pos.map(|v| v * p.scale), ..h });
+                Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, cabin_owner: false, pool, matrix: None })
             })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, s.rich_lamps.is_some(), s.weather, camera.position);
+        let roof_trucks: Vec<_> = poses.iter().enumerate().filter_map(|(i, p)| {
+            let pose = p.as_ref()?;
+            let list = self.slot_models.get(i).and_then(|m| s.lamps.get(*m))?;
+            crate::race_looks::roof_pool_truck(pose, lamp_state.lamps, &omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i)))
+        }).collect();
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, s.rich_lamps.is_some(), s.weather, camera.position));
         // The sparks' light in the dark (tire-effects.js `sparkLight`).
-        pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        let spark_pool = self.effects.as_ref().and_then(|fx| fx.spark_light());
         let mut lamps = Vec::new();
         let mut glows = Vec::new();
         let mut beacons = Vec::new();
         for (k, (i, pose)) in poses.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i, p))).enumerate() {
             let Some(list) = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)) else { continue };
-            lamps.extend(crate::race_looks::truck_lamps(k, pose, list, &lamp_state, self.bodies.knocks(i), camera.position, self.clock * 1000.0, s.rich_lamps));
+            lamps.extend(crate::race_looks::truck_lamps(k, list, &lamp_state, self.bodies.knocks(i), self.clock * 1000.0, s.rich_lamps));
             if let Some((rich, b)) = s.rich_lamps.zip(self.slot_models.get(i).and_then(|m| s.beacons.get(*m))).filter(|(_, b)| !b.is_empty()) {
                 beacons.extend(crate::race_looks::beacon_pools(pose, list, b, &lamp_state, self.bodies.knocks(i), rich.daylight, self.clock * 1000.0));
             }
@@ -817,7 +884,7 @@ impl ReplayView {
                 glows.extend(crate::race_looks::evo_glows(k, pose, list, g, &lamp_state, camera.position, self.clock * 1000.0));
             }
         }
-        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
+        let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
         // Dust, tracks, spray and sparks, as in the race, read off the film (replay.js `tireFx.update`, `hit`): only as
         // the film plays forward; played backward, or jumped about in, nothing new is thrown. The port's own with "Rich
         // particles", the game's without (`classic`).
@@ -866,6 +933,14 @@ impl ReplayView {
             }
             if let Some(fx) = self.classic.as_mut() {
                 fx.frame(fx_dt, &trucks, s.flags, s.terrain, camera.position, 1.0);
+            }
+            for c in &crush_sparks {
+                if let Some(fx) = self.effects.as_mut() {
+                    fx.touch(c.truck, c.pos, c.steps, c.force, c.speed, s.flags, true, s.terrain, &|_, _| None);
+                }
+                if let Some(fx) = self.classic.as_mut() {
+                    fx.touch(c.truck, c.pos, c.steps, c.force, c.speed, s.flags, true);
+                }
             }
             // Where a hull point is down on the ground while the truck moves, it scrapes (game/replay-effects.js).
             if fx_dt > 0.0 {
@@ -945,11 +1020,11 @@ impl ReplayView {
             backdrops: s.backdrops,
             hud: &hud,
             layer: None,
-            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, ground_lit: headlights, ..Default::default() },
+            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, flags: &self.flags.sheets, ..Default::default() },
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();
-        FilmFrame { sounds, passed, camera, dt: film_dt, forward, positions, thunder }
+        FilmFrame { sounds, passed, camera, dt: film_dt, forward, positions, thunder, crunches }
     }
 
     /// The view announced as the replay opens (replay.js's last step, `announceView()`).
@@ -967,6 +1042,8 @@ pub struct ReplayOptions {
     pub names_mode: u32,
     /// Each vehicle's truck name from the catalogue, by vehicle.
     pub truck_names: Vec<String>,
+    /// The catalogue's .TR2 trucks, for the replay saved for the game.
+    pub tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
     /// The free camera's course, its scheme and the lens (`fovBase`'s option).
     pub course: Vec<Straight>,
     pub course_open: bool,
@@ -1009,6 +1086,7 @@ mod tests {
             stored_view: 2,
             names_mode: 0,
             truck_names: vec!["Bigfoot".into(), String::new()],
+            tr2_trucks: Vec::new(),
             course: Vec::new(),
             course_open: false,
             fly_controls: omc_rules::settings::FlyControls::Traxx,
@@ -1181,14 +1259,16 @@ pub struct ReplayAudio {
 
 impl ReplayAudio {
     /// `count` trucks, no player (every truck heard from where it is: the camera is the ear); `cues` the level's
-    /// checkpoint and lap sounds (its SOUNDnnn.TXT's), the stock ones in place of any it does not name.
-    pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, cues: (Option<&str>, Option<&str>)) -> ReplayAudio {
+    /// checkpoint and lap sounds (its SOUNDnnn.TXT's), the stock ones in place of any it does not name; `engines` the
+    /// trucks' own engine sounds.
+    pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, cues: (Option<&str>, Option<&str>), engines: Vec<Option<omc_rules::sound_model::EngineSounds>>) -> ReplayAudio {
         let (checkpoint, lap) = omc_rules::world_sounds::checkpoint_sounds(cues.0, cues.1);
-        ReplayAudio { trucks: trucks::Trucks::new(count, settings), effects_on: None, checkpoint, lap }
+        ReplayAudio { trucks: trucks::Trucks::new(count, settings, engines), effects_on: None, checkpoint, lap }
     }
 
     /// One frame of film heard: `sounds` and `positions` per truck, the gate the watched truck passed, the ear.
-    pub fn hear(&mut self, audio: &mut omc_audio::engine::Audio, f: &FilmFrame) {
+    /// `own_sounds`: Options' "Trucks' own engine sounds".
+    pub fn hear(&mut self, audio: &mut omc_audio::engine::Audio, f: &FilmFrame, own_sounds: bool) {
         use omc_audio::mixer::{Mixer, PlayOptions, TAG_REPLAY};
         let (sounds, passed, camera, dt, forward, positions) = (&f.sounds, &f.passed, &f.camera, &f.dt, &f.forward, &f.positions);
         if self.effects_on != Some(*forward) {
@@ -1196,7 +1276,7 @@ impl ReplayAudio {
             audio.set_effects_paused(!forward);
         }
         if *forward {
-            self.trucks.update(audio, *dt, sounds, positions, camera.position);
+            self.trucks.update(audio, *dt, sounds, positions, camera.position, own_sounds);
             let cue = match passed {
                 Some(Passed::Lap) => Some(self.lap.clone()),
                 Some(Passed::Checkpoint) => Some(self.checkpoint.clone()),
@@ -1223,19 +1303,20 @@ impl ReplayAudio {
 /// `TAG_REPLAY`.
 mod trucks {
     use omc_audio::truck::{TruckAudio, TruckAudioOptions, TruckFrame};
-    use omc_rules::sound_model::TruckSound;
+    use omc_rules::sound_model::{EngineSounds, TruckSound};
 
     pub struct Trucks {
         audio: TruckAudio,
     }
 
     impl Trucks {
-        pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings) -> Trucks {
+        pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, engines: Vec<Option<EngineSounds>>) -> Trucks {
             let opts = TruckAudioOptions { kooky_horn: settings.kooky_horn, mtm1_sounds: settings.mtm1_sounds, air_calls: settings.air_calls(), tag: omc_audio::mixer::TAG_REPLAY };
-            Trucks { audio: TruckAudio::new(count, usize::MAX, opts, 0x5eed_0ff1e) }
+            Trucks { audio: TruckAudio::new(count, usize::MAX, opts, 0x5eed_0ff1e).with_engine_sounds(engines) }
         }
 
-        pub fn update(&mut self, audio: &mut omc_audio::engine::Audio, dt: f64, sounds: &[Option<TruckSound>], positions: &[[f64; 3]], listener: [f64; 3]) {
+        pub fn update(&mut self, audio: &mut omc_audio::engine::Audio, dt: f64, sounds: &[Option<TruckSound>], positions: &[[f64; 3]], listener: [f64; 3], own_sounds: bool) {
+            self.audio.set_own_sounds(audio, own_sounds);
             let frames: Vec<TruckFrame> = sounds.iter().zip(positions).map(|(s, p)| TruckFrame { pos: *p, sound: *s, ..Default::default() }).collect();
             self.audio.update(audio, dt, &frames, listener, None, false);
         }

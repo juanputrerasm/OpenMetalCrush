@@ -14,6 +14,9 @@ pub mod evo_grass;
 pub mod extensions;
 pub mod evo_life;
 pub mod forest;
+/// The scene's matrices, as `LoosePart` and `LampDraw::on` take them.
+pub use glam::{Mat4, Vec3};
+
 pub mod frame;
 mod glow;
 mod start_lamps;
@@ -65,7 +68,7 @@ pub mod xr;
 pub use fog::Fog;
 pub use hud::{Anchor, Hud, HudFade, HudPanel, HudShape, HudText, MIRROR_IMAGE};
 pub use renderer::{choose_backend, gpu_name, BackendChoice, CameraInput, FrameInput, Light, FrameStats, MovedObject, RaceLoad, RenderError, RenderOptions, Renderer, TruckDraw};
-pub use scene::{Beam, CockpitModel, Cp3, GroundChunk, GroundLevel, GroundLevels, GroundPbrMaps, GroundSlotMap, GroundSlotPbr, GroundStack, GroundStacks, GroundTiles, Lighting, Material, MeshPart, PbrMaterial, PlacedModel, Placement, SceneLine, SceneMesh, Sky, Specular, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckLamp, TruckModel, TruckRibbons};
+pub use scene::{Beam, CockpitModel, Cp3, GroundChunk, GroundLevel, GroundLevels, GroundPbrMaps, GroundSlotMap, GroundSlotPbr, GroundStack, GroundStacks, GroundTiles, Lighting, Material, MeshPart, PbrMaterial, PlacedModel, Placement, SceneLine, SceneMesh, Sky, Specular, StartLamp, TextureArray, TextureRef, TextureSet, TrackScene, TruckFlag, TruckLamp, TruckModel, TruckPart, TruckRibbons};
 pub use sprites::{Layer2d, Sprite, SpriteImage};
-pub use truck::{interpolate_pose, TruckPose};
+pub use truck::{interpolate_object, interpolate_pose, TruckPose};
 pub use visuals::RenderVisuals;

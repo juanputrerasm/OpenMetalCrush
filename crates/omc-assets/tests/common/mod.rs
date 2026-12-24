@@ -75,6 +75,7 @@ pub fn ref_track(name: &str) -> Option<RefTrack> {
         "THEHILL" => t("THEHILL", Some("WORLD\\THEHILL.SIT"), None, Some(("EVO1", "evo1")), Some(evo1)),
         "QUARRY" => t("QUARRY", Some("WORLD\\QUARRY.SIT"), None, Some(("EVO2", "evo2")), Some(evo2)),
         "DESERT" => t("DESERT", Some("WORLD\\DESERT.SIT"), None, Some(("EVO2", "evo2")), Some(evo2)),
+        "EGYPT" => t("EGYPT", Some("WORLD\\EGYPT.SIT"), None, Some(("EVO2", "evo2")), Some(evo1)),
         "FM109" => t("FM109", Some("WORLD\\FM109.SIT"), None, Some(("EVO2", "evo2")), Some(evo2)),
         "LAGUNA" => t("LAGUNA", Some("WORLD\\LAGUNA.SIT"), None, Some(("CPR", "cpr")), Some(cpr)),
         "MICHIGAN" => t("MICHIGAN", Some("WORLD\\MICHIGAN.SIT"), None, Some(("CPR", "cpr")), Some(cpr)),

@@ -2,11 +2,12 @@
 //! and the fields' coming and going of `src/render/weather-volume.js`: a near field and a far one of each kind, and
 //! rain's splashes, every particle placed by the graphics card from its seed and the clock (precipitation.wgsl). Without
 //! it, the game's own sprites of `src/render/weather-scene.js` (`fall`): 1800 raindrops or 1600 flakes in a 90 ft box
-//! round the eye, moved here each frame and drawn added to the picture; without that art, the plain streaks and points
+//! round the eye, moved here each frame and drawn added to the picture, stopped at the ground, the cover and the water
+//! as the fields are; without that art, the plain streaks and points
 //! weather-scene.js draws instead. The fields are drawn after the lamps (`renderOrder` 4, on the lamps' picture in the
 //! screen's encoding, as three.js blends on its canvas); in the mirror's picture, with the world.
 
-use crate::atmosphere::{GroundMap, Sheet, WeatherScene};
+use crate::atmosphere::{CoverMap, GroundMap, Sheet, WeatherScene};
 use crate::shader::Shaders;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -170,7 +171,7 @@ pub(crate) struct Precipitation {
     /// The fields' bind group (the ground map, no sheet).
     group: wgpu::BindGroup,
     ground_at: [f32; 4],
-    /// The ground map's texture where there is one (with the volume on): the water reads it too (water.rs), so the card
+    /// The ground map's texture where there is one: the fields, the game's sprites and the water read it, so the card
     /// holds one ground map.
     pub ground_view: Option<wgpu::TextureView>,
     falling: Vec<Falling>,
@@ -246,23 +247,34 @@ impl Precipitation {
             ..Default::default()
         });
         let mut bytes = uniforms.size();
-        // The ground map (ground-textures.js `createGroundTexture`): heights against the reference, with the cover the
-        // second number, far below the ground where nothing stands. Only the fields read it.
-        let (ground, ground_at) = match weather.ground_map.as_ref().filter(|g| volume && g.side > 0 && g.heights.len() == (g.side * g.side) as usize) {
-            Some(GroundMap { side, heights, reference_ft, cover }) => {
-                let tops = cover.as_ref().filter(|c| c.len() == heights.len());
-                let each = if tops.is_some() { 2 } else { 1 };
-                let mut data = vec![0u16; heights.len() * each];
-                for (i, h) in heights.iter().enumerate() {
-                    data[i * each] = crate::atmosphere::half(h - reference_ft);
-                    if let Some(t) = tops {
-                        data[i * each + 1] = crate::atmosphere::half((t[i] - reference_ft).max(-60000.0));
-                    }
+        // The ground map (ground-textures.js `createGroundTexture`): heights against the reference, with the coarse
+        // cover as the second number (upsampled to the ground map's samples) where both exist. Without a ground map the
+        // coarse cover alone is bound in the same channel, with `ground_at.z` 0 and `ground_at.w` 1.
+        let gm = weather.ground_map.as_ref().filter(|g| g.side > 0 && g.heights.len() == (g.side * g.side) as usize);
+        let cv = weather.cover.as_ref().filter(|c| c.side > 0 && c.top.len() == (c.side * c.side) as usize);
+        let (ground, ground_at, ground_tex) = if let Some(GroundMap { side, heights, reference_ft }) = gm {
+            let side = *side;
+            let each = if cv.is_some() { 2 } else { 1 };
+            let mut data = vec![0u16; heights.len() * each];
+            let c = cv.map(|c| (c.side, c.top.as_slice()));
+            for (i, h) in heights.iter().enumerate() {
+                data[i * each] = crate::atmosphere::half(h - reference_ft);
+                if let Some((cs, top)) = c {
+                    let col = i as u32 % side;
+                    let row = i as u32 / side;
+                    let ci = (((col as f64 + 0.5) * cs as f64 / side as f64) as u32).min(cs - 1);
+                    let cj = (((row as f64 + 0.5) * cs as f64 / side as f64) as u32).min(cs - 1);
+                    data[i * each + 1] = crate::atmosphere::half((top[(cj * cs + ci) as usize] - reference_ft).max(-60000.0));
                 }
-                bytes += data.len() as u64 * 2;
-                (crate::atmosphere::half_texture(d, q, "ground map", *side, &data, each as u32), [*reference_ft, 1.0 / 8192.0, 1.0, tops.is_some() as u32 as f32])
             }
-            None => (crate::atmosphere::half_texture(d, q, "ground map", 1, &[0], 1), [0.0, 1.0 / 8192.0, 0.0, 0.0]),
+            bytes += data.len() as u64 * 2;
+            (crate::atmosphere::half_texture(d, q, "ground map", side, &data, each as u32), [*reference_ft, 1.0 / 8192.0, 1.0, c.is_some() as u32 as f32], true)
+        } else if let Some(CoverMap { side, top, reference_ft }) = cv {
+            let data: Vec<u16> = top.iter().map(|t| crate::atmosphere::half((t - reference_ft).max(-60000.0))).collect();
+            bytes += data.len() as u64 * 2;
+            (crate::atmosphere::half_texture(d, q, "ground map", *side, &data, 1), [*reference_ft, 1.0 / 8192.0, 0.0, 1.0], true)
+        } else {
+            (crate::atmosphere::half_texture(d, q, "ground map", 1, &[0], 1), [0.0, 1.0 / 8192.0, 0.0, 0.0], false)
         };
         let blank = sheet_view(d, q, &Sheet { width: 1, height: 1, rgba: vec![0; 4], cells: [1, 1] });
         let group_with = |sheet: &wgpu::TextureView| {
@@ -352,7 +364,7 @@ impl Precipitation {
             uniforms,
             group,
             ground_at,
-            ground_view: (ground_at[2] > 0.5).then(|| ground.clone()),
+            ground_view: ground_tex.then(|| ground.clone()),
             falling: Vec::new(),
             rain,
             snow,
@@ -532,7 +544,13 @@ impl Precipitation {
             (None, true) => (hex_light([0xb8, 0xc4, 0xd0]), 0.45),
             (None, false) => ([1.0; 3], 1.0),
         };
-        let u = FieldUniform { look: [0.0, 0.0, g.grid[0], g.grid[1]], near: [0.0, 0.0, 0.0, opacity], color: [tint[0], tint[1], tint[2], f.hdr as u32 as f32], ..Default::default() };
+        let u = FieldUniform {
+            look: [0.0, 0.0, g.grid[0], g.grid[1]],
+            near: [0.0, 0.0, self.floor_ft, opacity],
+            ground_at: self.ground_at,
+            color: [tint[0], tint[1], tint[2], f.hdr as u32 as f32],
+            ..Default::default()
+        };
         q.write_buffer(&self.uniforms, (SLOTS - 1) * SLOT, bytemuck::bytes_of(&u));
         self.classic_draw = Some((rain, g.count as u32));
     }
@@ -580,4 +598,18 @@ impl Precipitation {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn classic_sprites_stop_at_the_ground_cover_and_water() {
+        let src = super::PRECIPITATION.1;
+        assert!(src.contains("out.alpha = s.size_cell.w * step(ground_under(s.pos.xyz), s.pos.y);"));
+        assert!(src.contains("let visible = step(ground_under(p), p.y);"));
+        assert!(src.contains("out.alpha = visible;"));
+        assert!(src.contains("return vec4<f32>(field.color.rgb, field.near.w * in.alpha);"));
+        assert!(src.contains("out.alpha = step(ground_under(s.pos.xyz), s.pos.y);"));
+        assert!(src.contains("return vec4<f32>(field.color.rgb, a * in.alpha);"));
+    }
 }

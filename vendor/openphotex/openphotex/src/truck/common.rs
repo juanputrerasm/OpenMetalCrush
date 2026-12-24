@@ -5,7 +5,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 pub(crate) use crate::js::{or_zero, parse_float as js_parse_float, parse_int as js_parse_int};
 
 /// A point or offset, feet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vec3 {
     pub x: f64,
     pub y: f64,

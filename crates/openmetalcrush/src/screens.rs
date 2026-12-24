@@ -35,7 +35,7 @@ use omc_ui::bitmap::screens::loading::{self, Board};
 use omc_ui::bitmap::screens::results::take_results;
 use omc_ui::bitmap::ui::{Fonts, Input, Key, Skin, StageMap, Ui, UiState};
 use omc_ui::panels::{PanelAction, Screen as PanelScreen};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -44,28 +44,33 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
+
+/// Image ids for the menus' art and fonts. The 2D layer caches textures by id alone, so ids must never be reused
+/// when the archives are mounted again after the POD manager closes.
+static NEXT_ART_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+
+fn next_art_id() -> u64 {
+    NEXT_ART_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The menus' art, read from the mounted archives once and kept (the `images` cache of OpenMTM2's `ui/frame.js`).
 struct ArtCache {
     vfs: PodSet,
     images: HashMap<String, Option<Image>>,
     texts: HashMap<String, Option<String>>,
-    next: u64,
 }
 
 impl ArtCache {
     fn new(vfs: PodSet) -> ArtCache {
-        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new(), next: 1000 }
+        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new() }
     }
 
     fn image(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<omc_assets::image::Image>) -> Option<Image> {
         if let Some(i) = self.images.get(&key) {
             return i.clone();
         }
-        let id = self.next;
-        self.next += 1;
-        let img = load(&self.vfs).map(|i| Image::new(id, i.width as u32, i.height as u32, i.rgba));
+        let img = load(&self.vfs).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
         self.images.insert(key, img.clone());
         img
     }
@@ -109,11 +114,11 @@ impl Art for ArtCache {
 }
 
 fn load_fonts(vfs: &PodSet) -> Fonts {
-    let font = |stem: &str, id: u64| {
-        ui_art::bitmap_font(vfs, stem).map(|f| Font::new(id, f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask))
+    let font = |stem: &str| {
+        ui_art::bitmap_font(vfs, stem).map(|f| Font::new(next_art_id(), f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask))
     };
     // The menus' text in the system's fonts, as OpenMTM2's page writes it (omc_ui::bitmap::ttf); the game's for the board.
-    Fonts { body: font("FNT1_480", 11), small: font("FNTO_480", 12), title: font("FNT2_480", 13), system: omc_ui::bitmap::ttf::SystemFonts::shared() }
+    Fonts { body: font("FNT1_480"), small: font("FNTO_480"), title: font("FNT2_480"), system: omc_ui::bitmap::ttf::SystemFonts::shared() }
 }
 
 /// The game folder `mount` reads (`game_folder`): `--install`, Options' folder, the executable's, or the development one.
@@ -164,7 +169,7 @@ fn route_named(name: &str) -> Option<Route> {
         "drivers" => Route::Drivers,
         "race-select" | "races" => Route::Races,
         "garage" => Route::Garage,
-        "hall" => Route::Hall,
+        "hall" => Route::Hall { track: None, selected: None },
         "about" => Route::About,
         "manual" => Route::Manual { topic: None },
         "tournament" => Route::Tournament,
@@ -201,6 +206,33 @@ enum Phase {
     Racing(Box<Racing>),
 }
 
+/// Automatic full screen (Options, Display): entering a race from a windowed menu puts the window full screen, and the
+/// first menu frame after the race returns it to a window. A race started while the menus were already full screen
+/// leaves it alone.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct AutoFullscreen {
+    /// The window was put full screen by a race start that still owns it.
+    entered: bool,
+}
+
+impl AutoFullscreen {
+    /// A race starts: true when the caller should put the window full screen. A restart while the session owns the
+    /// full screen keeps it; an already full screen menu window stays as the player left it.
+    fn race_started(&mut self, enabled: bool, already_fullscreen: bool, can_enter: bool) -> bool {
+        if self.entered || !enabled || already_fullscreen || !can_enter {
+            return false;
+        }
+        self.entered = true;
+        true
+    }
+
+    /// Back at the menus: true when the caller should return the window to a windowed size. Ends the session.
+    fn left_race(&mut self, still_fullscreen: bool) -> bool {
+        let entered = std::mem::take(&mut self.entered);
+        entered && still_fullscreen
+    }
+}
+
 pub struct Game {
     args: Args,
     launched: Instant,
@@ -225,8 +257,13 @@ pub struct Game {
     menus: Option<Menus>,
     ui_state: UiState,
     phase: Phase,
+    /// Automatic full screen for the race in progress (Options, Display).
+    auto_fullscreen: AutoFullscreen,
     input: Input,
     modifiers: ModifiersState,
+    /// The keys physically held while the menus or loading board own the window: carried into the race's input
+    /// when it starts, so a throttle held through the transition is not lost.
+    held_keys: HashSet<String>,
     cursor: Option<[f32; 2]>,
     /// The window's mouse, window pixels: the menus' pointer but in the headset (where the lasers are, `vr_pane`).
     window_cursor: Option<[f32; 2]>,
@@ -331,14 +368,28 @@ fn xorshift(s: &mut u64) -> f64 {
     (*s >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// The first screen (`main.js`): an invite link goes to its room, `--menu` picks one, then Options' "Skip start screen"
+/// opens Driver Check-in instead of the Start screen.
+fn opening_route(invite: Option<(String, String)>, menu: Option<&str>, skip_start_screen: bool) -> Route {
+    if let Some(i) = invite {
+        return Route::Rooms { invite: Some(i) };
+    }
+    if let Some(route) = menu.and_then(route_named) {
+        return route;
+    }
+    if skip_start_screen {
+        Route::Drivers
+    } else {
+        Route::Start
+    }
+}
+
 impl Game {
     pub fn new(args: Args, launched: Instant) -> Game {
         // An invite link (`?room=CODE&server=address`, app/net.js `inviteLink`) goes straight to that room (main.js).
         let invite = args.invite.as_deref().and_then(crate::cli::invite_of);
-        let first = match invite {
-            Some(i) => Route::Rooms { invite: Some(i) },
-            None => args.menu.as_deref().and_then(route_named).unwrap_or(Route::Start),
-        };
+        let panels = crate::panels::Shell::load();
+        let first = opening_route(invite, args.menu.as_deref(), panels.settings.skip_start_screen);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
         let vr_available = args.vr_mock || omc_render::xr::probe_xr().is_available();
         Game {
@@ -348,7 +399,7 @@ impl Game {
             idle: MenuIdle::default(),
             window: None,
             renderer: None,
-            panels: Some(crate::panels::Shell::load()),
+            panels: Some(panels),
             pads: Pads::new(),
             pad_nav: PadNav::default(),
             vfs: None,
@@ -362,8 +413,10 @@ impl Game {
             menus: None,
             ui_state: UiState::default(),
             phase: Phase::Menus,
+            auto_fullscreen: AutoFullscreen::default(),
             input: Input::default(),
             modifiers: ModifiersState::default(),
+            held_keys: HashSet::new(),
             cursor: None,
             window_cursor: None,
             preview: Default::default(),
@@ -588,6 +641,9 @@ impl Game {
     }
 
     fn take_input(&mut self) -> Input {
+        if let Some(p) = self.panels.as_ref().filter(|p| p.settings.wheel != self.pads.wheel) {
+            self.pads.wheel = p.settings.wheel.clone();
+        }
         self.pads.update();
         let now = self.launched.elapsed().as_secs_f64() * 1e3;
         let captured = self.panels.as_ref().and_then(|p| p.ui.as_ref()).is_some_and(|u| u.pad_captured());
@@ -608,6 +664,16 @@ impl Game {
 
     /// One frame of the menus, or of the loading board. In the headset both hang on a pane (`vr_pane`).
     fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
+        // Automatic full screen: the first frame that actually shows the menus after a race returns to a window. A
+        // race restarting straight into the loading board, or the next demo, stays full screen.
+        if matches!(self.phase, Phase::Menus) {
+            let still_fullscreen = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+            if self.auto_fullscreen.left_race(still_fullscreen) {
+                if let Some(w) = &self.window {
+                    w.set_fullscreen(None);
+                }
+            }
+        }
         let now = Instant::now();
         let dt = self.last_frame.map(|t| (now - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
         self.last_frame = Some(now);
@@ -803,7 +869,7 @@ impl Game {
                 backdrops: false,
                 hud: mark,
                 layer: Some(&layer),
-                race: Default::default(),
+                race: omc_render::renderer::RaceDraw { flags: &pf.flags, ..Default::default() },
             };
             r.render(&input);
             if let Some((truck, rect)) = &pf.capture {
@@ -881,7 +947,7 @@ impl Game {
             backdrops: false,
             hud: mark,
             layer: None,
-            race: Default::default(),
+            race: omc_render::renderer::RaceDraw { flags: &pf.flags, ..Default::default() },
         };
         let xr_in = omc_render::xr::XrRenderInput {
             seat_pos_scene: [0.0, 5.2, 0.0],
@@ -906,7 +972,7 @@ impl Game {
         let settings = self.panels.as_ref().map(|p| &p.settings).unwrap_or(&default_settings);
         let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
         let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
-            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None, windows: Vec::new() };
+            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), flags: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None, windows: Vec::new() };
         };
         self.preview.frame(renderer, vfs, look, settings, &reqs, (dt, map), out, headset)
     }
@@ -955,7 +1021,7 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes),
+                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
                 None => self.alert_tag("There is no replay to show.", &[]),
             },
             MenuAction::Alert(m) => self.alert(&m),
@@ -1146,7 +1212,7 @@ impl Game {
             PanelAction::Go(s) => {
                 let route = match s {
                     PanelScreen::WinnersCircle => Route::Results,
-                    PanelScreen::HallOfFame => Route::Hall,
+                    PanelScreen::HallOfFame => Route::Hall { track: None, selected: None },
                     PanelScreen::Start => Route::Start,
                     PanelScreen::About => Route::About,
                 };
@@ -1183,7 +1249,7 @@ impl Game {
             },
             // Options, Instant Replay: a saved replay played on its track.
             PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None, None),
+                Ok(r) => self.start_replay(r, None, None, None, 1.0),
                 Err(e) => self.alert(&e),
             },
             PanelAction::ToggleVr => {
@@ -1267,6 +1333,16 @@ impl Game {
 
     /// The race asked for, built on a worker thread behind the loading board.
     fn start_loading(&mut self, req: RaceRequest) {
+        // Options, Display: Automatic full screen. The race enters it from a windowed menu; leaving the race later, back
+        // on a menu screen, returns to a window.
+        let enabled = self.panels.as_ref().is_some_and(|p| p.settings.auto_fullscreen);
+        let already_fullscreen = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+        let can_enter = !self.args.hidden() && !self.renderer.as_ref().is_some_and(|r| r.xr_active());
+        if self.auto_fullscreen.race_started(enabled, already_fullscreen, can_enter) {
+            if let Some(w) = &self.window {
+                w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+        }
         // A Random weather is picked here, before the build (menu_race.rs picks it the same way where none is given), so
         // the pipelines are prepared for the weather the race begins in (a dark one's pools: VISUALS.md "Cost").
         let mut req = req;
@@ -1295,7 +1371,7 @@ impl Game {
             let mut random = move || xorshift(&mut seed);
             let _ = tx.send(menu_race::build_with(&vfs, &catalog, &settings, &name, &r, &mut random, overlap));
         });
-        let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(900, i.width as u32, i.height as u32, i.rgba));
+        let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
         let strings = panels.strings();
         let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
         // race.js `showRaceInfo`: each value worded with `t`, and the labels.
@@ -1504,6 +1580,8 @@ impl Game {
             self.exit_code = 1;
             return;
         }
+        let held: Vec<String> = self.held_keys.drain().collect();
+        app.hold_keys(&held);
         let slot = built.player_slot.unwrap_or(0);
         app.watch(slot, if request.demo || request.spectator { Some(4) } else { None });
         // A network race: its glue, its chat and its console (race.js `params.net`).
@@ -1594,10 +1672,12 @@ impl Game {
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
                 }
-                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None };
+                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
-                    res.note = take_results(data, &self.catalog, &res, &today);
+                    let taken = take_results(data, &self.catalog, &res, &today);
+                    res.note = taken.note;
+                    res.hall = taken.hall;
                 }
                 self.save_data();
                 self.results = Some(res);
@@ -1821,12 +1901,12 @@ impl Game {
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
     fn start_replay(
-        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>,
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
     ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes) {
+        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes, truck_scale) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();
@@ -1967,6 +2047,16 @@ impl ApplicationHandler for Game {
         }
         // Anything but the frame itself wakes idle menus; a new size, or the window shown again, is drawn whatever the
         // menus show.
+        if let WindowEvent::KeyboardInput { event, .. } = &event {
+            if let PhysicalKey::Code(code) = event.physical_key {
+                let name = crate::app::key_code_name(code);
+                if event.state == ElementState::Pressed {
+                    self.held_keys.insert(name);
+                } else {
+                    self.held_keys.remove(&name);
+                }
+            }
+        }
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.idle.wake(&mut self.pacer);
         }
@@ -1995,6 +2085,7 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::Focused(false) => self.held_keys.clear(),
             WindowEvent::CursorMoved { position, .. } => {
                 if self.vr_mouse_held && self.renderer.as_ref().is_some_and(|r| r.xr_is_mock()) {
                     if let Some(prev) = self.window_cursor {
@@ -2149,11 +2240,55 @@ mod tests {
     }
 
     #[test]
+    fn remounted_art_gets_new_image_ids() {
+        let mut a = ArtCache::new(PodSet::new(Vec::new()));
+        let mut b = ArtCache::new(PodSet::new(Vec::new()));
+        let load = |_: &PodSet| Some(omc_assets::image::Image { width: 1, height: 1, rgba: vec![0; 4] });
+        let first = a.image("x".into(), load).unwrap();
+        let same = a.image("x".into(), load).unwrap();
+        let remounted = b.image("x".into(), load).unwrap();
+        assert_eq!(first.id, same.id);
+        assert_ne!(first.id, remounted.id);
+    }
+
+    #[test]
     fn screens_by_name() {
         assert_eq!(route_named("race-select"), Some(Route::Races));
-        assert_eq!(route_named("hall"), Some(Route::Hall));
+        assert_eq!(route_named("hall"), Some(Route::Hall { track: None, selected: None }));
         assert_eq!(route_named("nope"), None);
+        assert_eq!(opening_route(None, None, false), Route::Start);
+        assert_eq!(opening_route(None, None, true), Route::Drivers, "Skip start screen opens Driver Check-in");
+        assert_eq!(opening_route(None, Some("start"), true), Route::Start, "--menu still picks the screen");
+        assert_eq!(opening_route(None, Some("races"), true), Route::Races);
+        assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
+    }
+
+    #[test]
+    fn automatic_full_screen_enters_from_windowed_menus_and_leaves_after_the_race() {
+        let mut a = AutoFullscreen::default();
+        assert!(a.race_started(true, false, true), "windowed menu enters full screen");
+        assert!(!a.race_started(true, true, true), "a restart keeps the race's full screen");
+        assert!(a.left_race(true), "the first menu frame returns to a window");
+        assert_eq!(a, AutoFullscreen::default());
+
+        // Off: the manual Fullscreen button and F11 are left alone.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(false, false, true));
+        assert!(!a.left_race(true));
+
+        // Already full screen in the menus: the race stays full screen and leaving it does too.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(true, true, true));
+        assert!(!a.left_race(true));
+        assert_eq!(a, AutoFullscreen::default());
+
+        // Hidden or headset runs never enter, and a race that left manually is not left again.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(true, false, false));
+        assert!(a.race_started(true, false, true));
+        assert!(!a.left_race(false), "already windowed by hand");
+        assert_eq!(a, AutoFullscreen::default());
     }
 }

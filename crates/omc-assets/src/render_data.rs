@@ -69,6 +69,10 @@ pub struct ModelMesh {
     /// MRGL_TEXTURECYCLE: the frames the texture runs through (names, and their textures where loaded).
     pub texture_frames: Vec<String>,
     pub frame_textures: Vec<Option<TextureId>>,
+    /// How long each of them lasts, seconds; 0 where the record gives none.
+    pub frame_seconds: f32,
+    /// How much of the part is seen, where it is drawn at an opacity (MRGL_ZXFACETTMAP: the helicopter's rotors).
+    pub opacity: Option<f32>,
     /// 0xRRGGBB for a flat-coloured mesh.
     pub color: Option<u32>,
     /// Keyed transparency (alpha test).
@@ -140,6 +144,15 @@ pub enum ObjectKind {
     Tree,
 }
 
+/// Which part of which top-crush car an object is (its SIT group), and the most of its height a cab can lose (omc-rules
+/// `car_crush::crush_most`, by its two models' heights as the simulation has them; 0 for a body).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrushPart {
+    pub car: usize,
+    pub cab: bool,
+    pub most: f64,
+}
+
 /// A model placed in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedObject {
@@ -155,8 +168,8 @@ pub struct PlacedObject {
     pub forest: bool,
     /// Moved by the simulation (a mover, a path's object): drawn by itself.
     pub moving: bool,
-    /// A top-crush car's cab (its group): shown by how far it is crushed.
-    pub crush_car: Option<i64>,
+    /// A top-crush car's body or cab: the cab is shown by how far it is crushed.
+    pub crush: Option<CrushPart>,
     /// An animated model's time a frame (4x4 Evolution's `timePerFrame`).
     pub frame_seconds: Option<f64>,
     /// A 4x4 Evolution tree's far card: its model and matrix.
@@ -327,6 +340,39 @@ pub struct TruckRender {
     /// origin): where 4x42.exe's Hood view sits (OMC only, user 2026-12-14; omc-rules `cameras::evo_hood_eye`). None
     /// for the other games' trucks.
     pub driver_head: Option<[f64; 3]>,
+    /// An Evolution vehicle's engine, for its counters (`omc_rules::evo_engine`).
+    pub evo_engine: Option<omc_rules::evo_engine::Engine>,
+    /// A destructible truck's parts (`.TR2`), in the manifest's order; empty for any other.
+    pub destructible: Vec<DestructiblePart>,
+    /// The flags it flies (`.TR2`): those with their picture and their place.
+    pub flags: Vec<TruckFlag>,
+    /// Its own engine sounds (`.TR2`), none when it has the game's.
+    pub engine_sounds: Option<omc_rules::sound_model::EngineSounds>,
+}
+
+/// A truck's flag (truck-build.js `truckFlags`) and its picture, by its stem and once the truck is in a build's table.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TruckFlag {
+    pub spec: omc_rules::flag_cloth::FlagSpec,
+    pub picture: String,
+    pub texture: Option<TextureId>,
+}
+
+/// The name a flag's picture is kept under in a truck's textures: apart from the body's, as the JS keeps
+/// `flagTextures`.
+pub fn flag_texture_key(stem: &str) -> String {
+    format!("FLAG:{stem}")
+}
+
+/// A part of a destructible truck (truck-build.js `destructibleParts`): its model, put at its offset here so it is drawn
+/// in the body's own frame and dented by the body's zones, and what the rules need of it. One without its model is never
+/// drawn or lost, and keeps its number for the masks.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DestructiblePart {
+    pub model: Option<Model>,
+    pub spec: omc_rules::truck_parts::PartSpec,
+    /// The truck's lamps that go with it, by their number in `TruckRender::lights`.
+    pub lights: Vec<usize>,
 }
 
 /// A lamp of a truck's TRK (truck-build.js `lights`, game/truck-lights.js): its type, where it sits (body feet, game

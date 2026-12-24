@@ -5,7 +5,7 @@
 //! and the course, with "Volumetric weather" on and a world of 8192 ft).
 
 use omc_assets::pod_set::PodSet;
-use omc_render::atmosphere::{Sheet, WeatherScene};
+use omc_render::atmosphere::{CoverMap, Sheet, WeatherScene};
 use omc_render::sun_flare::{FlareArt, FlareImage, FlareLayer};
 use openphotex::texture::act::decode_act_palette;
 use openphotex::texture::raw::{decode_raw_texture, DecodeRawTextureOptions};
@@ -70,15 +70,20 @@ fn ground_map(render: &omc_assets::render_data::RenderData) -> Option<omc_render
         side: side as u32,
         heights,
         reference_ft: render.water_level_ft.unwrap_or(0.0) as f32,
-        cover: render.ground_maps.cover.as_ref().filter(|c| c.side == side).map(|c| c.top.clone()),
     })
+}
+
+/// The coarse cover map the precipitation stops at, from the track build (`render.ground_maps.cover`).
+fn cover_map(render: &omc_assets::render_data::RenderData) -> Option<CoverMap> {
+    let c = render.ground_maps.cover.as_ref().filter(|c| c.side > 0 && c.top.len() == c.side * c.side)?;
+    Some(CoverMap { side: c.side as u32, top: c.top.clone(), reference_ft: render.water_level_ft.unwrap_or(0.0) as f32 })
 }
 
 /// The weather's art for a race: the flare in the enhanced look, the game's rain and snow sprites, the ground map.
 pub fn weather_art(vfs: &PodSet, render: &omc_assets::render_data::RenderData, enhanced: bool) -> WeatherScene {
     let drops: Option<Vec<omc_assets::image::Image>> = ["NDROP1", "NDROP2", "NDROP3"].iter().map(|s| omc_assets::effects_art::load_effect_image(vfs, s)).collect();
     let flakes = omc_assets::effects_art::load_effect_image(vfs, "SNOFLAKS").map(|i| Sheet { width: i.width as u32, height: i.height as u32, rgba: i.rgba, cells: [4, 4] });
-    WeatherScene { drops: drops.and_then(|d| join_sheets(&d, true)), flakes, flare: if enhanced { flare_art(vfs) } else { None }, ground_map: ground_map(render), fog_floor: None, backdrops: false }
+    WeatherScene { drops: drops.and_then(|d| join_sheets(&d, true)), flakes, flare: if enhanced { flare_art(vfs) } else { None }, ground_map: ground_map(render), cover: cover_map(render), fog_floor: None, backdrops: false }
 }
 
 /// The fog's floor (omc-rules `fog_floor`) over `ground` (game feet) along the course's straights; None where the world

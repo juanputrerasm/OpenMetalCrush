@@ -40,7 +40,7 @@ pub fn make(route: &Route, ctx: &mut MenuContext) -> Box<dyn Screen> {
         Route::Races => Box::new(races::Races::new(ctx)),
         Route::Garage => Box::new(garage::Garage::new(ctx)),
         Route::Results => Box::new(results::Results::new(ctx)),
-        Route::Hall => Box::new(hall::Hall::new(ctx)),
+        Route::Hall { track, selected } => Box::new(hall::Hall::new(ctx, track.as_deref(), *selected)),
         Route::About => Box::new(about::About::new(ctx)),
         Route::Manual { topic } => Box::new(manual::Manual::new(topic.as_deref())),
         Route::Tournament => Box::new(tournament::TournamentScreen::new(ctx)),
@@ -73,7 +73,7 @@ mod tests {
         let cases: [(Route, &[&str]); 5] = [
             (Route::Start, &["Registro de conductor", "Manual Monster", "Opciones"]),
             (Route::Races, &["Carreras", "Garaje", "Multijugador"]),
-            (Route::Hall, &["SALÓN DE LA FAMA", "Continuar"]),
+            (Route::Hall { track: None, selected: None }, &["SALÓN DE LA FAMA", "Continuar"]),
             (Route::About, &["Continuar"]),
             (Route::Manual { topic: None }, &["Volver"]),
         ];

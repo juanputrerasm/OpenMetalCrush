@@ -6,8 +6,7 @@
 //! The winner turns crowned on the globe; the second place stands in the garage, drawn once (`createPreviewSlot`).
 
 use super::Screen;
-use crate::bitmap::context::{MenuContext, PreviewRequest, RaceResults};
-use crate::bitmap::context::GameData;
+use crate::bitmap::context::{GameData, HallFocus, MenuContext, PreviewRequest, RaceResults};
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, Align, FontKind, Ui, HARD_SHADOW};
@@ -36,9 +35,16 @@ pub fn points_of(rows: &[ResultRow], laps: u32, summit: bool) -> Vec<u32> {
         .collect()
 }
 
+/// What taking a race's results gave: the Winner's Circle's note and the Hall of Fame board and row the race took.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TakenResults {
+    pub note: Option<String>,
+    pub hall: Option<HallFocus>,
+}
+
 /// The race was run: counted for the driver, a tournament's event recorded, a Hall of Fame place taken. Run once per
-/// race; returns the note the screen shows ("Hall of Fame: 2nd on Farm Road 29.").
-pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str) -> Option<String> {
+/// race; returns the note the screen shows ("Hall of Fame: 2nd on Farm Road 29.") and the place it highlights.
+pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str) -> TakenResults {
     let req = &results.request;
     let summit = req.mode == "summit";
     // An extension race shows its score as the points, and takes no Hall of Fame place (results.js).
@@ -53,14 +59,16 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
     if req.tournament {
         if let Some(t) = data.tournament.as_mut() {
             if t.run.current_event().is_some() {
-                let scored: Vec<i64> = if t.run.scoring == Some(1) { results.rows.iter().map(|r| series_place_points(r.place, 1, false) as i64).collect() } else { points.iter().map(|&p| p as i64).collect() };
+                // A Rumble scores by place whatever the scoring, never by its own points (CP4_EXE_ANALYSIS.md 25.3).
+                let championship = t.run.scoring == Some(1);
+                let scored: Vec<i64> = if championship || summit { results.rows.iter().map(|r| series_place_points(r.place, championship as u8, false) as i64).collect() } else { points.iter().map(|&p| p as i64).collect() };
                 let n = t.run.drivers.len();
                 let _ = t.run.record_event(&(0..n).map(|i| scored.get(i).copied().unwrap_or(0)).collect::<Vec<_>>());
                 data.dirty.run = true;
             }
         }
     }
-    let mut note = None;
+    let mut out = TakenResults::default();
     if let Some(me) = me.filter(|m| !m.left && !req.demo && !req.spectator && !extension && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
         let track = catalog.track(&req.track);
         let i = results.rows.iter().position(|r| std::ptr::eq(r, me)).unwrap_or(0);
@@ -79,14 +87,15 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
         };
         if let Some(rank) = add_entry(&mut data.hall, entry) {
             data.dirty.hall = true;
-            note = Some(note_part("Hall of Fame: <<1>> on <<2>>.", &[&ordinal(rank as u32), track.map(|t| t.name.as_str()).unwrap_or("")]));
+            out.note = Some(note_part("Hall of Fame: <<1>> on <<2>>.", &[&ordinal(rank as u32), track.map(|t| t.name.as_str()).unwrap_or("")]));
+            out.hall = Some(HallFocus { track: req.track.clone(), selected: rank - 1 });
         }
     }
     if let Some(l) = results.rows.iter().find(|r| r.lost_on_penalties) {
         let line = note_part("<<1>> loses on penalties.", &[&l.name]);
-        note = Some(note.map(|n| format!("{n}{NOTE_PARTS}{line}")).unwrap_or(line));
+        out.note = Some(out.note.map(|n| format!("{n}{NOTE_PARTS}{line}")).unwrap_or(line));
     }
-    note
+    out
 }
 
 /// The note is kept as its messages' tags and arguments, worded when the screen draws it (`context.t`), so a language
@@ -310,5 +319,34 @@ mod tests {
         assert_eq!(points_of(&rows, 2, false), [700, 900 + 100 + 100]);
         let summit = vec![ResultRow { place: 1, score: 31.6, ..Default::default() }];
         assert_eq!(points_of(&summit, 5, true), [32]);
+    }
+
+    #[test]
+    fn a_fifth_place_opens_the_hall_on_its_row() {
+        use crate::bitmap::screens::net_kit::test_support::data;
+        let req = crate::bitmap::context::RaceRequest {
+            track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
+            free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
+            ai_speed: None, drag: None, net: None, game_mode: String::new(),
+        };
+        let results = RaceResults {
+            request: req,
+            rows: vec![ResultRow { place: 5, name: "Ann".into(), truck_name: "Bigfoot".into(), file: "BIGFOOT.TRK".into(), player: true, finished: true, race_time: 60.0, best: 30.0, ..Default::default() }],
+            replay: false,
+            note: None,
+            hall: None,
+        };
+        let catalog = Catalog::default();
+        let mut d = data();
+        for i in 0..4 {
+            d.hall.entries.push(HallEntry {
+                name: format!("A{i}"), truck: "BIGFOOT.TRK".into(), track: "TPARK.SIT".into(), track_name: "Farm Road 29".into(),
+                mode: "circuit".into(), difficulty: 1, laps: 1, points: 0.0, time: 60.0, fastest_lap: 10.0 + i as f64,
+                date: "2026-12-18".into(),
+            });
+        }
+        let taken = take_results(&mut d, &catalog, &results, "2026-12-18");
+        assert_eq!(taken.hall, Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }));
+        assert!(taken.note.is_some_and(|n| n.starts_with("Hall of Fame")));
     }
 }

@@ -13,6 +13,8 @@ mtmnet = { path = "../mtmnet" }
 crossbeam-channel.workspace = true
 # Online rooms (room_transport, room_session, relay_transport, net_race).
 omc-sim = { path = "../omc-sim" }
+# The .TR2 and .TRK names (truck_files), and the parts' state.
+omc-rules = { path = "../omc-rules" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio.workspace = true

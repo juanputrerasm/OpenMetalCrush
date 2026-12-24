@@ -124,7 +124,8 @@ impl CombatCore {
     }
 
     /// Once the session is built: who is driven remotely, and the step.
-    pub fn start(&mut self, s: &Session) {
+    pub fn start(&mut self, s: &mut Session) {
+        s.parts.use_hit_points();
         self.remote_at_start = s.trucks.iter().map(|t| t.remote).collect();
         self.step = s.world.step;
     }
@@ -209,6 +210,8 @@ impl CombatCore {
         if result.taken == 0.0 {
             return;
         }
+        // A destructible truck's parts (truck_parts.rs), worn as the wheel at their corner is; it costs the truck nothing.
+        s.wear_parts(i, &Impact { amount: result.taken, ..impact });
         let st = &s.trucks[i].state;
         let (pos, normal) = match met {
             Some(m) => {
@@ -246,7 +249,9 @@ impl CombatCore {
         if over && !was && running(&self.c.trucks[i]) && self.judged_here(s, i) && can_damage(i) {
             let amount = roll_cost(fast);
             if amount > 0.0 {
-                let result = apply_hit(&mut self.c, i, &Impact { kind: "roll", amount, side: 1.0, end: 1.0 });
+                let roll = Impact { kind: "roll", amount, side: 1.0, end: 1.0 };
+                let result = apply_hit(&mut self.c, i, &roll);
+                s.wear_parts(i, &Impact { amount: result.taken, ..roll });
                 for &wheel in &result.wheels_off {
                     self.throw_wheel(s, i, wheel);
                     say(&mut self.c, CombatEvent { wheel: Some(wheel), by: Some(-1), ..CombatEvent::new("wheel", i) });
@@ -326,14 +331,15 @@ impl CombatCore {
     }
 
     /// The computer trucks judged here repair when `wants` says so (`cpuRepairs`).
-    pub fn cpu_repairs(&mut self, s: &Session, wants: fn(&Value) -> bool) {
+    pub fn cpu_repairs(&mut self, s: &mut Session, wants: fn(&Value) -> bool) {
         let now = Self::clock(s);
         for i in 0..s.trucks.len() {
             if !s.trucks[i].autopilot || !self.judged_here(s, i) || !self.c.credits {
                 continue;
             }
             if wants(&combat_truck_view(&self.c, i)) {
-                if let Ok(done) = repair(&mut self.c, i, now) {
+                if let Ok(done) = repair(&mut self.c, i, now, false) {
+                    s.parts.restore(i);
                     for w in done.wheels_back {
                         self.per[i].lost[w] = false;
                     }
@@ -342,8 +348,9 @@ impl CombatCore {
         }
     }
 
-    /// Truck `i` whole again (`restore`): its wheels back under it and its fights forgotten.
-    pub fn restore(&mut self, i: usize) {
+    /// Truck `i` whole again (`restore`): its wheels back under it, its parts on and its fights forgotten.
+    pub fn restore(&mut self, s: &mut Session, i: usize) {
+        s.parts.restore(i);
         let p = &mut self.per[i];
         p.lost = [false; 4];
         p.rec = HitRecord::default();
@@ -399,10 +406,12 @@ impl CombatCore {
         }
     }
 
-    /// The repair key: as far as the credits go (`repair`).
-    pub fn repair(&mut self, s: &Session, i: usize) -> Result<Repaired, &'static str> {
-        let done = repair(&mut self.c, i, Self::clock(s));
+    /// The repair key: as far as the credits go (`repair`). The body's dents and parts are put right with any repair, at
+    /// no cost.
+    pub fn repair(&mut self, s: &mut Session, i: usize) -> Result<Repaired, &'static str> {
+        let done = repair(&mut self.c, i, Self::clock(s), s.parts.missing(i));
         if let Ok(d) = &done {
+            s.parts.restore(i);
             for &w in &d.wheels_back {
                 self.per[i].lost[w] = false;
             }
@@ -499,7 +508,14 @@ impl CombatCore {
     pub fn view(&self, s: &Session) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("credits".into(), json!(self.c.credits));
-        m.insert("trucks".into(), Value::Array((0..s.trucks.len()).map(|i| combat_truck_view(&self.c, i)).collect()));
+        m.insert("trucks".into(), Value::Array((0..s.trucks.len()).map(|i| {
+            let mut v = combat_truck_view(&self.c, i);
+            // A part of a destructible truck's is off or hanging, which a repair puts right for nothing.
+            if let (true, Some(o)) = (s.parts.missing(i), v.as_object_mut()) {
+                o.insert("partsOff".into(), json!(true));
+            }
+            v
+        }).collect()));
         m.insert("lost".into(), json!(self.per.iter().map(|p| p.lost).collect::<Vec<_>>()));
         m.insert("log".into(), Value::Array(self.c.log.iter().map(CombatEvent::to_value).collect()));
         m.insert("events".into(), json!(self.c.events));

@@ -45,6 +45,8 @@ pub struct SceneFrame<'a> {
     pub floor_at: &'a dyn Fn(f64, f64, f64) -> f64,
     /// Time Attack's ghost: the player's truck model and the ghost's pose for this lap time.
     pub ghost: Option<(usize, omc_rules::extensions::time_attack::GhostFrame)>,
+    /// The crushed cars' bits and dust (`crushed_cars`), drawn with the mode's.
+    pub extra: Option<&'a omc_render::extensions::gpu::ExtensionFrame>,
 }
 
 impl RaceScene {
@@ -73,12 +75,16 @@ impl RaceScene {
             eprintln!("extension scene: arrow over {it} at {:?}, camera {:?}, ghost {:?}", it_pose.map(|p| p.1), f.camera.position, f.ghost.map(|g| g.1.pose.pos));
         }
         self.scene.update_marker(it_pose.filter(|_| !inside_it).map(|(_, p)| p), &camera, f.time);
-        let poses: Vec<Option<DrawnPose>> = f.shown.iter().map(|p| Some(DrawnPose { pos: p.pos, matrix: p.matrix })).collect();
+        let poses: Vec<Option<DrawnPose>> = f.shown.iter().map(|p| Some(DrawnPose { pos: p.pos, matrix: p.matrix, scale: p.scale })).collect();
         let from = f.shown.get(f.target).map(|p| p.pos);
         let world_ft = f.world_ft;
         let near = move |pos: [f64; 3]| omc_render::frame::nearest_copy(pos, from.unwrap_or(pos), world_ft);
         let input = CombatInput { state: f.state, poses: &poses, dt: f.dt, near: &near, floor_at: f.floor_at };
-        let (frame, draw) = self.scene.update(&input, f.wheels);
+        let (mut frame, draw) = self.scene.update(&input, f.wheels);
+        if let Some(e) = f.extra {
+            frame.lit.extend_from_slice(&e.lit);
+            frame.sprites.extend_from_slice(&e.sprites);
+        }
         self.looks = draw.looks;
         self.loose = draw.loose;
         self.sparks = draw.sparks;
@@ -88,7 +94,7 @@ impl RaceScene {
             let at = f.shown.first().map_or(g.pose.pos, |p| omc_render::frame::nearest_copy(g.pose.pos, p.pos, world_ft));
             TruckDraw {
                 model,
-                pose: TruckPose { pos: at, matrix: g.matrix, axles: g.pose.axles, steer: g.pose.steer, rear_steer: g.pose.rear_steer, tire_angles: g.pose.tires },
+                pose: TruckPose { pos: at, matrix: g.matrix, axles: g.pose.axles, steer: g.pose.steer, rear_steer: g.pose.rear_steer, tire_angles: g.pose.tires, scale: 1.0 },
             }
         });
     }

@@ -11,6 +11,7 @@
 use crate::foreign_truck::foreign_truck_id;
 use crate::pod_set::PodSet;
 use crate::truck::mtm1_truck_id;
+use omc_rules::truck_files::{is_tr2_file, trk_twin};
 use omc_rules::catalog::{variant_labels, Variant, bmp_stem, default_laps, race_type_of, Catalog, CatalogTrack, CatalogTruck, HIDDEN_TRACKS, HIDDEN_TRUCKS};
 use openphotex::evo::sit::{is_evo_sit, parse_evo_sit};
 use openphotex::mtm::sit::{is_mtm2_v6_situation, parse_mtm_sit, SitOrigin};
@@ -28,6 +29,7 @@ fn dialect(d: MtmTrkDialect) -> &'static str {
         MtmTrkDialect::Mtm1 => "MTM1",
         MtmTrkDialect::Mtm2 => "MTM2",
         MtmTrkDialect::Mtm21 => "MTM2.1",
+        MtmTrkDialect::Mtm22 => "MTM2.2",
     }
 }
 
@@ -107,24 +109,34 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
     tracks.extend(tv_levels(vfs, &mut problems));
 
     let mut trucks = Vec::new();
-    let manifests: Vec<_> = vfs.list(&[".TRK"]).into_iter().filter(|h| family_is_mtm(h.mount.family.as_deref())).collect();
+    // Of a `.TR2` (a destructible truck, OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md) and a `.TRK` of one name, only the `.TR2`
+    // is listed.
+    let manifests: Vec<_> = vfs.list(&[".TRK", ".TR2"]).into_iter().filter(|h| family_is_mtm(h.mount.family.as_deref())).collect();
     let reads: Vec<_> = manifests.par_iter().map(|h| h.mount.source.read(h.entry)).collect();
     for (hit, bytes) in manifests.iter().zip(reads) {
         let Ok(bytes) = bytes else { continue };
         let file = pod_path_title(&hit.path);
-        if let TruckManifest::Mtm(m) = parse_truck_manifest(&bytes, Some(&file)) {
+        let manifest = match parse_truck_manifest(&bytes, Some(&file)) {
+            Ok(m) => m,
+            Err(e) => {
+                problems.push(format!("{}: {e}", hit.path));
+                continue;
+            }
+        };
+        if let TruckManifest::Mtm(m) = manifest {
             trucks.push(CatalogTruck {
                 path: hit.path.clone(),
                 pod: hit.mount.name.clone(),
                 name: if m.truck_name.is_empty() { file.clone() } else { m.truck_name.clone() },
                 dialect: Some(dialect(m.dialect).into()),
                 waves: m.wave_files.clone(),
-                hidden: HIDDEN_TRUCKS.contains(&file.as_str()),
+                hidden: HIDDEN_TRUCKS.contains(&trk_twin(&file).as_str()),
                 file,
                 ..Default::default()
             });
         }
     }
+    pair_twins(&mut trucks);
     trucks.extend(mtm1_apart_trucks(vfs));
     trucks.extend(foreign_trucks(vfs, &mut problems));
     Catalog { tracks, trucks, problems, set_aside: Vec::new() }
@@ -283,6 +295,19 @@ fn tv_levels(vfs: &PodSet, problems: &mut Vec<String>) -> Vec<CatalogTrack> {
     out
 }
 
+/// One truck of a `.TR2` and the `.TRK` beside it, marked `twin`. Those that read, so a `.TR2` that does not leaves its
+/// `.TRK` listed.
+fn pair_twins(trucks: &mut Vec<CatalogTruck>) {
+    let paths: std::collections::HashSet<String> = trucks.iter().map(|t| t.path.to_uppercase()).collect();
+    let mut dropped = std::collections::HashSet::new();
+    for t in trucks.iter_mut().filter(|t| is_tr2_file(&t.path)) {
+        let twin = trk_twin(&t.path).to_uppercase();
+        t.twin = paths.contains(&twin);
+        dropped.insert(twin);
+    }
+    trucks.retain(|t| !dropped.contains(&t.path.to_uppercase()));
+}
+
 /// `mtm1ApartTrucks`: MTM1 trucks an MTM2 truck of the same file name shadows, as `MTM1:<file>`, marked `apart`.
 fn mtm1_apart_trucks(vfs: &PodSet) -> Vec<CatalogTruck> {
     let mut out = Vec::new();
@@ -303,7 +328,7 @@ fn mtm1_apart_trucks(vfs: &PodSet) -> Vec<CatalogTruck> {
             }
             seen.insert(file.clone());
             let Ok(bytes) = mount.source.read(entry) else { continue };
-            if let TruckManifest::Mtm(m) = parse_truck_manifest(&bytes, Some(&file)) {
+            if let Ok(TruckManifest::Mtm(m)) = parse_truck_manifest(&bytes, Some(&file)) {
                 if m.dialect != MtmTrkDialect::Mtm1 {
                     continue;
                 }
@@ -317,6 +342,7 @@ fn mtm1_apart_trucks(vfs: &PodSet) -> Vec<CatalogTruck> {
                     apart: true,
                     waves: m.wave_files.clone(),
                     hidden: HIDDEN_TRUCKS.contains(&file.as_str()),
+                    twin: false,
                 });
             }
         }
@@ -348,8 +374,8 @@ fn foreign_trucks(vfs: &PodSet, problems: &mut Vec<String>) -> Vec<CatalogTruck>
                 }
             };
             let (name, quick_class, parts, displacement) = match (game, parse_truck_manifest(&bytes, Some(&file))) {
-                ("CPR", TruckManifest::CprCar(c)) => (c.truck_name, 0.0, 0, 0.0),
-                (_, TruckManifest::Evo(e)) if game != "CPR" => {
+                ("CPR", Ok(TruckManifest::CprCar(c))) => (c.truck_name, 0.0, 0, 0.0),
+                (_, Ok(TruckManifest::Evo(e))) if game != "CPR" => {
                     let spec = |k: &str| e.specs.0.iter().find(|(key, _)| key == k).map(|(_, v)| spec_number(v)).filter(|n| n.is_finite()).unwrap_or(0.0);
                     (e.truck_name.clone(), spec("truckQuickClass"), e.stock_parts.len(), spec("eng.displacement"))
                 }

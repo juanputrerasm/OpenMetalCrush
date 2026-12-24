@@ -98,6 +98,8 @@ impl LooseWheelsRuntime {
             return;
         }
         let result = wheel_hit(&mut self.wheels[i], &impact, now);
+        // The truck's destructible parts (truck_parts.rs), worn as the wheel at their corner is.
+        s.wear_parts(i, &impact);
         for d in dents_of(&s.trucks[i].params.scrape_points, &impact) {
             self.dents.push(json!({ "id": self.next_id, "truck": i, "zone": d.zone, "steps": d.steps, "force": d.force }));
             self.next_id += 1;
@@ -126,8 +128,10 @@ impl LooseWheelsRuntime {
         let over = s.trucks[i].state.matrix[4] < 0.0;
         if over && !p.over && Self::judged(s, i) {
             let fast = p.fast;
-            let result = wheel_hit(&mut self.wheels[i], &Impact { kind: "roll", amount: roll_cost(fast), side: 1.0, end: 1.0 }, clock(s));
+            let roll = Impact { kind: "roll", amount: roll_cost(fast), side: 1.0, end: 1.0 };
+            let result = wheel_hit(&mut self.wheels[i], &roll, clock(s));
             self.lose(s, i, &result);
+            s.wear_parts(i, &roll);
         }
         self.per[i].over = over;
     }
@@ -144,6 +148,7 @@ impl ExtensionRuntime for LooseWheelsRuntime {
 
     fn start(&mut self, s: &mut Session) {
         self.step = s.world.step;
+        s.parts.use_hit_points();
     }
 
     /// A truck that has lost a wheel drives on the ground that hides it (combat_ground.rs); MTM2's model only.
@@ -170,6 +175,10 @@ impl ExtensionRuntime for LooseWheelsRuntime {
             if Self::judged(s, i) && repair_due(&self.wheels[i], now, wait) {
                 let pit = self.wheels[i].pit_until.is_some();
                 restore_wheels(&mut self.wheels[i], WHEEL, pit);
+                // The pit crew puts the body right, its parts too; the wait does not.
+                if pit {
+                    s.parts.restore(i);
+                }
             }
         }
     }
@@ -192,7 +201,7 @@ impl ExtensionRuntime for LooseWheelsRuntime {
     /// The pit crew (the Crash Damage key).
     fn action(&mut self, s: &mut Session, name: &str, i: usize) {
         if name == "pit" && Self::judged(s, i) {
-            call_pit(&mut self.wheels[i], clock(s));
+            call_pit(&mut self.wheels[i], clock(s), s.parts.missing(i));
         }
     }
 

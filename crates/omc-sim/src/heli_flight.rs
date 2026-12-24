@@ -45,6 +45,8 @@ pub fn terrain_clearance(distance_ft: f64) -> f64 {
 /// one it is on to this many after.
 pub const WINDOW_BACK: usize = 2;
 pub const WINDOW_AHEAD: usize = 6;
+/// How far back along the course the helicopter sets a truck down from the point nearest it (an addition), ft.
+pub const RESCUE_BEHIND_FT: f64 = 200.0;
 
 /// The point of a course segment nearest (in x and z) to a position.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,6 +197,53 @@ fn segment_point(seg: &CourseSegment, u: f64) -> (f64, f64) {
         }
         CourseSegment::Straight(s) => (lerp(s.start[0], s.end[0], u), lerp(s.start[2], s.end[2], u)),
     }
+}
+
+/// The heading the course runs at `u` (0 to 1) along a segment.
+fn segment_heading(seg: &CourseSegment, u: f64) -> f64 {
+    match seg {
+        CourseSegment::Arc(a) => {
+            let span = wrap_pi(a.exit_angle - a.entry_angle);
+            let angle = a.entry_angle + span * u;
+            angle + if span >= 0.0 { PI / 2.0 } else { -PI / 2.0 }
+        }
+        CourseSegment::Straight(s) => (s.end[0] - s.start[0]).atan2(s.end[2] - s.start[2]),
+    }
+}
+
+/// The point `behind` ft back along the course from its point nearest `pos`, with the heading the course runs there:
+/// `CourseSpot`, or None for no course. The nearest point is found in the same window as `nearest_course_spot`; walking
+/// back crosses the segments before it, wrapping at most once round the course.
+pub fn course_spot_behind(
+    course: &[CourseSegment], pos: &[f64; 3], behind: f64, height: impl Fn(f64, f64, f64) -> f64, around: Option<usize>,
+) -> Option<CourseSpot> {
+    if course.is_empty() {
+        return None;
+    }
+    let mut best: Option<(Spot, usize)> = None;
+    for i in course_window(course.len(), around, WINDOW_BACK, WINDOW_AHEAD) {
+        if let Some(spot) = spot_on_segment(&course[i], pos) {
+            if best.map_or(true, |(b, _)| spot.distance < b.distance) {
+                best = Some((spot, i));
+            }
+        }
+    }
+    let (b, segment) = best?;
+    let (mut i, mut u, mut left) = (segment, b.u, behind.max(0.0));
+    for _ in 0..=course.len() {
+        let length = segment_length(&course[i]);
+        let span = u * length;
+        if length > 0.0 && span >= left {
+            let at = u - left / length;
+            let (x, z) = segment_point(&course[i], at);
+            let y = height(x, z, course_height(course, i, at));
+            return Some(CourseSpot { pos: [x, y, z], heading: segment_heading(&course[i], at), distance: b.distance, segment: i });
+        }
+        left -= span;
+        i = (i + course.len() - 1) % course.len();
+        u = 1.0;
+    }
+    None
 }
 
 /// The point `ahead` ft on along the course from its point nearest `pos` (in x and z), with `y` the truck's own, or
@@ -507,6 +556,31 @@ mod tests {
             track_width: 0.0,
             last_entry: false,
         })
+    }
+
+    // OpenMTM2 tests/heli-flight.test.mjs, "the rescue spot is 200 ft back along the course".
+    #[test]
+    fn the_rescue_spot_is_200_ft_back_along_the_course() {
+        assert_eq!(RESCUE_BEHIND_FT, 200.0);
+        let course = [straight([0.0, 10.0, 0.0], [0.0, 20.0, 1000.0])];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ground = |x: f64, z: f64, y: f64| {
+            asked.borrow_mut().push([x, z, y]);
+            5.0
+        };
+        let one = course_spot_behind(&course, &[20.0, 0.0, 600.0], 200.0, ground, None).unwrap();
+        assert!((one.pos[0]).abs() < 1e-9 && (one.pos[1] - 5.0).abs() < 1e-9 && (one.pos[2] - 400.0).abs() < 1e-9, "{:?}", one.pos);
+        assert_eq!(one.heading, 0.0);
+        assert_eq!(one.distance, 20.0);
+        assert_eq!(one.segment, 0);
+        assert_eq!(asked.borrow().len(), 1, "the ground is asked once, at the spot chosen");
+        // Back across the start of the second segment: 100 ft to its start, then 100 ft back along the first.
+        let two = [straight([0.0, 0.0, 0.0], [0.0, 0.0, 300.0]), straight([0.0, 0.0, 300.0], [300.0, 0.0, 300.0])];
+        let b = course_spot_behind(&two, &[100.0, 0.0, 310.0], 200.0, |_, _, _| 0.0, Some(1)).unwrap();
+        assert!(b.pos[0].abs() < 1e-9 && (b.pos[2] - 200.0).abs() < 1e-9, "{:?}", b.pos);
+        assert_eq!(b.heading, 0.0);
+        assert_eq!(b.segment, 0);
+        assert!(course_spot_behind(&[], &[0.0; 3], 200.0, |_, _, _| 0.0, None).is_none());
     }
 
     // OpenMTM2 tests/heli-flight.test.mjs, "CP4 beta 0.55: the look-ahead point is 100 ft on along the course".

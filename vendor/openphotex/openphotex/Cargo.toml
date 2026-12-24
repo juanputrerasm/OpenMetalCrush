@@ -1,7 +1,7 @@
 [package]
 name = "openphotex"
 description = "Rust port of OpenPhotex, the Terminal Reality game data formats library. The TypeScript library is canonical."
-version = "1.7.6"
+version = "1.7.9"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/juanputrerasm/OpenPhotex"

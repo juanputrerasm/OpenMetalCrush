@@ -135,7 +135,7 @@ pub fn track_visuals(settings: &Settings, weather: i32, weather_mask: Option<u32
         ground_map: on.water || on.weather || puddles,
         puddles,
         snow: on.snow && weather == SNOW,
-        cover: falls && (on.weather || on.puddles || on.snow),
+        cover: falls,
     }
 }
 
@@ -192,18 +192,19 @@ mod tests {
         assert!(track_visuals(&all, SNOW, Some(0xffff)).snow);
         assert!(!track_visuals(&all, 0, Some(0xffff)).snow);
         let off = Settings::default();
-        assert_eq!(track_visuals(&off, RAIN, Some(0xffff)), TrackVisuals::default());
-        assert_eq!(track_visuals(&off, SNOW, Some(0xffff)), TrackVisuals::default());
-        assert!(track_visuals(&with(|s| s.enhanced_water = true), 0, None).ground_map);
-        assert!(track_visuals(&with(|s| s.volumetric_weather = true), 0, None).ground_map);
-        assert!(track_visuals(&with(|s| s.rain_puddles = true), RAIN, None).ground_map);
-        assert!(!track_visuals(&with(|s| s.snow_cover = true), SNOW, None).ground_map);
-        assert_eq!(track_visuals(&with(|s| s.snow_cover = true), SNOW, None), tv(false, false, false, true, true));
+        assert_eq!(track_visuals(&off, RAIN, Some(0xffff)), TrackVisuals { cover: true, ..Default::default() });
+        assert_eq!(track_visuals(&off, SNOW, Some(0xffff)), TrackVisuals { cover: true, ..Default::default() });
+        assert_eq!(track_visuals(&off, 0, Some(1)), TrackVisuals::default());
+        assert!(track_visuals(&with(|s| s.enhanced_water = true), 0, Some(1)).ground_map);
+        assert!(track_visuals(&with(|s| s.volumetric_weather = true), 0, Some(1)).ground_map);
+        assert!(track_visuals(&with(|s| s.rain_puddles = true), RAIN, Some(1)).ground_map);
+        assert!(!track_visuals(&with(|s| s.snow_cover = true), SNOW, Some(1)).ground_map);
+        assert_eq!(track_visuals(&with(|s| s.snow_cover = true), SNOW, Some(1)), tv(false, false, false, true, true));
         assert!(track_visuals(&all, RAIN, Some(0)).cover);
         assert!(track_visuals(&all, 0, Some(0x20)).cover);
         for f in [|s: &mut Settings| s.volumetric_weather = true, |s: &mut Settings| s.rain_puddles = true, |s: &mut Settings| s.snow_cover = true] {
-            assert!(track_visuals(&with(f), RAIN, None).cover);
+            assert!(track_visuals(&with(f), RAIN, Some(1)).cover);
         }
-        assert!(!track_visuals(&with(|s| { s.terrain_smoothing = true; s.enhanced_water = true; }), RAIN, None).cover);
+        assert!(!track_visuals(&with(|s| { s.terrain_smoothing = true; s.enhanced_water = true; }), 0, Some(1)).cover);
     }
 }

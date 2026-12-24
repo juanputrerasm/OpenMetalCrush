@@ -175,6 +175,15 @@ pub const EXTENSIONS: &[Extension] = &[
         settings: &[
         ],
     },
+    // src/game/extensions/tiny.js
+    Extension {
+        id: "tiny",
+        name: "Tiny trucks",
+        description: "The track's own race with every truck a quarter of its size, as heavy and as fast as ever. Every bump is a hill.",
+        settings: &[
+            ExtSetting { key: "laps", legacy_key: None, label: "Laps", suffix: None, kind: ExtKind::Number { min: 1.0, max: 99.0, step: None, default: 3.0 } },
+        ],
+    },
 ];
 
 /// An extension by id.
@@ -263,6 +272,7 @@ mod tests {
         let d = extension_setting_defaults();
         assert_eq!(d["hockey"], json!({ "goals": 3, "minutes": 10, "suddenDeath": true }));
         assert_eq!(d["time-attack"], json!({}));
+        assert_eq!(d["tiny"], json!({ "laps": 3 }));
         let mut stored = json!({ "version": 10, "hockeyGoals": 7, "tagMinutes": 12 }).as_object().unwrap().clone();
         let moved = migrate_extension_settings(&mut stored);
         assert_eq!(moved["hockey"], json!({ "goals": 7, "minutes": 10, "suddenDeath": true }));

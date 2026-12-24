@@ -21,7 +21,7 @@ struct View {
     lamp_green: vec4<f32>,
     // The way to the sun (scene), and its strength in w.
     sun: vec4<f32>,
-    // x: the ambient light's strength; y: the texture cycles' frame (15 a second); z: the instances in a world copy; w: the
+    // x: the ambient light's strength; y: unused; z: the instances in a world copy; w: the
     // classic look's unlit ground's brightness by the weather's light.
     light: vec4<f32>,
     // The nine copies of the world (render/track-scene.js `WORLD_COPIES`): x, z offset in scene feet, w 1 when drawn.
@@ -33,6 +33,10 @@ struct View {
     shadow_normal_bias: vec4<f32>,
     shadow_depth_bias: vec4<f32>,
     shadow: vec4<f32>,
+    // The 3D cockpit's own map (shadows.rs `cab_fit`): its light's matrix; x 1 where the cab has one, y its normal
+    // offset (feet), z its depth bias, w its layer.
+    cab_shadow_matrix: mat4x4<f32>,
+    cab_shadow: vec4<f32>,
     // Natural light (render/light-rig.js, light.wgsl): the sun's colour times its strength, w 1 where the materials
     // apply the curve themselves; the hemisphere light's sky colour from above and ground colour from below.
     sun_light: vec4<f32>,
@@ -49,10 +53,12 @@ struct View {
     // colour; x of `pools` how many are summed (0 while none is lit), y 1 where the classic ground is lit (the weathers
     // that light the lamps: weather-scene.js `set`), z their light on a model as a share of the ground's (light.wgsl
     // `pools_light_of`, lamps.wgsl `lamp_knee`; light_rig.rs `model_glow`).
-    pool_at: array<vec4<f32>, 16>,
-    pool_way: array<vec4<f32>, 16>,
-    pool_cone: array<vec4<f32>, 16>,
-    pool_colour: array<vec4<f32>, 16>,
+    pool_at: array<vec4<f32>, 32>,
+    pool_way: array<vec4<f32>, 32>,
+    pool_cone: array<vec4<f32>, 32>,
+    pool_beacon_up: array<vec4<f32>, 32>,
+    // rgb: lamp colour; w: 1 if its own cockpit is shielded.
+    pool_colour: array<vec4<f32>, 32>,
     pools: vec4<f32>,
     // The start gantry with "Truck lamps" (world.wgsl `START_LAMPS`, start-lamps.js): the red and the green bar's face
     // (`uLampBar`: from x, to x, its middle's height, how many lamps, in the model's frame) and lit colour (`uLampLit`).
@@ -62,7 +68,8 @@ struct View {
     // min.xyz and its lamps, max.xyz and its colour (1 red, 2 green); how many in `gantry_bar_count.x`.
     gantry_bars: array<vec4<f32>, 16>,
     gantry_bar_count: vec4<f32>,
-    // OMC: a backdrop's shade where the sun does not light it, by the weather (light_rig.rs `backdrop_shade`): rgb.
+    // OMC: a backdrop's weather tint in rgb and its share of its own colour in w (light_rig.rs `backdrop_look`,
+    // track-scene.js `BACKDROP_WEATHER`).
     backdrop: vec4<f32>,
     // The track's own light tint (its .TXV's `lightTint`; weather-scene.js `applyLight`), rgb, 1 without one: the white
     // sun and ambient light without Natural light and the classic look's unlit ground take it here (the Natural light
@@ -75,7 +82,7 @@ struct View {
     // The truck each light on the ground belongs to (renderer.rs `pool_owners`): its centre (scene) and reach, feet, 0
     // for none. Its rays leave it out (light.wgsl `pools_light` with RT_LAMP_SHADOWS): the game's own pool stands
     // inside its truck.
-    pool_owner: array<vec4<f32>, 16>,
+    pool_owner: array<vec4<f32>, 32>,
     // The lamps as lights with ray-traced lamp shadows (lamps.wgsl, glow.wgsl `lamp_air`): x 1 where a beam's light in
     // the air stops at the scene's depth (the race camera's view), y and z the projection's depth terms (the distance
     // ahead at a depth is y / (depth + z)), w how much of the lamps' light the air scatters a foot (renderer.rs
@@ -84,6 +91,12 @@ struct View {
     // PBR material layers (pbr.wgsl, docs/PBR_MATERIALS.md): x weather wetness (0..1), y night factor (0..1) for
     // night-only emissives, z environment reflection strength, w surface relief strength scale.
     pbr: vec4<f32>,
+    // Desktop cockpit part transforms (cab and four animated parts); zero enable in secondary/XR views.
+    cab_relative: array<mat4x4<f32>, 5>,
+    cab_clip: array<mat4x4<f32>, 5>,
+    cab_enabled: vec4<f32>,
+    // Each texture cycle's frame now, four a vector, by its number in the vertices' flags (0: no cycle, always 0).
+    cycles: array<vec4<f32>, 8>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -150,11 +163,13 @@ const RT_SHADOW_LIFT_FAR: f32 = 0.0006;
 // for the soft edge three.js's soft shadow has.
 const RT_SUN_REACH: f32 = 20000.0;
 const RT_SUN_SPREAD: f32 = 0.008;
-#else
+#endif
+
 // The cascade is the one whose band of view depth the point lies in (sun-shadows.js COMPARED_PARS); past the last,
 // none. Cascade 0 is read as three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`),
-// the others in one. `card` is the ray-traced shadow's alone.
-fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+// the others in one. Readable from a vertex shader too (the dust's light): 1 where no cascades are drawn, as with the
+// ray-traced sun alone.
+fn cascade_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
     let strength = view.shadow.x;
     if strength <= 0.0 || depth < 0.0 || depth >= view.shadow_ends.w {
         return 1.0;
@@ -192,7 +207,50 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
     }
     return mix(1.0, s, strength);
 }
+
+// How much of the sun reaches a point of the 3D cockpit past the cab itself (its own map, nine reads round the point),
+// `n` its face's normal: 1 without the map.
+fn cab_sun(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if view.cab_shadow.x == 0.0 {
+        return 1.0;
+    }
+    // Off the face on the driver's side of it, whichever way its normal points.
+    let off = select(n, -n, dot(n, view.eye.xyz - world) < 0.0);
+    let c = view.cab_shadow_matrix * vec4<f32>(world + off * view.cab_shadow.y, 1.0);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || c.z > 1.0 {
+        return 1.0;
+    }
+    let step = 1.5 / f32(textureDimensions(shadow_maps).x);
+    var s = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        for (var j = -1; j <= 1; j++) {
+            s += shadow_read(uv + vec2<f32>(f32(i), f32(j)) * step, u32(view.cab_shadow.w), c.z + view.cab_shadow.z);
+        }
+    }
+    return mix(1.0, s / 9.0, view.shadow.x);
+}
+
+#ifndef RT_SHADOWS
+// The sun's shadow by the cascades. `card` is the ray-traced shadow's alone.
+fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+    return cascade_shadow(world, n, depth);
+}
 #endif
+
+// How much of the sun reaches a point in the air (a puff of dust), read a puff's corner at a time in the vertex stage:
+// a ray to the sun's middle with the ray-traced sun, which draws no cascades, else the cascades.
+fn air_shadow(at: vec3<f32>, depth: f32) -> f32 {
+#ifdef RT_SHADOWS
+    let strength = view.shadow.x;
+    if strength <= 0.0 || depth < 0.0 {
+        return 1.0;
+    }
+    return select(1.0, 1.0 - strength, rt_blocked(at, view.sun.xyz, RT_SUN_REACH, RT_MASK_ALL));
+#else
+    return cascade_shadow(at, view.sun.xyz, depth);
+#endif
+}
 
 // Where along `way` the realistic sky's round picture is (real_sky.rs `round_view`), read `blur` levels down: in the
 // painted sky's place for what mirrors it. One turn round the horizon; its 128 rows from straight up at the top to the

@@ -73,8 +73,10 @@ pub struct Material {
     pub lighting: Lighting,
     /// Drawn a little toward the eye (CPR's road over the ground it covers: `polygonOffsetUnits` -2).
     pub depth_bias: bool,
-    /// MRGL_TEXTURECYCLE: this many frames from `texture.layer` on, in consecutive layers, 15 a second.
+    /// MRGL_TEXTURECYCLE: this many frames from `texture.layer` on, in consecutive layers.
     pub frames: u8,
+    /// How long each of them lasts, seconds; 0 for a fifteenth.
+    pub frame_seconds: f32,
     /// The classic look's unlit ground and ground boxes: as bright as the weather's light lets it, lightning's too
     /// (weather-scene.js `applyLight`: their material's colour `min(1, k)`).
     pub weather_shade: bool,
@@ -168,6 +170,8 @@ pub struct GroundSlotPbr {
     pub wet_darken: f32,
     pub ao_strength: f32,
     pub reflectance: f32,
+    /// How much of rain's shine it holds, 0 to 1 (omc-rules `SurfacePreset::rain_sheen`).
+    pub rain_sheen: f32,
     /// The slot's terrain maps (`GroundTiles::pbr_maps`), None for its values alone.
     pub map: Option<GroundSlotMap>,
 }
@@ -204,6 +208,7 @@ impl Default for GroundSlotPbr {
             wet_darken: 0.30,
             ao_strength: 0.70,
             reflectance: 0.40,
+            rain_sheen: 0.12,
             map: None,
         }
     }
@@ -261,6 +266,7 @@ impl Default for Material {
             lighting: Lighting::Unlit,
             depth_bias: false,
             frames: 1,
+            frame_seconds: 0.0,
             weather_shade: false,
             translucency: 0,
             alpha_ref: 0,
@@ -377,6 +383,10 @@ pub struct TruckModel {
     pub suspension: Option<TruckRibbons>,
     /// The hull points, body feet in the game's axes: where crash damage dents the body (zone n at point n - 1).
     pub hull: Vec<[f64; 3]>,
+    /// A destructible truck's parts (omc-rules `truck_parts`), each a piece of `body`; none for any other truck.
+    pub destructible: Vec<TruckPart>,
+    /// The flags it flies (`.TR2`): their cloth is each frame's (`RaceDraw::flags`).
+    pub flags: Vec<TruckFlag>,
     /// The TRK's lamps as the base look draws them (truck-object.js `createLamps`), in the TRK's order.
     pub lamps: Vec<TruckLamp>,
     /// A 4x4 Evolution truck's lens groups drawn again as their glow (truck-object.js `createEvoLampGlow`): each its
@@ -385,10 +395,37 @@ pub struct TruckModel {
     pub glows: Vec<SceneMesh>,
 }
 
-/// A lamp as the base look draws it: a lens sprite `radius * 2` across in its own bitmap, and for a lamp with a cone
-/// and its fuzz texture a beam (render/light-beam.js `beamGeometry`, `beamMaterial`).
+/// A truck's flag (truck-flags.js): what flies it, its picture, and half a texel of that, by which its edges keep off
+/// the picture's (its art repeats; a flag's does not).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TruckFlag {
+    pub spec: omc_rules::flag_cloth::FlagSpec,
+    pub material: Material,
+    pub inset: [f32; 2],
+}
+
+/// A destructible truck's part (truck-object.js `partGroups`), in the manifest's order. Departure: OpenMTM2 draws each
+/// part as a mesh of its own; here the parts follow the frame in the body's mesh, each with its own vertices, so the
+/// shadows, the reflection, the motion and the rays take the whole body as one, and what is off or hangs is in the
+/// vertices the body is drawn with (`Renderer::set_truck_body`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TruckPart {
+    /// Its vertices and its indices in `TruckModel::body` (both empty: a part without a model).
+    pub vertices: std::ops::Range<u32>,
+    pub indices: std::ops::Range<u32>,
+    /// What it turns about, body feet in the game's axes, and how it hangs (none: it never does).
+    pub pivot: [f64; 3],
+    pub hinge: Option<omc_rules::truck_parts::Hinge>,
+    /// The lamps on it, by their place in `TruckModel::lamps`.
+    pub lights: Vec<usize>,
+}
+
+/// A truck lamp with optional lens artwork, an authored radius, and for a lamp with a
+/// cone and its fuzz texture a beam (render/light-beam.js `beamGeometry`, `beamMaterial`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TruckLamp {
+    /// A TRK kind-0 main headlight (including when it is off).
+    pub main_headlight: bool,
     pub lens: Option<TextureRef>,
     pub radius: f32,
     pub beam: Option<Beam>,
@@ -412,7 +449,8 @@ pub struct Beam {
 pub struct CockpitModel {
     pub cab: SceneMesh,
     pub lit_cab: SceneMesh,
-    pub lit_needles: [Option<SceneMesh>; 2],
+    /// The parts as drawn with the headlights on; `None` draws the part's own.
+    pub lit_parts: [Option<SceneMesh>; 4],
     pub parts: [Option<(SceneMesh, [f64; 3])>; 4],
     pub gear_lamps: [SceneMesh; 6],
     pub shift_light: SceneMesh,

@@ -128,11 +128,12 @@ impl Storage {
     }
 
     /// The settings of an options file, OpenMTM2's or this one's, any version up to this one (Import settings). The
-    /// install folder and the add-ons stay those of `current`: they belong to this machine.
+    /// install folder, add-ons and Options dialog height stay those of `current`: they belong to this machine.
     pub fn import_options(path: &Path, current: &Settings) -> Result<Settings, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut settings = read_options_file(&text)?;
         settings.mounts = current.mounts.clone();
+        settings.options_window_height = current.options_window_height;
         Ok(settings)
     }
 
@@ -235,7 +236,7 @@ mod tests {
         let store = Storage::at(scratch("round"));
         assert!(!store.has_saved_settings());
         assert_eq!(store.load_settings(), Settings::default());
-        let mut s = Settings { look: Look::Classic, laps: 7, ..Default::default() };
+        let mut s = Settings { look: Look::Classic, laps: 7, options_window_height: 930, ..Default::default() };
         s.mounts.folder = Some("/games/mtm2".into());
         store.save_settings(&s).unwrap();
         assert!(store.has_saved_settings());
@@ -253,8 +254,10 @@ mod tests {
         store.export_options(&s, &file).unwrap();
         let mut here = Settings::default();
         here.mounts.folder = Some("/here".into());
+        here.options_window_height = 940;
         let back = Storage::import_options(&file, &here).unwrap();
         assert_eq!(back.laps, 9);
+        assert_eq!(back.options_window_height, 940);
         assert_eq!(back.mounts.folder.as_deref(), Some("/here"));
         // An OpenMTM2 export, as its Options (Data) writes it.
         std::fs::write(&file, r#"{"format":"openmtm2-options","version":15,"exported":"2026-11-01T00:00:00.000Z","settings":{"look":"classic","touchControls":"on"}}"#).unwrap();

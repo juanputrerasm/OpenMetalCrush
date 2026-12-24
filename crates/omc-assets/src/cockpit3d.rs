@@ -8,8 +8,9 @@
 //!
 //! Departure: normal and occlusion maps are not loaded (a Phase 5 hook, as for the trucks).
 
+use omc_rules::truck_files::{trk_twin, truck_file_name};
 use crate::art::{load_art_texture, ArtOptions};
-use crate::model::decode_model;
+use crate::model::decode_default_cockpit_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
 use crate::render_data::{Model, RenderData, Texture};
@@ -55,16 +56,19 @@ fn read_layout(vfs: &PodSet, name: &str) -> Option<Layout> {
 fn read_model(vfs: &PodSet, name: &str) -> Option<Model> {
     let key = name.to_uppercase();
     let bytes = vfs.read(&format!("MODELS\\{key}")).ok().flatten()?;
-    decode_model(&bytes, &key, 1.0).filter(|m| !m.meshes.is_empty())
+    decode_default_cockpit_model(&bytes, &key).filter(|m| !m.meshes.is_empty())
 }
 
 /// `resolveTruckCockpit`: the layout a truck's cockpit is drawn from (`resolve_cockpit`) and the models read.
 pub fn resolve_truck_cockpit(vfs: &PodSet, trk_name: &str) -> (Resolved, HashMap<String, Model>) {
     let base = read_layout(vfs, DEFAULT_CPT);
     let file = pod_path_title(trk_name).to_uppercase();
-    let trk = vfs.read(&format!("TRUCK\\{}", if file.ends_with(".TRK") { file.clone() } else { format!("{file}.TRK") })).ok().flatten();
+    // A destructible truck names its cockpit as a TRK does; one built from its `.TRK` twin takes the twin's.
+    let trk_file = truck_file_name(&file);
+    let read = |name: &str| vfs.read(&format!("TRUCK\\{name}")).ok().flatten();
+    let trk = read(&trk_file).or_else(|| read(&trk_twin(&trk_file)));
     let cluster = trk.as_ref().and_then(|b| match parse_truck_manifest(b, Some(&file)) {
-        TruckManifest::Mtm(m) => m.instrument_cluster.clone(),
+        Ok(TruckManifest::Mtm(m)) => m.instrument_cluster.clone(),
         _ => None,
     });
     let named = trk_cockpit_name(trk.as_deref());

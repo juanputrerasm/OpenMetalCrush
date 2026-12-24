@@ -1067,6 +1067,9 @@ impl RaceEffects {
         // A spot opened all round (its aim straight down) stands for the point light.
         Some(omc_render::renderer::PoolLight {
             vehicle: false,
+            roof_only: false,
+            cabin_blocked: false,
+            beacon_up: [0.0; 3],
             position: at,
             target: [at[0], at[1] - 1.0, at[2]],
             angle: std::f32::consts::PI,
@@ -1412,8 +1415,7 @@ pub fn tire_hubs(pose: &omc_render::TruckPose, model: &omc_render::TruckModel) -
 /// A hull point (`zone` 1 to 12) where the truck is drawn, game feet, from its model's points (body feet).
 pub fn hull_point(pose: &omc_render::TruckPose, model: &omc_render::TruckModel, zone: u32) -> Option<[f64; 3]> {
     let p = model.hull.get((zone as usize).checked_sub(1)?)?;
-    let m = &pose.matrix;
-    Some(std::array::from_fn(|r| pose.pos[r] + m[r * 3] * p[0] + m[r * 3 + 1] * p[1] + m[r * 3 + 2] * p[2]))
+    Some(pose.place(*p))
 }
 
 /// The point of truck `k`'s body as drawn (dented, where it is) nearest `to`, game feet (truck-object.js
@@ -1425,9 +1427,12 @@ pub fn nearest_body_point(f: &RaceFrame, k: usize, to: [f64; 3]) -> Option<[f64;
     let m = &pose.matrix;
     // Into the body's frame (game axes; the mesh's are the scene's, z mirrored): the matrix is a rotation.
     let d = [to[0] - pose.pos[0], to[1] - pose.pos[1], to[2] - pose.pos[2]];
-    let local: [f64; 3] = std::array::from_fn(|c| m[c] * d[0] + m[3 + c] * d[1] + m[6 + c] * d[2]);
+    let local: [f64; 3] = std::array::from_fn(|c| (m[c] * d[0] + m[3 + c] * d[1] + m[6 + c] * d[2]) / pose.scale);
     let mut best: Option<([f64; 3], f64)> = None;
-    for p in positions.as_chunks::<3>().0 {
+    // Not a place on a part that is off or hangs open.
+    let away = f.bodies.map_or(0, |b| b.away(k));
+    let gone = |v: usize| away != 0 && model.destructible.iter().enumerate().any(|(p, part)| away & (1 << p) != 0 && part.vertices.contains(&(v as u32)));
+    for (_, p) in positions.as_chunks::<3>().0.iter().enumerate().filter(|(v, _)| !gone(*v)) {
         let v = [p[0] as f64, p[1] as f64, -p[2] as f64];
         let away = (v[0] - local[0]).powi(2) + (v[1] - local[1]).powi(2) + (v[2] - local[2]).powi(2);
         if best.is_none_or(|(_, least)| away < least) {
@@ -1435,7 +1440,7 @@ pub fn nearest_body_point(f: &RaceFrame, k: usize, to: [f64; 3]) -> Option<[f64;
         }
     }
     let (v, _) = best?;
-    Some(std::array::from_fn(|r| pose.pos[r] + m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]))
+    Some(pose.place(v))
 }
 
 /// The eye for the particles (game axes) from the camera.

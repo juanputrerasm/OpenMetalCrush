@@ -3,7 +3,7 @@
 enable wgpu_ray_query;
 #define_import_path omc::pbr
 #import omc::view::view
-#import omc::light::{sun_light, ambient_light, model_pools}
+#import omc::light::{sun_light, ambient_light, model_pools, pool_spot}
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
 #import omc::light::owner_exit
@@ -109,8 +109,9 @@ fn pbr_perturb_normal(
 }
 
 // Applies dynamic rain wetness to a PBR surface: porous surfaces darken and smooth out, and upward faces
-// develop a thin water film (clearcoat).
-fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32) -> PbrSurface {
+// develop a thin water film (clearcoat). `sheen`: how much of the smoothing and the film the surface holds (1 all; earth
+// that drinks the rain only darkens).
+fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32, sheen: f32) -> PbrSurface {
     var out = s;
     if wet <= 0.001 {
         return out;
@@ -122,10 +123,14 @@ fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32)
     let porosity = (1.0 - s.metallic) * wet_darken * w;
     let luma = dot(out.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     out.albedo = max(mix(vec3<f32>(luma), out.albedo, 1.0 + 0.25 * porosity), vec3<f32>(0.0)) * (1.0 - porosity);
-    out.roughness = clamp(mix(out.roughness, out.roughness * wet_roughness, w), 0.04, 1.0);
-    let film = w * up_facing * (1.0 - s.foliage) * 0.55;
+    out.roughness = clamp(mix(out.roughness, out.roughness * wet_roughness, w * sheen), 0.04, 1.0);
+    let film = w * up_facing * (1.0 - s.foliage) * 0.55 * sheen;
     out.clearcoat = max(out.clearcoat, film);
-    out.clearcoat_roughness = mix(out.clearcoat_roughness, min(out.clearcoat_roughness, 0.06), film);
+    // Water that a surface holds only in part lies broken over its grains and scatters a lamp's light: smooth as a mirror
+    // it threw white spots on wet grass (user, 2026-12-22). The surface's own coat (a mud's) keeps its share.
+    let film_rough = mix(0.45, min(s.clearcoat_roughness, 0.06), sheen);
+    let film_share = mix(film / max(film + s.clearcoat, 1e-4), film, sheen);
+    out.clearcoat_roughness = mix(s.clearcoat_roughness, film_rough, film_share);
     return out;
 }
 
@@ -214,22 +219,24 @@ fn pbr_sun_light(s: PbrSurface, v: vec3<f32>, shadow: f32) -> vec3<f32> {
 #ifdef POOLS
 // Evaluates all active spot lights (truck headlights, start gantry, CP3 track lights) with full PBR specular.
 fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    return pbr_pools_light_of(s, world, v, false, false);
+    return pbr_pools_light_of(s, world, v, false, false, false);
 }
 
 // `pbr_pools_light` on a model or a camera-facing card (`model`, `card`; light.wgsl `pools_light_of`).
-fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
+fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
 #endif
     let count = u32(view.pools.x);
     for (var i = 0u; i < count; i++) {
+        // The seated truck's roof shields its interior even without the exterior mesh.
+        if cockpit && view.pool_colour[i].w > 0.5 { continue; }
         let to = view.pool_at[i].xyz - world;
         let d = max(length(to), 1e-4);
         let l = to / d;
         let cone = view.pool_cone[i];
-        let spot = smoothstep(cone.x, cone.y, dot(-l, view.pool_way[i].xyz));
+        let spot = pool_spot(i, -l);
         var fall = 1.0;
         if cone.z > 0.0 {
             fall = 1.0 / max(pow(d, cone.z), 0.01);
@@ -257,7 +264,7 @@ fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool,
 #ifdef RT_LAMP_SHADOWS
     // The trucks' lamps as lights (lamps.wgsl), diffuse: with PBR materials on they lit nothing, the trucks and the
     // PBR ground dark in a lamp's light (user, 2026-12-17).
-    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model) / PBR_PI;
+    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model, cockpit) / PBR_PI;
 #endif
     return sum;
 }

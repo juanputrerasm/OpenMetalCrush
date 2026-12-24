@@ -13,6 +13,8 @@ struct MotionUniform {
 struct MotionInstance {
     curr_model: mat4x4<f32>,
     prev_model: mat4x4<f32>,
+    drawn_clip: mat4x4<f32>,
+    clip_space: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> motion: MotionUniform;
@@ -35,6 +37,13 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     let world_curr = (inst.curr_model * vec4<f32>(v.position, 1.0)).xyz;
     let world_prev = (inst.prev_model * vec4<f32>(v.position, 1.0)).xyz;
     var out: VertexOut;
+    if inst.clip_space.x != 0u {
+        let local = vec4<f32>(v.position, 1.0);
+        out.clip = inst.drawn_clip * local;
+        out.curr_clip = inst.curr_model * local;
+        out.prev_clip = inst.prev_model * local;
+        return out;
+    }
     out.clip = motion.drawn_view_proj * vec4<f32>(world_curr, 1.0);
     out.curr_clip = motion.curr_view_proj * vec4<f32>(world_curr, 1.0);
     out.prev_clip = motion.prev_view_proj * vec4<f32>(world_prev, 1.0);

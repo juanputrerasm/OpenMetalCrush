@@ -1,6 +1,6 @@
 //! Ports `src/cpr/cmd.ts`: the CART Precision Racing .CMD text high-detail car model.
 //!
-//! Numbers are fixed point: positions and centres 1/256 ft, normals 1/65536, texture coordinates over 0xFF0000
+//! Numbers are fixed point: positions and centres 1/256 ft, normals 1/65536, texture coordinates over 2^24 (a 256-texel square, as a .BIN's)
 //! with V top-down. Native axes X lateral, Y up, Z forward; `lowDetailCenterZ` seats the model on its low-detail
 //! counterpart. The file's own numbers are returned; scaling, axes and triangulation are the consumer's.
 
@@ -11,7 +11,7 @@ use serde::Serialize;
 
 pub const CMD_POSITION_SCALE: f64 = 1.0 / 256.0;
 pub const CMD_NORMAL_SCALE: f64 = 1.0 / 65536.0;
-pub const CMD_UV_SCALE: f64 = 0xff0000 as f64;
+pub const CMD_UV_SCALE: f64 = 0x1000000 as f64;
 /// The face type every stock car uses.
 pub const CMD_FACE_TYPE: f64 = 0x29 as f64;
 

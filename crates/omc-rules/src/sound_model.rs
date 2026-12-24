@@ -727,6 +727,44 @@ pub fn rain_on_roof(weather: i32, cockpit: bool, underwater: bool, covered: bool
     weather == 4 && cockpit && !underwater && !covered
 }
 
+/// A `.TR2` truck's own engine sounds (truck-build.js `engineSounds`), by the stems they are played by: none leaves the
+/// game's, and a gear change may be `NO_SOUND`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineSounds {
+    pub idle: Option<String>,
+    pub run: Option<String>,
+    pub throttle: Option<String>,
+    pub second_gear: Option<String>,
+    pub third_gear: Option<String>,
+}
+
+/// The name that makes a gear change silent (openphotex `MTM_NO_SOUND`).
+pub const NO_SOUND: &str = openphotex::truck::tr2::MTM_NO_SOUND;
+
+impl EngineSounds {
+    /// Each with the game's sound it takes the place of (truck-audio.js `OWN_KEYS`).
+    pub fn all(&mut self) -> [(&'static str, &mut Option<String>); 5] {
+        [("STARTIDL", &mut self.idle), ("M1-2-M2", &mut self.run), ("ACCEL3B", &mut self.throttle), ("2NDGEAR", &mut self.second_gear), ("3RDGEAR", &mut self.third_gear)]
+    }
+
+    /// What is played for the game's engine sound `stock`: the truck's own, the game's, or none for a gear change it
+    /// silences.
+    pub fn of<'a>(&'a self, stock: &'a str) -> Option<&'a str> {
+        let own = match stock {
+            "STARTIDL" => &self.idle,
+            "M1-2-M2" => &self.run,
+            "ACCEL3B" => &self.throttle,
+            "2NDGEAR" => &self.second_gear,
+            "3RDGEAR" => &self.third_gear,
+            _ => &None,
+        };
+        match own.as_deref() {
+            Some(NO_SOUND) => None,
+            own => Some(own.unwrap_or(stock)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

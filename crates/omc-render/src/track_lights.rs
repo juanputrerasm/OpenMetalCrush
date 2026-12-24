@@ -64,6 +64,9 @@ pub(crate) fn append(frame: &LightsFrame, eye: Vec3, traced: bool, runs: &mut Ve
 pub(crate) fn pools(frame: &LightsFrame) -> impl Iterator<Item = PoolLight> + '_ {
     frame.pools.iter().map(|p| PoolLight {
         vehicle: false,
+        roof_only: false,
+        cabin_blocked: false,
+        beacon_up: [0.0; 3],
         position: scene(p.position).to_array(),
         target: scene(p.target).to_array(),
         angle: p.angle as f32,

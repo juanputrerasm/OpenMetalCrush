@@ -133,12 +133,16 @@ fn wall(w: &Wall) -> Value {
 
 fn truck(t: &TruckSim) -> Value {
     let anchors = if t.anchors.iter().all(Option::is_some) { json!(t.anchors) } else { Value::Null };
-    json!({
+    let mut o = json!({
         "anchors": anchors, "scrapePoints": t.scrape_points,
         "tire": t.tire.map(|t| json!({ "radiusFt": t.radius_ft, "widthFt": t.width_ft })),
         "evo": t.evo_spec.as_ref().map(|s| serde_json::to_value(s).unwrap_or_default()),
         "cpr": t.game.as_deref() == Some("CPR"), "restHubs": t.rest_hubs,
-    })
+    });
+    if !t.parts.is_empty() {
+        o["parts"] = json!(t.parts);
+    }
+    o
 }
 
 /// The init's typed arrays, kept out of the JSON.
@@ -222,7 +226,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         "paths": sim.paths, "script": sim.script,
         "ramps": sim.ramps.iter().map(|r| json!({
             "positionFt": r.position_ft, "theta": r.theta, "phi": r.phi, "psi": r.psi, "sizeFt": r.size_ft, "mass": r.mass,
-            "bounds": bounds(&r.bounds),
+            "modernRamp": r.modern_ramp, "bounds": bounds(&r.bounds),
         })).collect::<Vec<_>>(),
         "topCrush": sim.top_crush.iter().map(|t| {
             let mut v = t.car.clone();

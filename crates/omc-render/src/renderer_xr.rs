@@ -492,7 +492,6 @@ impl Renderer {
         let gloss = light_scene.as_ref().map(|ls| crate::light_rig::gloss_light(ls, &lit, f.light.weather));
         // Headset has no lens bloom pass, so materials always apply their own tone curve when Natural light is on.
         let curve = self.visuals.light as u32 as f32;
-        let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
         let gantry = match self.track.as_ref().filter(|t| draw_track && !t.gantry.is_empty()) {
             Some(t) => {
                 let drawn: Vec<[f32; 2]> = copies.iter().filter(|c| c[3] > 0.5).map(|c| [c[0], c[1]]).collect();
@@ -505,7 +504,13 @@ impl Renderer {
             Some(t) => omc_rules::track_lights::lights_frame(&t.track_lights, c.position, c.forward, omc_rules::weather::weather_look(f.light.weather).headlights, self.visuals.on.lamps, t.world_ft),
             None => Default::default(),
         };
-        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).map(|p| PoolLight { intensity: p.intensity * night, ..p }).collect();
+        let lighting = self.visuals.lighting;
+        // XR uses the non-mapped pool path; share the desktop fallback and effect controls.
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied()
+            .filter_map(|p| configured_headlight_pool(p, false, lighting))
+            .chain(f.race.spark_pool)
+            .chain(f.race.beacon_pools.iter().copied().filter_map(|p| configured_beacon_pool(p, lighting)))
+            .chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).map(|p| PoolLight { intensity: p.intensity * night, ..p }).collect();
         let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit, crate::light_rig::model_glow(self.visuals.night_glow));
 
         let mut base_u = ViewUniform {
@@ -517,7 +522,7 @@ impl Renderer {
             lamp_red,
             lamp_green,
             sun: [sun[0], sun[1], sun[2], f.light.sun],
-            light: [f.light.ambient, cycle, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
+            light: [f.light.ambient, 0.0, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
             copies,
             shadow: ShadowUniform::default(),
             sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
@@ -530,6 +535,7 @@ impl Renderer {
             pool_at: pool_u.0,
             pool_way: pool_u.1,
             pool_cone: pool_u.2,
+            pool_beacon_up: beacon_up_uniform(&pools),
             pool_colour: pool_u.3,
             pools: pool_u.4,
             gantry_face: gantry.faces,
@@ -537,8 +543,8 @@ impl Renderer {
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
             backdrop: {
-                let b = crate::light_rig::backdrop_shade(f.light.weather);
-                [b[0], b[1], b[2], 0.0]
+                let (tint, saturation) = crate::light_rig::backdrop_look(f.light.weather);
+                [tint[0], tint[1], tint[2], saturation]
             },
             tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
             // The headset traces no rays (renderer.rs `traces`).
@@ -550,6 +556,11 @@ impl Renderer {
                 self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
                 self.visuals.pbr_relief_percent,
             ),
+            // Desktop-only precision path; each XR eye retains its own native world projection.
+            cab_relative: [[0.0; 16]; 5],
+            cab_clip: [[0.0; 16]; 5],
+            cab_enabled: [0.0; 4],
+            cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
@@ -621,6 +632,8 @@ impl Renderer {
         let mut cast_moved = keyframes_moved;
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+        // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
+        let mut cab_sphere: Option<(Vec3, f32)> = None;
 
         if draw_track {
             let frames = &mut self.shadow_frames;
@@ -727,6 +740,8 @@ impl Renderer {
                     truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
                     inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
                 }
+                // The trucks' flags (truck-flags.js), in their bodies' frames.
+                crate::truck_parts::draw_flags(f, &bodies, |d| t.trucks.get(d).map_or(&[][..], |m| &m.flags), t.truck_capacity, &mut inst, &mut ribbon_draws, &mut ribbon_verts);
                 for lt in f.race.loose_tires {
                     let Some(model) = f.trucks.get(lt.truck).and_then(|d| t.trucks.get(d.model)) else { continue };
                     let Some(wd) = model.wheels.get(lt.wheel) else { continue };
@@ -735,6 +750,25 @@ impl Renderer {
                     }
                     truck_draws.extend(wd.iter().map(|dr| (dr, inst.len() as u32)));
                     inst.push(Instance { model: lt.model.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_TIRE.to_bits(), 0] });
+                }
+                // The parts that came off destructible trucks (loose-parts.js), each as its truck's model has it, or from its own
+                // vertices when it was dented. Like the loose wheels they are in no sun shadow map.
+                self.truck_parts.loose_now.clear();
+                for lp in f.race.loose_parts {
+                    let Some((_, draws)) = t.trucks.get(lp.model).and_then(|m| m.parts.get(lp.part)) else { continue };
+                    // Never on a body's place, which the truck reflections go by.
+                    if inst.len() % TRUCK_SLOTS == 0 {
+                        inst.push(Instance { model: Mat4::ZERO.to_cols_array(), info: [0; 4] });
+                    }
+                    if inst.len() >= t.truck_capacity {
+                        break;
+                    }
+                    if self.truck_parts.loose.contains_key(&lp.id) {
+                        self.truck_parts.loose_now.push((inst.len() as u32, lp.id, lp.model, lp.part));
+                    } else {
+                        truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                    }
+                    inst.push(Instance { model: lp.matrix.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_BODY.to_bits(), 0] });
                 }
                 if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
                     if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
@@ -759,6 +793,7 @@ impl Renderer {
                         inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
                         (slot, draws)
                     }
+                    cab_sphere = cd.sun_shadows.then(|| (body.transform_point3(lc.bound.0), lc.bound.1 * body.x_axis.truncate().length()));
                     let mut placed: Vec<(u32, &[Draw])> = vec![add(body, if cd.instruments_on { &lc.lit_cab } else { &lc.cab }, &mut inst)];
                     // The selected PRN123 row (1..6) in the cab's unused y word, as the window's (`Renderer::frame`).
                     inst[placed[0].0 as usize].info[1] = cd.gear_lamp.filter(|&k| k < 6).map_or(0, |k| k as u32 + 1);
@@ -766,7 +801,7 @@ impl Renderer {
                         if let Some((draws, pivot)) = part {
                             let (axis, angle) = cd.turns[k];
                             let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                            let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
+                            let draws = if cd.instruments_on { lc.lit_parts.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
                             placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
                         }
                     }
@@ -788,7 +823,7 @@ impl Renderer {
                         }
                         let root = crate::heli::root_matrix(h);
                         let mut parts = vec![(root, &lh.airframe)];
-                        for r in &crate::heli::ROTORS {
+                        for r in crate::heli::ROTORS.iter().filter(|_| !lh.blades.is_empty()) {
                             let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
                             parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
                         }
@@ -830,33 +865,31 @@ impl Renderer {
                 let up_axis = Vec3::new(cyclops_view.x_axis.y, cyclops_view.y_axis.y, cyclops_view.z_axis.y);
                 let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
                 for l in f.race.lamps {
-                    if f.race.inside == Some(l.truck) {
+                    if l.on.is_none() && f.race.inside == Some(l.truck) {
                         continue;
                     }
                     let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
+                    let body = l.on.as_ref().unwrap_or(body);
                     let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
                     if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
+                        let (length_scale, beam_alpha) = lamp_beam_adjustment(l.roof, lighting);
                         if l.rich {
                             let beam = crate::scene::Beam { rim: beam.base + (beam.rim - beam.base).max(0.0) * 1.5, ..beam };
-                            shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)).into_iter().map(|mut v| {
+                            let beam = visible_headlight_beam(beam, length_scale);
+                            shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting))).into_iter().map(|mut v| {
                                 v.shape[3] += 2.0;
                                 v
                             }));
                         } else if let Some(fuzz) = beam.fuzz {
-                            let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
+                            let beam = visible_headlight_beam(beam, length_scale);
+                            let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting));
                             crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
                         }
                     }
-                    let Some((centre, strength)) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
-                    let (kind, half, array, layer) = match (lamp.lens, l.rich) {
-                        (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
-                        (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
-                        (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
-                        (None, false) => continue,
-                    };
-                    let world = body.transform_point3(scene_local(centre));
-                    let quad = crate::glow::lens_quad(world, half, right, up_axis, strength, layer, kind);
-                    crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
+                    let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
+                    crate::glow::append_vehicle_lens(&mut lens_runs, &mut lens_verts, body,
+                        scene_local(lens.at), scene_local(lens.aim), eye, right, up_axis, lamp,
+                        lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
                 }
                 for g in &gantry.glows {
                     let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
@@ -923,7 +956,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, 0, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -1032,15 +1065,22 @@ impl Renderer {
             }
         }
 
+        // The 3D cockpit's own map, with the cascades or the rays.
+        if let (Some(t), Some(sphere), true) = (self.track.as_ref(), cab_sphere, sun_up && !self.sun_shadows_held) {
+            if let Some(fit) = self.draw_cab_shadow(&mut encoder, t, Vec3::from(sun), sphere, &cockpit_draws, &mut stats) {
+                base_u.shadow.set_cab(&fit, t.shadows.cab_layer.unwrap_or(0));
+            }
+        }
         // Write both eye view uniforms into dedicated staging buffers before encoding.
         let eye_uniforms: [ViewUniform; 2] = std::array::from_fn(|i| {
             let (ep, ef, ev, eproj) = eye_mats[i];
-            ViewUniform {
-                view_proj: (eproj * ev).to_cols_array(),
-                eye: [ep.x, ep.y, ep.z, 0.0],
-                forward: [ef.x, ef.y, ef.z, 0.0],
-                ..base_u
-            }
+            // Copy the full uniform before changing the eye fields; avoids a Rust
+            // 1.95 disjoint-capture MIR bug on const-sized arrays in struct updates.
+            let mut u = base_u;
+            u.view_proj = (eproj * ev).to_cols_array();
+            u.eye = [ep.x, ep.y, ep.z, 0.0];
+            u.forward = [ef.x, ef.y, ef.z, 0.0];
+            u
         });
         let u_size = std::mem::size_of::<ViewUniform>() as u64;
         let eye_staging: [wgpu::Buffer; 2] = std::array::from_fn(|i| {
@@ -1056,7 +1096,10 @@ impl Renderer {
             .map(|(views, _, _)| {
                 std::array::from_fn(|i| {
                     let (ep, ef, ev, eproj) = views[i];
-                    let u = ViewUniform { view_proj: (eproj * ev).to_cols_array(), eye: [ep.x, ep.y, ep.z, 0.0], forward: [ef.x, ef.y, ef.z, 0.0], ..base_u };
+                    let mut u = base_u;
+                    u.view_proj = (eproj * ev).to_cols_array();
+                    u.eye = [ep.x, ep.y, ep.z, 0.0];
+                    u.forward = [ef.x, ef.y, ef.z, 0.0];
                     self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("xr pane window view"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::COPY_SRC })
                 })
             })

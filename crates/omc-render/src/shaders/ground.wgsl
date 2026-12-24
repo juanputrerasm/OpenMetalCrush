@@ -147,6 +147,7 @@ const RUT_AO_PER_FT: f32 = 0.4;
 const RUT_SMOOTHER: f32 = 0.05;
 const RUT_PRESSED_DARK: f32 = 0.2;
 const RUT_MUD_WET: f32 = 0.6;
+const RUT_MUD_SHEEN: f32 = 0.25;
 const RUT_POOL_RAMP: f32 = 0.06;
 const RUT_UNDER_WATER_0: f32 = 0.6;
 const RUT_UNDER_WATER_1: f32 = 0.97;
@@ -396,8 +397,13 @@ fn mirror(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, span: f32, world: vec3<f3
     }
     // Wet ground that holds no pool has a film of water on it, which mirrors the sky a very little from above and
     // somewhat at a low angle, unevenly (`WET`).
+#ifdef GROUND_PBR
+    // OMC only: the PBR ground's film is its clear coat (`pbr_wet_surface`), as much as its material holds.
+    let film = 0.0;
+#else
     let film = clamp(wet * (1.0 - pool) * (1.0 - snow) * level * (0.015 + 0.155 * pow(clamp(1.0 - eye.y, 0.0, 1.0), 4.0))
         * (0.5 + cloud_at(at, dx, dy, 41.0).a), 0.0, 0.24);
+#endif
     let sheen = mix(ground.horizon.rgb, ground.sky_cap.rgb, smoothstep(0.0, 0.55, back.y)) * select(1.0, ground.gfx_sky.x, ground.gfx_sky.y > 0.5);
     return vec4<f32>(sky * shine * (1.0 - film) + sheen * film, 1.0 - (1.0 - shine) * (1.0 - film));
 }
@@ -454,7 +460,7 @@ fn ground_map_normal(m: vec3<f32>, n: vec3<f32>, world_space: bool, q0: vec3<f32
 
 // OMC only: a material's values at a point (`ground_mat`): the ground's normal with the material's maps and relief on
 // it, the slope variance of its relief not drawn (`hidden_var`), its occlusion, roughness, metal, clear coat, F0, and
-// its roughness and darkening wet.
+// its roughness and darkening wet, and how much of rain's shine it holds (omc-rules `SurfacePreset::rain_sheen`).
 struct GroundMat {
     n: vec3<f32>,
     hidden_var: f32,
@@ -465,6 +471,7 @@ struct GroundMat {
     f0: f32,
     wet_rough: f32,
     wet_darken: f32,
+    sheen: f32,
 };
 
 // What every material at a point reads (`ground_mat`): where it is, the ground's normal there before any material's
@@ -489,14 +496,15 @@ struct MatPoint {
 
 // OMC only: the values of the material of `slot` at the point `p`, whose place on the slot's tile is `local`, read
 // across the screen by `across` and `down`: its rows 1 and 2 of `place`, and its terrain maps (row 3, ground.rs
-// `slot_pbr_rows`: r its pair, g which it has, 1 the normal, 2 the ORM, and 4 laid over the world, b and a the feet a
+// `slot_pbr_rows`: r its pair, g which it has, 1 the normal, 2 the ORM, and 4 laid over the world, and over those
+// three bits its `sheen` in 31sts, b and a the feet a
 // world map repeats over in 64ths), read with explicit gradients, the tile's or the world's, so that they may be read
 // in a branch. The ground boxes' faces take them as the ground does.
 fn ground_mat(slot_i: i32, local: vec2<f32>, across: vec2<f32>, down: vec2<f32>, p: MatPoint) -> GroundMat {
     let row1 = textureLoad(place, vec2<i32>(slot_i, 1), 0);
     let row2 = textureLoad(place, vec2<i32>(slot_i, 2), 0);
     let row3 = floor(textureLoad(place, vec2<i32>(slot_i, 3), 0) * 255.0 + 0.5);
-    var m = GroundMat(p.n, 0.0, 1.0, clamp(row1.r, 0.06, 1.0), row1.g, row1.b, 0.16 * row2.a * row2.a, max(row2.r, 0.12), row2.g * 0.6);
+    var m = GroundMat(p.n, 0.0, 1.0, clamp(row1.r, 0.06, 1.0), row1.g, row1.b, 0.16 * row2.a * row2.a, max(row2.r, 0.12), row2.g * 0.6, f32(u32(row3.g) >> 3u) / 31.0);
     let nscale = row1.a * 2.0 * view.pbr.w;
     let ao_str = row2.b;
     let flags = u32(row3.g);
@@ -739,6 +747,7 @@ fn ground_mat_blend(own: GroundMat, own_slot: i32, local: vec2<f32>, xz: vec2<f3
     out.f0 *= w[0];
     out.wet_rough *= w[0];
     out.wet_darken *= w[0];
+    out.sheen *= w[0];
     var sum = w[0];
     for (var k = 1; k < 4; k++) {
         if w[k] > total * 0.001 {
@@ -756,6 +765,7 @@ fn ground_mat_blend(own: GroundMat, own_slot: i32, local: vec2<f32>, xz: vec2<f3
             out.f0 += m.f0 * w[k];
             out.wet_rough += m.wet_rough * w[k];
             out.wet_darken += m.wet_darken * w[k];
+            out.sheen += m.sheen * w[k];
             sum += w[k];
         }
     }
@@ -768,6 +778,7 @@ fn ground_mat_blend(own: GroundMat, own_slot: i32, local: vec2<f32>, xz: vec2<f3
     out.f0 /= sum;
     out.wet_rough /= sum;
     out.wet_darken /= sum;
+    out.sheen /= sum;
     // The materials' slopes, averaged, are less steep than either's: what they no longer show is roughness, as a read
     // of a normal map's smaller copy makes its own (`hidden_var`).
     out.hidden_var += max(1.0 - dot(n, n), 0.0);
@@ -1124,6 +1135,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let g_f0 = mat.f0;
         let g_wet_rough = mat.wet_rough;
         let g_wet_darken = mat.wet_darken;
+        // A mud rut's trench shines as mud does, whatever it was pressed in.
+        let g_sheen = mix(mat.sheen, max(mat.sheen, RUT_MUD_SHEEN), rut.mud);
         let hidden_var = mat.hidden_var;
         // OMC only: the ruts in soft ground. Their slopes tip the light as the relief does, faded with it; a trench's
         // floor sees less of the sky; pressed ground is smoother.
@@ -1151,9 +1164,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var g_surf = PbrSurface(albedo_lit, n, g_rough, g_metal, g_coat, 0.12, g_ao, g_f0, 0.0, coat_n);
         // Ground weather already darkens wet albedo when GROUND_WEATHER is active; avoid double darkening.
 #ifdef GROUND_WEATHER
-        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, 0.0);
+        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, 0.0, g_sheen);
 #else
-        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, g_wet_darken);
+        g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, g_wet_darken, g_sheen);
 #endif
         // OMC only: the relief not drawn, as roughness (`hidden_var`), after the water smoothed what it wets; a coat
         // over it as much as it follows the relief.

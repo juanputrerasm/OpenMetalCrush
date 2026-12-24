@@ -158,14 +158,14 @@ impl Screen for Drivers {
         let trucks: Vec<(String, String)> = shown_trucks.iter().map(|t| (t.file.clone(), t.name.clone())).collect();
         let listed: Vec<usize> = (0..shown_trucks.len()).filter(|&i| self.truck_type.as_ref().is_none_or(|k| &truck_kind(&shown_trucks[i]) == k)).collect();
         let labels: Vec<String> = listed.iter().map(|&i| trucks[i].1.clone()).collect();
-        let current = ctx.data.profiles.current_driver().last_truck.clone();
+        let current = ctx.player_truck();
         let at = trucks.iter().position(|t| Some(&t.0) == current.as_ref()).unwrap_or(0);
         let mut shown = trucks.get(at).map(|t| t.1.clone()).unwrap_or_default();
         if let Some(k) = ui.combo("drivers.truck", truck_r, &mut shown, 40, &labels, true, !labels.is_empty()).picked {
             ctx.data.profiles.current_driver_mut().last_truck = Some(trucks[listed[k]].0.clone());
             ctx.data.dirty.profiles = true;
         }
-        let current = ctx.data.profiles.current_driver().last_truck.clone();
+        let current = ctx.player_truck();
         let at = trucks.iter().position(|t| Some(&t.0) == current.as_ref()).unwrap_or(0);
         if let Some((file, _)) = trucks.get(at) {
             let rect = l.preview;

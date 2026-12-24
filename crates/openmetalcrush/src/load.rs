@@ -122,7 +122,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
     let pbr_active = settings.pbr_materials;
-    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
+    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
     track_race(&vfs, o, times)
 }
 
@@ -164,6 +164,8 @@ pub struct TrackRace<'a> {
     pub waterfalls: bool,
     /// Options' "Roofed arenas lit as outdoors" (`cp4ShadowShells`, render/sun-shadows.js `enableSunShadows`).
     pub shadow_shells: bool,
+    /// Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
+    pub realistic_crush: bool,
     /// Community Patch 4's grass (the Grass slider is not None, render/track-scene.js `grass`).
     pub veg_grass: bool,
     /// The Evo grass slider's level (`grassLevel`) and Options' "Evo AI life" (4x4 Evolution tracks).
@@ -230,6 +232,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     }
     // What the mode draws (`extensionDress`), for the dev check's race.
     let mut dress: Option<serde_json::Value> = None;
+    init.truck_scale = t.game_mode.as_ref().map(|(m, _)| m.truck_scale);
     if let Some((m, own)) = &t.game_mode {
         let ctx = omc_rules::extensions::race_loader::PrepareCtx { entrants: init.trucks.len(), length: omc_rules::extensions::extension_length(&serde_json::Map::new(), Some(m)).unwrap_or(3), settings: own, picks: None };
         let mut draw = omc_sim::extensions::party_common::PartyRandom::of_payload(&serde_json::Value::Null);
@@ -330,6 +333,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     if !t.shadow_shells {
         adapted.scene.shadow_shells.clear();
     }
+    let crushed = t.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
@@ -355,7 +359,8 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, t.grass_level, t.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
     let ground = crate::race_ground::RaceGround::from_build(&build.render, &build.sim).map(std::sync::Arc::new);
-    let seats = crate::race_ground::seats(&build.render, &build.sim);
+    let truck_scale = omc_rules::extensions::extension_truck_scale(t.game_mode.as_ref().map(|(m, _)| *m));
+    let seats: Vec<_> = crate::race_ground::seats(&build.render, &build.sim).into_iter().map(|s| s.scaled(truck_scale)).collect();
     let ground_at = |x: f64, z: f64| match &ground {
         Some(g) => g.ground_at(x, z),
         None => terrain.as_ref().map(|t| openphotex_sim::mtm2::terrain_height_at(t, x, z)).unwrap_or(0.0),
@@ -382,6 +387,13 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     let world_ft = session.world.world_ft;
     let names: Vec<String> = names;
     let entrants: Vec<(String, String)> = slot_models.iter().zip(&names).map(|(&m, n)| (build.render.trucks.get(m).map(|t| t.file.clone()).unwrap_or_default(), n.clone())).collect();
+    let (replay_slot_models, replay_truck_names) = match replay_file.as_ref() {
+        Some(r) => {
+            let (models, names) = replay_trucks(&r.vehicles, &build.render.trucks, fallback_index.unwrap_or(0));
+            (Some(models), Some(names))
+        }
+        None => (None, None),
+    };
     let mut sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
     let mut effects = crate::race_effects::prepare(vfs, &build, t.effects);
     // For "Evo particles" (race.js `createEvoParticles`: `/^EVO/.test(build.game)`, leaves on `/^AUTUMN/i`).
@@ -390,11 +402,17 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     sound.install = t.install.clone();
     let mut replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
     replay.file = replay_file.map(|r| crate::replay::ReplayFile {
-        slot_models: r.vehicles.iter().map(|v| render_index(&omc_assets::truck::truck_key(&v.truck)).or(fallback_index).unwrap_or(0)).collect(),
+        slot_models: replay_slot_models.unwrap_or_default(),
         names: r.vehicles.iter().map(|v| v.driver.clone()).collect(),
         replay: r,
         extension: None,
         surface_boxes: replay_surfaces,
+        truck_scale: 1.0,
+    });
+    // A replay-only race's HUD names its vehicles (replay.js `truckTitle(replay.vehicles[i].truck)`), not the SIT
+    // grid's trucks: the replay screen reads them for the Truck list and name tags (app.rs `open_replay`).
+    let hud_truck_names = replay_truck_names.unwrap_or_else(|| {
+        slot_models.iter().map(|&m| build.render.trucks.get(m).map(|t| t.name.clone()).unwrap_or_default()).collect()
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
@@ -402,7 +420,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,
-        slot_models.iter().map(|&m| build.render.trucks.get(m).map(|t| t.name.clone()).unwrap_or_default()).collect(),
+        hud_truck_names,
         world_ft,
     );
     Ok((
@@ -416,9 +434,11 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
             sky_average: adapted.sky_average,
             ambience: adapted.ambience.clone(),
             filtered: look == Look::Enhanced,
+            crushed,
             terrain,
             ground,
             seats,
+            evo_engines: build.render.trucks.iter().map(|t| t.evo_engine.clone()).collect(),
             hood_eyes: build.render.trucks.iter().map(|t| t.driver_head.map(omc_rules::cameras::evo_hood_eye)).collect(),
             straights,
             checkpoints,
@@ -443,6 +463,26 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         },
         times,
     ))
+}
+
+/// A replay's vehicle models and their catalogue names, in the replay's own vehicle order (replay.js `truckTitle`):
+/// the replay-only race's HUD uses the names, while the models are matched by truck file among the built ones, not by
+/// the SIT grid slot.
+fn replay_trucks(
+    vehicles: &[openphotex::mtm::replay::MtmReplayVehicle],
+    trucks: &[omc_assets::render_data::TruckRender],
+    fallback_index: usize,
+) -> (Vec<usize>, Vec<String>) {
+    vehicles
+        .iter()
+        .map(|v| {
+            let key = omc_assets::truck::truck_key(&v.truck);
+            match trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&key)) {
+                Some(i) => (i, trucks[i].name.clone()),
+                None => (fallback_index, String::new()),
+            }
+        })
+        .unzip()
 }
 
 /// OMC only (OpenMTM2 says nothing: docs/OPENMTM2_BUGS.md): the race's trucks built without some of the files they
@@ -478,6 +518,26 @@ mod tests {
         assert_eq!(super::sit_path("TPARK"), "WORLD\\TPARK.SIT");
         assert_eq!(super::sit_path("TPARK.SIT"), "WORLD\\TPARK.SIT");
         assert_eq!(super::sit_path("WORLD/CHICAGO.SI3"), "WORLD\\CHICAGO.SI3");
+    }
+
+    #[test]
+    fn replay_truck_titles_follow_the_replays_vehicles_not_the_sit_grid() {
+        use omc_assets::render_data::TruckRender;
+        use openphotex::mtm::replay::MtmReplayVehicle;
+        let trucks = vec![
+            TruckRender { file: "BIGFOOT.TRK".into(), name: "Big Foot".into(), ..Default::default() },
+            TruckRender { file: "CRUSHER.TRK".into(), name: "Carolina Crusher".into(), ..Default::default() },
+            TruckRender { file: "BEARFOOT.TRK".into(), name: "Bear Foot".into(), ..Default::default() },
+        ];
+        let vehicles = vec![
+            MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "You".into() },
+            MtmReplayVehicle { truck: "BEARFOOT.TRK".into(), driver: "Mark".into() },
+            MtmReplayVehicle { truck: "CRUSHER.TRK".into(), driver: "Rich".into() },
+            MtmReplayVehicle { truck: "GONE.TRK".into(), driver: "Ghost".into() },
+        ];
+        let (models, titles) = super::replay_trucks(&vehicles, &trucks, 0);
+        assert_eq!(models, vec![0, 2, 1, 0]);
+        assert_eq!(titles, vec!["Big Foot", "Bear Foot", "Carolina Crusher", ""]);
     }
 }
 

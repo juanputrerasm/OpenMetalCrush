@@ -19,7 +19,8 @@ pub enum Route {
     Races,
     Garage,
     Results,
-    Hall,
+    /// The Hall of Fame; `track` opens its board for a track file, `selected` highlights that row (a race's new place).
+    Hall { track: Option<String>, selected: Option<usize> },
     About,
     Manual { topic: Option<String> },
     Tournament,
@@ -216,7 +217,13 @@ impl Menus {
             Tournament => self.go(Route::Tournament, true, ctx),
             Drivers => self.go(Route::Drivers, true, ctx),
             Garage => self.go(Route::Garage, true, ctx),
-            Hall => self.go(Route::Hall, true, ctx),
+            Hall => {
+                let (track, selected) = match ctx.results.and_then(|r| r.hall.as_ref()) {
+                    Some(focus) => (Some(focus.track.clone()), Some(focus.selected)),
+                    None => (None, None),
+                };
+                self.go(Route::Hall { track, selected }, true, ctx);
+            }
             Races => self.go(Route::Races, true, ctx),
         }
     }
@@ -365,4 +372,32 @@ pub fn modal_box(ui: &mut Ui, strings: &omc_rules::strings::Strings, message: &s
         pressed = Some(0);
     }
     pressed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitmap::context::{HallFocus, RaceResults};
+    use crate::bitmap::net::NetView;
+    use crate::bitmap::screens::net_kit::test_support::Harness;
+
+    #[test]
+    fn the_halls_bar_opens_on_a_race_s_new_place() {
+        let mut h = Harness::new();
+        h.results = Some(RaceResults {
+            request: RaceRequest {
+                track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
+                free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
+                ai_speed: None, drag: None, net: None, game_mode: String::new(),
+            },
+            rows: Vec::new(),
+            replay: false,
+            note: None,
+            hall: Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }),
+        });
+        let net = NetView::default();
+        let mut menus = h.with(&net, |ctx| Menus::new(Route::Results, ctx)).0;
+        h.with(&net, |ctx| menus.navigate(BarAction::Hall, ctx));
+        assert_eq!(menus.route(), &Route::Hall { track: Some("TPARK.SIT".into()), selected: Some(4) });
+    }
 }

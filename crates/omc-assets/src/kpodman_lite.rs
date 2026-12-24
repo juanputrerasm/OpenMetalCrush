@@ -121,12 +121,16 @@ pub fn pod_contents(path: &Path) -> Option<PodContents> {
         c.tracks.push(marked_track_name(&name, si3, rules));
         c.track_titles.push(e.title.clone());
     }
-    for e in entries.iter().filter(|e| e.normalized_name.ends_with(".TRK")) {
+    // A destructible truck's `.TR2` stands for the `.TRK` beside it, as in the catalogue.
+    let names: Vec<&str> = entries.iter().map(|e| e.normalized_name.as_str()).collect();
+    let twinned = |n: &str| n.strip_suffix(".TRK").is_some_and(|stem| names.contains(&format!("{stem}.TR2").as_str()));
+    for e in entries.iter().filter(|e| e.normalized_name.ends_with(".TR2") || (e.normalized_name.ends_with(".TRK") && !twinned(&e.normalized_name))) {
         let bytes = read(e);
         let name = match parse_truck_manifest(&bytes, Some(&e.title)) {
-            TruckManifest::Mtm(m) => m.truck_name,
-            TruckManifest::Evo(m) => m.truck_name,
-            TruckManifest::CprCar(m) => m.truck_name,
+            Ok(TruckManifest::Mtm(m)) => m.truck_name,
+            Ok(TruckManifest::Evo(m)) => m.truck_name,
+            Ok(TruckManifest::CprCar(m)) => m.truck_name,
+            Err(_) => String::new(),
         };
         let name = Some(name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| title_stem(e.name.rsplit(['/', '\\']).next().unwrap_or(&e.title)));
         c.trucks.push(name);

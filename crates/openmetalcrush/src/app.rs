@@ -57,11 +57,15 @@ pub struct Race {
     /// The enhanced look's filtered textures.
     pub filtered: bool,
     pub terrain: Option<Mtm2Terrain>,
+    /// The top-crush cars that dent, with Options' "Realistic car crushing" on a track with some (`crushed_cars`).
+    pub crushed: Option<crate::crushed_cars::CrushedScene>,
     /// The drawn ground with Smooth terrain (`race_ground`), and each truck model's wheels to seat on it.
     pub ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     pub seats: Vec<crate::race_ground::Seat>,
     /// Each built truck's Hood eye (by render model), an Evolution vehicle's (`cameras::evo_hood_eye`; OMC only).
     pub hood_eyes: Vec<Option<[f64; 3]>>,
+    /// Each built truck's engine (by render model), an Evolution vehicle's, for its counters.
+    pub evo_engines: Vec<Option<omc_rules::evo_engine::Engine>>,
     pub straights: Vec<Straight>,
     pub checkpoints: usize,
     pub weather: i32,
@@ -142,6 +146,8 @@ pub struct App {
     keyboard: KeyboardInput,
     /// The pad's buttons last frame, and the keys its race buttons hold down (`pad_race_keys`).
     pad_prev: Vec<bool>,
+    // Chat owns the stick until it is centred again, avoiding accidental camera actions on release.
+    pad_camera_stick_blocked: bool,
     pad_held_keys: Vec<String>,
     modifiers: ModifiersState,
     pads: Pads,
@@ -198,6 +204,9 @@ pub struct App {
     seats: Vec<crate::race_ground::Seat>,
     /// `Race::hood_eyes`.
     hood_eyes: Vec<Option<[f64; 3]>>,
+    /// `Race::evo_engines`, and the player's counters (race.js `engineState`).
+    evo_engines: Vec<Option<omc_rules::evo_engine::Engine>>,
+    evo_counters: omc_rules::evo_engine::Counters,
     /// 4x4 Evolution's grass and AI life's birds this race (`evo_scenery`).
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
@@ -237,6 +246,10 @@ pub struct App {
     crash_physics: bool,
     truck_models: Vec<TruckModel>,
     body_dents: crate::truck_damage::BodyDents,
+    /// The parts that came off destructible trucks, as drawn.
+    loose_parts: crate::loose_parts::LooseParts,
+    /// The flags the trucks fly.
+    truck_flags: crate::truck_flags::TruckFlags,
     /// A film has drawn its own dents on the trucks: the race's go back when it closes.
     bodies_lent: bool,
     /// Each truck's lamp switch (game/truck-lights.js; the Headlights key switches the player's).
@@ -254,6 +267,11 @@ pub struct App {
     debris: Option<crate::tire_debris::TireDebris>,
     /// What the extension mode draws (`race_scene`: render/extensions/loader.js), for a mode that draws.
     race_scene: Option<crate::race_scene::RaceScene>,
+    /// The top-crush cars that dent (`crushed_cars`), and the replay's own while one is up.
+    crushed: Option<crate::crushed_cars::CrushedScene>,
+    crushed_film: Option<crate::crushed_cars::CrushedScene>,
+    /// The sparks they throw this frame.
+    crush_sparks: Vec<omc_rules::crush_effects::CrushSparks>,
     /// The race's GPU side loading (`begin_load`), until `attach` takes it.
     gpu_load: Option<GpuLoad>,
     /// The race's track and what it loaded besides, its trucks lent to `truck_models`: kept while a headset can be
@@ -274,6 +292,7 @@ pub struct App {
     gold: crate::gold::Gold,
     /// When the views' tilts and zooms the keys or the wheel last changed are written (`keep_camera`).
     camera_save_at: Option<Instant>,
+    zoom_readout: omc_rules::camera_look::ZoomReadout,
     flyer: Option<omc_rules::fly_controller::FlyController>,
     /// What a watched race's free camera shows over the view, which the O key cycles (race.js `flyShows`, in the
     /// user's order): nothing (0), the race's lap and clock (1), those and the list of keys (2). It starts at 2.
@@ -355,6 +374,7 @@ impl App {
             rig,
             keyboard: KeyboardInput::new(None),
             pad_prev: Vec::new(),
+            pad_camera_stick_blocked: false,
             pad_held_keys: Vec::new(),
             modifiers: ModifiersState::default(),
             pads: Pads::new(),
@@ -397,6 +417,8 @@ impl App {
             ground: race.ground.clone(),
             seats: race.seats.clone(),
             hood_eyes: race.hood_eyes.clone(),
+            evo_engines: race.evo_engines.clone(),
+            evo_counters: Default::default(),
             ground_clock: omc_render::ground::GroundClock::default(),
             checkpoints: race.checkpoints,
             race_hud: race_hud::RaceHud::new(race.hud.clone()),
@@ -428,6 +450,8 @@ impl App {
             crash_physics: false,
             truck_models: Vec::new(),
             body_dents: Default::default(),
+            loose_parts: Default::default(),
+            truck_flags: Default::default(),
             bodies_lent: false,
             lamps: Vec::new(),
             effects: None,
@@ -436,6 +460,9 @@ impl App {
             classic: None,
             debris: None,
             race_scene: None,
+            crushed: None,
+            crushed_film: None,
+            crush_sparks: Vec::new(),
             gpu_load: None,
             kept_load: None,
             pane_lasers: crate::vr_pane::PaneLasers::default(),
@@ -446,6 +473,7 @@ impl App {
             desk: Default::default(),
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
             camera_save_at: None,
+            zoom_readout: Default::default(),
             flyer: None,
             fly_shows: 2,
             strings_seen: 0,
@@ -530,6 +558,11 @@ impl App {
         self.left_race
     }
 
+    /// The trucks' size against their own in this race (Tiny trucks).
+    fn truck_scale(&self) -> f64 {
+        self.seats.first().map_or(1.0, |s| s.scale)
+    }
+
     /// The whole race's replay, for the Winner's Circle's Instant Replay (race.js `context.lastReplay`).
     pub(crate) fn last_replay(&self) -> Option<crate::replay::ReplayFile> {
         // The game has no instant replay when more than one human raced (MONSTER_EXE_ANALYSIS.md 14.4).
@@ -544,6 +577,7 @@ impl App {
             names: self.names.clone(),
             extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
             surface_boxes: Some(self.surface_boxes.clone()),
+            truck_scale: self.truck_scale(),
         })
     }
 
@@ -592,6 +626,7 @@ impl App {
             C::Reset => {
                 let (target, s) = (self.rig.target, &self.shell.settings);
                 self.rig = CameraRig::new(rig, None);
+                self.rig.truck_scale = self.truck_scale();
                 self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
                 self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
                 self.rig.target = target;
@@ -615,6 +650,7 @@ impl App {
         let saved_view = self.args.view.or(Some(s.view));
         let (target, view) = (self.rig.target, self.rig.view);
         self.rig = CameraRig::new(crate::race_settings::rig_settings(s, camera), saved_view);
+        self.rig.truck_scale = self.seats.first().map_or(1.0, |s| s.scale);
         // Each view's tilt and wheel zoom from the last races (race.js `keptTilt`, `createCameraLook`'s `saved`).
         self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
         // And each view's turn round the truck (View Left, View Right; OMC, docs/OPENMTM2_BUGS.md).
@@ -627,7 +663,8 @@ impl App {
             self.rig.view = view;
         }
         self.pad_settings = crate::race_settings::PadSettings::of(s);
-        self.gold = crate::gold::Gold::new(s.z_mode_cameras, s.z_mode_zoom);
+        self.gold = crate::gold::Gold::new(s.z_mode_cameras, s.camera_fov_zoom);
+        self.zoom_readout = Default::default();
         let spectator = self.desk.borrow().spectator;
         // An extension race ends as a Rumble does, all at once; one played on the track's race ends as that race does.
         let summit = self.menu_flow.as_ref().and_then(|f| f.request.as_ref()).is_some_and(|r| r.mode == "summit") || self.own_race_mode();
@@ -722,8 +759,19 @@ impl App {
     /// A key by its `KeyboardEvent.code` name: the keyboard's, or one the gamepad presses for its action
     /// (ui/gamepad-nav.js `pressKey`).
     fn on_key_named(&mut self, name: String, pressed: bool, repeat: bool, event_loop: &ActiveEventLoop) {
-        let combination = self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
-        let chord = self.modifiers.control_key() || self.modifiers.alt_key();
+        let control = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let super_key = self.modifiers.super_key();
+        let chord = control || alt;
+        // Keep replay and free-camera shortcut handling as upstream. In normal racing, a held Ctrl
+        // must not swallow the driver's other inputs, including a Ctrl key bound to the handbrake.
+        let context_combination = chord || super_key;
+        let gold = self.run.as_ref().filter(|_| self.net.is_none()).map(|_| &self.gold);
+        let combination = if self.flyer.as_ref().is_some_and(|f| f.enabled()) {
+            context_combination
+        } else {
+            race_key_combination(&name, control, alt, super_key, gold)
+        };
         if !pressed {
             self.keyboard.key_up(&name);
             self.gold.key_up(&name, self.modifiers.shift_key());
@@ -762,9 +810,10 @@ impl App {
             }
         }
         let shift = self.modifiers.shift_key();
+        self.keyboard.set_shift_modifier(shift);
         let b = self.keyboard.bindings().clone();
         // The instant replay takes the keys while it is up.
-        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
+        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination: context_combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
         if self.replay_key(key, event_loop) {
             return;
         }
@@ -809,6 +858,12 @@ impl App {
                 return;
             }
         }
+        // An explicitly bound Shift+key FOV chord takes just that key, not other held controls.
+        // It is sampled by the same race input as gamepad FOV zoom, even without GOLD or Z-mode.
+        if !combination && ((shift && b.shift_fov_uses(&name)) || b.is("fovZoomIn", &name) || b.is("fovZoomOut", &name)) {
+            self.keyboard.key_down(&name, repeat, false);
+            return;
+        }
         // GOLD mode's keys (ui/gold-mode.js), its own listener beside the race's; no GOLD in a network race.
         let weather = self.weather;
         let mask = self.desk.borrow().weather_mask;
@@ -844,7 +899,7 @@ impl App {
         // The free camera of a watched race (ui/fly-controller.js) takes its keys while it flies.
         if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
             use omc_rules::fly_controller::FlyKeyOutcome;
-            match f.key_down(&name, repeat, combination) {
+            match f.key_down(&name, repeat, context_combination) {
                 FlyKeyOutcome::Scheme(scheme, c) => {
                     self.shell.settings.fly_controls = scheme;
                     self.save_settings();
@@ -876,7 +931,7 @@ impl App {
             return;
         }
         if b.is("recenterCamera", &name) && !combination {
-            self.rig.recenter_camera();
+            self.recenter_camera();
             return;
         }
         if !combination && (b.is("viewForward", &name) || b.is("viewBackward", &name)) {
@@ -898,6 +953,11 @@ impl App {
         if combination {
             return;
         }
+        self.race_bound_actions(&b, &name, shift, repeat, combination, chord);
+    }
+
+    /// Discrete race actions, shared with gamepad bindings that have no keyboard equivalent.
+    fn race_bound_actions(&mut self, b: &omc_rules::input::bindings::Bindings, name: &str, shift: bool, repeat: bool, combination: bool, chord: bool) {
         // The game's Camera key (K): the camera to the truck before, or with Shift the next one, in any view but the
         // cockpit (MONSTER_EXE_ANALYSIS.md 11).
         if b.is("nextTruck", &name) && self.rig.view != 0 {
@@ -1014,7 +1074,9 @@ impl App {
             let whole = wheels_mine.as_ref().is_some_and(|m| {
                 let worn = m.get("wheels").and_then(serde_json::Value::as_array).is_some_and(|w| w.iter().any(|x| x.as_f64().unwrap_or(0.0) < 1.0));
                 let axle = m.get("axles").and_then(serde_json::Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_bool() == Some(true)));
-                !worn && !axle
+                // A destructible truck's part to put back is work for the crew too.
+                let part = self.run.as_ref().and_then(|r| r.frame.parts.as_ref()?.trucks.first().copied().flatten()).is_some_and(|p| (p.off | p.hanging) != 0);
+                !worn && !axle && !part
             });
             if wheels_mine.is_some() && (pit.is_some() || whole) {
                 let text = if pit.is_some() { TEXT_PIT } else { TEXT_NOTHING };
@@ -1038,8 +1100,11 @@ impl App {
         }
         // The Headlights key (L): the player's lamps; every other truck keeps what the weather gave it.
         if b.is("headlights", &name) && !repeat {
+            let model = self.slot_models.first().copied();
+            let has_aux = model.and_then(|m| self.looks.truck_lamps.get(m)).is_some_and(|l| omc_rules::truck_lights::has_roof_lamps(l))
+                || model.and_then(|m| self.looks.truck_beacons.get(m)).is_some_and(|b| !b.is_empty());
             if let Some(l) = self.lamps.first_mut() {
-                *l = omc_rules::truck_lights::toggle_lamps(*l);
+                *l = omc_rules::truck_lights::toggle_lamps(*l, has_aux);
                 let lamps = u32::from(*l);
                 if let Some(n) = self.net.as_mut() {
                     n.send_local(omc_net::net_race::LocalEvent::Lights { lamps }, self.finish_sent);
@@ -1150,8 +1215,12 @@ impl App {
             let time_attack = self.mode.as_ref().is_some_and(|m| m.manifest.id == "time-attack");
             // Wheels damage draws its loose wheels and stubs as Combat does (`{ looseWheels: !!looseWheels }`).
             let loose_wheels = race.session.mutator().is_some();
-            let (scene, needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
+            let (scene, mut needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
             self.race_scene = scene;
+            // The crushed cars' bits and dust are drawn as Combat's debris and smoke.
+            self.crushed = race.crushed.take();
+            self.crushed_film = None;
+            needs.combat |= self.crushed.is_some();
             needs
         };
         renderer.begin_race_load(omc_render::RaceLoad {
@@ -1215,6 +1284,7 @@ impl App {
         self.player_evo = !self.watching && race.session.evo_vehicle(0);
         self.full_cockpit = !(race.session.evo_vehicle(0) || race.session.cpr_vehicle(0));
         self.shown_transfer = None;
+        self.evo_counters = Default::default();
         self.evo = race.evo.take();
         self.collision_boxes = std::mem::take(&mut race.collision_boxes);
         self.sight_boxes = std::mem::take(&mut race.sight_boxes);
@@ -1274,6 +1344,8 @@ impl App {
         self.tree_shown = None;
         self.lamp_clock_ms = 0.0;
         self.body_dents = Default::default();
+        self.loose_parts = Default::default();
+        self.truck_flags = Default::default();
         self.wheels_news = Default::default();
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
@@ -1391,6 +1463,14 @@ impl App {
         }
     }
 
+    /// Keys physically held as the race takes the window: drive keys already down start held, without firing their
+    /// one-shot actions.
+    pub(crate) fn hold_keys(&mut self, codes: &[String]) {
+        for code in codes {
+            self.keyboard.hold(code);
+        }
+    }
+
     /// End the race now: the results so far (the pause menu's End race).
     fn end_race(&mut self) {
         if self.finish_sent {
@@ -1486,20 +1566,11 @@ impl App {
             }
         }
 
-        // GOLD's per-frame work (FRAME's rate, Z mode's panel, the held zoom) and the free camera's list of keys.
-        let (mut said, mut keep) = (None, None);
-        let pad_zoom = self.pads.pad().filter(|_| self.pad_driving()).map_or(0.0, |p| self.gamepad.camera(Some(p), &self.pad_settings.bindings).zoom);
-        self.gold.pad_zoom(pad_zoom);
-        self.overlay = self.gold.frame(dt, self.counted_dt, &self.name, self.triangles_loaded, 0, &mut said, &mut keep);
+        // GOLD's overlay and the free camera's list of keys.
+        self.overlay = self.gold.frame(self.counted_dt, &self.name, self.triangles_loaded, 0);
         if let Some(f) = self.flyer.as_ref().filter(|f| f.enabled() && f.list_shown()) {
             self.overlay.push(f.list_title());
             self.overlay.extend(f.key_lines());
-        }
-        if let Some(text) = said {
-            self.flash(text);
-        }
-        if let Some(z) = keep {
-            self.shell.settings.z_mode_zoom = z;
         }
         let _ = self.keep_camera(false);
         let buttons = self.pause_buttons();
@@ -1583,21 +1654,41 @@ impl App {
         // window shows them, the race's HUD on its boards instead.
         let pane_up = vr_active && self.pane_up();
 
+        if self.pads.wheel != self.shell.settings.wheel {
+            self.pads.wheel = self.shell.settings.wheel.clone();
+        }
         self.pads.update();
         self.pause_pad_frame(&buttons);
         let driving_pad = self.pad_driving();
+        if let Some(p) = self.pads.pad() {
+            use omc_rules::input::pad_bindings::pad;
+            let held = p.pressed.get(pad::BACK).copied().unwrap_or(false);
+            if self.chat.as_ref().is_some_and(|c| c.reserves_right_stick(held, driving_pad, &self.shell.settings)) {
+                self.pad_camera_stick_blocked = true;
+            } else if p.axes[2].abs() <= 0.25 && p.axes[3].abs() <= 0.25 {
+                self.pad_camera_stick_blocked = false;
+            }
+        } else {
+            self.pad_camera_stick_blocked = false;
+        }
         self.pad_race_keys(driving_pad, event_loop);
         let ps = &self.pad_settings;
         let pad = self.pads.pad().filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
         let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
-        let pad_camera = self.gamepad.camera(pad.filter(|_| camera_input), &ps.bindings)
-            .with_rotation(self.shell.settings.pad_camera_rotation);
+        let masked_pad = pad.filter(|_| self.pad_camera_stick_blocked).map(|p| p.without_right_stick());
+        let camera_pad = masked_pad.as_ref().or(pad);
+        let pad_camera = self.gamepad.camera(camera_pad.filter(|_| camera_input), &ps.bindings);
         let pad_tilt = pad_camera.tilt;
-        // The pad's camera buttons are sampled independently of the keyboard bindings.
-        let camera_held = |id: &str| self.keyboard.held(id) || pad.is_some_and(|p| {
-            omc_rules::input::pad_bindings::pad_held(&p.pressed, ps.bindings.buttons(id))
-        });
+        // Physical buttons still work as digital camera controls, including when the keyboard is unbound.
+        // The analog rotation above handles stick directions proportionally; do not also turn them at full speed.
+        let camera_buttons = camera_pad.map(|p| p.binding_buttons()).unwrap_or_default();
+        let camera_held = |id: &str| self.keyboard.held(id) || {
+            let pressed = if matches!(id, "viewLeft" | "viewRight" | "cameraUp" | "cameraDown") {
+                pad.map(|p| p.pressed.as_slice()).unwrap_or(&[])
+            } else { camera_buttons.as_slice() };
+            omc_rules::input::pad_bindings::pad_held(pressed, ps.bindings.buttons(id))
+        };
         // The shared behavior checkboxes take effect immediately when Options is closed mid-race.
         self.rig.settings.momentary_cockpit_look_back = self.shell.settings.momentary_cockpit_look_back;
         self.rig.settings.momentary_external_look_back = self.shell.settings.momentary_external_look_back;
@@ -1610,11 +1701,6 @@ impl App {
                 camera_down: camera_held("cameraDown"),
                 zoom_in: camera_held("zoomIn"),
                 zoom_out: camera_held("zoomOut"),
-                // GOLD's legacy zoom keys are only available in solo races. Outside Z-mode, Shift
-                // is just an ordinary key and must not disable keyboard or gamepad camera tilt.
-                legacy_zoom_shift: self.net.is_none() && self.gold.legacy_zoom_shift(
-                    self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
-                ),
                 look_forward: camera_held("viewForward"),
                 look_back: camera_held("viewBackward"),
             }
@@ -1622,8 +1708,19 @@ impl App {
             // A blocked input (pause, chat, or other UI) also releases a temporary rear view.
             ViewKeys { race_direction_controls: true, ..Default::default() }
         };
+        let fov_way = if camera_input {
+            (camera_held("fovZoomIn") as i32 - camera_held("fovZoomOut") as i32) as f64
+        } else { 0.0 };
         let held = self.keyboard.sample();
-        let mut drive = drive_input(held, pad_sample, ps.steering);
+        // A steering wheel always steers by how far it is turned.
+        let steering = if pad.is_some_and(|p| p.wheel.is_some()) { omc_rules::input::drive::PadSteering::Analog } else { ps.steering };
+        let mut drive = drive_input(held, pad_sample, steering);
+        if let Some(z) = self.gold.step_fov(fov_way, dt) {
+            self.keep_fov(z);
+        }
+        if fov_way != 0.0 {
+            self.zoom_readout.show(self.gold.zoom_text(), self.launched.elapsed().as_secs_f64());
+        }
         if vr_active && !pane_up {
             if xr_drive.actions.helicopter {
                 drive.helicopter = true;
@@ -1727,12 +1824,13 @@ impl App {
         if self.bodies_lent && self.replay.is_none() {
             self.bodies_lent = false;
             let renderer = &mut run.renderer;
-            self.body_dents.reupload(|i, model, body| renderer.set_truck_body(i, model, body));
+            self.body_dents.reupload(&self.truck_models, |i, model, body| renderer.set_truck_body(i, model, body));
         }
         if fresh {
             // The dents the session's contacts made (truck-object.js `dents`).
             let renderer = &mut run.renderer;
-            self.body_dents.update(&frame.damage, &self.slot_models, &self.truck_models, &self.looks.truck_lamps, |i, model, body| renderer.set_truck_body(i, model, body));
+            let parts = frame.parts.as_ref().map_or(&[][..], |p| &p.trucks);
+            self.body_dents.update(&frame.damage, parts, &self.slot_models, &self.truck_models, &self.looks.truck_lamps, |i, model, body| renderer.set_truck_body(i, model, body));
             if let Some(b) = self.bench.as_mut() {
                 if since_first >= settle {
                     b.sim(frame.busy_ms_total, frame.ticks, frame.steps);
@@ -1880,6 +1978,8 @@ impl App {
         let draw_ahead_s = (alpha - frame.alpha).max(0.0) * STEP;
         let w = self.world_ft;
         let mut shown: Vec<omc_render::TruckPose> = frame.trucks.iter().map(|t: &TruckFrame| interpolate_pose(&t.previous, &t.current, alpha, w)).collect();
+        // What the trucks knock about is drawn on the same time as they are, or it would chop along beside them.
+        let moved: Vec<omc_render::MovedObject> = frame.moved.iter().map(|m| m.drawn(alpha, w)).collect();
         // A drawn truck is seated on the drawn ground, wheel by wheel; the simulation's truck stays where it is (race.js
         // `seated`).
         if let Some(g) = self.ground.as_deref() {
@@ -1938,6 +2038,11 @@ impl App {
             let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
             self.rig.cockpit_art = self.rig.view == 0 && dash_mode == 0 && self.full_cockpit && !has_3d && !vr_active;
             let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
+            if !self.frozen && keys.zoom_in != keys.zoom_out && !self.flyer.as_ref().is_some_and(|f| f.enabled()) {
+                if let Some(text) = omc_rules::camera_look::normal_zoom_text(self.rig.view, self.rig.look.zoom(self.rig.view)) {
+                    self.zoom_readout.show(text, self.launched.elapsed().as_secs_f64());
+                }
+            }
             // The free camera of a watched race flies instead (ui/fly-controller.js `step`, `apply`).
             if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
                 f.set_blocked(self.paused || self.finish_sent || self.shell.blocks_game_input());
@@ -1960,7 +2065,7 @@ impl App {
             if let Some(k) = cockpit {
                     let layout = &self.looks.cockpit_layouts[k];
                     let (turn, (yaw, pitch)) = self.rig.cockpit_angles();
-                    let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE);
+                    let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE).map(|v| v * shown[target].scale);
                     let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, yaw, pitch);
                     view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: self.rig.cockpit_zoomed_fov(omc_rules::cockpit3d::layout_vertical_fov(layout)) };
                     seated = Some((k, turn, e));
@@ -2105,7 +2210,7 @@ impl App {
                         }
                         let g = all[i];
                         let radius = self.slot_models.get(i).and_then(|&m| self.seats.get(m)).map_or(3.0, |s| s.radius);
-                        omc_render::renderer::TruckGrime { wheels: g.wheels, body: g.body, tone: g.tone, wet: g.wet, line_ft: (radius + 0.3) as f32 }
+                        omc_render::renderer::TruckGrime { wheels: g.wheels, body: g.body, tone: g.tone, wet: g.wet, line_ft: ((radius + 0.3) / trucks[i].pose.scale) as f32 }
                     })
                     .collect()
             }
@@ -2147,13 +2252,26 @@ impl App {
         let pool_trucks: Vec<omc_rules::truck_lights::PoolTruck> = shown
             .iter()
             .enumerate()
-            .map(|(i, p)| crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice())))
+            .map(|(i, p)| {
+                let mut truck = crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), &omc_rules::truck_lights::lamps_left(self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice()), self.body_dents.knocks(i)));
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
+        let roof_trucks: Vec<_> = shown.iter().enumerate().filter_map(|(i, p)| {
+            let list = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m))?;
+            let list = omc_rules::truck_lights::lamps_left(list, self.body_dents.knocks(i));
+            crate::race_looks::roof_pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), &list).map(|mut truck| {
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
+        }).collect();
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, self.shell.settings.truck_lamps, self.weather, camera.position));
         // Use exactly the same frame clock for the beacon's visible lamps and surface illumination.
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
-        pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        let spark_pool = self.effects.as_ref().and_then(|fx| fx.spark_light());
         // Custom patch: reserve at most four rear lights, nearest the camera first.
         let mut rear_pools = Vec::new();
         let mut beacons = Vec::new();
@@ -2179,7 +2297,11 @@ impl App {
             rear.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
             rear_pools.extend(rear.into_iter().take(4));
         }
-        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
+        let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
+        // The parts that came off destructible trucks, at the copies nearest the camera's truck (loose-parts.js).
+        let (loose_from, world_ft) = (shown.get(target).map(|p| p.pos), self.world_ft);
+        let loose_near = |pos: [f64; 3]| omc_render::frame::nearest_copy(pos, loose_from.unwrap_or(pos), world_ft);
+        self.loose_parts.update(frame.parts.as_ref().filter(|_| !fly_by), &self.body_dents, &self.slot_models, &self.truck_models, self.seats.first().map_or(1.0, |s| s.scale), loose_near, &mut run.renderer);
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
@@ -2199,6 +2321,7 @@ impl App {
                 turn: self.rig.cockpit_panel_turn(),
                 flying: self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by,
                 fly_by,
+                glowing: &self.loose_parts.glowing,
                 lamp_switches: &self.lamps,
                 knocks: &knocks,
                 weather: self.weather,
@@ -2208,6 +2331,7 @@ impl App {
             },
             &mut self.mirror_tick,
         );
+        self.truck_flags.update(shown.iter().enumerate().map(|(i, p)| (i, i, p)), &self.slot_models, &self.truck_models, &self.body_dents, camera.position, looks.inside, if self.paused || self.race_held { 0.0 } else { dt });
         if let Some(face) = crate::race_looks::tree_face(&self.looks, frame, &mut self.tree_shown) {
             if let Some(layer) = self.looks.drag_tree {
                 run.renderer.paint_layer(layer, omc_rules::drag_tree_face::TREE_FACE_SIZE as u32, omc_rules::drag_tree_face::TREE_FACE_SIZE as u32, &face);
@@ -2244,6 +2368,12 @@ impl App {
             self.race_hud.say(text, *seconds, *at);
         }
         let watched = frame.trucks.get(target);
+        // The player's Evo vehicle's engine counters, stepped by the frame (race.js `stepEvoEngine`).
+        let engine = self.slot_models.first().filter(|_| self.player_evo && !fly_by).and_then(|&m| self.evo_engines.get(m)?.as_ref());
+        if let (Some(engine), Some(mine)) = (engine, frame.trucks.first()) {
+            self.evo_counters.step(engine, mine.rpm, mine.throttle, mine.speed, if self.paused { 0.0 } else { dt });
+        }
+        let engine_figures = engine.filter(|_| self.shell.settings.evo_engine_counters).map(|_| self.evo_counters.figures(self.shell.settings.units));
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
@@ -2265,6 +2395,7 @@ impl App {
             gears: watched.map(|t| t.gears).unwrap_or(3),
             // The indicator: the player's Evo vehicle's transfer case, shown all along (not with the camera flown free).
             drive: self.shown_transfer.filter(|_| self.player_evo && !(self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by)),
+            engine: engine_figures.as_ref(),
             steer: shown.get(target).map(|p| p.steer).unwrap_or(0.0),
             view: self.rig.view,
             cockpit_mode,
@@ -2282,6 +2413,7 @@ impl App {
             finishing: self.finish_sent.then(|| run.sim.finish_progress.load(std::sync::atomic::Ordering::Relaxed)),
             race_skill: (&race_skill.0, &race_skill.1),
             overlay: &self.overlay,
+            zoom_readout: if self.paused { None } else { self.zoom_readout.visible(self.launched.elapsed().as_secs_f64()) },
             cockpit3d: looks.cockpit3d,
             mirror: looks.hud_mirror,
         });
@@ -2298,6 +2430,40 @@ impl App {
             }
         }
         let draw_ft = crate::race_settings::draw_distance_ft(&self.shell.settings);
+        // The top-crush cars under the trucks as drawn (race.js `crushedCars.frame`).
+        self.crush_sparks.clear();
+        if let Some(cars) = self.crushed.as_mut().filter(|_| !fly_by) {
+            // A replay drew its own over them.
+            if self.crushed_film.take().is_some() {
+                cars.send_all(&mut run.renderer);
+            }
+            let (terrain, drawn) = (self.terrain.as_ref(), self.ground.as_deref());
+            let floor = |x: f64, z: f64, _y: f64| match drawn {
+                Some(g) => g.ground_at(x, z),
+                None => terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0),
+            };
+            let from = shown.get(target).map(|p| p.pos);
+            let trucks = crate::crushed_cars::trucks_of(shown.iter().map(Some), &self.slot_models, &self.truck_models, &self.seats);
+            let out = cars.frame(
+                &mut run.renderer,
+                &omc_rules::crush_effects::CrushFrame {
+                    dt: if self.paused || self.frozen { 0.0 } else { dt },
+                    shares: &frame.crush,
+                    trucks: &trucks,
+                    near: &|p| nearest_copy(p, from.unwrap_or(p), w),
+                    floor_at: &floor,
+                },
+                omc_rules::weather::weather_look(self.weather).light,
+            );
+            self.crush_sparks = out.sparks;
+            for s in &out.sounds {
+                self.audio.crunch(s, false);
+            }
+            // With a mode's scene they are drawn with its own.
+            if self.race_scene.is_none() {
+                run.renderer.upload_extension_scene(&cars.extra);
+            }
+        }
         // After the camera is placed: the arrow faces it, and what the mode draws as the race runs (race.js).
         if let Some(rs) = self.race_scene.as_mut().filter(|_| !fly_by) {
             let (terrain, drawn) = (self.terrain.as_ref(), self.ground.as_deref());
@@ -2320,6 +2486,7 @@ impl App {
                 world_ft: self.world_ft,
                 floor_at: &floor,
                 ghost,
+                extra: self.crushed.as_ref().map(|c| &c.extra),
             };
             rs.frame(&mut run.renderer, &sf);
         }
@@ -2329,7 +2496,7 @@ impl App {
         let mut input = FrameInput {
             camera,
             trucks: &trucks,
-            moved: &frame.moved,
+            moved: &moved,
             start_lights_on: race.is_some_and(|r| !r.started),
             fog: track_fog(self.weather, self.sky_average, draw_ft, self.ambience.as_ref()),
             draw_distance_ft: draw_ft,
@@ -2363,6 +2530,8 @@ impl App {
                 sun: self.enhanced.then_some(omc_render::renderer::SunDraw { test: sun_test.map(|h| omc_render::sun_flare::SunTest { height_at: h, wraps: true, world_ft: self.world_ft }), flare: self.shell.settings.sun_flare }),
                 contact: &contact,
                 pools: &pools,
+                beacon_pools: &beacon_pools,
+                spark_pool,
                 rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
                 ground_lit: omc_rules::weather::weather_look(self.weather).headlights,
@@ -2370,6 +2539,8 @@ impl App {
                 ghost: self.race_scene.as_ref().and_then(|s| s.ghost).filter(|_| !fly_by),
                 truck_looks: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.looks),
                 loose_tires: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.loose),
+                loose_parts: &self.loose_parts.drawn,
+                flags: &self.truck_flags.sheets,
             },
         };
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.
@@ -2459,6 +2630,9 @@ impl App {
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);
             }
+            for s in &self.crush_sparks {
+                fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);
+            }
             run.renderer.upload_particles(&fx.pool);
             // The ploughed snow's map is drawn about the eye (tire-effects.js `ruts.update`'s `eye: listener`).
             run.renderer.update_ruts(&mut fx.ring, self.weather == 5, camera.position, fx_dt);
@@ -2481,6 +2655,9 @@ impl App {
             let light = if self.shell.settings.natural_light { (omc_rules::weather::weather_look(self.weather).light * 1.15).min(1.0) } else { 1.0 };
             fx.race_frame(&rf, if still { 0.0 } else { dt }, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), light, &mut self.hits_seen);
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
+                fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true);
+            }
+            for s in &self.crush_sparks {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true);
             }
             run.renderer.upload_classic(&mut fx.out, &camera);
@@ -2979,7 +3156,15 @@ impl ApplicationHandler for App {
         let mouse = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::MouseInput { .. });
         let taken = !(headset && mouse) && self.run.as_ref().is_some_and(|r| self.shell.on_window_event(&r.window, &event, self.modifiers));
         if taken && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. }) {
-            self.keyboard.blur();
+            // A key event egui took releases that key, not every key the player still holds. A mouse event over a
+            // panel or the FPS counter is not the keyboard's: the throttle held through it must stay held.
+            if self.shell.blocks_game_input() {
+                self.keyboard.blur();
+            } else if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+                if let PhysicalKey::Code(code) = key.physical_key {
+                    self.keyboard.key_up(&key_code_name(code));
+                }
+            }
             // A button let go over a panel is no longer held on the picture.
             if let WindowEvent::MouseInput { state: ElementState::Released, .. } = event {
                 self.mouse_held = 0;
@@ -3016,7 +3201,10 @@ impl ApplicationHandler for App {
                     v.blur();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                self.keyboard.set_shift_modifier(self.modifiers.shift_key());
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.on_key(code, event.state == ElementState::Pressed, event.repeat, event_loop);
@@ -3117,9 +3305,24 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
                 };
-                if let Some(dy) = self.shell.settings.camera_wheel_delta(dy).filter(|_| self.look_free()) {
-                    if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
-                        self.rig.wheel(dy);
+                if self.look_free() && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing) {
+                    use omc_rules::settings::CameraWheelAction;
+                    match self.shell.settings.camera_wheel_action(dy, self.modifiers.shift_key()) {
+                        Some(CameraWheelAction::Fov(dy)) => {
+                            if let Some(z) = self.gold.wheel_fov(dy) {
+                                self.keep_fov(z);
+                            }
+                            self.zoom_readout.show(self.gold.zoom_text(), self.launched.elapsed().as_secs_f64());
+                        }
+                        Some(CameraWheelAction::Distance(dy)) => {
+                            if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
+                                self.rig.wheel(dy);
+                                if let Some(text) = omc_rules::camera_look::normal_zoom_text(self.rig.view, self.rig.look.zoom(self.rig.view)) {
+                                    self.zoom_readout.show(text, self.launched.elapsed().as_secs_f64());
+                                }
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -3341,6 +3544,7 @@ impl App {
             stored_view: s.view,
             names_mode,
             truck_names: self.race_hud.race.truck_names.clone(),
+            tr2_trucks: self.menu_race.as_ref().map(|m| m.catalog.trucks.iter().filter(|t| omc_rules::truck_files::is_tr2_file(&t.file)).cloned().collect()).unwrap_or_default(),
             course: self.straights.clone(),
             course_open: self.race_hud.race.open,
             fly_controls: s.fly_controls,
@@ -3429,8 +3633,15 @@ impl App {
             ui.race_frame = true;
         }
         // A replay draws the mode's dressing and nothing that runs (replay.js: `createExtensionScene` without `update`).
-        if let Some(rs) = self.race_scene.as_ref() {
-            run.renderer.upload_extension_scene(&rs.still_frame());
+        let still = self.race_scene.as_ref().map(|rs| rs.still_frame());
+        if let Some(f) = &still {
+            run.renderer.upload_extension_scene(f);
+        }
+        // The film's top-crush cars are its own: whole at first, but for what it says of them.
+        if let (None, Some(cars)) = (&self.crushed_film, &self.crushed) {
+            let mut cars = cars.clone();
+            cars.reset();
+            self.crushed_film = Some(cars);
         }
         let scene = crate::replay::ReplayScene {
             renderer: &mut run.renderer,
@@ -3453,6 +3664,8 @@ impl App {
             ground_down: self.ground_clock.down,
             fx_ground: crate::race_effects::GroundState { snow_down: self.ground_clock.down, wet: self.ground_clock.wet, filled: self.ground_clock.filled },
             free_look: self.shell.settings.replay_free_look,
+            crushed: self.crushed_film.as_mut(),
+            still: still.unwrap_or_default(),
         };
         self.bodies_lent = true;
         // Over the picture: the names, the caption and the version mark (`race_hud::replay_layer`), then the panels'
@@ -3571,7 +3784,9 @@ impl App {
     fn pad_race_keys(&mut self, driving: bool, event_loop: &ActiveEventLoop) {
         use omc_rules::input::pad_bindings::{pad, pad_key_changes, PAD_CAMERA_ACTIONS};
         let captured = self.shell.ui.as_ref().is_some_and(|u| u.pad_captured());
-        let Some(now) = self.pads.pad().map(|p| p.pressed.clone()) else {
+        let Some(now) = self.pads.pad().map(|p| {
+            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
+        }) else {
             self.pad_prev.clear();
             return;
         };
@@ -3585,7 +3800,7 @@ impl App {
                     // Continuous controls are read from the pad each frame. Only the discrete actions need edges.
                     if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
                         match action {
-                            "recenterCamera" => self.rig.recenter_camera(),
+                            "recenterCamera" => self.recenter_camera(),
                             "viewForward" => self.rig.press_direction(false),
                             "viewBackward" => self.rig.press_direction(true),
                             _ => {}
@@ -3599,7 +3814,31 @@ impl App {
                     }
                     continue;
                 }
-                let Some(code) = self.keyboard.bindings().keys(action).first().cloned() else { continue };
+                let Some(code) = self.keyboard.bindings().keys(action).first().cloned() else {
+                    if down && !self.paused && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing) {
+                        if self.fly_by() && matches!(action, "camera" | "nextTruck" | "dashboard") { continue; }
+                        if self.run.as_ref().is_some_and(|r| r.renderer.xr_active()) {
+                            if action == "recenter" {
+                                self.vr.calibrated = false;
+                                self.caption_show(self.t("View recentred"), 2.0);
+                                continue;
+                            }
+                            if action == "camera" {
+                                self.shell.settings.vr.view = crate::vr::VrSession::cycle_view(self.shell.settings.vr.view, 1);
+                                self.vr.chase.reset();
+                                self.save_settings();
+                                self.caption_show(self.t(self.shell.settings.vr.view.name()), 2.0);
+                                continue;
+                            }
+                        }
+                        self.keyboard.press_action(action);
+                        // No physical key is synthesized: reserved desktop/GOLD shortcuts cannot steal this action.
+                        let code = "PadAction";
+                        let b = omc_rules::input::bindings::Bindings([(action, vec![code.into()])].into_iter().collect());
+                        self.race_bound_actions(&b, code, false, false, false, false);
+                    }
+                    continue;
+                };
                 if down {
                     self.pad_held_keys.push(code.clone());
                 } else {
@@ -3804,6 +4043,21 @@ impl App {
         }
     }
 
+    /// Both keyboard and gamepad reset the orbit, distance and independent FOV.
+    fn recenter_camera(&mut self) {
+        self.rig.recenter_camera();
+        let z = self.gold.reset_fov();
+        self.keep_fov(z);
+        self.zoom_readout.show("Camera recentered (Zoom 1x, FOV 1x)".into(), self.launched.elapsed().as_secs_f64());
+    }
+
+    /// Keep the lens chosen by either the FOV bindings or Shift + wheel.
+    fn keep_fov(&mut self, z: f64) {
+        self.shell.settings.camera_fov_zoom = z;
+        self.shell.settings.z_mode_zoom = z;
+        self.camera_save_at = Some(Instant::now() + std::time::Duration::from_secs_f64(KEEP_CAMERA_S));
+    }
+
     /// Each view's tilt and wheel zoom, when the keys or the wheel changed them, kept for the next races and games:
     /// written once they rest `KEEP_CAMERA_S` (race.js `zoomSave`, 400 ms), or at once with `now` (the race's end).
     /// True when `now` left something for the caller to write.
@@ -3836,10 +4090,6 @@ impl App {
                     if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(&self.collision_boxes)) {
                         self.flash(format!("Collision boxes: {mode}"));
                     }
-                }
-                GoldAct::KeepZoom(z) => {
-                    self.shell.settings.z_mode_zoom = z;
-                    self.save_settings();
                 }
             }
         }
@@ -4260,6 +4510,11 @@ pub(crate) fn wanted_vsync(cli: Option<bool>, bench: bool, setting: bool) -> boo
     cli.unwrap_or(!bench && setting)
 }
 
+/// Reserve only real Ctrl shortcuts in a race, not Ctrl as a standalone or held binding.
+fn race_key_combination(code: &str, control: bool, alt: bool, super_key: bool, gold: Option<&crate::gold::Gold>) -> bool {
+    alt || super_key || (control && gold.is_some_and(|g| g.claims_chord(code)))
+}
+
 /// A physical key as the bindings name it: the W3C `KeyboardEvent.code` (game/input/bindings.js), which winit's
 /// `KeyCode` variants follow ("KeyW", "ArrowUp", "PageUp").
 pub(crate) fn key_code_name(code: KeyCode) -> String {
@@ -4269,6 +4524,46 @@ pub(crate) fn key_code_name(code: KeyCode) -> String {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn bound_ctrl_handbrake_does_not_block_driving_or_camera_keys() {
+        for ctrl in ["ControlLeft", "ControlRight"] {
+            let mut saved = std::collections::BTreeMap::new();
+            saved.insert("handbrake".to_string(), vec![ctrl.to_string()]);
+            let mut keyboard = KeyboardInput::new(Some(&saved));
+            let gold = crate::gold::Gold::new(false, 1.0);
+            for code in [ctrl, "KeyW", "KeyA", "KeyQ", "Digit1"] {
+                let combo = race_key_combination(code, true, false, false, Some(&gold));
+                assert!(!combo, "{code} must remain available with Ctrl held");
+                keyboard.key_down(code, false, combo);
+            }
+            let held = keyboard.sample();
+            assert!(held.handbrake && held.accelerate && held.left && held.shift_up);
+            keyboard.key_up(ctrl);
+            let held = keyboard.sample();
+            assert!(!held.handbrake && held.accelerate && held.left);
+            assert!(race_key_combination("KeyW", true, true, false, Some(&gold)));
+        }
+    }
+
+    #[test]
+    fn ctrl_shortcuts_still_take_precedence_only_when_available() {
+        let mut gold = crate::gold::Gold::new(false, 1.0);
+        assert!(!race_key_combination("KeyT", true, false, false, Some(&gold)));
+        gold.gold = true;
+        for code in ["KeyT", "KeyW", "KeyY", "KeyB"] {
+            assert!(race_key_combination(code, true, false, false, Some(&gold)));
+            // Passing None is the network-race path: GOLD shortcuts are unavailable.
+            assert!(!race_key_combination(code, true, false, false, None));
+        }
+        assert!(!race_key_combination("Digit1", true, false, false, Some(&gold)));
+        assert!(!race_key_combination("KeyL", true, false, false, Some(&gold)));
+        gold.z_mode = true;
+        assert!(race_key_combination("KeyL", true, false, false, Some(&gold)));
+        assert!(race_key_combination("KeyL", false, true, false, Some(&gold)));
+        assert!(race_key_combination("KeyA", false, false, true, Some(&gold)));
+    }
+
 
     #[test]
     fn the_first_window_is_a_share_of_the_screen_in_points() {

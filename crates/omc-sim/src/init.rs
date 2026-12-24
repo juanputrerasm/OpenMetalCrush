@@ -368,6 +368,9 @@ pub struct TruckModelInit {
     /// A CART Precision Racing car, which the CPR physics drives on its own figures.
     #[serde(default)]
     pub cpr: bool,
+    /// A destructible truck's parts (truck_parts.rs), none for any other.
+    #[serde(default)]
+    pub parts: Vec<crate::truck_parts::PartSpec>,
 }
 
 /// A 4x4 Evolution vehicle's Garage settings (`setup.evo`): the setters', and the tire tread.
@@ -524,6 +527,12 @@ pub struct SessionInit {
     pub opponent_fps: Option<f64>,
     #[serde(default)]
     pub loose_wheels: LooseWheels,
+    /// A mode's trucks at another size (Tiny trucks; crate::truck_scale): 1 unless told. Their figures stay full size.
+    #[serde(default)]
+    pub truck_scale: Option<f64>,
+    /// Crash Damage as the race starts, for the destructible trucks' parts; on unless told.
+    #[serde(default)]
+    pub crash_damage: Option<bool>,
     #[serde(default)]
     pub ai_speed: Option<f64>,
     #[serde(default)]

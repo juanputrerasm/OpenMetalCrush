@@ -27,6 +27,7 @@ use omc_net::transport::{PeerId, Transport, TransportEvent};
 use omc_rules::catalog::Catalog;
 use omc_rules::chat::{chat_settings, is_muted, set_muted, ChatLine};
 use omc_rules::settings::{NetSettings, Settings};
+use omc_rules::truck_files::listed_truck;
 use omc_ui::bitmap::context::{NetEntrant, NetRaceParams, RaceRequest};
 use omc_ui::bitmap::menus::Route;
 use omc_ui::bitmap::net::{FoundGame, LobbyView, NetRequest, NetView, PlayerRow, RoomInfo, RoomRow};
@@ -79,10 +80,10 @@ pub fn cross_play(settings: &Settings) -> bool {
     settings.net.cp4_cross_play
 }
 
-/// Whether `file` is one of this install's trucks, hidden ones left out (`catalogHasTruck`).
+/// Whether `file` is one of this install's trucks, hidden ones left out; the other one of a .TRK and .TR2 pair counts
+/// (`catalogHasTruck`).
 pub fn catalog_has_truck(catalog: &Catalog, file: &str) -> bool {
-    let up = file.to_uppercase();
-    catalog.trucks.iter().any(|t| !t.hidden && t.file.to_uppercase() == up)
+    listed_truck(catalog.trucks.iter().filter(|t| !t.hidden), file).is_some()
 }
 
 /// An argument of a [`Problem`]: plain text, or a tag to translate (a mode's name).
@@ -305,7 +306,8 @@ pub struct Me {
 
 fn who_am_i(env: &Env) -> Me {
     let shown: Vec<&str> = env.catalog.trucks.iter().filter(|t| !t.hidden).map(|t| t.file.as_str()).collect();
-    let truck = shown.iter().find(|f| env.driver.last_truck.as_deref() == Some(**f)).or(shown.first()).map(|f| f.to_string()).unwrap_or_default();
+    let last = env.driver.last_truck.as_deref().and_then(|f| listed_truck(env.catalog.trucks.iter().filter(|t| !t.hidden), f)).map(|t| t.file.as_str());
+    let truck = last.or(shown.first().copied()).map(|f| f.to_string()).unwrap_or_default();
     Me { name: env.driver.name.clone(), truck, skill: env.settings.difficulty as i32 }
 }
 
@@ -857,7 +859,7 @@ impl Net {
             return;
         };
         let trucks: Vec<&str> = env.catalog.trucks.iter().filter(|t| !t.hidden).map(|t| t.file.as_str()).collect();
-        let known = |f: &str| trucks.iter().find(|t| t.to_uppercase() == f.to_uppercase()).map(|t| t.to_string());
+        let known = |f: &str| listed_truck(env.catalog.trucks.iter().filter(|t| !t.hidden), f).map(|t| t.file.clone());
         let st = g.session.state();
         let local_truck = st.players.iter().find(|p| p.local).map(|p| p.truck.clone()).unwrap_or_default();
         let mine = known(&local_truck).or(trucks.first().map(|t| t.to_string())).unwrap_or_default();
@@ -1212,7 +1214,7 @@ pub fn location_of(route: &Route) -> Option<i32> {
         Route::Races | Route::Tournament | Route::DragEvent => 3,
         Route::Garage => 4,
         Route::NetConnect | Route::Rooms { .. } | Route::Multiplayer => 5,
-        Route::Hall => 6,
+        Route::Hall { .. } => 6,
         Route::Results => 7,
         _ => return None,
     })

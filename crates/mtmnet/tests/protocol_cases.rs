@@ -166,17 +166,18 @@ fn the_track_checksum_is_crc32_mpeg2() {
 #[test]
 fn the_version_in_0x03_picks_the_profile() {
     assert_eq!(CP3_NET_VERSION, 0x3400);
-    assert_eq!(CP4_NET_VERSION, 0x3404, "CP4 2.0.52.4");
+    assert_eq!(CP4_NET_VERSION, 0x3406, "CP4 2.0.52.6, beta 0.55");
     assert_eq!(profile_for_version(MTM2_NET_VERSION), RETAIL);
     assert_eq!(profile_for_version(0x3400), CP3);
     assert_eq!(profile_for_version(0x3402), CP4, "beta 0.52 reads with CP4's layouts");
-    assert_eq!(profile_for_version(0x3404), CP4);
+    assert_eq!(profile_for_version(0x3404), CP4, "beta 0.54 too");
+    assert_eq!(profile_for_version(0x3406), CP4);
     assert_eq!(profile_for_version(0x0204), RETAIL, "anything else is retail's layout");
     // A patch build names its own layouts; one we have no profile for is unknown, not retail.
-    for v in [MTM2_NET_VERSION, 0x0204, CP3_NET_VERSION, 0x3402, CP4_NET_VERSION] {
+    for v in [MTM2_NET_VERSION, 0x0204, CP3_NET_VERSION, 0x3402, 0x3404, CP4_NET_VERSION] {
         assert!(known_version(v), "{v:#x}");
     }
-    for v in [0x3401, 0x3403, 0x3405, 0x3500] {
+    for v in [0x3401, 0x3403, 0x3405, 0x3407, 0x3500] {
         assert!(!known_version(v), "{v:#x}");
     }
     // 0x03 is the same in every profile, so it can be read before the profile is known.
@@ -185,9 +186,9 @@ fn the_version_in_0x03_picks_the_profile() {
     }
     let info = InfoPacket { truck: "Bigfoot".into(), version: CP4_NET_VERSION, ..InfoPacket::default() };
     let b = encode_packet(&Packet::Info(info), 1, CP4).unwrap();
-    assert_eq!(u16::from_le_bytes([b[0x3a], b[0x3b]]), 0x3404);
+    assert_eq!(u16::from_le_bytes([b[0x3a], b[0x3b]]), 0x3406);
     let Packet::Info(back) = decode(&b, RETAIL) else { panic!() };
-    assert_eq!(back.version, 0x3404);
+    assert_eq!(back.version, 0x3406);
 }
 
 #[test]

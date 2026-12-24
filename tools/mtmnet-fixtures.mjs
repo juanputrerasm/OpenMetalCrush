@@ -184,7 +184,7 @@ const typesOf = (prof) => Array.from({ length: 256 }, (_, t) => t).filter((t) =>
       guaranteed: [...prof.guaranteed].sort((a, b) => a - b),
     };
   });
-  const versions = [0, 1, 0x0200, P.MTM2_NET_VERSION, 0x0204, 0x33ff, 0x3400, 0x3401, 0x3402, 0x3403, 0x3404, 0x3405, 0x3500, 0xffff]
+  const versions = [0, 1, 0x0200, P.MTM2_NET_VERSION, 0x0204, 0x33ff, 0x3400, 0x3401, 0x3402, 0x3403, 0x3404, 0x3405, 0x3406, 0x3407, 0x3500, 0xffff]
     .map((v) => ({ version: v, profile: P.profileForVersion(v).name, known: P.knownVersion(v) }));
   counts.profiles = write("profiles.json", {
     profiles, versions, types: P.TYPES, radio: P.RADIO,

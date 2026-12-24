@@ -212,6 +212,29 @@ pub fn repair_course(course: Vec<CourseSegment>, ground: &dyn Fn(f64, f64) -> f6
     (out, repaired)
 }
 
+/// The course with each join whose arc has no finite size (two straights running the same way side by side, whose lines
+/// never cross: 4x4 Evolution 2's EGYPT and YUKON) made a straight across the gap, and the slots changed. Under every
+/// computer driver: a course with such an arc is otherwise no course at all, and its trucks have nowhere to go.
+pub fn bridge_broken_joins(course: Vec<CourseSegment>, ground: &dyn Fn(f64, f64) -> f64, options: &CourseBuildOptions) -> (Vec<CourseSegment>, Vec<usize>) {
+    let n = course.len();
+    let broken = |a: &CourseArc| {
+        !(a.centre.iter().all(|v| v.is_finite()) && [a.entry_angle, a.exit_angle, a.radius, a.dec_point, a.speed, a.bank].iter().all(|v| v.is_finite()))
+    };
+    if n < 4 || !n.is_multiple_of(2) {
+        return (course, Vec::new());
+    }
+    let slots: Vec<usize> = (1..n).step_by(2).filter(|&k| course[k].as_arc().is_some_and(broken)).collect();
+    let mut out = course;
+    for &k in &slots {
+        let (seg, speed_in) = connector(&out, k, ground, options);
+        out[k] = CourseSegment::Straight(seg);
+        if let CourseSegment::Straight(s) = &mut out[k - 1] {
+            s.speed = speed_in;
+        }
+    }
+    (out, slots)
+}
+
 #[cfg(test)]
 mod tests {
     // From OpenMTM2's tests/course-repair.test.mjs.
@@ -320,6 +343,30 @@ mod tests {
         for k in (0..course.len()).step_by(2) {
             let (a, b) = (course[k].as_straight().unwrap(), built[k].as_straight().unwrap());
             assert_eq!((a.start, a.end), (b.start, b.end));
+        }
+    }
+
+    #[test]
+    fn a_join_of_two_parallel_straights_is_bridged_under_every_driver() {
+        // EGYPT's: the last straight and the first run the same way, 4 ft apart, so their lines never cross.
+        let straights = [
+            straight([4877.2, 6164.9], [4877.2, 6460.9]),
+            straight([4709.2, 6643.7], [3653.2, 6643.7]),
+            straight([3469.2, 6400.0], [3469.2, 5600.0]),
+            straight([3600.0, 5400.0], [4700.0, 5400.0]),
+            straight([4873.2, 5467.7], [4873.2, 6163.7]),
+        ];
+        let built = build_course(&straights, &flat, &options());
+        assert!(!finite(&built), "the game's arc there has no size");
+        let (course, slots) = bridge_broken_joins(built.clone(), &flat, &options());
+        assert_eq!((course.len(), slots), (built.len(), vec![9]));
+        assert!(finite(&course));
+        let join = course[9].as_straight().expect("a straight");
+        assert_eq!((join.start, join.end), (straights[4].end_ft, straights[0].start_ft));
+        assert!(join.last_entry && join.speed > 0.0);
+        // The other joins are the game's.
+        for k in (0..9).filter(|k| *k != 8) {
+            assert_eq!(course[k], built[k]);
         }
     }
 

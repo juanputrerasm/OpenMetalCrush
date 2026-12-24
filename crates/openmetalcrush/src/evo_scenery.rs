@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn the_grass_lies_down_round_a_truck_past_its_farthest_hub() {
-        let seat = crate::race_ground::Seat { hubs: [Some([3.0, 0.0, 4.0]), None, None, None], radius: 2.0, tire: None };
+        let seat = crate::race_ground::Seat { hubs: [Some([3.0, 0.0, 4.0]), None, None, None], radius: 2.0, tire: None, scale: 1.0 };
         assert!((presses(&seat) - 5.5).abs() < 1e-12);
     }
 }

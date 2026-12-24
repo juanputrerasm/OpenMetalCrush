@@ -298,7 +298,8 @@ static RACE_EVENT_FIELDS: &[(&str, &[(&str, Spec)])] = &[
     )]),
     ("go", &[]),
     ("split", &[("vehicle", VEHICLE), ("next", int(0, 1000)), ("split", num(0.0, 1e6))]),
-    ("damage", &[("vehicle", VEHICLE), ("code", int(0, U32_MAX))]),
+    // `parts` and `hanging`: a destructible truck's (MTM2.2's .TR2) parts that are off, and that hang, as bit masks.
+    ("damage", &[("vehicle", VEHICLE), ("code", int(0, U32_MAX)), ("parts", int_opt(0, 0xffff)), ("hanging", int_opt(0, 0xffff))]),
     ("lights", &[("vehicle", VEHICLE), ("lamps", int(0, U32_MAX))]),
     ("horn", &[("vehicle", VEHICLE)]),
     ("yeehaw", &[("vehicle", VEHICLE)]),

@@ -20,9 +20,9 @@ fn is_track_script(e: &PodEntry) -> bool {
     n.ends_with(".SIT") || n.ends_with(".SI2") || n.ends_with(".SI3")
 }
 
-/// `TRUCK\*.TRK` or `VEHICLE\*.CAR` (`isVehicle`).
+/// `TRUCK\*.TRK`, a destructible truck's `.TR2`, or `VEHICLE\*.CAR` (`isVehicle`).
 fn is_vehicle(e: &PodEntry) -> bool {
-    in_folder(e, "TRUCK", ".TRK") || in_folder(e, "VEHICLE", ".CAR")
+    in_folder(e, "TRUCK", ".TRK") || in_folder(e, "TRUCK", ".TR2") || in_folder(e, "VEHICLE", ".CAR")
 }
 
 fn in_folder(e: &PodEntry, folder: &str, ext: &str) -> bool {
@@ -58,16 +58,16 @@ pub fn detect_archive_game(archive: &PodArchive, read: &dyn Fn(&PodEntry) -> Opt
     }
     for car in archive.entries.iter().filter(|e| in_folder(e, "VEHICLE", ".CAR")).take(4) {
         if let Some(bytes) = read(car) {
-            if matches!(parse_truck_manifest(&bytes, Some(&pod_path_title(&car.normalized_name))), TruckManifest::CprCar(_)) {
+            if matches!(parse_truck_manifest(&bytes, Some(&pod_path_title(&car.normalized_name))), Ok(TruckManifest::CprCar(_))) {
                 return Some("CPR".into());
             }
         }
     }
-    for trk in archive.entries.iter().filter(|e| in_folder(e, "TRUCK", ".TRK")).take(4) {
+    for trk in archive.entries.iter().filter(|e| in_folder(e, "TRUCK", ".TRK") || in_folder(e, "TRUCK", ".TR2")).take(4) {
         let Some(bytes) = read(trk) else { continue };
         match parse_truck_manifest(&bytes, Some(&pod_path_title(&trk.normalized_name))) {
-            TruckManifest::Evo(m) => return Some(format!("EVO{}", m.game)),
-            TruckManifest::Mtm(m) => {
+            Ok(TruckManifest::Evo(m)) => return Some(format!("EVO{}", m.game)),
+            Ok(TruckManifest::Mtm(m)) => {
                 let dialect = serde_json::to_value(m.dialect).ok().and_then(|v| v.as_str().map(String::from));
                 return Some(if dialect.as_deref() == Some("MTM1") { "MTM1".into() } else { "MTM2".into() });
             }

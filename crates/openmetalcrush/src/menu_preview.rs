@@ -59,9 +59,10 @@ const STILL_ANGLE: f64 = std::f64::consts::FRAC_PI_2 + 0.4;
 const STILL_IDS: u64 = 1 << 40;
 
 /// A truck as it stands: lifted so its tires meet the floor, its axles at rest.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Stand {
     model: usize,
+    flags: Vec<omc_render::TruckFlag>,
     lift: f64,
     travel: [f64; 2],
 }
@@ -78,6 +79,8 @@ struct Loaded {
 /// One frame of the previews: what the renderer draws, and a still to read back after it.
 pub struct PreviewFrame {
     pub trucks: Vec<TruckDraw>,
+    /// Their flags, hanging.
+    pub flags: Vec<omc_render::renderer::FlagSheet>,
     pub camera: CameraInput,
     pub moved: Vec<MovedObject>,
     /// The truck whose still this frame draws, and its rectangle in window pixels: read back after the frame.
@@ -170,7 +173,7 @@ impl MenuPreview {
     /// `headset`: every preview is a window in the menus' pane, seen live (`PreviewFrame::windows`).
     pub fn frame(&mut self, renderer: &mut Renderer, vfs: &PodSet, look: Look, settings: &Settings, reqs: &[PreviewRequest], at: (f64, StageMap), out: &mut DrawList, headset: bool) -> PreviewFrame {
         let (dt, map) = at;
-        let mut f = PreviewFrame { trucks: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None, windows: Vec::new() };
+        let mut f = PreviewFrame { trucks: Vec::new(), flags: Vec::new(), camera: camera([0.0, 12.0, -40.0], [0.0, 7.5, 0.0], 60.0), moved: Vec::new(), capture: None, windows: Vec::new() };
         if !reqs.iter().any(|r| r.mode == "turn") {
             self.zoom = None;
             self.since_held = None;
@@ -218,7 +221,7 @@ impl MenuPreview {
                     .unwrap_or(2.5);
                 let hubs = model.map(|m| m.hubs).unwrap_or([[0.0, -4.0, 0.0]; 4]);
                 let (front, rear) = (hubs[0][1], hubs[2][1]);
-                stands.insert(file.clone(), Stand { model: *i, lift: radius - front, travel: [front, rear] });
+                stands.insert(file.clone(), Stand { model: *i, flags: model.map(|m| m.flags.clone()).unwrap_or_default(), lift: radius - front, travel: [front, rear] });
             }
             if layout.trucks.is_empty() && !layout.garage {
                 renderer.unload_track();
@@ -274,7 +277,8 @@ impl MenuPreview {
             if let Some(st) = l.stands.get(&req.truck) {
                 let heading = if crown { 0.5 + l.turn } else if req.mode == "still" { 0.0 } else { 0.6 };
                 let at = if crown { [WINNER_AT[0], WINNER_AT[2]] } else { [STAND[0], STAND[2]] };
-                let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
+                let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 };
+                f.flags.extend(crate::truck_flags::hanging(f.trucks.len(), &st.flags, &pose));
                 f.trucks.push(TruckDraw { model: st.model, pose });
             }
             let (eye, at, fov) = if crown {

@@ -32,9 +32,11 @@ pub struct WeatherScene {
     /// The fog's floor (omc-rules `fog_floor`), `fog_floor::SIDE` squared samples, feet; None where the world is not
     /// 8192 ft (scenery.js leaves it out there: the fog lies at the height the eye starts over).
     pub fog_floor: Option<Vec<f32>>,
-    /// The drawn ground's height and what stands over it, where rain and snow stop (render/ground-textures.js
-    /// `createGroundTexture`).
+    /// The drawn ground's height, where rain and snow stop (render/ground-textures.js `createGroundTexture`).
     pub ground_map: Option<GroundMap>,
+    /// The coarse cover map, one sample a 32 ft terrain cell, where rain and snow stop under bridges and large models
+    /// (`buildCoverMap`); built even without a ground map.
+    pub cover: Option<CoverMap>,
     /// The game's rain and snow sprites (`NDROP1-3` joined in halves, `SNOFLAKS`), for the weather without the volume.
     pub drops: Option<Sheet>,
     pub flakes: Option<Sheet>,
@@ -44,14 +46,22 @@ pub struct WeatherScene {
     pub backdrops: bool,
 }
 
-/// The ground map (game/ground-maps.js `buildGroundMap`, `buildCoverMap`): `side` squared samples, feet, the first at
-/// the world's corner, row by row along z; `cover` the highest thing over each, the same samples.
+/// The ground map (game/ground-maps.js `buildGroundMap`): `side` squared samples, feet, the first at the world's
+/// corner, row by row along z.
 #[derive(Debug, Clone, Default)]
 pub struct GroundMap {
     pub side: u32,
     pub heights: Vec<f32>,
     pub reference_ft: f32,
-    pub cover: Option<Vec<f32>>,
+}
+
+/// The coarse cover map (`buildCoverMap`): `side` squared samples (one per 32 ft terrain cell), feet against
+/// `reference_ft`, `NO_COVER_FT` where nothing stands.
+#[derive(Debug, Clone, Default)]
+pub struct CoverMap {
+    pub side: u32,
+    pub top: Vec<f32>,
+    pub reference_ft: f32,
 }
 
 /// An RGBA8 sheet of `cells` across and `rows` down, rows top first.

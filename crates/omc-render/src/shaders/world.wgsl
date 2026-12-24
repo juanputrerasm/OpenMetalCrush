@@ -2,7 +2,7 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow_of}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_of, cab_sun}
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
 #endif
@@ -129,7 +129,7 @@ struct VertexIn {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     // Layer in the low 16 bits, the lamp (1 red, 2 green) in bits 16-17, cut-out in bit 18, lit in bit 19, smooth in
-    // bit 20, the texture cycle's frames in bits 21-25, the weather's shade over the classic ground in bit 26, CP4's
+    // bit 20, the texture cycle's number in bits 21-25, the weather's shade over the classic ground in bit 26, CP4's
     // foliage in sixteenths in bits 27-31.
     @location(3) flags: u32,
     @location(4) normal: vec3<f32>,
@@ -319,6 +319,14 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     out.normal = normalize((inst.model * vec4<f32>(normal, 0.0)).xyz + vec3<f32>(0.0, 1e-6, 0.0));
     out.inst_flags = inst.info.x;
     out.grime_at = local;
+    // The cockpit never carries truck grime. Reuse its local-position varying for precise
+    // relative world coordinates (normal derivatives and eye vectors) without another varying.
+    if (inst.info.x & 2u) != 0u && inst.info.w >= 1u && inst.info.w <= 5u && view.cab_enabled.x > 0.5 {
+        let part = inst.info.w - 1u;
+        out.clip = view.cab_clip[part] * vec4<f32>(local, 1.0);
+        out.depth = out.clip.w;
+        out.grime_at = (view.cab_relative[part] * vec4<f32>(local, 1.0)).xyz;
+    }
     out.grime_n = normal;
     out.grime = inst.info.yw;
 #ifdef CP3
@@ -346,16 +354,21 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         discard;
     }
 #endif
-    // The texture cycle (track-scene.js `cycleTexture`, 15 frames a second): its frames in consecutive layers.
-    let frames = max((in.flags >> 21u) & 31u, 1u);
-    let layer = (in.flags & 0xffu) + u32(view.light.y) % frames;
+    // The texture cycle (track-scene.js `cycleTexture`): its frames in consecutive layers, the one it shows now.
+    let cycle = (in.flags >> 21u) & 31u;
+    let layer = (in.flags & 0xffu) + u32(view.cycles[cycle >> 2u][cycle & 3u]);
+    // Subpixel differences of large world coordinates lose significant bits. For the cockpit use
+    // the small eye-relative positions supplied by the vertex stage; their derivatives are world-oriented.
+    let stable_cab = (in.inst_flags & 2u) != 0u && in.grime.y >= 1u && in.grime.y <= 5u && view.cab_enabled.x > 0.5;
+    let shade_at = select(in.world, in.grime_at, stable_cab);
+    let to_eye = select(view.eye.xyz - in.world, -in.grime_at, stable_cab);
     // The faceted normal, before any branch (derivatives need uniform control flow).
-    let flat_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
+    let flat_n = normalize(cross(dpdx(shade_at), dpdy(shade_at)));
 #ifdef CP3
     // The normal map's frame and its texel and the occlusion's, here in uniform control flow (renderer.rs `cp3_words`:
     // the layers in the part's own array, their bytes stored so the array's sRGB reading gives them back).
-    let cp3_q0 = dpdx(in.world);
-    let cp3_q1 = dpdy(in.world);
+    let cp3_q0 = dpdx(shade_at);
+    let cp3_q1 = dpdy(shade_at);
     let cp3_st0 = dpdx(in.uv);
     let cp3_st1 = dpdy(in.uv);
     let cp3_nt = textureSampleBias(art, art_sampler, in.uv, in.ext.x & 0xffu, view.eye.w);
@@ -363,8 +376,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #ifdef PBR
     // Screen derivatives and PBR sidecar maps sampled in uniform control flow before any discard or branch.
-    let pbr_q0 = dpdx(in.world);
-    let pbr_q1 = dpdy(in.world);
+    let pbr_q0 = dpdx(shade_at);
+    let pbr_q1 = dpdy(shade_at);
     let pbr_st0 = dpdx(in.uv);
     let pbr_st1 = dpdy(in.uv);
     let pbr_mat = pbr_materials[in.ext.x];
@@ -482,10 +495,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb *= view.light.w * view.tint.rgb;
     }
 #ifdef BACKDROP
-    // OMC: a backdrop the sun does not light, darkened and tinted at Dusk and Night (`view.backdrop`), where the lit
-    // lamps leave the classic ground's brightness at 1 and the far scenery stood in daylight against the dark sky.
+    // A backdrop is unlit: tint and grey it by the weather as OpenMTM2 does (`setBackdropWeather`, `BACKDROP_WEATHER`),
+    // with Dusk and Night dark (`light_rig::backdrop_look`); otherwise an overcast or rainy sky left it in full daylight.
     if !lit {
-        rgb *= view.backdrop.rgb;
+        let grey = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        rgb = mix(vec3<f32>(grey), rgb, view.backdrop.w) * view.backdrop.rgb;
     }
 #endif
     if lit {
@@ -495,7 +509,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // crest seen edge on the vertex normals lean away from the eye on faces that still face it, and turning them by
         // the eye lit those faces from below, a dark line along every hilltop. The faceted normal is the face's own
         // (`flatShading`), turned to the eye.
-        if select(dot(n, view.eye.xyz - in.world) < 0.0, !front, smooth_n) {
+        if select(dot(n, to_eye) < 0.0, !front, smooth_n) {
             n = -n;
         }
 #ifdef CP3
@@ -540,12 +554,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & no_sun) == 0u {
             shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
         }
+        // The 3D cockpit with cockpit shadows: the darker of the track's shadow and the cab's own, as Community Patch 4.
+        if (in.inst_flags & 2u) != 0u && view.cab_shadow.x != 0.0 && dot(n, view.sun.xyz) > 0.0 {
+            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_of(in.world, normalize(in.normal), in.depth, false));
+        }
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;
 #endif
         let albedo = rgb;
 #ifdef PBR
-        let view_dir = normalize(view.eye.xyz - in.world);
+        let view_dir = normalize(to_eye);
         let raw_ao = select(1.0, pbr_orm.r, pbr_has_orm);
         let ao = mix(1.0, raw_ao, pbr_mat.params1.y) * occlusion;
         let rough_val = mix(select(pbr_mat.params0.x, pbr_orm.g, pbr_has_orm), 0.90, grime_film);
@@ -565,7 +583,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         );
         // Dynamic weather and truck-grime wetness (indoor parts keep dry via view.pbr.x == 0 or inst_flags bit 2 for cockpit).
         if (in.inst_flags & 2u) == 0u {
-            surf = pbr_wet_surface(surf, max(view.pbr.x, grime_wet), pbr_mat.params2.w, pbr_mat.params3.x);
+            surf = pbr_wet_surface(surf, max(view.pbr.x, grime_wet), pbr_mat.params2.w, pbr_mat.params3.x, 1.0);
         }
         let refl_dir = reflect(-view_dir, surf.normal);
         var env_base = pbr_env_sample(refl_dir, surf.roughness) * pbr_mat.params3.w;
@@ -581,7 +599,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
         rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light(surf, view_dir, env_base, env_coat);
 #ifdef POOLS
-        rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true);
+        rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u);
 #endif
         // Emissive from material layer scalar and optional emissive map (with automatic Dusk/Night modulation).
         let night_only = (pbr_mat.maps.w & 1u) != 0u;
@@ -613,7 +631,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if spec != 0u {
             // Black, Community Patch 3's shine (`CP3_SHINE`), three.js's default 0x111111 in linear light.
             let f0 = select(select(0.0, 0.6 / CP3_PI / 1.35, spec == 2u), 0.0056, spec == 3u);
-            let v = normalize(view.eye.xyz - in.world);
+            let v = normalize(to_eye);
             let h = normalize(view.sun.xyz + v);
             let dvh = clamp(dot(v, h), 0.0, 1.0);
             let fr = exp2((-5.55473 * dvh - 6.98316) * dvh);
@@ -626,7 +644,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
 #endif
 #ifdef POOLS
-        rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true) / 3.14159265;
+        rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u) / 3.14159265;
 #endif
 #ifdef GLOSS
         if gloss > 0.0 {
@@ -648,7 +666,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var fres = 1.0;
         if fk > 0.0 {
             let fb = f32((in.ext.y >> 8u) & 255u) / 255.0;
-            let ndv = clamp(dot(n, normalize(view.eye.xyz - in.world)), 0.0, 1.0);
+            let ndv = clamp(dot(n, normalize(to_eye)), 0.0, 1.0);
             fres = clamp((fb + (1.0 - fb) * pow(1.0 - ndv, 5.0)) * fk, 0.0, 1.0);
             if (in.ext.y >> 31u) != 0u {
                 c.a = clamp(in.color.a + (1.0 - in.color.a) * fres, 0.0, 1.0);
@@ -656,7 +674,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         let reflectivity = f32(in.ext.y & 255u) / 255.0;
         if reflectivity > 0.0 {
-            let r = reflect(normalize(in.world - view.eye.xyz), n);
+            let r = reflect(normalize(-to_eye), n);
 #ifdef REALISTIC_SKY
             // The realistic sky's round picture in the race's sky's place (real_sky.rs); below the horizon, the horizon.
             var env = textureSampleLevel(cp3_sky, cp3_sky_sampler, sky_round_uv(r, 0.0), 0, 0.0).rgb;

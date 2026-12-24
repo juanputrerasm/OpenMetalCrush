@@ -59,10 +59,14 @@ pub fn option_columns<R>(ui: &mut Ui, compact: bool, page: impl FnOnce(&mut Ui) 
 /// One option: the name, then whatever `add` puts on the right. The hint shows on hovering the row (the `title` of
 /// options-panel.js `row`).
 pub fn row<R>(ui: &mut Ui, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    row_aligned(ui, label, hint, false, add)
+}
+
+fn row_aligned<R>(ui: &mut Ui, label: &str, hint: Option<&str>, aligned: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let key = ui.unique_id().with("omc-columns");
     let columns = ui.data(|d| d.get_temp::<(u8, f32)>(key));
     match columns {
-        Some((n, height)) => option_cell(ui, n, height, label, hint, add),
+        Some((n, height)) => option_cell(ui, n, height, label, hint, aligned, add),
         None => plain_row(ui, label, hint, add),
     }
 }
@@ -89,7 +93,7 @@ fn plain_row<R>(ui: &mut Ui, label: &str, hint: Option<&str>, add: impl FnOnce(&
 /// An Options row (`.opt-row`): a framed cell, the name on the left (`.opt-label`, cut short with an ellipsis), the
 /// control on the right (`.opt-control`, at least 96 px). With two columns a row goes beside the one before it when
 /// nothing came between them.
-fn option_cell<R>(ui: &mut Ui, columns: u8, height: f32, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+fn option_cell<R>(ui: &mut Ui, columns: u8, height: f32, label: &str, hint: Option<&str>, aligned: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let right_key = ui.unique_id().with("omc-column-right");
     let top = ui.cursor().top();
     let right = ui.data_mut(|d| {
@@ -124,11 +128,13 @@ fn option_cell<R>(ui: &mut Ui, columns: u8, height: f32, label: &str, hint: Opti
     let inner = cell.shrink2(egui::vec2(10.0, 0.0));
     let clip = cell.intersect(ui.clip_rect());
     // The name takes what it needs, leaving the control at least its minimum (`minmax(96px, 1fr)` and the gap).
-    let label_max = egui::Rect::from_min_max(inner.min, egui::pos2((inner.max.x - 106.0).max(inner.min.x), inner.max.y));
+    // Lighting sliders share a responsive label column, regardless of label length.
+    let label_end = if aligned { inner.min.x + (inner.width() - 150.0).clamp(0.0, 176.0) } else { (inner.max.x - 106.0).max(inner.min.x) };
+    let label_max = egui::Rect::from_min_max(inner.min, egui::pos2(label_end, inner.max.y));
     let mut name = ui.new_child(egui::UiBuilder::new().max_rect(label_max).layout(Layout::left_to_right(Align::Center)));
     name.set_clip_rect(clip);
     let label_r = name.add(egui::Label::new(label).truncate());
-    let label_right = label_r.rect.right();
+    let label_right = if aligned { label_end } else { label_r.rect.right() };
     if let Some(h) = hint {
         label_r.on_hover_text(h);
     }
@@ -197,7 +203,12 @@ pub fn combo<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, choices:
 #[allow(clippy::too_many_arguments)] // the JS's `slider({ min, max, step, value, format, title })`
 /// A slider over `min..=max` in `step`s, its figure written by `format`. True when it changed.
 pub fn slider(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64, step: f64, format: &dyn Fn(f64) -> String, hint: Option<&str>) -> bool {
-    row(ui, label, hint, |ui| {
+    slider_aligned(ui, label, value, min, max, step, format, hint, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slider_aligned(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64, step: f64, format: &dyn Fn(f64) -> String, hint: Option<&str>, aligned: bool) -> bool {
+    row_aligned(ui, label, hint, aligned, |ui| {
         // `.opt-slider`: the bar, then its figure (`.opt-value`, 58 px); a row's control is laid right to left.
         if ui.layout().prefer_right_to_left() {
             ui.add_sized([58.0, ui.available_height()], egui::Label::new(format(*value)).truncate());
@@ -219,6 +230,15 @@ pub fn slider_u32(ui: &mut Ui, label: &str, value: &mut u32, min: u32, max: u32,
     if changed {
         *value = v.round() as u32;
     }
+    changed
+}
+
+/// A whole-number slider sharing the page's fixed label column.
+#[allow(clippy::too_many_arguments)]
+pub fn aligned_slider_u32(ui: &mut Ui, label: &str, value: &mut u32, min: u32, max: u32, step: u32, format: &dyn Fn(u32) -> String, hint: Option<&str>) -> bool {
+    let mut v = *value as f64;
+    let changed = slider_aligned(ui, label, &mut v, min as f64, max as f64, step as f64, &|x| format(x.round() as u32), hint, true);
+    if changed { *value = v.round() as u32; }
     changed
 }
 
@@ -245,4 +265,37 @@ pub fn button(ui: &mut Ui, label: &str, hint: Option<&str>) -> Response {
 /// `${Math.round(v * 100)}%`.
 pub fn percent(v: f64) -> String {
     format!("{}%", (v * 100.0).round())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lighting_slider_columns_keep_the_same_width_for_different_labels() {
+        for width in [330.0, 500.0, 800.0, 1050.0] {
+            let ctx = egui::Context::default();
+            let mut bars = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width + 20.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_pass(input, |ctx| {
+                egui::Area::new(egui::Id::new("lighting-sliders")).show(ctx, |ui| {
+                    ui.set_min_width(width);
+                    ui.set_max_width(width);
+                    option_columns(ui, false, |ui| {
+                        for (label, value) in [("Night glow", "0%"), ("Roof light ray softness", "100%"), ("Roof light length", "3000%")] {
+                            row_aligned(ui, label, None, true, |ui| {
+                                ui.add_sized([58.0, ui.available_height()], egui::Label::new(value).truncate());
+                                ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(60.0);
+                                let mut v = 0.0;
+                                bars.push(ui.add(egui::Slider::new(&mut v, 0.0..=100.0).show_value(false)).rect.width());
+                            });
+                        }
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            assert_eq!(bars.len(), 3);
+            assert!(bars.iter().all(|w| (w - bars[0]).abs() < 0.5), "page {width}: {bars:?}");
+        }
+    }
 }

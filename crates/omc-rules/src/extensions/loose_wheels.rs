@@ -196,9 +196,10 @@ pub fn dents_of(scrape_points: &[[f64; 3]], impact: &Impact) -> Vec<Dent> {
     picked.into_iter().take(2).map(|(zone, _)| Dent { zone, steps, force }).collect()
 }
 
-/// The pit crew called at `now` (`callPit`): held for `PIT_S`; false with nothing to fix or the crew already on it.
-pub fn call_pit(t: &mut WheelState, now: f64) -> bool {
-    if t.pit_until.is_some() || !needs_repair(t, WHEEL) {
+/// The pit crew called at `now` (`callPit`): held for `PIT_S`; false with nothing to fix (`body`
+/// says a part of a destructible truck's is off or hanging) or the crew already on it.
+pub fn call_pit(t: &mut WheelState, now: f64, body: bool) -> bool {
+    if t.pit_until.is_some() || !(body || needs_repair(t, WHEEL)) {
         return false;
     }
     t.pit_until = Some(now + PIT_S);
@@ -348,10 +349,10 @@ mod tests {
     fn the_pit_crew() {
         let mut t = create_wheel_state(FULL);
         assert!(!needs_repair(&t, FULL));
-        assert!(!call_pit(&mut t, 5.0));
+        assert!(!call_pit(&mut t, 5.0, false));
         wheel_hit(&mut t, &front(AXLE_AT), 5.0);
-        assert!(call_pit(&mut t, 6.0));
-        assert!(!call_pit(&mut t, 6.5), "already on it");
+        assert!(call_pit(&mut t, 6.0, false));
+        assert!(!call_pit(&mut t, 6.5, false), "already on it");
         assert!(!repair_due(&t, 7.9, 0.0));
         assert!(repair_due(&t, 8.0, 0.0));
         restore_wheels(&mut t, FULL, true);
@@ -382,7 +383,7 @@ mod tests {
         assert_eq!(t.down_since, None, "no wait while every wheel is on");
         wheel_hit(&mut t, &front(50.0), 10.0);
         assert_eq!(damage_text(Some(&wheel_view(&t, 12.5, 8.0, FULL))), DamageText { percent: 0, extra: Some(6.0), pit: false });
-        call_pit(&mut t, 13.0);
+        call_pit(&mut t, 13.0, false);
         assert_eq!(damage_text(Some(&wheel_view(&t, 13.5, 8.0, FULL))), DamageText { percent: 0, extra: Some(2.0), pit: true });
     }
 
@@ -396,7 +397,7 @@ mod tests {
         assert!(repair_due(&t, 15.0, 8.0));
         let mut u = create_wheel_state(FULL);
         wheel_hit(&mut u, &front(POP_AT), 0.0);
-        call_pit(&mut u, 1.0);
+        call_pit(&mut u, 1.0, false);
         wheel_hit(&mut u, &Impact { kind: "rear", amount: POP_AT, side: 1.0, end: -1.0 }, 2.5);
         assert!(!repair_due(&u, 3.1, 0.0));
         assert!(repair_due(&u, 4.5, 0.0));

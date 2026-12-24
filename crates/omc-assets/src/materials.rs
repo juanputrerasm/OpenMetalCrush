@@ -1151,15 +1151,17 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
     // 1. Trucks and their part textures.
     for truck in &r.trucks {
         let truck_stem = asset_stem(&truck.file);
-        for part in &truck.parts {
-            let scope = match part.role.as_str() {
+        // A destructible truck's parts are more of its body.
+        let own = truck.parts.iter().map(|p| (p.role.as_str(), &p.model));
+        for (role, model) in own.chain(truck.destructible.iter().filter_map(|p| Some(("body", p.model.as_ref()?)))) {
+            let scope = match role {
                 "body" => MaterialScope::TruckBody,
                 r if r.starts_with("tire") => MaterialScope::TruckTire,
                 r if r.starts_with("axle") => MaterialScope::TruckAxle,
                 "driveshaft" => MaterialScope::TruckDriveshaft,
                 _ => MaterialScope::TruckBody,
             };
-            for mesh in &part.model.meshes {
+            for mesh in &model.meshes {
                 let tex_stem = asset_stem(&mesh.texture_name);
                 if tex_stem.is_empty() || !seen_truck.insert((truck_stem.clone(), scope, tex_stem.clone())) {
                     continue;
@@ -1168,7 +1170,7 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
                     scope,
                     track: Some(&track_stem),
                     truck: Some(&truck_stem),
-                    model: Some(&part.model.name),
+                    model: Some(&model.name),
                     texture: Some(&tex_stem),
                     cutout: mesh.cutout,
                     blended: mesh.blended,

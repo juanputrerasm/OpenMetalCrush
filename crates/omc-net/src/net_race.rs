@@ -11,6 +11,7 @@
 //! reply into the events this machine sends.
 
 use omc_sim::cp4_sync::OldPose;
+use omc_sim::truck_parts::PartsState;
 use omc_sim::session::{Command, NetHit, NetProgress, NetState, RaceView, ReceivedHit, RemoteUpdate};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -75,7 +76,9 @@ pub enum NetEvent {
     Go,
     /// That player left the race.
     Gone { vehicle: u32 },
-    Damage { vehicle: u32, code: u32 },
+    /// Its dents, and a destructible truck's parts off and hanging (rooms only: the classic packet has only the code;
+    /// none from a sender that knows no parts, or for a truck without any).
+    Damage { vehicle: u32, code: u32, parts: Option<PartsState> },
     Lights { vehicle: u32, lamps: u32 },
     Horn { vehicle: u32 },
     Yeehaw { vehicle: u32 },
@@ -142,7 +145,11 @@ impl NetEvent {
             "positions" => NetEvent::Positions(e.get("positions")?.as_array()?.iter().map(v3).collect()),
             "go" => NetEvent::Go,
             "split" => NetEvent::Split { vehicle: vehicle?, next: Some(e.get("next")?.as_i64()?), crossed: None, split: f("split")? },
-            "damage" => NetEvent::Damage { vehicle: vehicle?, code: u("code")? },
+            "damage" => NetEvent::Damage {
+                vehicle: vehicle?,
+                code: u("code")?,
+                parts: (e.get("parts").is_some() || e.get("hanging").is_some()).then(|| PartsState { off: u("parts").unwrap_or(0), hanging: u("hanging").unwrap_or(0) }),
+            },
             "lights" => NetEvent::Lights { vehicle: vehicle?, lamps: u("lamps")? },
             "horn" => NetEvent::Horn { vehicle: vehicle? },
             "yeehaw" => NetEvent::Yeehaw { vehicle: vehicle? },
@@ -170,7 +177,7 @@ impl NetEvent {
     }
 
     /// The `e` of a room `race` message (room-session.js `outgoing`): `kind` and whichever of `vehicle, next, split,
-    /// code, lamps, data, lost, axles, wear, repairs, pits` it has. Not for `state` (a binary frame) or `positions`
+    /// code, lamps, data, lost, axles, wear, repairs, pits, parts, hanging` it has. Not for `state` (a binary frame) or `positions`
     /// ([`NetEvent::positions_to_room`]).
     pub fn to_room(&self) -> Value {
         let mut m = Map::new();
@@ -183,8 +190,12 @@ impl NetEvent {
                 m.insert("next".into(), json!(next.unwrap_or(0)));
                 m.insert("split".into(), json!(split));
             }
-            NetEvent::Damage { code, .. } => {
+            NetEvent::Damage { code, parts, .. } => {
                 m.insert("code".into(), json!(code));
+                if let Some(p) = parts {
+                    m.insert("parts".into(), json!(p.off));
+                    m.insert("hanging".into(), json!(p.hanging));
+                }
             }
             NetEvent::Lights { lamps, .. } => {
                 m.insert("lamps".into(), json!(lamps));
@@ -294,6 +305,8 @@ pub struct TickReply {
     pub wheels_own: Vec<Wheels>,
     pub net_progress: Vec<NetProgress>,
     pub net_hits: Vec<NetHit>,
+    /// `reply.parts.trucks`: each truck's parts off and hanging, none for one without any.
+    pub parts: Vec<Option<PartsState>>,
 }
 
 impl TickReply {
@@ -306,6 +319,7 @@ impl TickReply {
             net_hits: a.net_hits.clone().unwrap_or_default(),
             mode_net: a.mode_net.clone(),
             mode_own: a.mode_own.clone(),
+            parts: a.parts.as_ref().map(|p| p.trucks.clone()).unwrap_or_default(),
             wheels_own: a.wheels_own.as_ref().and_then(Value::as_array).map_or_else(Vec::new, |l| l.iter().map(Wheels::of_session).collect()),
         }
     }
@@ -369,6 +383,7 @@ pub struct NetRace {
     shown: Vec<Effect>,
     started: bool,
     sent_damage: Vec<u32>,
+    sent_parts: Vec<PartsState>,
     sent_next: Vec<Option<(u32, usize)>>,
     /// Each owned truck's checkpoint index as last seen: the one a pass has just crossed (`heading`).
     heading: Vec<usize>,
@@ -409,6 +424,7 @@ impl NetRace {
             shown: Vec::new(),
             started: false,
             sent_damage: vec![0; n],
+            sent_parts: vec![PartsState::default(); n],
             sent_next: vec![None; n],
             heading: vec![0; n],
             last_pass: vec![0.0; n],
@@ -562,7 +578,11 @@ impl NetRace {
                 self.pending.push(NetCommand::ModeOwn { state, from: local.expect("a vehicle") });
                 true
             }
-            NetEvent::Damage { code, .. } => {
+            NetEvent::Damage { code, parts, .. } => {
+                // A sender that knows no parts says nothing of them: they stay as they are here.
+                if let Some(p) = parts {
+                    self.pending.push(NetCommand::Sim(Command::PartsOwn { truck: local.expect("a vehicle"), off: p.off, hanging: p.hanging }));
+                }
                 self.shown.push(Effect::Damage { truck: local.expect("a vehicle"), code: *code });
                 true
             }
@@ -691,9 +711,11 @@ impl NetRace {
                 }
             }
             let code = damage_code(i);
-            if code != self.sent_damage[i] {
+            let parts = reply.parts.get(i).copied().flatten();
+            if code != self.sent_damage[i] || parts.is_some_and(|p| p != self.sent_parts[i]) {
                 self.sent_damage[i] = code;
-                out.push(NetEvent::Damage { vehicle: self.vehicle_of[i], code });
+                self.sent_parts[i] = parts.unwrap_or(self.sent_parts[i]);
+                out.push(NetEvent::Damage { vehicle: self.vehicle_of[i], code, parts });
             }
         }
         // A CP4 room: each owned truck's progress, after its split (0x0b then 0x26, as CP4 sends them), and the hits
@@ -851,15 +873,35 @@ mod tests {
         r.race.as_mut().unwrap().clock = 25.0;
         r.race.as_mut().unwrap().trucks[0] = TruckProgress { laps: 0, checkpoint: 1 };
         let out: Vec<NetEvent> = net.collect(&r, 10.0, |_| 0b1001).into_iter().filter(|e| e.kind() != "state").collect();
-        assert_eq!(out, vec![NetEvent::Split { vehicle: 2, next: Some(1), crossed: Some(0), split: 25.0 }, NetEvent::Damage { vehicle: 2, code: 9 }]);
+        assert_eq!(out, vec![NetEvent::Split { vehicle: 2, next: Some(1), crossed: Some(0), split: 25.0 }, NetEvent::Damage { vehicle: 2, code: 9, parts: None }]);
         assert!(net.collect(&r, 20.0, |_| 0b1001).into_iter().all(|e| e.kind() == "state"));
+    }
+
+    #[test]
+    fn a_destructible_trucks_parts_go_with_its_damage() {
+        let mut net = race(4.0);
+        let with = |off, hanging| TickReply { parts: vec![Some(PartsState { off, hanging }), None], ..reply() };
+        let damage = |out: Vec<NetEvent>| out.into_iter().filter(|e| e.kind() == "damage").collect::<Vec<_>>();
+        assert!(damage(net.collect(&with(0, 0), 0.0, |_| 0)).is_empty(), "whole at the start: nothing to say");
+        let sent = damage(net.collect(&with(1, 4), 10.0, |_| 0));
+        assert_eq!(sent, vec![NetEvent::Damage { vehicle: 2, code: 0, parts: Some(PartsState { off: 1, hanging: 4 }) }]);
+        assert!(damage(net.collect(&with(1, 4), 20.0, |_| 0)).is_empty(), "once");
+        // Across the room and into the other machine's session, and nothing of them where the truck has none.
+        let e = sent[0].to_room();
+        assert_eq!(e, json!({ "kind": "damage", "vehicle": 2, "code": 0, "parts": 1, "hanging": 4 }));
+        assert_eq!(NetEvent::from_room(&e).as_ref(), Some(&sent[0]));
+        assert_eq!(NetEvent::from_room(&json!({ "kind": "damage", "vehicle": 1, "code": 3 })), Some(NetEvent::Damage { vehicle: 1, code: 3, parts: None }));
+        net.receive(&NetEvent::Damage { vehicle: 1, code: 3, parts: Some(PartsState { off: 2, hanging: 0 }) });
+        assert!(matches!(net.commands()[..], [NetCommand::Sim(Command::PartsOwn { truck: 1, off: 2, hanging: 0 })]));
+        assert_eq!(net.effects(), vec![Effect::Damage { truck: 1, code: 3 }]);
     }
 
     #[test]
     fn remote_horn_yeehaw_damage_and_lights_are_effects_by_local_index() {
         let mut net = race(4.0);
         net.receive(&NetEvent::Horn { vehicle: 3 });
-        net.receive(&NetEvent::Damage { vehicle: 1, code: 5 });
+        net.receive(&NetEvent::Damage { vehicle: 1, code: 5, parts: None });
+        assert!(net.commands().is_empty(), "a sender that knows no parts leaves them");
         assert_eq!(net.effects(), vec![Effect::Horn { truck: 2 }, Effect::Damage { truck: 1, code: 5 }]);
     }
 

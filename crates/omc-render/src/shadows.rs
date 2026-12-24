@@ -400,6 +400,30 @@ impl Cascades {
     }
 }
 
+/// The 3D cockpit's own map of the sun (Community Patch 4 beta 0.55 hotfix 3's cockpit shadows, CP4_EXE_ANALYSIS.md 25.4
+/// in OpenMTM2): its light's matrix over the sphere round the cab, and how the cab's faces read it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CabFit {
+    pub view_proj: Mat4,
+    /// The offset off a face, feet, and the depth bias, in the map's own depth.
+    pub normal_bias: f32,
+    pub depth_bias: f32,
+}
+
+/// The cab's map for a sun along `to_sun`, over the sphere of `radius` feet round `center` (scene feet).
+pub fn cab_fit(to_sun: Vec3, center: Vec3, radius: f32) -> CabFit {
+    let radius = radius.max(1.0);
+    let (_, _, z) = light_basis(-to_sun);
+    let texel = 2.0 * radius / MAP_SIZE as f32;
+    let view = crate::renderer::look_to_rh(center + z * (2.0 * radius), -z, Vec3::Y);
+    CabFit { view_proj: orthographic(radius, radius, 3.0 * radius) * view, normal_bias: texel * CAB_NORMAL_TEXELS, depth_bias: -(texel * CAB_DEPTH_TEXELS) / (2.0 * radius) }
+}
+
+/// How far off its face a point of the cab is read, and how much nearer the sun, in the map's texels (a hundredth of a
+/// foot): over the reach of the nine reads round it.
+const CAB_NORMAL_TEXELS: f32 = 3.0;
+const CAB_DEPTH_TEXELS: f32 = 2.0;
+
 /// The cascades as the lit materials read them (view.wgsl `Shadows`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -410,6 +434,18 @@ pub struct ShadowUniform {
     pub depth_bias: [f32; 4],
     /// x: strength (0 none), y: the map's size in texels.
     pub params: [f32; 4],
+    /// The 3D cockpit's own map (`cab_fit`).
+    pub cab_matrix: [f32; 16],
+    /// x: 1 where the cab has a map this frame; y, z: its normal offset (feet) and depth bias; w: its layer.
+    pub cab: [f32; 4],
+}
+
+impl ShadowUniform {
+    /// Has the cab's faces read their own map (`cab_shadow`).
+    pub fn set_cab(&mut self, fit: &CabFit, layer: usize) {
+        self.cab_matrix = fit.view_proj.to_cols_array();
+        self.cab = [1.0, fit.normal_bias, fit.depth_bias, layer as f32];
+    }
 }
 
 /// One draw of a caster pass's uniform (shadow.wgsl `Caster`), at `CASTER_STRIDE` bytes a slot.
@@ -420,7 +456,7 @@ pub struct CasterUniform {
     /// xy: the sun's way across the ground (a facing object's turn); zw: the world copy's offset, scene x and z.
     pub turn: [f32; 4],
     /// x: 1 to leave the loose objects out (the kept copy); y: the cascade's layer; z: 1 for the ground in every copy
-    /// of the world, w its instance.
+    /// of the world, w its instance, and `MODE_TRUCK` for the trucks and the cab.
     pub mode: [u32; 4],
     /// The world's copies for the ground (x, z scene offset; w 0 where the cascade cannot reach it).
     pub copies: [[f32; 4]; 9],
@@ -434,7 +470,11 @@ pub const SLOT_STATIC: usize = 0;
 pub const SLOT_LOOSE: usize = CASCADES;
 pub const SLOT_TRUCKS: usize = 2 * CASCADES;
 pub const SLOT_GROUND: usize = 3 * CASCADES;
-pub const CASTER_SLOTS: usize = 4 * CASCADES;
+/// The 3D cockpit into its own map (`TrackShadows::cab_layer`).
+pub const SLOT_CAB: usize = 4 * CASCADES;
+pub const CASTER_SLOTS: usize = 4 * CASCADES + 1;
+/// `CasterUniform::mode` z for the trucks and the cab, whose instances' second word is not the loose objects' flags.
+pub const MODE_TRUCK: u32 = 2;
 
 /// Which of the world's copies (`copies`, scene x and z offsets of each copy's corner, w 1 where drawn) the ground casts
 /// from into a cascade fitted at `fit`: those within its square and its depth room of it, a world `world_ft` wide.
@@ -461,6 +501,24 @@ pub fn sun_turn(to_sun: Vec3) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cab's map holds the whole sphere round the cab, the side toward the sun nearest, whatever the sun's way.
+    #[test]
+    fn the_cabs_map_holds_the_cab() {
+        for to_sun in [Vec3::new(0.3, 0.8, -0.5).normalize(), Vec3::Y, Vec3::new(1.0, 0.05, 0.0).normalize()] {
+            let (center, radius) = (Vec3::new(4000.0, 120.0, -2500.0), 6.0);
+            let f = cab_fit(to_sun, center, radius);
+            let at = |p: Vec3| f.view_proj * p.extend(1.0);
+            assert!((at(center).truncate() - Vec3::new(0.0, 0.0, 0.5)).length() < 1e-2);
+            let near = at(center + to_sun * (radius * 0.99)).z;
+            let far = at(center - to_sun * (radius * 0.99)).z;
+            assert!((0.0..0.02).contains(&near) && (0.98..1.0).contains(&far), "{near} {far}");
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let p = at(center + axis * (radius * 0.99));
+                assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z), "{p}");
+            }
+        }
+    }
 
     /// With Natural light the cascades end at 150, 560 and 1900 ft and reach 6400 (tests/lighting.test.mjs).
     #[test]

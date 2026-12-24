@@ -25,6 +25,47 @@ pub fn held_zoom(value: f64, way: f64, dt: f64) -> f64 {
     (value * 2f64.powf(-way * ZOOM_HOLD_DOUBLINGS * dt)).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+/// Independent lens input. A tap gives the original Z-mode step; holding
+/// continues smoothly after its delay. The direction is sampled from either
+/// input device, not from camera tilt, normal distance zoom or a mode flag.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FovZoomInput {
+    way: f64,
+    held_for: f64,
+}
+
+impl FovZoomInput {
+    pub fn step(&mut self, value: f64, way: f64, dt: f64) -> Option<f64> {
+        let way = if way > 0.0 { 1.0 } else if way < 0.0 { -1.0 } else { 0.0 };
+        if way == 0.0 {
+            *self = Self::default();
+            return None;
+        }
+        if !dt.is_finite() || dt <= 0.0 { return None; }
+        let next = if self.way != way {
+            self.way = way;
+            self.held_for = 0.0;
+            (value - way * ZOOM_STEP).clamp(ZOOM_MIN, ZOOM_MAX)
+        } else {
+            let before = self.held_for;
+            self.held_for += dt.min(0.1);
+            let active = (self.held_for - ZOOM_HOLD_S).max(0.0) - (before - ZOOM_HOLD_S).max(0.0);
+            held_zoom(value, way, active)
+        };
+        (next != value).then_some(next)
+    }
+}
+
+/// A wheel notch (100 normalized pixels) is the original FOV key step.
+/// Fractional scroll deltas work too; positive deltas zoom out.
+pub fn wheel_zoom(value: f64, delta_y: f64) -> Option<f64> {
+    if kept_zoom(value).is_none() || !delta_y.is_finite() || delta_y == 0.0 {
+        return None;
+    }
+    let next = (value + (delta_y / 100.0) * ZOOM_STEP).clamp(ZOOM_MIN, ZOOM_MAX);
+    (next != value).then_some(next)
+}
+
 /// A kept zoom value (`settings.zModeZoom`) if it is one, else None.
 pub fn kept_zoom(value: f64) -> Option<f64> {
     (value.is_finite() && (ZOOM_MIN..=ZOOM_MAX).contains(&value)).then_some(value)
@@ -46,6 +87,35 @@ mod tests {
         assert_eq!(kept_zoom(32768.0), Some(32768.0));
         assert_eq!(kept_zoom(5.0), None);
         assert_eq!(kept_zoom(f64::NAN), None);
+    }
+
+    #[test]
+    fn fov_tap_hold_reverse_and_release_keep_the_original_zoom_range() {
+        let mut input = FovZoomInput::default();
+        let mut value = input.step(ZOOM_ONE, 1.0, 0.016).unwrap();
+        assert_eq!(value, ZOOM_ONE - ZOOM_STEP);
+        assert_eq!(input.step(value, 1.0, 0.1), None);
+        for _ in 0..100 {
+            value = input.step(value, 1.0, 0.016).unwrap_or(value);
+        }
+        assert!(value < ZOOM_ONE - ZOOM_STEP);
+        assert_eq!(input.step(value, 0.0, 0.016), None);
+        assert_eq!(input.step(value, -1.0, 0.016), Some((value + ZOOM_STEP).min(ZOOM_MAX)));
+        assert_eq!(input.step(ZOOM_MIN, 1.0, 0.016), None);
+    }
+
+    #[test]
+    fn a_wheel_notch_matches_the_key_step_and_keeps_the_lens_limits() {
+        assert_eq!(wheel_zoom(ZOOM_ONE, -100.0), Some(ZOOM_ONE - ZOOM_STEP));
+        assert_eq!(wheel_zoom(ZOOM_ONE, 100.0), Some(ZOOM_ONE + ZOOM_STEP));
+        assert_eq!(wheel_zoom(ZOOM_ONE, -250.0), Some(ZOOM_ONE - 2.5 * ZOOM_STEP));
+        assert_eq!(wheel_zoom(ZOOM_ONE, 10.0), Some(ZOOM_ONE + 0.1 * ZOOM_STEP));
+        assert_eq!(wheel_zoom(ZOOM_ONE, -1e8), Some(ZOOM_MIN));
+        assert_eq!(wheel_zoom(ZOOM_ONE, 1e8), Some(ZOOM_MAX));
+        assert_eq!(wheel_zoom(ZOOM_MAX, 100.0), None);
+        assert_eq!(wheel_zoom(ZOOM_MIN, -100.0), None);
+        assert_eq!(wheel_zoom(ZOOM_ONE, f64::NAN), None);
+        assert_eq!(wheel_zoom(ZOOM_ONE, 0.0), None);
     }
 
     #[test]

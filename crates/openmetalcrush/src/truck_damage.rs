@@ -6,10 +6,16 @@
 //! skips a tick loses none). The app pushes the body's vertices (`BodyDents`): the same dents in the same order, each
 //! dent knocking the lamps near its zone's point askew (truck-object.js `dent`: `lamps.knock`), a repair putting them
 //! back (`unknock`).
+//!
+//! A destructible truck's parts (truck-object.js `setParts`; omc-sim `truck_parts`) are pieces of the body's mesh here:
+//! the body is uploaded with the vertices of a part that is off drawn to one point, and those of one that hangs turned
+//! on its hinge, the lamps on it gone or turned with it (`Knock::gone`, `hung`). A dent bends them more than the frame
+//! (`crush_vertices`).
 
 use omc_rules::crash_damage::{adopt_dents, Contact, CrashDamage};
-use omc_rules::truck_lights::{knock_lamp, Knock, Lamp};
-use openphotex_sim::mtm2::{dent_vertices, zone_dent, DAMAGE_ZONES};
+use omc_rules::truck_lights::{knock_lamp, Hung, Knock, Lamp};
+use omc_rules::truck_parts::{crush_vertices, hinge_matrix, PartsState};
+use openphotex_sim::mtm2::{dent_units, dent_vertices, zone_dent, DAMAGE_ZONES, MODEL_UNITS_PER_FT};
 
 /// What a tick publishes of one truck's damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -196,6 +202,72 @@ struct Body {
     dented: bool,
     /// Each lamp's knock (game/truck-lights.js `knockLamp`), in the TRK's order.
     knocks: Vec<Knock>,
+    /// Its parts off and hanging.
+    parts: PartsState,
+    /// Each flag's corner and pole, body axes, moved with its part (`BodyDents::flag`); none gone with it.
+    flags: Vec<Option<([f64; 3], [f64; 3])>>,
+}
+
+impl Body {
+    /// The lamps on the parts that are off or hang (truck-object.js `lamps.pose`), and how
+    /// far each has gone with its bent panel (`lamps.fit`).
+    fn pose_lamps(&mut self, truck: &omc_render::TruckModel, lamps: &[Lamp]) {
+        let bent = self.dented && truck.destructible.iter().any(|p| !p.lights.is_empty());
+        if self.parts != PartsState::default() || bent {
+            self.knocks.resize(lamps.len(), Knock::default());
+        }
+        for k in &mut self.knocks {
+            (k.gone, k.hung, k.shift) = (false, None, [0.0; 3]);
+        }
+        for (p, part) in truck.destructible.iter().enumerate() {
+            let off = self.parts.off & (1 << p) != 0;
+            let hung = part.hinge.filter(|_| !off && self.parts.hanging & (1 << p) != 0).map(|h| Hung { pivot: part.pivot, turn: hinge_matrix(&h) });
+            for &l in &part.lights {
+                let shift = if bent && !off { lamps.get(l).map_or([0.0; 3], |lamp| shift_at(&truck.body.positions, &self.positions, lamp.pos)) } else { [0.0; 3] };
+                if let Some(k) = self.knocks.get_mut(l) {
+                    (k.gone, k.hung, k.shift) = (off, hung, shift);
+                }
+            }
+        }
+    }
+
+    /// Where the flags are with the parts and the dents (truck-flags.js `fit`, `setParts`).
+    fn pose_flags(&mut self, truck: &omc_render::TruckModel) {
+        let place = |f: &omc_render::TruckFlag| {
+            let shift = if self.dented { shift_at(&truck.body.positions, &self.positions, f.spec.pos) } else { [0.0; 3] };
+            flag_of(truck, &f.spec, self.parts, shift)
+        };
+        self.flags = truck.flags.iter().map(place).collect();
+    }
+
+    /// The vertices to draw it with: none as built, else its dents with its parts as they are.
+    fn upload(&self, i: usize, truck: &omc_render::TruckModel, upload: &mut impl FnMut(usize, usize, Option<(&[f32], &[f32])>)) {
+        if self.parts == PartsState::default() {
+            return upload(i, self.model, self.dented.then_some((self.positions.as_slice(), self.normals.as_slice())));
+        }
+        let (mut positions, mut normals) = (self.positions.clone(), self.normals.clone());
+        for (p, part) in truck.destructible.iter().enumerate() {
+            let at = part.vertices.start as usize * 3..part.vertices.end as usize * 3;
+            // The scene's z is the body's mirrored.
+            let pivot = [part.pivot[0], part.pivot[1], -part.pivot[2]].map(|v| v as f32);
+            if self.parts.off & (1 << p) != 0 {
+                positions[at].as_chunks_mut::<3>().0.fill(pivot);
+            } else if let Some(h) = part.hinge.filter(|_| self.parts.hanging & (1 << p) != 0) {
+                let hung = Hung { pivot: part.pivot, turn: hinge_matrix(&h) };
+                let turn = |list: &mut [f32], f: &dyn Fn([f64; 3]) -> [f64; 3]| {
+                    for v in list.as_chunks_mut::<3>().0 {
+                        let o = f([v[0] as f64, v[1] as f64, -v[2] as f64]);
+                        *v = [o[0] as f32, o[1] as f32, -o[2] as f32];
+                    }
+                };
+                turn(&mut positions[at.clone()], &|v| hung.place(v));
+                if let Some(n) = normals.get_mut(at) {
+                    turn(n, &|v| hung.aim(v));
+                }
+            }
+        }
+        upload(i, self.model, Some((&positions, &normals)));
+    }
 }
 
 /// The app's side: each truck's body, pushed as the published dents say (truck-object.js `dent`, `repair`).
@@ -214,9 +286,10 @@ impl BodyDents {
     }
 
     /// Brings each truck's body up to its published damage; `models[i]` is truck i's model, whose body mesh and hull
-    /// points are in `trucks`. Calls `upload(i, model, Some((positions, normals)))` for a body that changed and
-    /// `upload(i, model, None)` for one repaired.
-    pub fn update(&mut self, views: &[DamageView], models: &[usize], trucks: &[omc_render::TruckModel], lamps: &[Vec<Lamp>], mut upload: impl FnMut(usize, usize, Option<(&[f32], &[f32])>)) {
+    /// points are in `trucks`, `parts[i]` its parts (none: it has none). Calls `upload(i, model, Some((positions, normals)))` for a body that changed and
+    /// `upload(i, model, None)` for one repaired or first seen (a film's trucks are the race's, dented or not).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, views: &[DamageView], parts: &[Option<PartsState>], models: &[usize], trucks: &[omc_render::TruckModel], lamps: &[Vec<Lamp>], mut upload: impl FnMut(usize, usize, Option<(&[f32], &[f32])>)) {
         if self.seed == 0 {
             self.seed = 0x9e37_79b9_7f4a_7c15;
         }
@@ -226,6 +299,8 @@ impl BodyDents {
         for (i, view) in views.iter().enumerate() {
             let model = models.get(i).copied().unwrap_or(0);
             let Some(truck) = trucks.get(model) else { continue };
+            let list = lamps.get(model).map_or(&[][..], |l| l);
+            let mut changed = false;
             if self.bodies[i].as_ref().is_none_or(|b| b.model != model) {
                 self.bodies[i] = Some(Body {
                     model,
@@ -235,7 +310,10 @@ impl BodyDents {
                     applied: [0; DAMAGE_ZONES],
                     dented: false,
                     knocks: Vec::new(),
+                    parts: PartsState::default(),
+                    flags: Vec::new(),
                 });
+                changed = true;
             }
             let mut body = self.bodies[i].take().expect("the body");
             if body.repairs != view.repairs {
@@ -246,40 +324,69 @@ impl BodyDents {
                     body.positions.clone_from(&truck.body.positions);
                     body.normals.clone_from(&truck.body.normals);
                     body.dented = false;
-                    upload(i, model, None);
+                    changed = true;
                 }
             }
+            // The parts before the dents: one that is off takes none (race.js).
+            let now = parts.get(i).copied().flatten().unwrap_or_default();
+            changed |= now != body.parts;
+            body.parts = now;
             let mut moved = false;
             for z in 0..DAMAGE_ZONES {
                 let (count, level) = view.dents[z];
                 while body.applied[z] < count {
                     body.applied[z] += 1;
-                    moved |= self.dent(&mut body.positions, truck, z as u32 + 1, level);
+                    moved |= self.dent(&mut body.positions, truck, body.parts.off, z as u32 + 1, level);
                     self.knock(&mut body.knocks, lamps.get(model).map(|l| l.as_slice()).unwrap_or(&[]), truck, z as u32 + 1);
                 }
             }
             if moved {
                 body.dented = true;
-                smooth(&body.positions, &mut body.normals);
-                upload(i, model, Some((&body.positions, &body.normals)));
+                smooth(&body.positions, &mut body.normals, truck);
+                changed = true;
+            }
+            if changed || moved {
+                body.pose_lamps(truck, list);
+                body.pose_flags(truck);
+                body.upload(i, truck, &mut upload);
             }
             self.bodies[i] = Some(body);
         }
     }
 
-    /// `dent`: the body's vertices near the zone's hull point pushed in along the zone's direction.
-    /// Every dented body uploaded again (the race's, after a film showed its own on the same trucks).
-    pub fn reupload(&self, mut upload: impl FnMut(usize, usize, Option<(&[f32], &[f32])>)) {
+    /// Every body uploaded again (the race's, after a film showed its own on the same trucks).
+    pub fn reupload(&self, trucks: &[omc_render::TruckModel], mut upload: impl FnMut(usize, usize, Option<(&[f32], &[f32])>)) {
         for (i, b) in self.bodies.iter().enumerate() {
-            if let Some(b) = b {
-                upload(i, b.model, b.dented.then_some((b.positions.as_slice(), b.normals.as_slice())));
+            if let Some((b, truck)) = b.as_ref().and_then(|b| Some((b, trucks.get(b.model)?))) {
+                b.upload(i, truck, &mut upload);
             }
         }
     }
 
-    /// Truck `i`'s body's vertices where it is dented (none: as built), the scene's axes in its own frame.
+    /// Truck `i`'s parts off or hanging, by bit: they are not where `positions` has them.
+    pub fn away(&self, i: usize) -> u32 {
+        self.bodies.get(i).and_then(|b| b.as_ref()).map_or(0, |b| b.parts.off | b.parts.hanging)
+    }
+
+    /// Part `part` of truck `i` as it is dented (truck-object.js `partModel`), its places and normals; none as built.
+    pub fn part_as_dented(&self, i: usize, part: &omc_render::TruckPart) -> Option<(&[f32], &[f32])> {
+        let b = self.bodies.get(i)?.as_ref().filter(|b| b.dented)?;
+        let at = part.vertices.start as usize * 3..part.vertices.end as usize * 3;
+        Some((b.positions.get(at.clone())?, b.normals.get(at)?))
+    }
+
+    /// Truck `i`'s body's vertices where it is dented (none: as built), the scene's axes in its own frame, every part
+    /// where it was built (`away`).
     pub fn positions(&self, i: usize) -> Option<&[f32]> {
         self.bodies.get(i).and_then(|b| b.as_ref()).filter(|b| b.dented).map(|b| b.positions.as_slice())
+    }
+
+    /// Flag `k` of truck `i`, drawn as `truck`: its corner and its pole in body axes, none when it is gone with its part.
+    pub fn flag(&self, i: usize, truck: &omc_render::TruckModel, k: usize) -> Option<([f64; 3], [f64; 3])> {
+        match self.bodies.get(i).and_then(|b| b.as_ref()).and_then(|b| b.flags.get(k)) {
+            Some(place) => *place,
+            None => flag_of(truck, &truck.flags.get(k)?.spec, PartsState::default(), [0.0; 3]),
+        }
     }
 
     /// Truck `i`'s lamps' knocks so far, in the TRK's order (empty: as the TRK has them).
@@ -298,22 +405,67 @@ impl BodyDents {
         }
     }
 
-    fn dent(&mut self, positions: &mut [f32], truck: &omc_render::TruckModel, zone: u32, level: u32) -> bool {
+    /// `dent`: the body's vertices near the zone's hull point pushed in along the zone's direction, not those of the
+    /// parts that are off (`off`, by bit).
+    fn dent(&mut self, positions: &mut [f32], truck: &omc_render::TruckModel, off: u32, zone: u32, level: u32) -> bool {
         let Some(point) = truck.hull.get(zone as usize - 1) else { return false };
         let (radius, direction) = zone_dent(zone as usize);
         // Body axes to the model's scene frame: z is mirrored.
         let center = [point[0], point[1], -point[2]];
         let push = [direction[0], direction[1], -direction[2]];
         let mut rng = || self.random();
-        dent_vertices(positions, &center, &push, radius, level, &mut rng) > 0
+        // A destructible truck's parts bend more than its frame.
+        let (deep, seed) = (dent_units(level, 0.5) / MODEL_UNITS_PER_FT, (rng() * 2_147_483_647.0) as u32);
+        let mut moved = 0;
+        for (p, at) in pieces(truck, positions.len()).into_iter().enumerate() {
+            if p == 0 {
+                moved += dent_vertices(&mut positions[at], &center, &push, radius, level, &mut rng);
+            } else if off & (1 << (p - 1)) == 0 {
+                moved += crush_vertices(&mut positions[at.clone()], &truck.body.positions[at], center, push, radius, deep, level, seed);
+            }
+        }
+        moved > 0
     }
 }
 
-/// The body's normals smoothed again as a whole after a dent (`smoothNormals`, as the worker did).
-fn smooth(positions: &[f32], normals: &mut Vec<f32>) {
-    let mut n: Vec<f64> = normals.iter().map(|&v| v as f64).collect();
-    omc_assets::model::smooth_normals(&mut [(positions, &mut n)], omc_assets::model::SMOOTHING_CREASE_DEGREES);
-    *normals = n.into_iter().map(|v| v as f32).collect();
+/// A flag with the part it is on, as `flag_place` puts it.
+fn flag_of(truck: &omc_render::TruckModel, flag: &omc_rules::flag_cloth::FlagSpec, state: PartsState, shift: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+    omc_rules::flag_cloth::flag_place(flag, flag.part.and_then(|p| truck.destructible.get(p)).map(|p| (p.pivot, p.hinge)), state, shift)
+}
+
+/// A dent carries a lamp with it when the lamp sits within this of the body, feet (`LAMP_REACH_FT`).
+const LAMP_REACH_FT: f64 = 2.0;
+
+/// How far the dents have moved the body where a place on it was as `built` (`shiftAt`), body axes; nothing for a place
+/// off the body.
+fn shift_at(built: &[f32], now: &[f32], at: [f64; 3]) -> [f64; 3] {
+    let away = |v: &[f32; 3]| (f64::from(v[0]) - at[0]).powi(2) + (f64::from(v[1]) - at[1]).powi(2) + (f64::from(-v[2]) - at[2]).powi(2);
+    let nearest = built.as_chunks::<3>().0.iter().zip(now.as_chunks::<3>().0).map(|(b, n)| (away(b), b, n)).min_by(|a, b| a.0.total_cmp(&b.0));
+    match nearest {
+        Some((d, b, n)) if d <= LAMP_REACH_FT * LAMP_REACH_FT => [f64::from(n[0] - b[0]), f64::from(n[1] - b[1]), f64::from(b[2] - n[2])],
+        _ => [0.0; 3],
+    }
+}
+
+/// Where the body's own coordinates are in its mesh's `len`, then each part's.
+fn pieces(truck: &omc_render::TruckModel, len: usize) -> Vec<std::ops::Range<usize>> {
+    let own = truck.destructible.first().map_or(len, |p| p.vertices.start as usize * 3);
+    std::iter::once(0..own).chain(truck.destructible.iter().map(|p| p.vertices.start as usize * 3..p.vertices.end as usize * 3)).collect()
+}
+
+/// The body's normals smoothed again after a dent (`smoothNormals`, as the worker did): the frame as a whole and each
+/// part by itself, whose edge is an edge, on or off.
+fn smooth(positions: &[f32], normals: &mut [f32], truck: &omc_render::TruckModel) {
+    if normals.len() != positions.len() {
+        return;
+    }
+    for at in pieces(truck, positions.len()).into_iter().filter(|at| !at.is_empty()) {
+        let mut n: Vec<f64> = normals[at.clone()].iter().map(|&v| v as f64).collect();
+        omc_assets::model::smooth_normals(&mut [(&positions[at.clone()], &mut n)], omc_assets::model::SMOOTHING_CREASE_DEGREES);
+        for (to, v) in normals[at].iter_mut().zip(n) {
+            *to = v as f32;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -335,5 +487,78 @@ mod tests {
         d.command(CrashCommand::Adopt(vec![0, 3 << 2]));
         assert_eq!(d.views[1].dents[0].0, omc_rules::replay::DENT_STEPS);
         assert_eq!(d.codes()[1], 3 << 2);
+    }
+
+    /// A frame of one triangle and a hood of 0.5 ft squares' corners with a lamp on it, hinged at its back.
+    fn destructible() -> (omc_render::TruckModel, Vec<Lamp>) {
+        let mut positions = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        for i in 0..9 * 7 {
+            positions.extend([(i % 9) as f32 * 0.5 - 2.0, 2.0, -((i / 9) as f32 * 0.5 + 3.0)]);
+        }
+        let n = positions.len() as u32 / 3;
+        let normals = (0..n).flat_map(|_| [0.0, 1.0, 0.0]).collect();
+        let body = omc_render::SceneMesh { positions, normals, ..Default::default() };
+        let part = omc_render::TruckPart {
+            vertices: 3..n,
+            indices: 0..0,
+            pivot: [0.0, 2.0, 3.0],
+            hinge: Some(omc_rules::truck_parts::Hinge { axis: [1.0, 0.0, 0.0], angle: -std::f64::consts::FRAC_PI_2 }),
+            lights: vec![1],
+        };
+        let mut hull = vec![[90.0; 3]; 12];
+        hull[2] = [0.0, 2.0, 6.0];
+        let lamp = |pos| Lamp { pos, ..Default::default() };
+        (omc_render::TruckModel { body, hull, destructible: vec![part], ..Default::default() }, vec![lamp([0.0, 0.0, -9.0]), lamp([0.0, 2.0, 6.0])])
+    }
+
+    #[test]
+    fn a_part_hangs_goes_and_comes_back_with_its_lamp() {
+        let (truck, lamps) = destructible();
+        let (trucks, lamps) = ([truck], [lamps]);
+        let mut b = BodyDents::default();
+        let mut run = |parts: Option<PartsState>, view: DamageView| {
+            let mut sent = Vec::new();
+            b.update(&[view], &[parts], &[0], &trucks, &lamps, |_, _, body| sent.push(body.map(|(p, _)| p.to_vec())));
+            (sent, b.knocks(0).to_vec(), b.away(0))
+        };
+        let whole = DamageView::default();
+        let state = |off, hanging| Some(PartsState { off, hanging });
+        assert_eq!(run(state(0, 0), whole).0, [None], "first seen: as built");
+        assert!(run(state(0, 0), whole).0.is_empty(), "nothing new");
+        // Hanging: a point 3 ft ahead of the hinge is 3 ft over it, the frame where it was.
+        let (sent, knocks, away) = run(state(0, 1), whole);
+        let p = sent[0].as_ref().unwrap();
+        assert_eq!(p[..9], trucks[0].body.positions[..9]);
+        let tip = &p[(3 + 6 * 9) * 3..][..3];
+        assert!((tip[1] - 5.0).abs() < 1e-5 && (tip[2] + 3.0).abs() < 1e-5, "{tip:?}");
+        let at = knocks[1].place(&lamps[0][1]);
+        assert!((at[1] - 5.0).abs() < 1e-9 && (at[2] - 3.0).abs() < 1e-9 && knocks[0].hung.is_none());
+        assert_eq!(away, 1);
+        // Off: every vertex of it at one point, its lamp gone and the other left.
+        let (sent, knocks, _) = run(state(1, 0), whole);
+        assert!(sent[0].as_ref().unwrap()[9..].as_chunks::<3>().0.iter().all(|v| *v == [0.0, 2.0, -3.0]));
+        assert!(knocks[1].gone && !knocks[0].gone);
+        assert_eq!(omc_rules::truck_lights::lamps_left(&lamps[0], &knocks).len(), 1);
+        assert_eq!(run(state(0, 0), whole).0, [None], "repaired: as built");
+        assert!(!b.knocks(0)[1].gone);
+    }
+
+    #[test]
+    fn a_dent_bends_the_part_that_is_on_and_carries_its_lamp() {
+        let (truck, lamps) = destructible();
+        let (trucks, lamps) = ([truck], [lamps]);
+        let mut view = DamageView::default();
+        view.dents[2] = (6, 3);
+        let mut b = BodyDents::default();
+        b.update(&[view], &[Some(PartsState::default())], &[0], &trucks, &lamps, |_, _, _| {});
+        let part = trucks[0].destructible[0].clone();
+        let (now, _) = b.part_as_dented(0, &part).expect("dented");
+        let far = now.as_chunks::<3>().0.iter().zip(trucks[0].body.positions[9..].as_chunks::<3>().0).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
+        assert!(far > 1.5 && far < 2.51, "{far}");
+        assert!(b.knocks(0)[1].shift[1] < -0.5, "{:?}", b.knocks(0)[1].shift);
+        // One already off is left as it was.
+        let mut b = BodyDents::default();
+        b.update(&[view], &[Some(PartsState { off: 1, hanging: 0 })], &[0], &trucks, &lamps, |_, _, _| {});
+        assert!(b.part_as_dented(0, &part).is_none());
     }
 }

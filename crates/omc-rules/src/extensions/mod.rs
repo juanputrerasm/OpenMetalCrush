@@ -92,6 +92,8 @@ pub struct Manifest {
     pub combat_damage: bool,
     /// Wheels damage rides on it (`looseWheels`).
     pub loose_wheels: bool,
+    /// The trucks' size against their own (`truckScale`; Tiny trucks).
+    pub truck_scale: f64,
 }
 
 impl Manifest {
@@ -135,6 +137,7 @@ const BASE: Manifest = Manifest {
     watch_when_out: false,
     combat_damage: false,
     loose_wheels: false,
+    truck_scale: 1.0,
 };
 
 /// hockey.js `HOCKEY_TRACK`, `HOCKEY_WEATHER` (Snow: the lake is frozen) and `isHockeyTrack`.
@@ -173,11 +176,18 @@ pub const EXTENSIONS: &[Manifest] = &[
     Manifest { id: "freestyle", name: "Freestyle", length: length("minutes", "Minutes", 2, 1, 10), max_entrants: Some(1), ..BASE },
     // time-attack.js
     Manifest { id: "time-attack", name: "Time attack", length: None, accepts_track: track_kinds::has_checkpoints, keeps_race: true, max_entrants: Some(1), fixed_laps: Some(time_attack::TIME_ATTACK_LAPS), names: false, ..BASE },
+    // tiny.js
+    Manifest { id: "tiny", name: "Tiny trucks", length: length("laps", "Laps", DEFAULT_TINY_LAPS, 1, 99), accepts_track: track_kinds::has_checkpoints, keeps_race: true, truck_scale: TINY_SCALE, ..BASE },
 ];
+
+/// tiny.js: a tiny truck's size against its own. The track's own race otherwise, so it needs no runtime: the race hands
+/// the scale to the simulation (omc-sim `truck_scale`) and to what draws the trucks and places the cameras.
+pub const TINY_SCALE: f64 = 0.25;
+pub const DEFAULT_TINY_LAPS: u32 = 3;
 
 /// The modes whose rules and runtime are ported (Phase 7, docs/PARITY.md); the others are not offered in the menus,
 /// and a room's mode that is not here is raced as the track.
-pub const PORTED: &[&str] = &["race-rumble", "time-attack", "freestyle", "hockey", "soccer", "tag", "cops-robbers", "combat", "deathmatch"];
+pub const PORTED: &[&str] = &["race-rumble", "time-attack", "freestyle", "hockey", "soccer", "tag", "cops-robbers", "combat", "deathmatch", "tiny"];
 
 /// Whether a mode's rules and runtime are ported.
 pub fn is_ported(id: &str) -> bool {
@@ -197,6 +207,11 @@ pub fn available_extensions(tracks: &[CatalogTrack]) -> Vec<&'static Manifest> {
 /// Whether a mode fights with Combat's damage (`usesCombatDamage`).
 pub fn uses_combat_damage(id: &str) -> bool {
     extension_by_id(id).is_some_and(|e| e.combat_damage)
+}
+
+/// The size a mode's trucks are of their own (`extensionTruckScale`), 1 in any other race.
+pub fn extension_truck_scale(extension: Option<&Manifest>) -> f64 {
+    extension.map_or(1.0, |e| e.truck_scale)
 }
 
 /// Whether an id names a registered extension (`isExtensionMode`).
@@ -391,7 +406,11 @@ mod tests {
     #[test]
     fn the_races_screen_s_modes_and_their_length_box() {
         let ids: Vec<&str> = EXTENSIONS.iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["hockey", "soccer", "tag", "cops-robbers", "race-rumble", "combat", "deathmatch", "freestyle", "time-attack"]);
+        assert_eq!(ids, ["hockey", "soccer", "tag", "cops-robbers", "race-rumble", "combat", "deathmatch", "freestyle", "time-attack", "tiny"]);
+        // Tiny trucks (tests/tiny.test.mjs): the one mode that changes the trucks' size, over the track's own race.
+        let tiny = EXTENSIONS.iter().find(|e| e.id == "tiny").unwrap();
+        assert!(tiny.keeps_race && extension_truck_scale(Some(tiny)) == 0.25 && extension_truck_scale(None) == 1.0);
+        assert!(EXTENSIONS.iter().all(|e| e.id == "tiny" || e.truck_scale == 1.0));
         assert_eq!(length_label("circuit", "hockey"), "Goals");
         assert_eq!(length_label("circuit", "deathmatch"), "Minutes");
         assert_eq!(length_label("circuit", "freestyle"), "Minutes");

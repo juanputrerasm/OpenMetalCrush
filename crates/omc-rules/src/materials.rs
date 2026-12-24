@@ -89,6 +89,22 @@ pub enum SurfacePreset {
 }
 
 impl SurfacePreset {
+    /// How much of rain's shine ground of this matter holds, 0 to 1 (ground.wgsl `GroundMat::sheen`): earth, sand and
+    /// grass drink the rain and only darken, while water stands as a film on what does not let it in. It holds whatever
+    /// wet roughness a pack gives the ground.
+    pub fn rain_sheen(self) -> f32 {
+        match self {
+            Self::Dirt | Self::Sand | Self::Grass | Self::Foliage | Self::Fabric => 0.08,
+            Self::Snow | Self::Generic => 0.12,
+            Self::Wood | Self::Brick | Self::Rubber => 0.2,
+            Self::Rock | Self::Mud => 0.25,
+            Self::Concrete => 0.35,
+            Self::Asphalt => 0.45,
+            Self::RustedMetal => 0.5,
+            Self::AutomotivePaint | Self::PaintedMetal | Self::Chrome | Self::BrushedMetal | Self::Glass | Self::Ice | Self::Plastic | Self::EmissiveLamp => 1.0,
+        }
+    }
+
     /// Whether the preset is ground or the plain matter laid in it: dirt, grass, sand, mud, rock, concrete, asphalt,
     /// brick and wood. Ground of these kinds shares `GROUND_REFLECTANCE`.
     pub fn is_ground(self) -> bool {
@@ -951,6 +967,12 @@ impl MaterialLayerStack {
             out.clearcoat = out.clearcoat.max(0.65);
             out.roughness = out.roughness.min(0.32);
         }
+        // Custom Patch: legacy face flags and the generic cockpit plastic preset do not
+        // distinguish soft interior trim from metal. Resolve specific default cockpit
+        // materials before external pack overrides and map synthesis.
+        if let Some(layer) = default_cockpit_surface(q) {
+            out.apply(&layer, None);
+        }
         // Layer 2+: external user/community material layer packs in priority order.
         for (pack_idx, pack) in &self.packs {
             let mut matched = false;
@@ -997,6 +1019,58 @@ fn base_for_query(q: &MaterialQuery<'_>) -> ResolvedMaterial {
                 ResolvedMaterial::from_preset(SurfacePreset::Concrete)
             }
         }
+    }
+}
+
+/// Both default 3D cockpit exports share these textures. Other cockpit models,
+/// metalwork, gauges and any external material-pack overrides remain independent.
+fn default_cockpit_surface(q: &MaterialQuery<'_>) -> Option<MaterialLayer> {
+    if q.scope != MaterialScope::TruckCockpit {
+        return None;
+    }
+    let model = asset_stem(q.model?);
+    let stem = asset_stem(q.texture?);
+    if model == "_DEFAULT_CP" {
+        // Closed-cell protective padding on the cage, and the fibrous roof liner.
+        // The generic plastic preset gives them a clearcoat even without a shiny flag.
+        return match stem.as_str() {
+            "CPD_FOAM" | "CPD_ROOF" => Some(MaterialLayer {
+                preset: Some(SurfacePreset::Fabric),
+                roughness: Some(if stem == "CPD_FOAM" { 0.94 } else { 0.96 }),
+                metallic: Some(0.0),
+                clearcoat: Some(0.0),
+                reflectance: Some(0.32),
+                ..Default::default()
+            }),
+            _ => None,
+        };
+    }
+    if model != "_DEFAULT_CPW" {
+        return None;
+    }
+    match stem.as_str() {
+        // The granular, suede-like grip is matte rather than a lacquered plastic surface.
+        "CPD_GRIP" => Some(MaterialLayer {
+            preset: Some(SurfacePreset::Fabric),
+            roughness: Some(0.92),
+            metallic: Some(0.0),
+            clearcoat: Some(0.0),
+            reflectance: Some(0.32),
+            ..Default::default()
+        }),
+        // The spoke tubes already have a highlight painted into the texture. Retain a
+        // broad satin metal response, but no clear coat or narrow mirror-like sun glint.
+        "CPD_TUBE" | "CPD_PLATE" => Some(MaterialLayer {
+            preset: Some(SurfacePreset::PaintedMetal),
+            roughness: Some(if stem == "CPD_TUBE" { 0.72 } else { 0.80 }),
+            metallic: Some(0.18),
+            clearcoat: Some(0.0),
+            reflectance: Some(0.40),
+            normal_strength: Some(0.55),
+            detail_strength: Some(0.25),
+            ..Default::default()
+        }),
+        _ => None,
     }
 }
 
@@ -1155,6 +1229,76 @@ mod tests {
         assert_eq!(plain.preset, SurfacePreset::Concrete);
         let cutout = stack.resolve(&MaterialQuery { scope: MaterialScope::TrackModel, texture: Some("MTR02.RAW"), tty_value: Some(200), cutout: true, ..Default::default() });
         assert_eq!(cutout.preset, SurfacePreset::Foliage);
+    }
+
+    #[test]
+    fn default_cockpit_wheel_uses_matte_grip_and_satin_metal() {
+        let stack = MaterialLayerStack::new(Vec::new(), true);
+        let resolve = |model, texture, shiny| stack.resolve(&MaterialQuery {
+            scope: MaterialScope::TruckCockpit, model: Some(model), texture: Some(texture), shiny,
+            ..Default::default()
+        });
+        for shiny in [false, true] {
+            let grip = resolve("models/_default_cpw.bin", "CPD_GRIP.RAW", shiny);
+            assert_eq!(grip.preset, SurfacePreset::Fabric);
+            assert_eq!((grip.roughness, grip.metallic, grip.clearcoat), (0.92, 0.0, 0.0));
+            assert!(grip.dielectric_f0() < 0.02);
+            for (texture, roughness) in [("CPD_TUBE.RAW", 0.72), ("CPD_PLATE.PNG", 0.80)] {
+                let metal = resolve("_DEFAULT_CPW", texture, shiny);
+                assert_eq!(metal.preset, SurfacePreset::PaintedMetal);
+                assert_eq!((metal.roughness, metal.metallic, metal.clearcoat), (roughness, 0.18, 0.0));
+            }
+        }
+        // The same texture on a non-wheel model and a different wheel have the existing shiny hint.
+        assert_eq!(resolve("_DEFAULT_CP.BIN", "CPD_TUBE.RAW", true).clearcoat, 0.65);
+        assert_eq!(resolve("CUSTOM_WHEEL.BIN", "CPD_GRIP.RAW", true).clearcoat, 0.65);
+        // A user-authored material rule still takes priority.
+        let manifest = MaterialPackManifest::parse_json(r#"{
+            "format": "omc-material-layer", "version": 1, "name": "Wheel test",
+            "rules": [{"target": {"scope": "truck-cockpit", "model": "_DEFAULT_CPW", "texture": "CPD_GRIP"},
+                       "layer": {"roughness": 0.75}}]
+        }"#).unwrap();
+        let pack_stack = MaterialLayerStack::new(vec![manifest], true);
+        let grip = pack_stack.resolve(&MaterialQuery {
+            scope: MaterialScope::TruckCockpit, model: Some("_DEFAULT_CPW.BIN"), texture: Some("CPD_GRIP.RAW"),
+            shiny: true, ..Default::default()
+        });
+        assert_eq!(grip.roughness, 0.75);
+        assert_eq!(grip.clearcoat, 0.0);
+    }
+
+    #[test]
+    fn default_cockpit_headliner_and_padding_are_matte() {
+        let stack = MaterialLayerStack::new(Vec::new(), true);
+        for (texture, roughness) in [("CPD_FOAM.RAW", 0.94), ("CPD_ROOF.PNG", 0.96)] {
+            for shiny in [false, true] {
+                let q = MaterialQuery {
+                    scope: MaterialScope::TruckCockpit, model: Some("models/_default_cp.bin"),
+                    texture: Some(texture), shiny, ..Default::default()
+                };
+                let m = stack.resolve(&q);
+                assert_eq!(m.preset, SurfacePreset::Fabric);
+                assert_eq!((m.roughness, m.metallic, m.clearcoat), (roughness, 0.0, 0.0));
+                assert!(m.dielectric_f0() < 0.02);
+                assert_eq!(stack.resolve(&MaterialQuery { model: Some("CUSTOM_CAB.BIN"), ..q }).clearcoat,
+                    if shiny { 0.65 } else { 0.30 });
+            }
+        }
+        let tube = stack.resolve(&MaterialQuery {
+            scope: MaterialScope::TruckCockpit, model: Some("_DEFAULT_CP.BIN"), texture: Some("CPD_TUBE.RAW"),
+            shiny: true, ..Default::default()
+        });
+        assert_eq!(tube.clearcoat, 0.65);
+        let pack = MaterialPackManifest::parse_json(r#"{
+            "format": "omc-material-layer", "version": 1, "name": "Trim test",
+            "rules": [{"target": {"scope": "truck-cockpit", "model": "_DEFAULT_CP", "texture": "CPD_FOAM"},
+                       "layer": {"roughness": 0.80, "clearcoat": 0.12}}]
+        }"#).unwrap();
+        let m = MaterialLayerStack::new(vec![pack], true).resolve(&MaterialQuery {
+            scope: MaterialScope::TruckCockpit, model: Some("_DEFAULT_CP.BIN"), texture: Some("CPD_FOAM.RAW"),
+            ..Default::default()
+        });
+        assert_eq!((m.roughness, m.clearcoat), (0.80, 0.12));
     }
 
     #[test]
@@ -1352,6 +1496,16 @@ mod tests {
     fn manifest_rejects_wrong_format_or_future_version() {
         assert!(MaterialPackManifest::parse_json(r#"{"format":"wrong","version":1}"#).is_err());
         assert!(MaterialPackManifest::parse_json(r#"{"format":"omc-material-layer","version":99}"#).is_err());
+    }
+
+    #[test]
+    fn rain_shines_on_pavement_and_soaks_into_earth() {
+        use SurfacePreset::*;
+        for soft in [Dirt, Sand, Grass] {
+            assert!(soft.rain_sheen() <= 0.1 && soft.rain_sheen() < Rock.rain_sheen());
+        }
+        assert!(Rock.rain_sheen() < Concrete.rain_sheen() && Concrete.rain_sheen() < Asphalt.rain_sheen());
+        assert!(Asphalt.rain_sheen() < Ice.rain_sheen());
     }
 
     #[test]

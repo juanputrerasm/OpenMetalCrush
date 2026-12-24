@@ -20,10 +20,11 @@
 use crate::catalog::{CatalogTrack, CatalogTruck};
 use crate::profile::{Garage, DEFAULT_EVO_GARAGE};
 use crate::race_setup::Entrant;
+use crate::truck_files::{listed_truck, trk_twin};
 use openphotex::mtm::saved_game::{parse_mtm2_saved_game, write_mtm2_saved_game, Mtm2SavedCpxTruck, Mtm2SavedGame, Mtm2SavedTruck};
 use openphotex::mtm::sit::parse_mtm_sit_text;
 use openphotex::mtm::write::{replace_sit_vehicles, sit_triple, Mtm2SitTruck, Mtm2SitTruckState};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The world a SIT's feet wrap into, `parseMtmSit`'s default.
 const WORLD_FT: f64 = 8192.0;
@@ -131,6 +132,11 @@ pub fn race_index_of(track: &CatalogTrack, tracks: &[CatalogTrack]) -> usize {
     counted(tracks).position(|t| t.path == track.path || bare(&t.file) == file).unwrap_or(0)
 }
 
+/// A truck's file as the game's saves name it: a destructible truck's `.TRK` twin (`savedTruck`).
+fn saved_truck(file: &str) -> String {
+    trk_twin(&bare(file))
+}
+
 /// A JS number as a whole count: `Math.trunc`, negatives and NaN as 0.
 fn count(v: f64) -> u32 {
     if v.is_finite() && v > 0.0 { v.trunc() as u32 } else { 0 }
@@ -141,7 +147,7 @@ fn count(v: f64) -> u32 {
 pub fn saved_game_bytes(race: &SaveRace) -> Result<Vec<u8>, String> {
     let own = parse_mtm_sit_text(race.sit_text, &race.track.file, WORLD_FT);
     let grid: Vec<_> = own.trucks.iter().filter(|t| t.player_slot != Some(true)).collect();
-    let entrant_file = |i: usize| race.entrants.get(i).map(|e| bare(&e.file)).filter(|f| !f.is_empty());
+    let entrant_file = |i: usize| race.entrants.get(i).map(|e| saved_truck(&e.file)).filter(|f| !f.is_empty());
     let vehicles: Vec<Mtm2SitTruck> = race
         .saved
         .trucks
@@ -177,7 +183,7 @@ pub fn saved_game_bytes(race: &SaveRace) -> Result<Vec<u8>, String> {
     let sit = replace_sit_vehicles(race.sit_text, &vehicles, Some(&[race.saved.clock, race.saved.start_time, 0.0]))?;
     let player = race.entrants.iter().find(|e| e.player).or(race.entrants.first());
     let cpu = |file: &str| Mtm2SavedTruck {
-        file: bare(file),
+        file: saved_truck(file),
         tire_cut: CPU_SETUP.tire_cut as f64,
         suspension: CPU_SETUP.suspension as f64,
         transfer: CPU_SETUP.transfer as f64,
@@ -187,7 +193,7 @@ pub fn saved_game_bytes(race: &SaveRace) -> Result<Vec<u8>, String> {
         .iter()
         .map(|e| match (e.player, race.setup) {
             (true, Some(g)) => Mtm2SavedTruck {
-                file: bare(&e.file),
+                file: saved_truck(&e.file),
                 tire_cut: g.tire_cut as f64,
                 suspension: g.suspension as f64,
                 transfer: g.transfer_setting as f64,
@@ -198,7 +204,7 @@ pub fn saved_game_bytes(race: &SaveRace) -> Result<Vec<u8>, String> {
     // Community Patch 4 2.0.52.4's blocks (CP4_ENGINE_UPDATES.md 11): the `.SI3`'s name, and a `.CPX` race's state.
     let si3 = race.track.file.to_uppercase().ends_with(".SI3").then(|| race.track.file.to_uppercase());
     write_mtm2_saved_game(&Mtm2SavedGame {
-        player_truck: player.map(|e| bare(&e.file)).unwrap_or_default(),
+        player_truck: player.map(|e| saved_truck(&e.file)).unwrap_or_default(),
         race_index: race_index_of(race.track, race.tracks) as f64,
         laps: race.laps as f64,
         trucks,
@@ -239,12 +245,8 @@ pub fn read_saved_game(bytes: &[u8], tracks: &[CatalogTrack], trucks: &[CatalogT
             if i >= 0.0 && i.fract() == 0.0 { counted(tracks).nth(i as usize) } else { None }
         });
     let Some(named) = named else { return Err("The saved race's track is not installed.".into()) };
-    // `new Map(...)`: the last truck of a file wins.
-    let mut by_file: HashMap<String, &str> = HashMap::new();
-    for t in trucks {
-        by_file.insert(bare(&t.file), &t.file);
-    }
-    let Some(player) = by_file.get(&bare(&game.player_truck)).copied() else {
+    let file_of = |name: &str| listed_truck(trucks, &bare(name)).map(|t| t.file.as_str());
+    let Some(player) = file_of(&game.player_truck) else {
         return Err("The saved race's truck is not installed.".into());
     };
     let vehicles: Vec<_> = sit.trucks.iter().filter(|t| t.player_slot != Some(true)).collect();
@@ -261,7 +263,7 @@ pub fn read_saved_game(bytes: &[u8], tracks: &[CatalogTrack], trucks: &[CatalogT
     take(&game.player_truck, &mut order);
     let mut opponents: Vec<String> = Vec::new();
     for t in &game.trucks {
-        let Some(&file) = by_file.get(&bare(&t.file)) else { continue };
+        let Some(file) = file_of(&t.file) else { continue };
         if file == player || opponents.iter().any(|o| o == file) || opponents.len() >= 7 {
             continue;
         }

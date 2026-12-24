@@ -10,7 +10,7 @@
 //! - It names the TypeScript file it ports, and behaves as that file does, errors included.
 
 /// The TypeScript library version this crate matches.
-pub const TS_VERSION: &str = "1.7.6";
+pub const TS_VERSION: &str = "1.7.8";
 
 pub mod audio;
 pub mod cpr;

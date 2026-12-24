@@ -10,7 +10,7 @@ use super::combat_core::{CombatCore, CoreEvent};
 use super::loose_wheels_core::world_velocity;
 use super::party_common::{chase_field, chase_ramps, chase_water, drive_by_point, end_race, following, party_drivers, place_truck, ChaseField, PartyRandom, PATIENT_HEADWAY_S};
 use super::ExtensionRuntime;
-use crate::heli_flight::nearest_course_spot;
+use crate::heli_flight::{course_spot_behind, RESCUE_BEHIND_FT};
 use crate::rumble_ai::{drive_to_point, DriveOptions, RumbleDriver};
 use crate::session::Session;
 use omc_rules::extensions::combat::{adopt_rules, revive, running, wheels_on, CombatOptions};
@@ -160,7 +160,7 @@ impl DeathmatchRuntime {
             place_truck(s, &mut self.drivers, i, spot.pos, spot.heading);
         }
         revive(&mut self.core.c, i);
-        self.core.restore(i);
+        self.core.restore(s, i);
         self.respawns[i] += 1;
         self.down_at[i] = None;
         let now = CombatCore::clock(s);
@@ -246,13 +246,13 @@ impl ExtensionRuntime for DeathmatchRuntime {
         Some(self.heli_why_not(s, i).is_none())
     }
 
-    /// It sets the truck down on the nearest stretch of course, or upright where it is on a track without one.
+    /// It sets the truck down 200 ft back along the nearest stretch of course, or upright where it is on a track without one.
     fn heli_spot(&self, s: &Session, i: usize) -> Option<([f64; 3], f64)> {
         let st = &s.trucks[i].state;
         let ground = &s.world.ground;
         let driven = oriented_course(&s.world.course, false);
         Some(
-            nearest_course_spot(&driven, &st.pos, |x, z, _| ground.height(x, z), None)
+            course_spot_behind(&driven, &st.pos, RESCUE_BEHIND_FT, |x, z, _| ground.height(x, z), None)
                 .map(|c| (c.pos, c.heading))
                 .unwrap_or(([st.pos[0], ground.height(st.pos[0], st.pos[2]), st.pos[2]], st.euler[2])),
         )
@@ -494,7 +494,7 @@ impl ExtensionRuntime for DeathmatchRuntime {
             if rs > respawns[j] {
                 respawns[j] = rs;
                 revive(&mut core.c, j);
-                core.restore(j);
+                core.restore(s, j);
                 down_at[j] = None;
                 protect_until[j] = CombatCore::clock(s) + RESPAWN_PROTECT_S;
             }

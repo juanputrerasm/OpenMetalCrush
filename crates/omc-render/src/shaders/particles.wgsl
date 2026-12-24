@@ -6,8 +6,8 @@
 // Defines: SOFT, a puff reads the scene's depth and stops where the scene stands in it (through the lens), else its
 // square is hidden by what stands in front of it; LINEAR_OUT, the picture is light in half floats (the lens), else it is
 // encoded and blended as such (three.js's canvas); DEPTH_MS, the scene's depth has several samples a point.
-#import omc::view::view
-#import omc::light::{sun_light, ambient_light, tone}
+#import omc::view::{view, view_depth, air_shadow}
+#import omc::light::{sun_on_dust, ambient_light, tone}
 
 struct Over {
     // x, y: the picture drawn into, in points; z: how many of the scene's points one of it is across; w: the puffs' clock.
@@ -98,7 +98,29 @@ struct PuffOut {
     @location(4) ground: vec3<f32>,
     @location(5) drift: vec3<f32>,
     @location(6) veil: vec4<f32>,
+    // How much of the sun reaches it past the scene (the cascades), the same over the whole puff.
+    @location(7) sunlit: f32,
 };
+
+// How much of the sun reaches a puff past the scene, an OpenMetalCrush addition: read at its middle and at four points
+// half its radius out across the picture, so a puff on a shadow's edge is part lit. `up` is the way off the ground
+// under it and `height` how far its middle is over it: a point is kept over the ground, whose own shadow is under it.
+fn puff_sunlit(middle: vec3<f32>, radius: f32, up: vec3<f32>, height: f32) -> f32 {
+    let depth = view_depth(middle);
+    let r = over.right.xyz * radius * 0.5;
+    let u = over.up.xyz * radius * 0.5;
+    var out = array<vec3<f32>, 5>(vec3<f32>(0.0), r, -r, u, -u);
+    var lit = 0.0;
+    for (var k = 0; k < 5; k++) {
+        let over_ground = height + dot(up, out[k]);
+        let at = middle + out[k] + up * max(PUFF_CLEAR_FT - over_ground, 0.0);
+        lit += air_shadow(at, depth) * select(1.0, 2.0, k == 0);
+    }
+    return lit / 6.0;
+}
+
+// How far over the ground a puff's sun is read, at the least, feet.
+const PUFF_CLEAR_FT: f32 = 1.0;
 
 @vertex
 fn vs_puff(@builtin(vertex_index) vi: u32, p: PuffIn) -> PuffOut {
@@ -131,6 +153,7 @@ fn vs_puff(@builtin(vertex_index) vi: u32, p: PuffIn) -> PuffOut {
     o.ground = p.ground.xyz;
     o.drift = p.drift.xyz;
     o.veil = veil(dot(middle - eye, view.forward.xyz));
+    o.sunlit = puff_sunlit(middle, radius, p.ground.xyz, p.look.w);
     o.clip = view.view_proj * vec4<f32>(corner, 1.0);
     return o;
 }
@@ -196,8 +219,8 @@ fn fs_puff(i: PuffOut) -> @location(0) vec4<f32> {
     let sky = ambient_light(vec3<f32>(0.0, 1.0, 0.0)) / 3.14159265;
     let below = ambient_light(vec3<f32>(0.0, -1.0, 0.0)) / 3.14159265;
     var light = mix(below, sky, clamp(0.5 + high / 10.0, 0.0, 1.0));
-    // The sun: what of it gets through the puff to there, and how much of that the dust throws toward the eye (Henyey and
-    // Greenstein's, g = 0.35).
+    // The sun: what of it the scene and the puff let through to there, and how much of that the dust throws toward the
+    // eye (Henyey and Greenstein's, g = 0.35).
     let sun_way = view.sun.xyz;
     let si = inside * stretch;
     let s = sun_way * stretch;
@@ -206,7 +229,7 @@ fn fs_puff(i: PuffOut) -> @location(0) vec4<f32> {
     let sunward = -sb + sqrt(max(sb * sb - (dot(si, si) - 1.0) / sa, 0.0));
     let shade = exp(-2.5 * i.look.y * sunward / radius);
     let phase = 0.8775 / pow(1.1225 - 0.7 * dot(way, sun_way), 1.5);
-    light += sun_light() / 3.14159265 * (0.3 + 0.7 * shade) * (0.4 + 0.6 * phase);
+    light += sun_on_dust() / 3.14159265 * i.sunlit * (0.3 + 0.7 * shade) * (0.4 + 0.6 * phase);
     let lit = encode(tone(i.hue * light));
     let fogged = mix(lit, encode(i.veil.rgb), i.veil.a);
     return vec4<f32>(fogged, min(alpha, 1.0));
@@ -278,7 +301,7 @@ fn fs_streak(i: StreakOut) -> @location(0) vec4<f32> {
         discard;
     }
     // Lit from above, as something small in the open air is; a bubble's spark brighter.
-    let above = (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) + sun_light()) / 3.14159265;
+    let above = (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) + sun_on_dust()) / 3.14159265;
     let color = i.hue.rgb * mix(above, vec3<f32>(1.0), glow) * (1.0 + bubble * spark);
     var c = encode(tone(color));
     // Fog veils what is lit and dims what is its own light.

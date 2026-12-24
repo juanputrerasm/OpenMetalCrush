@@ -10,6 +10,15 @@ use openphotex::mtm::series::{parse_series, write_series, Series, SeriesRound, S
 use openphotex::mtm::trn::{parse_trn, write_trn, MtmTrn, MtmTrnEvent};
 use serde::{Deserialize, Serialize};
 
+/// What a tournament may race. A Summit Rumble since Community Patch 4 beta 0.55 hotfix 3 (CP4_EXE_ANALYSIS.md 25.3): its
+/// length in minutes goes where a circuit's laps do, and it scores by place, as a race.
+pub const TOURNAMENT_TYPES: [&str; 4] = ["circuit", "rally", "drag", "summit"];
+
+/// Whether an event of this type has a length: a circuit's laps, a Rumble's minutes.
+pub fn event_has_length(race_type: &str) -> bool {
+    matches!(race_type, "circuit" | "summit")
+}
+
 pub const MAX_EVENTS: usize = 16;
 pub const MAX_LAPS: u32 = 20;
 pub const MAX_TOURNAMENTS: usize = 16;
@@ -88,7 +97,7 @@ pub fn tournament_from_trn(trn: &MtmTrn, tracks: &[CatalogTrack], source: Option
             let up = e.file.to_uppercase();
             let track = tracks.iter().find(|t| t.file.to_uppercase() == up).or_else(|| tracks.iter().find(|t| stem_of(&t.file) == stem_of(&e.file)));
             let laps = match track {
-                Some(t) if t.race_type == "circuit" => {
+                Some(t) if event_has_length(&t.race_type) => {
                     let want = if e.laps > 0.0 { e.laps as u32 } else { t.default_laps.max(1) };
                     want.clamp(1, MAX_LAPS)
                 }
@@ -97,7 +106,7 @@ pub fn tournament_from_trn(trn: &MtmTrn, tracks: &[CatalogTrack], source: Option
             let problem = match track {
                 None => Some(format!("{} is not installed", e.file)),
                 Some(t) if t.free_roam_only || t.race_type == "freeroam" => Some(format!("{} has no race on it", t.name)),
-                Some(t) if !["circuit", "rally", "drag"].contains(&t.race_type.as_str()) => Some(format!("{} is not a circuit, a rally or a drag strip", t.name)),
+                Some(t) if !TOURNAMENT_TYPES.contains(&t.race_type.as_str()) => Some(format!("{} is not a circuit, a rally, a Rumble or a drag strip", t.name)),
                 _ => None,
             };
             TournamentEvent { file: e.file.clone(), laps, name: track.map(|t| t.name.clone()).unwrap_or_else(|| e.file.clone()), race_type: track.map(|t| t.race_type.clone()), problem }
@@ -113,7 +122,7 @@ pub fn trn_of(t: &Tournament) -> MtmTrn {
         name: t.name.clone(),
         description_file: t.description_file.clone(),
         has_drag: t.events.iter().any(|e| e.race_type.as_deref() == Some("drag")),
-        events: t.events.iter().map(|e| MtmTrnEvent { file: e.file.clone(), laps: if e.race_type.as_deref() == Some("circuit") { e.laps as f64 } else { 0.0 } }).collect(),
+        events: t.events.iter().map(|e| MtmTrnEvent { file: e.file.clone(), laps: if e.race_type.as_deref().is_some_and(event_has_length) { e.laps as f64 } else { 0.0 } }).collect(),
         warnings: Vec::new(),
     }
 }
@@ -404,6 +413,19 @@ mod tests {
         assert!(t.has_drag);
         let back = parse_trn_text(&write_trn(&trn_of(&t))).unwrap();
         assert_eq!(back, tri());
+    }
+
+    #[test]
+    fn a_rumble_is_an_event_of_some_minutes() {
+        let mut tracks = tracks();
+        tracks.push(CatalogTrack { file: "SUMMIT1.SIT".into(), name: "The Heights".into(), race_type: "summit".into(), default_laps: 5, ..Default::default() });
+        let mut m = tri();
+        m.events = vec![MtmTrnEvent { file: "SUMMIT1.SIT".into(), laps: 0.0 }, MtmTrnEvent { file: "SUMMIT1.SIT".into(), laps: 8.0 }];
+        m.has_drag = false;
+        let t = tournament_from_trn(&m, &tracks, None, false);
+        assert_eq!(t.events.iter().map(|e| (e.laps, e.problem.clone())).collect::<Vec<_>>(), [(5, None), (8, None)]);
+        assert_eq!(start_problem(&t, 5), None);
+        assert_eq!(trn_of(&t).events[1].laps, 8.0);
     }
 
     #[test]

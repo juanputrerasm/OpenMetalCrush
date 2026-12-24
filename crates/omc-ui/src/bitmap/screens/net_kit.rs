@@ -76,7 +76,7 @@ pub fn session_name(driver: &str) -> String {
 #[cfg(test)]
 pub mod test_support {
     //! A menu frame without the app: no art, a default player, the net view given.
-    use crate::bitmap::context::{Art, GameData, MenuAction, MenuContext, RaceConfig};
+    use crate::bitmap::context::{Art, GameData, MenuAction, MenuContext, RaceConfig, RaceResults};
     use crate::bitmap::draw::{DrawList, Image};
     use crate::bitmap::menus::Nav;
     use crate::bitmap::net::NetView;
@@ -119,6 +119,8 @@ pub mod test_support {
         pub data: GameData,
         pub catalog: Catalog,
         pub race_config: Option<RaceConfig>,
+        /// What the app hands the screens as the latest race's results.
+        pub results: Option<RaceResults>,
         pub now: f64,
         /// The message table the screens write in (English: none).
         pub strings: omc_rules::strings::Strings,
@@ -134,7 +136,7 @@ pub mod test_support {
 
     impl Harness {
         pub fn new() -> Harness {
-            Harness { state: UiState::default(), data: data(), catalog: Catalog::default(), race_config: None, now: 1000.0, strings: Default::default(), texts: Vec::new() }
+            Harness { state: UiState::default(), data: data(), catalog: Catalog::default(), race_config: None, results: None, now: 1000.0, strings: Default::default(), texts: Vec::new() }
         }
 
         /// Runs `f` with a context over the harness's state; the actions the screens asked for.
@@ -146,7 +148,7 @@ pub mod test_support {
                 catalog: &self.catalog,
                 data: &mut self.data,
                 race_config: &mut self.race_config,
-                results: None,
+                results: self.results.as_ref(),
                 product: ("OMC", "0"),
                 build: "b0",
                 fullscreen: false,

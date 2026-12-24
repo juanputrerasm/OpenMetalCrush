@@ -20,7 +20,7 @@ use omc_audio::world::{Emitter, HitInfo, WorldAudio, WorldAudioOptions};
 use omc_render::{CameraInput, TruckPose};
 use omc_rules::commentary_events::{WatchDrag, WatchFrame, WatchRace, WatchRaceTruck, WatchSound, WatchTire, WatchTruck, WatcherOptions};
 use omc_rules::ground_boxes::CoverTest;
-use omc_rules::sound_model::{cover_for, echo_taps, sound_range, EchoTap, ObjectHit, TireSound, TruckSound};
+use omc_rules::sound_model::{cover_for, echo_taps, sound_range, EchoTap, EngineSounds, ObjectHit, TireSound, TruckSound};
 use omc_rules::summit_sounds::SummitSounds;
 use omc_sim::session::Sound;
 use openphotex::mtm::sound::MtmAmbientSounds;
@@ -82,6 +82,8 @@ pub struct RaceSound {
     pub weather: i32,
     pub sit: String,
     pub drivers: Vec<CommentaryDriver>,
+    /// Each entrant's truck's own engine sounds (`.TR2`), none for the game's.
+    pub engine_sounds: Vec<Option<EngineSounds>>,
     pub checkpoints: usize,
     pub water_level: Option<f64>,
     pub cover: Option<CoverTest>,
@@ -110,16 +112,22 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
         .iter()
         .map(|o| Emitter { sit_index: o.sit_index, position_ft: o.position_ft, sound: o.sound.clone(), moving: o.moving, train: o.train, fall: o.fall })
         .collect();
-    // Each truck's name clips: its .TRK's "Wave File" names (the catalogue's `waves`).
-    let manifests = vfs.list(&[".TRK"]);
-    let waves_of = |file: &str| -> Vec<String> {
+    // Each truck's name clips: its manifest's "Wave File" names (the catalogue's `waves`), a .TR2 without any its .TRK
+    // twin's.
+    let manifests = vfs.list(&[".TRK", ".TR2"]);
+    let waves_in = |file: &str| -> Vec<String> {
         let key = openphotex::pod::pod_path_title(file).to_ascii_uppercase();
         let Some(hit) = manifests.iter().find(|h| openphotex::pod::pod_path_title(&h.path).eq_ignore_ascii_case(&key)) else { return Vec::new() };
         let Ok(bytes) = hit.mount.source.read(hit.entry) else { return Vec::new() };
         match openphotex::truck::manifest::parse_truck_manifest(&bytes, Some(&key)) {
-            openphotex::truck::manifest::TruckManifest::Mtm(m) => m.wave_files.clone(),
+            Ok(openphotex::truck::manifest::TruckManifest::Mtm(m)) => m.wave_files.clone(),
             _ => Vec::new(),
         }
+    };
+    let waves_of = |file: &str| {
+        let twin = omc_rules::truck_files::trk_twin(file);
+        let own = waves_in(file);
+        if own.is_empty() && twin != file { waves_in(&twin) } else { own }
     };
     let drivers = entrants
         .iter()
@@ -128,6 +136,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
             CommentaryDriver { name: name.clone(), truck, waves: waves_of(file) }
         })
         .collect();
+    let engine_sounds = entrants.iter().map(|(file, _)| build.render.trucks.iter().find(|t| t.file.eq_ignore_ascii_case(file)).and_then(|t| t.engine_sounds.clone())).collect();
     let (ra0, ra1) = (build.sim.ra0.as_deref(), build.sim.ra1.as_deref());
     RaceSound {
         vfs: Some(vfs.clone()),
@@ -140,6 +149,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
         weather,
         sit: openphotex::pod::pod_path_title(sit),
         drivers,
+        engine_sounds,
         checkpoints: build.sim.checkpoints.len(),
         water_level: build.sim.water_level_ft,
         cover: CoverTest::new(ra0, ra1, build.sim.ground_box_v6, build.sim.world_cells.max(1)),
@@ -227,6 +237,19 @@ impl GameSound {
         }
     }
 
+    /// A top-crush car crushed, heard from where it is: in a film dry, as its trucks are; in the race with its echoes and
+    /// lower from under water, as an object struck is (`TruckEvent::Hit`).
+    pub fn crunch(&mut self, c: &omc_rules::crush_effects::Crunch, film: bool) {
+        let name = omc_rules::crush_effects::CRUNCH_SOUND;
+        if film {
+            self.audio.play(name, &PlayOptions::gain(c.gain).rate(c.rate).at(Some(c.pos)).tag(omc_audio::mixer::TAG_REPLAY));
+        } else if let Some(r) = self.race.as_ref() {
+            let (under, echo) = (r.source_under(c.pos), r.echo_of(c.pos));
+            let mix = omc_rules::sound_model::underwater_mix(under, r.listener_under);
+            self.audio.play(name, &PlayOptions::gain(c.gain * mix.gain).rate(c.rate * mix.rate).at(Some(c.pos)).echo(&echo).tag(TAG_RACE));
+        }
+    }
+
     /// The race's instant replay plays over it: the race's trucks are hushed until it closes.
     pub fn mute_race_trucks(&mut self, on: bool) {
         if let Some(r) = self.race.as_mut() {
@@ -247,6 +270,7 @@ impl GameSound {
             }
         }
         let r = self.race.as_mut()?;
+        r.trucks.set_own_sounds(&mut self.audio, self.settings.truck_engine_sounds);
         r.frame(&mut self.audio, f)
     }
 
@@ -390,6 +414,12 @@ impl AppAudio {
         }
     }
 
+    /// A top-crush car crushed (OpenMTM2 world-audio.js `crunch`), in the race or in a replay's `film`.
+    pub fn crunch(&mut self, c: &omc_rules::crush_effects::Crunch, film: bool) {
+        let Some(s) = self.sound.as_mut() else { return };
+        s.crunch(c, film);
+    }
+
     pub fn horn(&mut self, pos: [f64; 3]) {
         if let Some(s) = self.sound.as_mut() {
             s.horn(pos);
@@ -421,13 +451,17 @@ impl AppAudio {
             s.mute_race_trucks(true);
         }
         let (c, l) = s.race_cues();
-        self.replay = Some(crate::replay::ReplayAudio::new(count, &s.settings, (c.as_deref(), l.as_deref())));
+        self.replay = Some(crate::replay::ReplayAudio::new(count, &s.settings, (c.as_deref(), l.as_deref()), s.race.as_ref().map(|r| r.engine_sounds.clone()).unwrap_or_default()));
     }
 
     /// A frame of film heard.
     pub fn hear_replay(&mut self, film: &crate::replay::FilmFrame) {
         if let (Some(r), Some(s)) = (self.replay.as_mut(), self.sound.as_mut()) {
-            r.hear(&mut s.audio, film);
+            let own = s.settings.truck_engine_sounds;
+            r.hear(&mut s.audio, film, own);
+        }
+        for c in &film.crunches {
+            self.crunch(c, true);
         }
         if film.thunder {
             self.thunder();
@@ -492,6 +526,8 @@ pub struct RaceFrame<'a> {
 /// The race's own sound (race.js between `createWorldAudio` and the cleanups).
 struct RaceAudio {
     trucks: TruckAudio,
+    /// The trucks' own engine sounds, for a replay of the race.
+    engine_sounds: Vec<Option<EngineSounds>>,
     world: WorldAudio,
     commentary: Option<RaceCommentary>,
     commentary_setup: Option<RaceCommentaryOptions>,
@@ -536,7 +572,8 @@ impl RaceAudio {
             watcher: WatcherOptions { player, sit: s.sit, hit_models: s.hit_models, hit_types: s.hit_types, ..Default::default() },
         });
         RaceAudio {
-            trucks: TruckAudio::new(count, player, opts, 0x7ec0_ffee),
+            trucks: TruckAudio::new(count, player, opts, 0x7ec0_ffee).with_engine_sounds(s.engine_sounds.clone()),
+            engine_sounds: s.engine_sounds,
             world,
             commentary: None,
             commentary_setup,

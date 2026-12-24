@@ -9,7 +9,7 @@
 //    bounded surface reflectance estimate derived from the lit scene color so dark rubber stays dark while painted
 //    bodies and shaded walls take rich color bleed.
 enable wgpu_ray_query;
-#import omc::post::{post, Quad, quad, t0, t1, t2, scene_depth}
+#import omc::post::{post, Quad, quad, t0, t1, t2, linear_sampler, scene_depth}
 #ifdef RTGI
 #import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
 #endif
@@ -97,10 +97,11 @@ fn rtgi_kept(world: vec3<f32>, dist: f32, p: vec2<i32>, uv: vec2<f32>, facing: f
     }
     let full = vec2<f32>(textureDimensions(scene_depth));
     let kept = vec2<i32>(textureDimensions(t0));
-    let f = (prev_uv * full - 0.5) * 0.5;
+    let scale = full / vec2<f32>(kept);
+    let f = prev_uv * vec2<f32>(kept) - 0.5 - 0.5 / scale;
     let base = vec2<i32>(floor(f));
     let w = f - floor(f);
-    let px = 2.0 / (abs(post.proj[1][1]) * full.y);
+    let px = 2.0 * scale.y / (abs(post.proj[1][1]) * full.y);
     var give = max(0.5, prev_dist * (0.04 + 4.0 * px / max(facing, 0.05)));
     if moving {
         give = give * 2.0 + 0.5;
@@ -129,7 +130,7 @@ fn rtgi_kept(world: vec3<f32>, dist: f32, p: vec2<i32>, uv: vec2<f32>, facing: f
 @fragment
 fn fs_rtgi(q: Quad) -> GiOut {
     let depth_size = vec2<i32>(textureDimensions(scene_depth));
-    let p = clamp(vec2<i32>(q.clip.xy) * 2, vec2<i32>(0), depth_size - 1);
+    let p = clamp(vec2<i32>(floor(q.uv * vec2<f32>(depth_size))), vec2<i32>(0), depth_size - 1);
     let d = load_depth(p, depth_size);
     if d >= 0.99999 {
         return GiOut(vec4<f32>(0.0), vec4<f32>(1.0e5, 0.0, 0.0, 1.0));
@@ -214,25 +215,13 @@ fn fs_rtgi_apply(q: Quad) -> @location(0) vec4<f32> {
         return scene;
     }
     let z_center = max(-view_pos(q.uv, d).z, 0.1);
-    let gi_size = vec2<i32>(textureDimensions(t1));
-    let base = vec2<i32>(floor(q.uv * vec2<f32>(gi_size) - 0.5));
     let depth_sigma = max(0.35, z_center * 0.04);
-
-    var gi_sum = vec3<f32>(0.0);
-    var w_sum = 0.0;
-    for (var j = -1; j <= 2; j++) {
-        for (var i = -1; i <= 2; i++) {
-            let sp = clamp(base + vec2<i32>(i, j), vec2<i32>(0), gi_size - 1);
-            let gi_val = textureLoad(t1, sp, 0).rgb;
-            let sample_z = textureLoad(t2, sp, 0).r;
-            let dz = abs(sample_z - z_center) / depth_sigma;
-            let spatial_d2 = f32(i * i + j * j);
-            let w = exp(-dz * dz * 1.5 - spatial_d2 * 0.25);
-            gi_sum += gi_val * w;
-            w_sum += w;
-        }
-    }
-    let gi = select(vec3<f32>(0.0), gi_sum / w_sum, w_sum > 1e-4);
+    // Hardware-filtered bilinear upsample of the coarse GI picture, gated by the reprojected depth so colours do not
+    // bleed across strong depth discontinuities. Two texture samples per output pixel instead of sixteen.
+    let gi_sample = textureSampleLevel(t1, linear_sampler, q.uv, 0.0).rgb;
+    let sample_z = textureSampleLevel(t2, linear_sampler, q.uv, 0.0).r;
+    let dz = abs(sample_z - z_center) / depth_sigma;
+    let gi = gi_sample * exp(-dz * dz * 1.5);
 
     // Bounded reflectance proxy from the lit scene color so dark surfaces (tires) stay dark while painted bodies and
     // shaded walls take rich bounce color without requiring an extra albedo G-buffer.

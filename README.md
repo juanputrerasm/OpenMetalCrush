@@ -42,7 +42,7 @@ Each release carries the version of the OpenMTM2 release it matches, feature for
 - **POD manager and Kpodman lite:** the mounted and unmounted PODs with the tracks, trucks and conflicts each holds,
   saved POD lists, mtm2.com's catalog, and `POD.INI` written for you with a backup.
 - **Menus:** OpenMTM2's modern menus or the classic MTM2 skin, the Monster Manual, English and Spanish.
-- **Controls:** keyboard, mouse and gamepads with rumble, every action rebindable.
+- **Controls:** keyboard, mouse, steering wheels and gamepads with rumble, every action rebindable.
 
 ### Why a desktop version
 

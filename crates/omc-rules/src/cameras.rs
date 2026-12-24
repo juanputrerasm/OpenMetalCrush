@@ -425,6 +425,9 @@ pub struct ChaseOptions<'a> {
     pub matrix: Option<[f64; 9]>,
     /// "Follow the slope": the camera keeps its angle to the truck up and down hills (needs `matrix`).
     pub follow_slope: bool,
+    /// The truck's size against its own (Tiny trucks): seen from that share of the distance, aimed at that share of the
+    /// height.
+    pub truck_scale: f64,
 }
 
 impl Default for ChaseOptions<'_> {
@@ -442,6 +445,7 @@ impl Default for ChaseOptions<'_> {
             surfaces: None,
             matrix: None,
             follow_slope: false,
+            truck_scale: 1.0,
         }
     }
 }
@@ -503,13 +507,15 @@ impl ChaseCamera {
         self.heading = Some(heading);
         let mut pos = pos;
         if m.aim_ft != 0.0 {
-            pos[1] += m.aim_ft;
+            pos[1] += m.aim_ft * o.truck_scale;
         }
         // A view that looks ahead of the truck (MTM1's Goodyear Blimp) stands over that point instead.
         if m.ahead_ft != 0.0 {
-            pos = [pos[0] + yaw.sin() * m.ahead_ft, pos[1], pos[2] + yaw.cos() * m.ahead_ft];
+            let ahead = m.ahead_ft * o.truck_scale;
+            pos = [pos[0] + yaw.sin() * ahead, pos[1], pos[2] + yaw.cos() * ahead];
         }
-        let mut dist = (m.dist / 256.0) * o.scale;
+        let scale = o.scale * o.truck_scale;
+        let mut dist = (m.dist / 256.0) * scale;
         let mut zoom = None;
         if m.inertia {
             // Eased, about a second to settle.
@@ -519,7 +525,7 @@ impl ChaseCamera {
             i.0 += (want.0 - i.0) * k;
             i.1 += (want.1 - i.1) * k;
             self.inertia = Some(i);
-            dist = i.0 * o.scale;
+            dist = i.0 * scale;
             zoom = Some(i.1);
         }
         let mut evo_pitch = 0.0;
@@ -531,7 +537,7 @@ impl ChaseCamera {
             };
             self.evo_share = Some(s);
             let back = EVO_INERTIA_REACH * s + EVO_INERTIA_BASE;
-            dist = back.hypot(EVO_INERTIA_HEAD_FT) * o.scale;
+            dist = back.hypot(EVO_INERTIA_HEAD_FT) * scale;
             evo_pitch = EVO_INERTIA_HEAD_FT.atan2(back);
         }
         let look = o.look.unwrap_or_default();
@@ -894,6 +900,17 @@ mod tests {
                 // At 4 per second the first frame closes 1/15 of the five-degree gap.
                 near((cam.heading.unwrap() - heading).to_degrees(), sign * 5.0 / 15.0, 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn a_tiny_truck_is_seen_from_a_quarter_of_the_distance() {
+        // tests/tiny.test.mjs
+        let flat = |_: f64, _: f64| -1000.0;
+        let at = |s: f64| ChaseCamera::new().update(1, [0.0; 3], 0.0, &flat, 0.1, &ChaseOptions { truck_scale: s, ..plain() }).unwrap().position;
+        let (full, tiny) = (at(1.0), at(0.25));
+        for k in 0..3 {
+            assert!((tiny[k] - full[k] / 4.0).abs() < 1e-6, "{tiny:?} against {full:?}");
         }
     }
 

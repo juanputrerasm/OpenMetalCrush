@@ -77,6 +77,10 @@ pub struct SitBox {
     pub fog: Option<SitFog>,
     /// The `F` block's data line as written, field by field, on any box that carries one.
     pub fog_fields: Option<Vec<f64>>,
+    /// A modern ramp's `M` block (Community Patch 4, "Mramp front,centre,rear" right after `p,q,r`): the launch values
+    /// in percent, as the engine reads them. Absent on a ramp without the block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modern_ramp: Option<[f64; 3]>,
     /// Top-crush parts: which record they came from, and which part they are.
     pub crush_group: Option<f64>,
     pub crush_role: Option<CrushRole>,
@@ -669,6 +673,7 @@ fn parse_box_block(lines: &[&str], block_start: usize, is_ramp: bool, world_ft: 
         light_fields: None,
         fog: None,
         fog_fields: None,
+        modern_ramp: None,
         crush_group: None,
         crush_role: None,
     };
@@ -733,12 +738,41 @@ fn parse_box_block(lines: &[&str], block_start: usize, is_ramp: bool, world_ft: 
     }
     if let Some(at) = find("p,q,r").filter(|&at| at + 1 < end) {
         b.rates = Some(parse_float_triplet(lines[at + 1]));
+        // The engine peeks one character after p,q,r: 'M' is a modern ramp's block, '*' the next record.
+        if is_ramp && at + 2 < end && lines[at + 2].starts_with('M') {
+            b.modern_ramp = Some(parse_sit_modern_ramp(if at + 3 < end { lines[at + 3] } else { "" }));
+        }
     }
     // Type 10 objects ("moving - use bvel") travel along it: TPARK's train. Type 13 (Community Patch 3) too.
     if let Some(v) = find("bvel").and_then(next) {
         b.bvel = Some(parse_float_triplet(v));
     }
     b
+}
+
+/// The modern ramp block's header line (Community Patch 4). `SIT_MODERN_RAMP_HEADER`.
+pub const SIT_MODERN_RAMP_HEADER: &str = "Mramp front,centre,rear";
+/// A modern ramp's value: its range and what a missing or unreadable one means.
+pub const SIT_MODERN_RAMP_MIN: f64 = 0.0;
+pub const SIT_MODERN_RAMP_MAX: f64 = 300.0;
+pub const SIT_MODERN_RAMP_DEFAULT: f64 = 100.0;
+
+/// The line after "Mramp front,centre,rear": "150" is [150, 100, 100], "999,-5,50" is [300, 0, 50]. `parseSitModernRamp`.
+pub fn parse_sit_modern_ramp(line: &str) -> [f64; 3] {
+    let mut fields = line.split(',');
+    [(); 3].map(|()| {
+        let s = fields.next().unwrap_or("").trim_start_matches([' ', '\t']);
+        let (sign, digits) = match s.as_bytes().first() {
+            Some(b'-') => (-1.0, &s[1..]),
+            Some(b'+') => (1.0, &s[1..]),
+            _ => (1.0, s),
+        };
+        let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+        match digits[..n].parse::<f64>() {
+            Ok(v) => (sign * v).clamp(SIT_MODERN_RAMP_MIN, SIT_MODERN_RAMP_MAX),
+            Err(_) => SIT_MODERN_RAMP_DEFAULT,
+        }
+    })
 }
 
 /*
@@ -834,6 +868,7 @@ fn parse_top_crush_section(lines: &[&str], boxes: &mut Vec<SitBox>, cars: &mut V
                     light_fields: None,
                     fog: None,
                     fog_fields: None,
+                    modern_ramp: None,
                     crush_group: Some(i),
                     crush_role: Some(role),
                 }
@@ -1356,6 +1391,14 @@ pub use crate::js::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modern_ramp_values() {
+        assert_eq!(parse_sit_modern_ramp("150"), [150.0, 100.0, 100.0]);
+        assert_eq!(parse_sit_modern_ramp("999,-5,50"), [300.0, 0.0, 50.0]);
+        assert_eq!(parse_sit_modern_ramp(" 7x, ,\t+8"), [7.0, 100.0, 8.0]);
+        assert_eq!(parse_sit_modern_ramp(""), [100.0; 3]);
+    }
 
     #[test]
     fn js_number_parsing() {

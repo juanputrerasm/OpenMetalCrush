@@ -173,6 +173,8 @@ pub struct HudState<'a> {
     /// The player's transfer case for the indicator over the gear strip (race.js `driveHud`): Some only for a 4x4
     /// Evolution vehicle under Evo physics, out of the free camera.
     pub drive: Option<i32>,
+    /// The player's Evolution vehicle's engine counters over that, with the gauges (race.js `engineHuds`).
+    pub engine: Option<&'a omc_rules::evo_engine::Figures>,
     pub steer: f64,
     /// The view: 0 is the cockpit.
     pub view: u32,
@@ -200,10 +202,24 @@ pub struct HudState<'a> {
     pub race_skill: (&'a str, &'a str),
     /// Extra lines in the top left (GOLD's FRAME and Z mode panels), and the fly camera's list of keys.
     pub overlay: &'a [String],
+    /// The latest distance or FOV zoom, immediately visible below the chat feed.
+    pub zoom_readout: Option<&'a str>,
     /// The 3D cockpit is shown in place of the 2D one.
     pub cockpit3d: bool,
     /// Where the mirror's picture goes, `[x, y, w, h]` window pixels, and its size in texels.
     pub mirror: Option<([f32; 4], [u32; 2])>,
+}
+
+/// Chase-style instruments replace a missing dashboard, not a rendered 3D cab.
+/// The G cycle remains full cockpit (0), overlay gauges (1), and neither (2).
+fn overlay_gauges_visible(flying: bool, cockpit3d: bool, cockpit_view: bool, mode: u32, has_2d: bool, dashboard: bool) -> bool {
+    if flying || cockpit3d {
+        false
+    } else if cockpit_view {
+        mode == 1 || mode == 0 && !has_2d
+    } else {
+        dashboard
+    }
 }
 
 /// The HUD's state between frames: the caption's message, the OpenMTM2 map's eased turn and zoom, the classic
@@ -275,10 +291,12 @@ impl RaceHud {
             }
             self.map(&mut c, &art, s);
             name_tags(&mut c, &art, s);
-            // A flown camera (a fly-by, a watched race's free camera) sits in no truck: no gauges (user 2026-12-17).
-            let gauges_on = if s.flying { false } else if cockpit_view { s.cockpit_mode == 1 || art.cockpit.as_ref().is_none_or(|c| c.layout.is_none()) && s.cockpit_mode == 0 } else { s.settings.dashboard };
+            // Use the actual rendered cockpit, even for a FreePack truck without any 2D dashboard art.
+            let has_2d = art.cockpit.as_ref().is_some_and(|c| c.layout.is_some());
+            let gauges_on = overlay_gauges_visible(s.flying, s.cockpit3d, cockpit_view, s.cockpit_mode, has_2d, s.settings.dashboard);
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
+                engine_hud(&mut c, &art, s, text_scale);
             }
             drive_hud(&mut c, &art, s, text_scale);
             // The finder in every view while the cockpit art is loaded (race.js `cockpit.setFinder`, the `.race-finder`
@@ -301,6 +319,9 @@ impl RaceHud {
         }
         for (i, line) in s.overlay.iter().enumerate() {
             hud.texts.push(text(line.clone(), [16.0, 160.0 + i as f32 * 18.0], 15.0, WHITE, Anchor::TopLeft));
+        }
+        if let Some(zoom) = s.zoom_readout {
+            hud.texts.push(text(zoom, [12.0, 10.0], 15.0, WHITE, Anchor::BottomLeft));
         }
         if let Some(f) = s.fps {
             hud.texts.push(text(format!("{f:.0} fps"), [12.0, 10.0], 14.0, WHITE, Anchor::TopRight));
@@ -343,6 +364,7 @@ impl RaceHud {
             instruments_on: false,
             gears: 0,
             drive: None,
+            engine: None,
             steer: 0.0,
             view: l.view,
             cockpit_mode: 0,
@@ -359,6 +381,7 @@ impl RaceHud {
             finishing: None,
             race_skill: ("", ""),
             overlay: &[],
+            zoom_readout: None,
             cockpit3d: false,
             mirror: None,
         };
@@ -866,6 +889,11 @@ fn timing_board(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     panel.draw(c, font, &rows, x, y);
 }
 
+/// Each engine board's width in font pixels, and the gap between them in 640 x 480 ones (race.js `ENGINE_BOARD_W`,
+/// `ENGINE_BOARD_GAP`).
+const ENGINE_BOARD_W: f64 = 118.0;
+const ENGINE_BOARD_GAP: f64 = 12.0;
+
 /// 4x4 Evolution's transfer case, as race.js names it (`DRIVE_MODES`): 0 2WD, 1 4WD High, 2 4WD Low.
 pub(crate) const DRIVE_MODES: [&str; 3] = ["2WD", "4WD High", "4WD Low"];
 
@@ -883,6 +911,21 @@ fn drive_hud(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let (w, h) = c_size(c);
     let [pw, _] = panel.size(font, &rows);
     panel.draw(c, font, &rows, ((w - pw) / 2.0).round(), (436.0 * h / 480.0).round());
+}
+
+/// An Evolution vehicle's engine counters over its drive mode (race.js `engineHuds`): two boards of two rows side by
+/// side in the middle, their feet on the drive mode's top, so that no figure moves another.
+fn engine_hud(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
+    let (Some(f), Some(font)) = (s.engine, art.hud.as_deref()) else { return };
+    let row = |label: &str, value: &str| Row { label: (s.tr)(label), value: Some(value.into()), middle: None, label_color: None, value_pieces: None };
+    let boards = [[row("Oil", &f.oil), row("Fuel", &f.fuel)], [row("Water", &f.water), row("Boost", &f.boost)]];
+    let panel = Panel { width: ENGINE_BOARD_W, scale, row_height: None, fit: false, color: HUD_GREY };
+    let (w, h) = c_size(c);
+    let (middle, foot, gap) = ((w / 2.0).round(), (436.0 * h / 480.0).round(), (ENGINE_BOARD_GAP * h / 480.0 / 2.0).round());
+    for (i, rows) in boards.iter().enumerate() {
+        let [bw, bh] = panel.size(font, rows);
+        panel.draw(c, font, rows, if i == 0 { middle - gap - bw } else { middle + gap }, foot - bh);
+    }
 }
 
 /// The chase view's gauges (race-gauges.js `set`).
@@ -1386,6 +1429,30 @@ fn results(hud: &mut Hud, r: &RaceView, names: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_cycle_respects_the_rendered_cockpit_not_the_art_pack() {
+        use super::overlay_gauges_visible;
+        // FreePack: a real 3D cab, without 2D artwork. Stock MTM2 has both.
+        for has_2d in [false, true] {
+            for dashboard in [false, true] {
+                assert!(!overlay_gauges_visible(false, true, true, 0, has_2d, dashboard));
+                assert!(overlay_gauges_visible(false, false, true, 1, has_2d, dashboard));
+                assert!(!overlay_gauges_visible(false, false, true, 2, has_2d, dashboard));
+            }
+        }
+        // A 2D-only cockpit or a truck without any dashboard keeps its fallback.
+        assert!(!overlay_gauges_visible(false, false, true, 0, true, true));
+        assert!(overlay_gauges_visible(false, false, true, 0, false, false));
+        // A chase camera still obeys the dashboard setting; free cameras have no gauges.
+        for mode in 0..3 {
+            assert!(overlay_gauges_visible(false, false, false, mode, false, true));
+            assert!(!overlay_gauges_visible(false, false, false, mode, false, false));
+            assert!(!overlay_gauges_visible(true, false, false, mode, false, true));
+        }
+        // A VR cab can be rendered independently of the desktop camera's view index.
+        assert!(!overlay_gauges_visible(false, true, false, 0, false, true));
+    }
+
     #[test]
     fn helipath_projects_the_drop_and_clips_behind_the_camera() {
         use super::*;

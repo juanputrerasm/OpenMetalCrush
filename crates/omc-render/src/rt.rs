@@ -43,24 +43,31 @@ pub const FIRST_BINDING: u32 = 20;
 pub const BEAM_BINDING: u32 = FIRST_BINDING + 7;
 pub const BEAM_SIDE: u32 = 256;
 pub const BEAM_MAX: usize = 64;
-/// The words before the maps (lamps.wgsl `LAMP_HEAD`): how many beams are mapped this frame, and how many of them (the
-/// first) light what they fall on.
+/// The words before the maps (lamps.wgsl `LAMP_HEAD`): the mapped beam count and one past the last mapped beam that
+/// lights what it falls on (individual beams may be disabled).
 const BEAM_HEAD: u64 = 4;
 
 /// A beam the maps are traced for (rt_beams.wgsl, lamps.wgsl `Beam`): its lamp and its own frame's axes in the scene
 /// (the beam along `z`); its shape (how far its light reaches, its lens's radius, the radius its light fills at that
 /// reach, as glow.rs `lamp_shaft` makes it, and the slope of its light, the widest way its map holds, glow.rs
-/// `shaft_frame`); its light (colour times strength; w 1 where it lights what it falls on: glow.rs `shaft_frame`).
+/// `shaft_frame`); its light (colour times strength; w 1 where it lights what it falls on, 2 where its own cockpit is shielded: glow.rs `shaft_frame`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BeamFrame {
+    /// xyz: lens center; w: visible shaft reach, independent of the surface reach.
     pub lamp: [f32; 4],
     pub x: [f32; 4],
     pub y: [f32; 4],
+    /// xyz: beam direction; w: native surface normalization distance (0 uses the current reach).
     pub z: [f32; 4],
     pub shape: [f32; 4],
     pub light: [f32; 4],
 }
+/// The surface-light loop must include later enabled lamps even when an earlier mapped beam is air-only.
+pub(crate) fn surface_light_end(beams: &[BeamFrame]) -> usize {
+    beams.iter().rposition(|b| b.light[3] >= 0.5).map_or(0, |i| i + 1)
+}
+
 /// A vertex's bytes (renderer.rs `Vertex`); its position is its first 12.
 const VERTEX_BYTES: u64 = 48;
 /// The world's copies (renderer.rs `WORLD_COPIES`).
@@ -202,11 +209,13 @@ impl Model {
 }
 
 /// A truck model's parts' models (none where a part has nothing solid), and where its body's vertices start.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TruckModels {
     pub body: Option<usize>,
     pub wheels: [Option<usize>; 4],
     pub axles: [Option<usize>; 2],
+    /// A destructible truck's parts, for when they are loose (as built: a dent does not show in the rays).
+    pub parts: Vec<Option<usize>>,
     pub body_first_vertex: u32,
 }
 
@@ -219,6 +228,8 @@ pub enum RtPart {
     Dented { truck: usize, model: usize },
     Wheel { model: usize, wheel: usize },
     Axle { model: usize, axle: usize },
+    /// A part that came off a destructible truck.
+    Part { model: usize, part: usize },
     /// A recovery helicopter's airframe.
     Heli,
 }
@@ -794,7 +805,7 @@ impl RtScene {
     /// mapped: the first of `beams`.
     pub fn trace_beams(&self, q: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, beams: &[BeamFrame], timer: Option<&crate::timing::GpuTimer>) -> usize {
         let n = if self.beams.is_some() { beams.len().min(BEAM_MAX) } else { 0 };
-        let lighting = beams[..n].iter().take_while(|b| b.light[3] >= 0.5).count();
+        let lighting = surface_light_end(&beams[..n]);
         q.write_buffer(&self.beam_map, 0, bytemuck::cast_slice(&[n as u32, lighting as u32]));
         let Some(p) = self.beams.as_ref().filter(|_| n > 0) else { return 0 };
         q.write_buffer(&self.beam_records, 0, bytemuck::cast_slice(&beams[..n]));
@@ -972,6 +983,7 @@ impl RtScene {
                 RtPart::Body { model } => self.trucks.get(model).and_then(|t| t.body),
                 RtPart::Wheel { model, wheel } => self.trucks.get(model).and_then(|t| t.wheels.get(wheel).copied().flatten()),
                 RtPart::Axle { model, axle } => self.trucks.get(model).and_then(|t| t.axles.get(axle).copied().flatten()),
+                RtPart::Part { model, part } => self.trucks.get(model).and_then(|t| t.parts.get(part).copied().flatten()),
                 RtPart::Heli => self.heli,
                 RtPart::Dented { truck, model } => {
                     let placed = match (self.dented.get(&truck), self.trucks.get(model).and_then(|t| t.body)) {

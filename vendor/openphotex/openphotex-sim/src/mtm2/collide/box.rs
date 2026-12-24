@@ -36,7 +36,7 @@ pub struct SimBox {
     pub radius: f64,
     /// The SIT box type, for a level box (-1 for a ground box).
     pub box_type: i32,
-    /// Stepped as a rigid body once something moves it: mass at least 1 (§14.15, §14.16).
+    /// Stepped as a rigid body once something moves it: any mass above 0 (§14.15, §14.16).
     pub dynamic: bool,
     /// Body velocity, rates (p, q, r) and angles (theta, phi, psi).
     pub bvel: [f64; 3],
@@ -96,7 +96,7 @@ pub fn create_box(pos: &[f64; 3], size: &[f64; 3], mass: f64, angles: &[f64; 3])
         mass,
         radius: hypot3(half[0], half[1], half[2]),
         box_type: -1,
-        dynamic: mass >= 1.0,
+        dynamic: mass > 0.0,
         bvel: [0.0; 3],
         rates: [0.0; 3],
         euler: *angles,

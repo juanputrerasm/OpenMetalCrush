@@ -2,6 +2,7 @@
 //! (`buildCatalog`) returns, which the menus and the race rules read. `omc-assets::catalog` builds them from the
 //! mounted archives; they are here so the pure rules (menu-data, race-setup, demo-pick, tournaments) can take them.
 
+use crate::truck_files::{listed_truck, truck_stem};
 use serde::{Deserialize, Serialize};
 
 /// A track, as `buildCatalog` lists it.
@@ -63,6 +64,10 @@ pub struct CatalogTruck {
     pub hidden: bool,
     /// An MTM1 truck an MTM2 truck of the same file shadows (offered only with "Keep MTM1 trucks apart").
     pub apart: bool,
+    /// A destructible truck (`.TR2`) with a `.TRK` beside it, for a game that knows no parts (docs of OpenMTM2,
+    /// DESTRUCTIBLE_TRUCKS.md).
+    #[serde(default)]
+    pub twin: bool,
 }
 
 impl CatalogTruck {
@@ -107,22 +112,14 @@ impl Catalog {
         self.tracks.iter().find(|t| t.file == file)
     }
 
+    /// The truck of this file, else the other one of its `.TRK` and `.TR2` pair (truck_files.rs).
     pub fn truck(&self, file: &str) -> Option<&CatalogTruck> {
-        self.trucks.iter().find(|t| t.file == file)
+        listed_truck(&self.trucks, file)
     }
 
-    /// The truck's name, or its file without `.TRK` when the catalogue does not have it.
+    /// The truck's name, or its file without the extension when the catalogue does not have it.
     pub fn truck_name(&self, file: &str) -> String {
-        let up = file.to_uppercase();
-        self.trucks.iter().find(|t| t.file.to_uppercase() == up).map(|t| t.name.clone()).unwrap_or_else(|| strip_trk(file))
-    }
-}
-
-fn strip_trk(file: &str) -> String {
-    if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".TRK") {
-        file[..file.len() - 4].to_string()
-    } else {
-        file.to_string()
+        self.truck(file).map(|t| t.name.clone()).unwrap_or_else(|| truck_stem(file).to_string())
     }
 }
 

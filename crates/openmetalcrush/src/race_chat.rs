@@ -345,6 +345,11 @@ impl RaceChat {
         self.tell(t(if on { "<<1>> is muted." } else { "<<1>> is no longer muted." }, &[name.to_string()]), settings);
     }
 
+    /// The wheel owns the right stick while the View button opens quick chat.
+    pub fn reserves_right_stick(&self, held: bool, driving: bool, settings: &Settings) -> bool {
+        self.wheel_open || (held && driving && !self.typing && self.options(settings).mode != "off")
+    }
+
     /// The gamepad's wheel (the frame loop's part): `pad` the pad's buttons and axes while the race is driven.
     pub fn pad(&mut self, pad: Option<(&[bool], &[f64])>, driving: bool, settings: &Settings, t: &dyn Fn(&str, &[String]) -> String) {
         let held = pad.is_some_and(|(b, _)| b.get(PAD_VIEW).copied().unwrap_or(false));

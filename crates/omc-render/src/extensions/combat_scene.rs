@@ -38,6 +38,8 @@ const PART_LIFE_S: f64 = 30.0;
 pub struct DrawnPose {
     pub pos: [f64; 3],
     pub matrix: [f64; 9],
+    /// The size it is drawn at against its own (Tiny trucks).
+    pub scale: f64,
 }
 
 /// A mode's say over a truck's wheels and axles (truck-object.js `setTire`, `setAxle`).
@@ -55,6 +57,16 @@ pub struct LooseTire {
     pub truck: usize,
     pub wheel: usize,
     pub model: Mat4,
+}
+
+/// A part that came off a destructible truck (OpenMTM2 `src/render/loose-parts.js`): its number in the simulation, the
+/// truck model and the part of it, and its matrix in the scene with the model's own frame (the pivot at the box).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoosePart {
+    pub id: u64,
+    pub model: usize,
+    pub part: usize,
+    pub matrix: Mat4,
 }
 
 /// A burst of the race's sparks (`effects.touch(truck, pos, steps, force, speed, flags, true)`), game feet.
@@ -174,6 +186,11 @@ fn f9(v: Option<&Value>) -> Option<[f64; 9]> {
 
 fn num(v: &Value, k: &str) -> Option<f64> {
     v.get(k).and_then(Value::as_f64)
+}
+
+/// A flat shard's matrix in the scene: where it is (game feet), how it is turned and its width and height.
+pub fn shard_matrix(pos: [f64; 3], angle: [f64; 3], size: [f64; 2]) -> [f32; 16] {
+    scene_matrix(pos, angle, Vec3::new(size[0] as f32, size[1] as f32, 1.0)).to_cols_array()
 }
 
 fn scene_matrix(pos: [f64; 3], angle: [f64; 3], scale: Vec3) -> Mat4 {
@@ -318,8 +335,8 @@ impl CombatScene {
                 if let (true, false, Some(pose)) = (lost[k], shown[k], input.poses.get(i).copied().flatten()) {
                     // The axle's middle: along the body's z to its hubs (about 6 ft each way), a little under the origin.
                     let m = pose.matrix;
-                    let z = if k == 0 { 6.0 } else { -6.0 };
-                    let at = near([pose.pos[0] + m[1] * -2.0 + m[2] * z, pose.pos[1] + m[4] * -2.0 + m[5] * z, pose.pos[2] + m[7] * -2.0 + m[8] * z]);
+                    let (y, z) = (-2.0 * pose.scale, if k == 0 { 6.0 } else { -6.0 } * pose.scale);
+                    let at = near([pose.pos[0] + m[1] * y + m[2] * z, pose.pos[1] + m[4] * y + m[5] * z, pose.pos[2] + m[7] * y + m[8] * z]);
                     self.axle_off(at, (i * 977 + k * 31 + 5) as u32, i, &mut out);
                 }
             }
@@ -391,7 +408,8 @@ impl CombatScene {
             let steps = 1u32.max((dt * 60.0 * 6.0).round() as u32);
             out.sparks.push(SparkTouch { truck: num(stub, "truck").unwrap_or(0.0) as usize, pos: near(f3(stub.get("pos")).unwrap_or([0.0; 3])), steps, force: 400.0 + speed * 20.0, speed });
         }
-        // A hurt engine smokes from under its hood; a wreck smokes on.
+        // A hurt engine smokes from the bed, over the rear axle (a monster truck's engine sits behind the cab); a wreck
+        // smokes on.
         if self.engine_timers.len() < trucks.len() {
             self.engine_timers.resize(trucks.len(), 0.0);
         }
@@ -401,7 +419,7 @@ impl CombatScene {
                 continue;
             }
             let m = pose.matrix;
-            let hood = [pose.pos[0] + m[1] * 2.5 + m[2] * 5.0, pose.pos[1] + m[4] * 2.5 + m[5] * 5.0, pose.pos[2] + m[7] * 2.5 + m[8] * 5.0];
+            let bed = [pose.pos[0] + m[1] * 2.5 - m[2] * 6.0, pose.pos[1] + m[4] * 2.5 - m[5] * 6.0, pose.pos[2] + m[7] * 2.5 - m[8] * 6.0];
             let since = self.wrecks.get(&i).copied();
             let wrecked = truck.get("wrecked").and_then(Value::as_bool).unwrap_or(false);
             let engine = num(truck, "engine").unwrap_or(1.0);
@@ -416,7 +434,7 @@ impl CombatScene {
             self.engine_timers[i] = 0.0;
             let black = wrecked || engine < SMOKE_BLACK;
             if !wrecked || since.is_some_and(|s| self.clock - s < WRECK_SMOKE_S) {
-                self.puff(hood, PuffSpec {
+                self.puff(bed, PuffSpec {
                     colour: if black { 0x1c1a19 } else { 0x9a9a9a },
                     size: if black { 3.0 } else { 2.2 },
                     grow: if wrecked { 9.0 } else { 5.0 },
@@ -428,7 +446,7 @@ impl CombatScene {
             }
             let flames = if wrecked { since.is_some_and(|s| self.clock - s < 8.0) } else { engine < FLAMES };
             if flames {
-                self.puff(hood, PuffSpec { colour: 0xff7a1a, size: 1.6, grow: 1.5, rise: 5.0, life: 0.45, opacity: 0.9, flame: true });
+                self.puff(bed, PuffSpec { colour: 0xff7a1a, size: 1.6, grow: 1.5, rise: 5.0, life: 0.45, opacity: 0.9, flame: true });
             }
         }
         // Debris flies, settles and fades.
@@ -506,7 +524,7 @@ mod tests {
     fn a_hit_throws_debris_and_sparks_and_a_lost_wheel_is_hidden() {
         let mut scene = CombatScene::new();
         let id9 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        let poses = [Some(DrawnPose { pos: [0.0, 5.0, 0.0], matrix: id9 })];
+        let poses = [Some(DrawnPose { pos: [0.0, 5.0, 0.0], matrix: id9, scale: 1.0 })];
         let near = |p: [f64; 3]| p;
         let floor = |_: f64, _: f64, _: f64| 0.0;
         let state = json!({ "mode": "combat", "trucks": [{ "wheels": [1, -1, 0.2, 1], "engine": 1, "wrecked": false }],
@@ -527,7 +545,7 @@ mod tests {
     fn a_wreck_smokes_and_tears_its_axles_off() {
         let mut scene = CombatScene::new();
         let id9 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        let poses = [Some(DrawnPose { pos: [0.0, 5.0, 0.0], matrix: id9 })];
+        let poses = [Some(DrawnPose { pos: [0.0, 5.0, 0.0], matrix: id9, scale: 1.0 })];
         let near = |p: [f64; 3]| p;
         let floor = |_: f64, _: f64, _: f64| 0.0;
         let state = json!({ "mode": "deathmatch", "trucks": [{ "wheels": [-1, -1, 1, 1], "engine": 0, "wrecked": true }], "log": [{ "id": 1, "kind": "wreck", "truck": 0 }] });

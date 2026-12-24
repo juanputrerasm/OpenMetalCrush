@@ -514,11 +514,17 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         lighting: if m.emissive { Lighting::Unlit } else { lit },
         depth_bias: false,
         frames,
+        frame_seconds: m.frame_seconds,
         weather_shade: false,
         // Foliage (`foliage`): a leaf or a blade of grass lit from behind, in sixteenths.
         translucency: (m.translucency * 16.0).round().clamp(0.0, 16.0) as u8,
         ..Default::default()
     };
+    // A part drawn at an opacity (the helicopter's rotors) blends by it; its keyed texels, at none, are left out by that
+    // alone (`modelMaterial` `faint`).
+    if let (Some(o), None) = (m.opacity, &m.material) {
+        return Material { color: [plain.color[0], plain.color[1], plain.color[2], (o * 255.0).round() as u8], cutout: false, blended: true, ..plain };
+    }
     let use_pbr = p.pbr.is_some() && look != Look::Classic && !p.backdrop;
     let Some(rec) = &m.material else {
         if use_pbr && plain.lighting != Lighting::Unlit {
@@ -707,6 +713,223 @@ fn mark_printed_selector(cab: &mut SceneMesh, order: &[usize], model: &Model, r:
     found
 }
 
+/// The default cab's auxiliary instruments share a 4x4 atlas with non-instrument art.
+fn default_atlas_triangle(cab: &SceneMesh, tri: &[u32]) -> (bool, bool) {
+    let in_box = |min: [f32; 3], max: [f32; 3]| tri.iter().all(|&i| {
+        let xyz = &cab.positions[i as usize * 3..i as usize * 3 + 3];
+        (0..3).all(|k| (min[k]..=max[k]).contains(&xyz[k]))
+    });
+    let tile = |u: usize, v: usize| tri.iter().all(|&i| {
+        let uv = &cab.uvs[i as usize * 2..i as usize * 2 + 2];
+        let inside = |x: f32, n: usize| ((n as f32 / 4.0)..=((n + 1) as f32 / 4.0)).contains(&x);
+        inside(uv[0], u) && inside(uv[1], v)
+    });
+    // Oil, water, volts, fuel, boost, transmission temperature and line pressure. Some of
+    // these tiles are reused elsewhere on the model, so require the actual instrument cluster.
+    let gauge = in_box([1.25, 2.0, -2.80], [2.25, 3.35, -2.30])
+        && (0..7).any(|i| tile(i % 4, i / 4));
+    // In the original cab the switch decal and metal are coplanar (raw Z=755).
+    // The later export already places the decal at 754, between the metal at 755
+    // and its front bracket at 753. Move only the old one; a whole legacy step
+    // would put the old decal on the bracket and the new one in front of it.
+    let switch = tile(3, 1) && in_box([-2.22, 2.54, -2.951], [-1.77, 2.91, -2.947]);
+    (gauge, switch)
+}
+
+/// Split the default atlas only at the instrument boundaries and lift its coplanar switch
+/// decals half a legacy vertex step (1/256 foot) towards the driver only on the old export.
+/// No POD edits, global depth bias or unrelated materials.
+/// Returns flags aligned with parts/order for the lamp-on cab variant.
+fn default_cab_details(cab: &mut SceneMesh, order: &mut Vec<usize>, model: &Model, r: &RenderData) -> Vec<bool> {
+    let is_atlas = |i: usize| {
+        let m = &model.meshes[i];
+        model.name.eq_ignore_ascii_case("_DEFAULT_CP.BIN")
+            && omc_assets::art::art_stem(&m.texture_name) == "CPD_ATLAS"
+            && m.texture.and_then(|id| r.textures.get(id)).is_some_and(|t| t.width == 1024 && t.height == 1024)
+    };
+    if !order.iter().copied().any(is_atlas) {
+        return vec![false; cab.parts.len()];
+    }
+    let indices = std::mem::take(&mut cab.indices);
+    let parts = std::mem::take(&mut cab.parts);
+    let original_order = std::mem::take(order);
+    let mut auxiliary = Vec::new();
+    for (part, i) in parts.into_iter().zip(original_order) {
+        let original = &indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+        let mut gauges = Vec::new();
+        let first = cab.indices.len() as u32;
+        if is_atlas(i) && part.material.texture.is_some() {
+            for tri in original.chunks_exact(3) {
+                let (gauge, switch) = default_atlas_triangle(cab, tri);
+                if switch {
+                    // The model converter provides separate vertices for each triangle/pass.
+                    // Scene Z is mirrored; the driver's eye is behind these switches, at greater Z.
+                    for &v in tri {
+                        cab.positions[v as usize * 3 + 2] += 1.0 / 256.0;
+                    }
+                }
+                if gauge { gauges.extend_from_slice(tri); } else { cab.indices.extend_from_slice(tri); }
+            }
+        } else {
+            cab.indices.extend_from_slice(original);
+        }
+        let count = cab.indices.len() as u32 - first;
+        if count > 0 {
+            cab.parts.push(MeshPart { first_index: first, index_count: count, ..part });
+            order.push(i);
+            auxiliary.push(false);
+        }
+        if !gauges.is_empty() {
+            cab.parts.push(MeshPart { first_index: cab.indices.len() as u32, index_count: gauges.len() as u32, ..part });
+            cab.indices.extend(gauges);
+            order.push(i);
+            auxiliary.push(true);
+        }
+    }
+    auxiliary
+}
+
+// The default cockpit BINs have magnify 65535 and R22 preserves both low vertex bits.
+// Convert scene feet back to their original integer coordinates for exact surface identification.
+const CAB_VERTEX_STEP: f32 = 65536.0 / (65535.0 * 256.0);
+fn cab_raw_vertex(p: &[f32]) -> [i32; 3] {
+    [(p[0] / CAB_VERTEX_STEP).round() as i32, (p[1] / CAB_VERTEX_STEP).round() as i32,
+        (-p[2] / CAB_VERTEX_STEP).round() as i32]
+}
+
+fn cab_raw_bounds(positions: &[f32], vertices: impl Iterator<Item = u32>) -> ([i32; 3], [i32; 3]) {
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for v in vertices {
+        let raw = cab_raw_vertex(&positions[v as usize * 3..][..3]);
+        for k in 0..3 { lo[k] = lo[k].min(raw[k]); hi[k] = hi[k].max(raw[k]); }
+    }
+    (lo, hi)
+}
+
+// Recover continuous physical pieces from this unindexed model. Moving an entire wire or
+// bezel rather than an individual face keeps its adjoining edges and smooth normals intact.
+fn cab_connected_pieces(positions: &[f32], indices: &[u32]) -> Vec<Vec<u32>> {
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i { p[i] = p[p[i]]; i = p[i]; }
+        i
+    }
+    let mut parents: Vec<_> = (0..indices.len() / 3).collect();
+    let mut at = std::collections::HashMap::new();
+    for (i, tri) in indices.chunks_exact(3).enumerate() {
+        for &v in tri {
+            let key = cab_raw_vertex(&positions[v as usize * 3..][..3]);
+            if let Some(&j) = at.get(&key) {
+                let a = root(&mut parents, i);
+                let b = root(&mut parents, j);
+                parents[a] = b;
+            } else { at.insert(key, i); }
+        }
+    }
+    let mut pieces = std::collections::BTreeMap::<usize, Vec<u32>>::new();
+    for (i, tri) in indices.chunks_exact(3).enumerate() {
+        pieces.entry(root(&mut parents, i)).or_default().extend_from_slice(tri);
+    }
+    pieces.into_values().collect()
+}
+
+/// The later default cab contains genuine coincident surfaces even at full BIN precision.
+/// Keep the source POD untouched, separating only recognised overlapping pieces at load time.
+/// No global depth bias, camera near-plane change, light or shadow setting changes.
+fn separate_default_cab_surfaces(cab: &mut SceneMesh, order: &[usize], auxiliary: &[bool], model: &Model) {
+    if !model.name.eq_ignore_ascii_case("_DEFAULT_CP.BIN") { return; }
+    let stem = |i: usize| omc_assets::art::art_stem(&model.meshes[i].texture_name);
+    let new_mesh = model.meshes.iter().filter(|m| omc_assets::art::art_stem(&m.texture_name) == "CPD_MESH")
+        .map(|m| m.positions.len() / 9).sum::<usize>() == 6810;
+    // Matching both the new wire count and all seven actual bezel component bounds protects other exports.
+    const NEW_GAUGES: [([i32; 3], [i32; 3]); 7] = [
+        ([329,725,665], [427,817,760]), ([408,744,631], [505,833,727]),
+        ([483,763,601], [576,845,696]), ([357,599,649], [456,696,748]),
+        ([432,620,614], [531,715,713]), ([507,649,591], [593,727,683]),
+        ([372,503,636], [474,606,738]),
+    ];
+    let mut edits: Vec<(Vec<u32>, usize, f32)> = Vec::new();
+    let mut bezels = Vec::new();
+    let mut recognised = [false; 7];
+    let mut dial_count = 0;
+    // Raw X and Y are the scene axes; raw Z is mirrored.
+    let in_bounds = |lo: [i32; 3], hi: [i32; 3], a: [i32; 3], b: [i32; 3]| {
+        (0..3).all(|k| lo[k] >= a[k] && hi[k] <= b[k])
+    };
+    for (k, (part, &i)) in cab.parts.iter().zip(order).enumerate() {
+        let indices = &cab.indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+        let name = stem(i);
+        if auxiliary.get(k).copied().unwrap_or(false) {
+            dial_count += indices.len() / 3;
+        }
+        if name == "CPD_GREY" || (new_mesh && name == "CPD_PLATE") {
+            for tri in indices.chunks_exact(3) {
+                let (lo, hi) = cab_raw_bounds(&cab.positions, tri.iter().copied());
+                let offset = if name == "CPD_GREY" && in_bounds(lo, hi, [-457,725,753], [-457,744,763]) {
+                    // The switch bracket covers the identical side face of the housing in both exports.
+                    0.5
+                } else if name == "CPD_PLATE" && in_bounds(lo, hi, [-696,769,452], [-696,1224,724]) {
+                    // Inner side-window plate and grey frame occupy the exact same plane.
+                    0.5
+                } else if name == "CPD_PLATE" && in_bounds(lo, hi, [-696,597,883], [-696,632,1024]) {
+                    // Its outer plate also overlaps the new roof panel.
+                    -0.5
+                } else { 0.0 };
+                if offset != 0.0 { edits.push((tri.to_vec(), 0, offset)); }
+            }
+        }
+        if new_mesh && (name == "CPD_MESH" || name == "CPD_TUBE") {
+            for piece in cab_connected_pieces(&cab.positions, indices) {
+                let (lo, hi) = cab_raw_bounds(&cab.positions, piece.iter().copied());
+                let span = std::array::from_fn::<_, 3, _>(|k| hi[k] - lo[k]);
+                if name == "CPD_TUBE" {
+                    if piece.len() == 768 * 3 {
+                        if let Some(j) = NEW_GAUGES.iter().position(|&b| b == (lo, hi)) {
+                            recognised[j] = true;
+                            bezels.push(piece);
+                        }
+                    }
+                } else if span[1] <= 20 && span[0].max(span[2]) > 60 {
+                    // The horizontal wires and vertical wires intersect on the same depth plane.
+                    // Offset complete horizontal pieces inward, half a raw vertex step.
+                    let axis = if span[0] < span[2] { 0 } else { 2 };
+                    let dir = -0.5 * ((lo[axis] + hi[axis]) as f32).signum();
+                    edits.push((piece, axis, dir));
+                } else if piece.len() == 218 * 3 {
+                    // The two end pieces join several wires at the corners. Separate just their
+                    // horizontal planar faces; leave their vertical portions in place.
+                    for tri in piece.chunks_exact(3) {
+                        let (l, h) = cab_raw_bounds(&cab.positions, tri.iter().copied());
+                        let d = std::array::from_fn::<_, 3, _>(|k| h[k] - l[k]);
+                        if d[1] < d[0].max(d[2]) {
+                            if let Some(axis) = [0, 2].into_iter().find(|&a| d[a] == 0) {
+                                let dir = -0.5 * ((l[axis] + h[axis]) as f32).signum();
+                                edits.push((tri.to_vec(), axis, dir));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Backing plates penetrate the oil and lower gauge faces by up to 6.3 raw units.
+    // Keep dial, needle art and bezel together, and move the whole matched cluster
+    // 10.5 units (12.5 mm) toward the driver, enough to clear that intersection.
+    if new_mesh && recognised.into_iter().all(|x| x) && dial_count == 182 {
+        for piece in bezels { edits.push((piece, 2, -10.5)); }
+        for (k, part) in cab.parts.iter().enumerate() {
+            if auxiliary.get(k).copied().unwrap_or(false) {
+                let ids = &cab.indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+                edits.push((ids.to_vec(), 2, -10.5));
+            }
+        }
+    }
+    for (ids, axis, raw_steps) in edits {
+        let delta = raw_steps * CAB_VERTEX_STEP * if axis == 2 { -1.0 } else { 1.0 };
+        for v in ids { cab.positions[v as usize * 3 + axis] += delta; }
+    }
+}
+
 /// Recolour just the dedicated gear-lamp models, never the cab, needles or physical lever.
 /// One normal-alpha pass per original part avoids an additive wash over the printed legend.
 fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMesh {
@@ -737,6 +960,14 @@ fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMe
         mat.depth_write = Some(false);
     }
     mesh
+}
+
+/// A gauge's face with the headlights on: its picture a little under full, out of the scene's light.
+fn light_gauge(mat: &mut Material) {
+    mat.lighting = Lighting::Unlit;
+    mat.color = [190, 190, 190, mat.color[3]];
+    mat.cp3 = None;
+    mat.pbr = None;
 }
 
 /// The headlight-on version of a 3D speedometer or tachometer needle. The needle is a separate model, so it
@@ -986,6 +1217,12 @@ fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey,
                 collect(ctx, m);
             }
         }
+        // A destructible truck's parts, as more of its body.
+        for model in t.destructible.iter().filter_map(|d| d.model.as_ref()) {
+            for m in &model.meshes {
+                collect(PbrCtx { scope: MaterialScope::TruckBody, truck: Some(&t.file), model: Some(&model.name) }, m);
+            }
+        }
     }
     for o in &r.objects {
         if let Some(model) = r.models.get(o.model) {
@@ -1053,6 +1290,7 @@ fn ground_slots_pbr(a: &omc_assets::render_data::Atlas, pb: &PbrAdapt<'_>) -> (V
             wet_darken: res.wet_darken,
             ao_strength: res.ao_strength,
             reflectance: res.reflectance,
+            rain_sheen: res.preset.rain_sheen(),
             map: pair.map(|i| GroundSlotMap {
                 pair: i as u32,
                 normal: maps.pairs[i].normal.is_some(),
@@ -1310,19 +1548,22 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         scene.evo_life = Some(morph_scene(&mut p, r, model, look, omc_rules::evo_life::FLOCKS * omc_rules::evo_life::BIRDS));
     }
     // The recovery helicopter and the pterodactyl (render/heli-object.js), one of each a truck.
-    let airframe = r.heli.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
+    let heli = r.heli.and_then(|id| r.models.get(id));
+    // MTM2's HELI.BIN turns its own two rotors (a part of it runs through a texture cycle, `hasOwnRotors`).
+    let own_rotors = heli.is_some_and(|m| m.meshes.iter().any(|p| p.texture_frames.len() > 1));
+    let airframe = heli.map(|m| model_mesh(&mut p, r, m, look));
     let teryl = r.teryl.and_then(|id| r.models.get(id)).map(|m| (morph_scene(&mut p, r, m, look, r.trucks.len().max(1)), m.frame_seconds.unwrap_or(0.0)));
     // MTM2's blimp (race.js `createModelLibrary` of `build.blimp`); the race leaves it out where it has none.
     scene.blimp = r.blimp.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
     if airframe.is_some() || teryl.is_some() {
         let (teryl, teryl_frame_seconds) = teryl.map_or((None, 0.0), |(t, s)| (Some(t), s));
-        scene.heli = Some(omc_render::heli::HeliScene { airframe, teryl, teryl_frame_seconds });
+        scene.heli = Some(omc_render::heli::HeliScene { airframe, own_rotors, teryl, teryl_frame_seconds });
     }
     // An animated model (`frameCount > 1`) is placed whether in the forest or not (`placeAnimatedObjects` walks every
     // object): its placements that share a pose (the same frame time and crush car) share one copy of its vertices,
     // posed each frame (omc-render `keyframed`).
     let animated = |m: &Model| m.keyframes.len() > 1;
-    let mut posed: HashMap<(usize, bool, String, u64, Option<i64>), usize> = HashMap::new();
+    let mut posed: HashMap<(usize, bool, String, u64, Option<usize>), usize> = HashMap::new();
     for o in r.objects.iter().filter(|o| !o.forest || r.models.get(o.model).is_some_and(animated)) {
         let Some(model) = r.models.get(o.model) else {
             continue;
@@ -1332,7 +1573,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let tilt = o.tilt.filter(|_| o.billboard);
         let tilt_key = tilt.as_ref().map(tilt_key).unwrap_or_default();
         let k = if animated(model) {
-            let key = (o.model, o.billboard, tilt_key.clone(), o.frame_seconds.map_or(0, f64::to_bits), o.crush_car);
+            let key = (o.model, o.billboard, tilt_key.clone(), o.frame_seconds.map_or(0, f64::to_bits), o.crush.filter(|c| c.cab).map(|c| c.car));
             *posed.entry(key).or_insert_with(|| {
                 let mut m = morph_scene(&mut p, r, model, look, 0);
                 if let Some(t) = &tilt {
@@ -1343,7 +1584,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
                         tilt_points(&mut f.0, &mut f.1, t);
                     }
                 }
-                let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush_car: o.crush_car.and_then(|c| usize::try_from(c).ok()) };
+                let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush: o.crush.filter(|c| c.cab).map(|c| omc_render::keyframed::CrushedCab { car: c.car, most: c.most, frame_seconds: model.frame_seconds }), live: None };
                 scene.objects.push(PlacedModel { mesh: m.mesh, placements: Vec::new(), facing: o.billboard, keyframes: Some(keyframes) });
                 placed.entry((o.model, o.billboard, tilt_key)).or_insert(scene.objects.len() - 1);
                 scene.objects.len() - 1
@@ -1420,9 +1661,14 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // The default selector is a two-triangle plate with the letters and circles printed in CPD_SHIFT.
         // Its separate lamp meshes are low-resolution approximations, not the original glyphs.
         // Mark only the original plate, leaving the rest of the cab under normal lighting.
-        let (mut cab, order) = l.cab.as_deref().and_then(|n| c.model(n)).map(|m| model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() })).unwrap_or_default();
+        let (mut cab, mut order) = l.cab.as_deref().and_then(|n| c.model(n)).map(|m| model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() })).unwrap_or_default();
         let has_printed_selector = l.cab.as_deref().and_then(|n| c.model(n))
             .is_some_and(|model| mark_printed_selector(&mut cab, &order, model, r));
+        let auxiliary = l.cab.as_deref().and_then(|n| c.model(n))
+            .map(|model| default_cab_details(&mut cab, &mut order, model, r)).unwrap_or_default();
+        if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
+            separate_default_cab_surfaces(&mut cab, &order, &auxiliary, model);
+        }
         // No separate lamp geometry on the original plate. Other cockpit layouts retain their previous lamps.
         let gear_lamps = std::array::from_fn(|i| {
             if has_printed_selector { return SceneMesh::default(); }
@@ -1433,20 +1679,29 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
-            for (part, &i) in lit_cab.parts.iter_mut().zip(&order) {
-                let name = model.meshes[i].texture_name.to_ascii_uppercase();
-                let stem = name.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("");
-                if matches!(stem, "CPD_SPEEDO" | "CPD_TACH") {
-                    part.material.lighting = Lighting::Unlit;
-                    part.material.color = [190, 190, 190, part.material.color[3]];
-                    part.material.cp3 = None;
-                    part.material.pbr = None;
+            for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
+                if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
+                    light_gauge(&mut part.material);
                 }
             }
         }
-        // Only the two instrument models have a lamp-on variant; the wheel and shifter are never changed.
-        let lit_needles = std::array::from_fn(|i| parts[i].as_ref().map(|(m, _)| lit_cockpit_needle(m)));
-        scene.cockpits.push(CockpitModel { cab, lit_cab, lit_needles, parts, gear_lamps, shift_light });
+        // The two needles shine; the wheel and the shifter only in the textures the layout's BACKLIT line names.
+        let mut lit_part = |model: &Option<omc_rules::cockpit3d::Part>| {
+            let backlit = l.backlit.as_deref().filter(|b| !b.is_empty())?;
+            let m = c.model(&model.as_ref()?.model)?;
+            let lit = |i: usize| omc_rules::cockpit3d::lit_gauge_texture(&m.meshes[i].texture_name, Some(backlit));
+            if !(0..m.meshes.len()).any(lit) {
+                return None;
+            }
+            let (mut mesh, order) = model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() });
+            for (part, _) in mesh.parts.iter_mut().zip(&order).filter(|(_, &i)| lit(i)) {
+                light_gauge(&mut part.material);
+            }
+            Some(mesh)
+        };
+        let [speedo, tach] = [&parts[0], &parts[1]].map(|n| n.as_ref().map(|(m, _)| lit_cockpit_needle(m)));
+        let lit_parts = [speedo, tach, lit_part(&l.wheel), lit_part(&l.shifter)];
+        scene.cockpits.push(CockpitModel { cab, lit_cab, lit_parts, parts, gear_lamps, shift_light });
     }
     // The drag tree's face (render/drag-tree-lamps.js): the layer every material drawn with TRLFACE.RAW samples, which
     // shines by itself; repainted as the tree runs.
@@ -1462,13 +1717,14 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         }
     }
     scene.textures = TextureSet { arrays: p.arrays, cp4_mips: p.cp4_mips.into_iter().collect(), clamp_v: p.backdrop_arrays.into_iter().collect() };
-    let truck_lamps = r.trucks.iter().map(rule_lamps).collect();
+    let truck_beacons: Vec<_> = r.trucks.iter().map(|t| beacon_lamps(r, t)).collect();
+    let truck_lamps = r.trucks.iter().zip(&truck_beacons).map(|(t, b)| rule_lamps_with_beacons(t, b)).collect();
     let truck_glows = r.trucks.iter().map(|t| evo_glow_groups(t).into_iter().map(|(_, lamp, passes)| (lamp, passes)).collect()).collect();
     let looks = RaceLooks {
         cockpit_layouts: r.cockpits.iter().map(|c| c.layout.clone()).collect(),
         truck_cockpits: r.trucks.iter().map(|t| t.cockpit).collect(),
         truck_lamps,
-        truck_beacons: r.trucks.iter().map(|t| beacon_lamps(r, t)).collect(),
+        truck_beacons,
         truck_glows,
         drag_tree: scene.drag_tree,
         drag_tree_colours: r.drag_tree_colours.clone().unwrap_or_default(),
@@ -1609,13 +1865,13 @@ fn beacon_colour(rgba: &[u8]) -> Option<[f64; 3]> {
     (peak > 0.0).then(|| rgb.map(|c| c / peak))
 }
 
-/// Only the named truck's existing rotating/blinking lamps emit beacon light. The TRK controls
+/// Explicit type-4 beacons and the named retail truck's animated auxiliary lamps emit beacon light. The TRK controls
 /// placement, switches, timing and rotation; no fixed red/blue sequence is superimposed.
 fn beacon_lamps(r: &RenderData, t: &TruckRender) -> Vec<crate::race_looks::BeaconLamp> {
     let name: String = t.name.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).collect();
-    if !name.contains("monsterpatrol") { return Vec::new(); }
+    let patrol = name.contains("monsterpatrol");
     t.lights.iter().enumerate().filter_map(|(i, l)| {
-        if matches!(l.kind, 1 | 5) || !(l.spin.abs() > 1e-6 || (l.ms_on > 0.0 && l.ms_off > 0.0)) {
+        if (!patrol && l.kind != 4) || matches!(l.kind, 0 | 1 | 3 | 5) || !(l.spin.abs() > 1e-6 || (l.ms_on > 0.0 && l.ms_off > 0.0)) {
             return None;
         }
         let colour_from_name = |name: &str| {
@@ -1675,12 +1931,24 @@ fn filtered_headlight_pixels(pixels: &[u8], channel: usize) -> Vec<u8> {
     out
 }
 
+fn dedicated_lamp_art(source: &str) -> bool {
+    !source.is_empty() && !["HEADLITE.RAW", "BRAKLITE.RAW", "BRLITE.RAW"].iter().any(|name| source.eq_ignore_ascii_case(name))
+}
+
 /// A truck's TRK lamps as the rules read them.
 fn rule_lamps(t: &TruckRender) -> Vec<omc_rules::truck_lights::Lamp> {
     t.lights
         .iter()
-        .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius, beam_tone: headlight_beam_tone(l) })
+        .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius, beam_tone: headlight_beam_tone(l), beacon_tone: None })
         .collect()
+}
+
+fn rule_lamps_with_beacons(t: &TruckRender, beacons: &[crate::race_looks::BeaconLamp]) -> Vec<omc_rules::truck_lights::Lamp> {
+    let mut lamps = rule_lamps(t);
+    for b in beacons {
+        if let Some(l) = lamps.get_mut(b.lamp) { l.beacon_tone = Some(b.colour); }
+    }
+    lamps
 }
 
 /// A 4x4 Evolution truck's lens groups that glow (truck-object.js `createEvoLampGlow`, game/truck-lights.js
@@ -1705,6 +1973,30 @@ fn evo_glow_groups(t: &TruckRender) -> Vec<(usize, usize, f64)> {
             Some((k, lamp, tl::evo_lamp_passes(group)))
         })
         .collect()
+}
+
+/// `more` after what `mesh` has: its vertices' and its indices' places in it. An array one of the two lacks is filled
+/// for it (a normal straight up, white, the art's corner), as the renderer reads each by its length.
+fn append(mesh: &mut SceneMesh, more: SceneMesh) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let (n, m) = (mesh.positions.len() / 3, more.positions.len() / 3);
+    let first = mesh.indices.len() as u32;
+    fn join<T: Copy>(a: &mut Vec<T>, b: Vec<T>, n: usize, m: usize, fill: &[T]) {
+        if a.is_empty() && b.is_empty() {
+            return;
+        }
+        let each = fill.len();
+        a.extend(fill.iter().cycle().skip(a.len() % each).take((n * each).saturating_sub(a.len())));
+        let short = (m * each).saturating_sub(b.len());
+        a.extend(b);
+        a.extend(fill.iter().cycle().skip(a.len() % each).take(short));
+    }
+    join(&mut mesh.uvs, more.uvs, n, m, &[0.0, 0.0]);
+    join(&mut mesh.normals, more.normals, n, m, &[0.0, 1.0, 0.0]);
+    join(&mut mesh.colors, more.colors, n, m, &[255; 4]);
+    mesh.positions.extend(more.positions);
+    mesh.indices.extend(more.indices.iter().map(|i| i + n as u32));
+    mesh.parts.extend(more.parts.into_iter().map(|p| MeshPart { first_index: p.first_index + first, ..p }));
+    (n as u32..(n + m) as u32, first..mesh.indices.len() as u32)
 }
 
 /// A truck's parts by role (`createTruckObject`): the body at the origin, each corner's tire (its own, else the left
@@ -1784,13 +2076,14 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
         bar: ribbon(p, s.bar_texture, &s.bar_texture_name),
         shock: ribbon(p, s.shock_texture, &s.shock_texture_name),
     });
-    // The lamps as the base look draws them (truck-object.js `createLamps`): a lens where the lamp has its bitmap and a
-    // radius, a beam where it has a cone (the base look's needs its fuzz too).
+    // Stock flare sprites carry no glass outline. Use the optical glow for those, and otherwise
+    // keep the original lamp bitmap, including its own falloff.
     let lamps = t
         .lights
         .iter()
         .map(|l| TruckLamp {
-            lens: l.source_texture.and_then(|id| p.texture(r, id)),
+            main_headlight: l.kind == 0,
+            lens: l.source_texture.filter(|_| dedicated_lamp_art(&l.source)).and_then(|id| p.texture(r, id)),
             radius: l.radius as f32,
             beam: (l.cone_length > 0.0).then(|| Beam { length: l.cone_length as f32, base: l.cone_base as f32, rim: l.cone_rim as f32, fuzz: l.cone_texture_id.and_then(|id| {
                 if let Some(channel) = coloured_beam_channel(l).filter(|_| l.kind == 0) {
@@ -1815,10 +2108,38 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
             Some(SceneMesh { positions: mesh.positions[..n * 3].to_vec(), uvs, indices: (0..n as u32).collect(), parts: vec![MeshPart { first_index: 0, index_count: n as u32, material }], ..Default::default() })
         })
         .collect();
+    // A destructible truck's parts after its frame, in the one mesh (`TruckPart`).
+    let mut body = mesh(p, part("body"), MaterialScope::TruckBody);
+    let destructible = t
+        .destructible
+        .iter()
+        .map(|d| {
+            let (vertices, indices) = append(&mut body, mesh(p, d.model.as_ref(), MaterialScope::TruckBody));
+            omc_render::TruckPart { vertices, indices, pivot: d.spec.pivot, hinge: d.spec.hinge, lights: d.lights.clone() }
+        })
+        .collect();
+    // Its flags (truck-flags.js): Lambert, two-sided; a PNG's or TGA's see-through texels are holes, a .RAW is whole.
+    let flags = t
+        .flags
+        .iter()
+        .filter_map(|f| {
+            let art = f.texture.and_then(|id| r.textures.get(id))?;
+            let material = Material {
+                texture: Some(p.texture(r, f.texture?)?),
+                cutout: art.source != omc_assets::render_data::ArtSource::Raw,
+                double_sided: true,
+                lighting: if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth },
+                ..Default::default()
+            };
+            Some(omc_render::TruckFlag { spec: f.spec, material, inset: [0.5 / art.width as f32, 0.5 / art.height as f32] })
+        })
+        .collect();
     TruckModel {
+        flags,
         glows,
         lamps,
-        body: mesh(p, part("body"), MaterialScope::TruckBody),
+        body,
+        destructible,
         wheels,
         axles,
         hubs,
@@ -1836,7 +2157,15 @@ mod tests {
     use openphotex::model::bin::BinMaterial;
 
     #[test]
-    fn monster_patrol_only_uses_animated_original_lens_colours() {
+    fn only_dedicated_lamp_art_supplies_a_bitmap() {
+        for name in ["", "HEADLITE.RAW", "braklite.raw", "BrLite.RAW"] {
+            assert!(!dedicated_lamp_art(name));
+        }
+        assert!(dedicated_lamp_art("CUSTOM.RAW"));
+    }
+
+    #[test]
+    fn animated_beacons_use_the_original_lens_colours() {
         use omc_assets::render_data::{ArtSource, Texture, TruckLight};
         let r = RenderData { textures: vec![Texture { name: "RED.RAW".into(), width: 2, height: 1, rgba: vec![255, 0, 0, 255, 255, 255, 255, 0], source: ArtSource::Generated, has_alpha: true }], ..Default::default() };
         let mut truck = TruckRender {
@@ -1856,7 +2185,12 @@ mod tests {
         assert_eq!(beacon_colour(&[255, 255, 255, 255]), Some([1.0; 3]));
         assert!(beacon_colour(&[255, 255, 255, 0]).is_none());
         truck.name = "Another Truck".into();
-        assert!(beacon_lamps(&r, &truck).is_empty());
+        let other = beacon_lamps(&r, &truck);
+        assert_eq!(other.len(), 1, "explicit type-4 beacon also works on other trucks");
+        assert_eq!(other[0].lamp, 1);
+        let rules = rule_lamps_with_beacons(&truck, &other);
+        assert_eq!(rules[1].beacon_tone, Some([0.0, 0.0, 1.0]));
+        assert_eq!(rules[0].beacon_tone, None);
     }
 
     #[test]
@@ -1949,14 +2283,14 @@ mod tests {
         for (colour, count) in [([1.0, 0.0, 0.0], 4), ([0.0, 0.0, 1.0], 2), ([1.0; 3], 1)] {
             assert_eq!(b.iter().filter(|l| l.colour == colour).count(), count);
         }
-        let lamps = rule_lamps(&truck);
-        let pose = omc_render::TruckPose { pos: [0.0; 3], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
+        let lamps = rule_lamps_with_beacons(&truck, &b);
+        let pose = omc_render::TruckPose { pos: [0.0; 3], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 };
         let lit = LampState { lamps: 2, night: true, ..Default::default() };
         for clock in [0.0, 250.0, 500.0, 750.0] {
             let pools = beacon_pools(&pose, &lamps, &b, &lit, &[], 0.0, clock);
-            assert_eq!(pools.len(), 3, "all colours represented at {clock}");
-            assert_eq!(pools.iter().filter(|p| p.colour == [1.0, 0.0, 0.0]).count(), 1);
-            assert_eq!(pools.iter().filter(|p| p.colour == [0.0, 0.0, 1.0]).count(), 1);
+            assert_eq!(pools.len(), 7, "all individual emitters represented at {clock}");
+            assert_eq!(pools.iter().filter(|p| p.colour == [1.0, 0.0, 0.0]).count(), 4);
+            assert_eq!(pools.iter().filter(|p| p.colour == [0.0, 0.0, 1.0]).count(), 2);
             assert_eq!(pools.iter().filter(|p| p.colour == [1.0; 3]).count(), 1);
             assert!((pools.iter().map(|p| f64::from(p.intensity)).sum::<f64>() - POOL_STRENGTH * 0.5).abs() < 1e-6);
             let red = pools.iter().find(|p| p.colour == [1.0, 0.0, 0.0]).unwrap();
@@ -1971,6 +2305,14 @@ mod tests {
 
     fn record(flags: u32) -> BinMaterial {
         BinMaterial { id: 1, flags, reflectivity: 0.0, fresnel_bias: 0.0, fresnel_strength: 0.0, base_alpha: 0.5, spec_power: 32.0, emissive: 0.6, tint: [1.0, 0.0, 0.0], alpha_ref: 64, translucency: 0 }
+    }
+
+    #[test]
+    fn a_part_at_an_opacity_blends_by_it() {
+        let mesh = ModelMesh { opacity: Some(64.0 / 255.0), cutout: true, double_sided: true, frame_seconds: 1.0 / 64.0, color: Some(0x00ff00), ..Default::default() };
+        let m = model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced);
+        assert_eq!((m.color[3], m.blended, m.cutout, m.double_sided, m.writes_depth()), (64, true, false, true, false));
+        assert_eq!(m.frame_seconds, 1.0 / 64.0);
     }
 
     fn material_of(flags: u32) -> Material {
@@ -2016,6 +2358,59 @@ mod tests {
         let mut other = SceneMesh { parts: vec![part, part], ..Default::default() };
         assert!(!mark_printed_selector(&mut other, &[0, 1], &custom, &r));
         assert!(other.parts.iter().all(|p| !p.material.gear_selector));
+    }
+
+    #[test]
+    fn default_atlas_only_lights_instruments_and_offsets_the_switch() {
+        use omc_assets::render_data::{ArtSource, Texture};
+        let r = RenderData { textures: vec![Texture { name: "CPD_ATLAS.RAW".into(), width: 1024, height: 1024, rgba: vec![], source: ArtSource::Png, has_alpha: false }], ..Default::default() };
+        let model = Model { name: "_DEFAULT_CP.BIN".into(), meshes: vec![
+            ModelMesh { texture_name: "CPD_ATLAS.RAW".into(), texture: Some(0), ..Default::default() },
+            ModelMesh { texture_name: "CPD_PLATE.RAW".into(), ..Default::default() },
+        ], ..Default::default() };
+        let material = Material { texture: Some(TextureRef { array: 0, layer: 0 }), lighting: Lighting::Smooth, ..Default::default() };
+        let mut cab = SceneMesh::default();
+        let mut tri = |position: [f32; 3], uv: [f32; 2]| {
+            for k in 0..3 {
+                cab.positions.extend([position[0] + if k == 1 { 0.02 } else { 0.0 }, position[1] + if k == 2 { 0.02 } else { 0.0 }, position[2]]);
+                cab.uvs.extend([uv[0] + if k == 1 { 0.02 } else { 0.0 }, uv[1] + if k == 2 { 0.02 } else { 0.0 }]);
+            }
+        };
+        for i in 0..7 { tri([1.5, 2.5, -2.5], [(i % 4) as f32 * 0.25 + 0.01, (i / 4) as f32 * 0.25 + 0.01]); }
+        tri([-1.8, 2.2, 0.1], [0.01, 0.01]); // same atlas tile, elsewhere in the cab
+        tri([-2.0, 2.6, -2.949], [0.76, 0.26]); // old coplanar switch decal
+        tri([-2.0, 2.6, -2.949], [0.0, 0.0]); // underlying metal
+        cab.indices = (0..30).collect();
+        cab.parts = vec![
+            MeshPart { first_index: 0, index_count: 27, material },
+            MeshPart { first_index: 27, index_count: 3, material },
+        ];
+        let original = cab.clone();
+        let mut order = vec![0, 1];
+        let flags = default_cab_details(&mut cab, &mut order, &model, &r);
+        assert_eq!(flags, vec![false, true, false]);
+        assert_eq!(order, vec![0, 0, 1]);
+        assert_eq!(cab.parts.iter().map(|p| p.index_count).collect::<Vec<_>>(), vec![6, 21, 3]);
+        assert_eq!(cab.triangle_count(), original.triangle_count());
+        assert_eq!(cab.uvs, original.uvs);
+        for vertex in 0..30 {
+            let z = vertex * 3 + 2;
+            let delta = if (24..27).contains(&vertex) { 1.0 / 256.0 } else { 0.0 };
+            assert_eq!(cab.positions[z], original.positions[z] + delta);
+        }
+        // The updated cab's decal starts on the middle plane. Do not move it again.
+        let mut new_cab = original.clone();
+        for vertex in 24..27 { new_cab.positions[vertex * 3 + 2] = -2.945; }
+        let original_new = new_cab.positions.clone();
+        let mut new_order = vec![0, 1];
+        assert_eq!(default_cab_details(&mut new_cab, &mut new_order, &model, &r), vec![false, true, false]);
+        assert_eq!(new_cab.positions, original_new);
+        let mut custom = original.clone();
+        let mut custom_order = vec![0, 1];
+        let custom_model = Model { name: "CUSTOM.BIN".into(), ..model };
+        assert_eq!(default_cab_details(&mut custom, &mut custom_order, &custom_model, &r), vec![false, false]);
+        assert_eq!(custom.positions, original.positions);
+        assert_eq!(custom.indices, original.indices);
     }
 
     #[test]
@@ -2266,7 +2661,7 @@ mod collision_overlay_tests {
         let size_ft = Some([7.0, 3.0, 5.0]);
         let bounds = Some(Bounds { min: [-1.0; 3], max: [3.0, 5.0, 7.0] });
         let b = CollisionBox { size_ft, bounds, ..Default::default() };
-        let ramp = Ramp { position_ft: [0.0; 3], theta: 0.0, phi: 0.0, psi: 0.0, size_ft, mass: 0.0, bounds: None };
+        let ramp = Ramp { position_ft: [0.0; 3], theta: 0.0, phi: 0.0, psi: 0.0, size_ft, mass: 0.0, modern_ramp: None, bounds: None };
         let sim = TrackSim { boxes: vec![b], ramps: vec![ramp], ..Default::default() };
         let shapes = collision_boxes(&sim);
         let spans = shapes.iter().map(|b| [b.matrix[0], b.matrix[5], b.matrix[10]]).collect::<Vec<_>>();

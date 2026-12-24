@@ -5,7 +5,7 @@
 //! The browser's Gamepad object becomes `PadState` (the app fills it from gilrs, axes centred to -1..1, buttons in the
 //! standard mapping's numbering). The rumble's send policy is kept here; the app plays what `GamepadInput::rumble` asks.
 
-use super::pad_bindings::{merge_pad_bindings, pad_held, PadBindings};
+use super::pad_bindings::{merge_pad_bindings, pad, pad_held, PadBindings};
 use openphotex_sim::mtm2::JoystickInput;
 
 const TRIGGER_LEFT: usize = 6;
@@ -15,6 +15,8 @@ const RIGHT_STICK_Y: usize = 3;
 const DEAD_ZONE: f64 = 0.12;
 /// The right stick's dead zone for the camera's tilt: larger, so a thumb resting on it does not drift the camera.
 const TILT_DEAD_ZONE: f64 = 0.25;
+/// Deliberate stick movement for binding capture and digital actions; rotation remains proportional.
+const STICK_BUTTON_THRESHOLD: f64 = 0.65;
 
 /// A pad as the browser's Gamepad shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -29,9 +31,42 @@ pub struct PadState {
     /// The pad can rumble.
     pub can_rumble: bool,
     pub name: String,
+    /// A steering wheel's driving (wheel.rs), in place of the sticks and triggers.
+    pub wheel: Option<super::wheel::WheelSample>,
 }
 
 impl PadState {
+    fn right_stick_direction(&self, input: usize) -> f64 {
+        if !self.standard { return 0.0; }
+        let value = match input {
+            pad::RS_LEFT => -self.axes[RIGHT_STICK_X],
+            pad::RS_RIGHT => self.axes[RIGHT_STICK_X],
+            pad::RS_UP => -self.axes[RIGHT_STICK_Y],
+            pad::RS_DOWN => self.axes[RIGHT_STICK_Y],
+            _ => 0.0,
+        };
+        if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// The physical buttons plus the four independently bindable right-stick directions.
+    /// Raw buttons remain unchanged for menus, driving and quick chat.
+    pub fn binding_buttons(&self) -> Vec<bool> {
+        let mut pressed = self.pressed[..self.pressed.len().min(pad::RS_LEFT)].to_vec();
+        pressed.resize(pad::RS_DOWN + 1, false);
+        for input in pad::RS_LEFT..=pad::RS_DOWN {
+            pressed[input] = self.right_stick_direction(input) >= STICK_BUTTON_THRESHOLD;
+        }
+        pressed.extend_from_slice(self.pressed.get(pad::EXTRA..).unwrap_or(&[]));
+        pressed
+    }
+
+    pub fn without_right_stick(&self) -> Self {
+        let mut p = self.clone();
+        p.axes[RIGHT_STICK_X] = 0.0;
+        p.axes[RIGHT_STICK_Y] = 0.0;
+        p
+    }
+
     fn value(&self, i: usize) -> f64 {
         self.values.get(i).copied().unwrap_or(0.0)
     }
@@ -53,23 +88,18 @@ pub struct PadCamera {
     pub turn: f64,
 }
 
-impl PadCamera {
-    /// Turning the right stick off must leave the pad's zoom buttons alone.
-    pub fn with_rotation(self, enabled: bool) -> Self {
-        if enabled { self } else { Self { tilt: 0.0, turn: 0.0, ..self } }
-    }
-}
-
-/// `padCamera`: none for a pad without the standard mapping.
+/// Camera rotation follows the assigned analog directions, not hard-coded axes.
 pub fn pad_camera(pad: Option<&PadState>, bindings: &PadBindings) -> PadCamera {
     let Some(pad) = pad.filter(|p| p.standard) else { return PadCamera::default() };
-    let (y, x) = (pad.axes[RIGHT_STICK_Y], pad.axes[RIGHT_STICK_X]);
-    let past = |v: f64| if v.abs() < TILT_DEAD_ZONE { 0.0 } else { v.signum() * (v.abs() - TILT_DEAD_ZONE) / (1.0 - TILT_DEAD_ZONE) };
-    let tilt = -past(y);
-    let turn = past(x);
-    let zoom = (if pad_held(&pad.pressed, bindings.buttons("zoomIn")) { 1.0 } else { 0.0 })
-        - (if pad_held(&pad.pressed, bindings.buttons("zoomOut")) { 1.0 } else { 0.0 });
-    PadCamera { tilt: tilt + 0.0, zoom, turn: turn + 0.0 }
+    let analog = |id| bindings.buttons(id).iter().map(|&b| {
+        ((pad.right_stick_direction(b) - TILT_DEAD_ZONE) / (1.0 - TILT_DEAD_ZONE)).max(0.0)
+    }).fold(0.0_f64, f64::max);
+    let tilt = analog("cameraUp") - analog("cameraDown");
+    let turn = analog("viewRight") - analog("viewLeft");
+    let pressed = pad.binding_buttons();
+    let zoom = (if pad_held(&pressed, bindings.buttons("zoomIn")) { 1.0 } else { 0.0 })
+        - (if pad_held(&pressed, bindings.buttons("zoomOut")) { 1.0 } else { 0.0 });
+    PadCamera { tilt, zoom, turn }
 }
 
 /// The Gamepad pedals choices (`PAD_PEDALS`), the first the default.
@@ -93,6 +123,9 @@ impl PadPedals {
 
 /// The pedal axis of a pad (negative is throttle) for a Gamepad pedals choice (`padPedalAxis`).
 pub fn pad_pedal_axis(pad: &PadState, pedals: PadPedals) -> f64 {
+    if let Some(w) = pad.wheel {
+        return w.brake - w.throttle;
+    }
     let stick_y = pad.axes[1];
     if !pad.standard || pedals == PadPedals::Stick {
         return stick_y;
@@ -171,7 +204,7 @@ impl GamepadInput {
         self.up_held = up;
         self.down_held = down;
         Some(PadSample {
-            joystick: JoystickInput { x: pad.axes[0], y, dead_zone: Some(dead_zone), shift_up, shift_down },
+            joystick: JoystickInput { x: pad.wheel.map_or(pad.axes[0], |w| w.steer), y, dead_zone: Some(pad.wheel.map_or(dead_zone, |w| w.dead_zone)), shift_up, shift_down },
             handbrake: pad_held(&pad.pressed, bindings.buttons("handbrake")),
         })
     }
@@ -229,7 +262,7 @@ mod tests {
         values[7] = rt;
         pressed[6] = lt > 0.0;
         pressed[7] = rt > 0.0;
-        PadState { connected: true, standard, axes: [0.0, stick_y, 0.0, 0.0], pressed, values, can_rumble: true, name: String::new() }
+        PadState { connected: true, standard, axes: [0.0, stick_y, 0.0, 0.0], pressed, values, can_rumble: true, name: String::new(), wheel: None }
     }
 
     // tests/gamepad.test.mjs
@@ -358,8 +391,25 @@ mod tests {
         assert_eq!(cam(0.2, 0.0, false, false, true).turn, 0.0);
         assert_eq!(cam(1.0, 0.0, false, false, true).turn, 1.0);
         assert_eq!(cam(-1.0, 0.0, false, false, true).turn, -1.0);
-        let full = cam(1.0, -1.0, false, true, true);
-        assert_eq!(full.with_rotation(false), PadCamera { tilt: 0.0, turn: 0.0, zoom: 1.0 });
-        assert_eq!(full.with_rotation(true), full);
+        assert_eq!(cam(0.625, 0.0, false, false, true).turn, 0.5);
+    }
+
+    #[test]
+    fn reassigned_and_cleared_stick_directions_are_respected() {
+        let mut p = pad_of(true, 0.0, 0.0, 0.0);
+        p.axes = [0.9, -0.9, 1.0, -0.8];
+        let saved = bind_pad_button(None, "zoomIn", pad::RS_UP);
+        let mut saved = bind_pad_button(Some(&saved), "viewLeft", pad::RS_RIGHT);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(pad_camera(Some(&p), &b), PadCamera { tilt: 0.0, turn: -1.0, zoom: 1.0 });
+        assert!(p.binding_buttons()[pad::RS_UP]);
+        assert!(p.binding_buttons()[pad::RS_RIGHT]);
+        assert!(!p.binding_buttons()[pad::RS_LEFT]);
+        assert!(!p.binding_buttons()[pad::RS_DOWN]);
+        assert_eq!(pad_camera(Some(&p.without_right_stick()), &b), PadCamera::default());
+        saved.insert("viewLeft".into(), vec![]);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(pad_camera(Some(&p), &b).turn, 0.0);
+        assert!(!p.pressed.get(pad::RS_UP).copied().unwrap_or(false));
     }
 }

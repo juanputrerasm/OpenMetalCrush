@@ -17,7 +17,7 @@ exclude = ["vendor"]
 
 [workspace.package]
 # Always the version of the OpenMTM2 release this matches (docs/PARITY.md). Never picked on its own.
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.95"

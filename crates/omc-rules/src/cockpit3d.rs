@@ -118,6 +118,8 @@ pub struct Layout {
     pub shifter: Option<Part>,
     pub gear_lamps: [Option<Lamp>; 6],
     pub shift_light: Option<ShiftLight>,
+    /// The textures its BACKLIT line has shine with the headlights; empty where nothing does, `None` with no such line.
+    pub backlit: Option<Vec<String>>,
     pub mirror: Option<Mirror>,
 }
 
@@ -155,6 +157,38 @@ fn check_lamp(values: Option<&[String]>) -> Option<(Lamp, Vec<f64>)> {
     Some((Lamp { model: None, quad: Some(Quad { center: [n[0], n[1], n[2]], w: n[3], h: n[4] }) }, n[5..].to_vec()))
 }
 
+/// The textures a BACKLIT line has shine with the headlights (Community Patch 4 beta 0.55 hotfix 3, CP4_EXE_ANALYSIS.md 6
+/// in OpenMTM2), upper case: up to 8 good names; an empty line is an empty list, and `None` is a file without a line that
+/// counts. The last good line does.
+fn check_backlit(cpt: &Cpt) -> Option<Vec<String>> {
+    for e in cpt.entries.iter().rev().filter(|e| e.key == "BACKLIT") {
+        let values: Vec<&str> = e.values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()).collect();
+        if values.is_empty() {
+            return Some(Vec::new());
+        }
+        if values.len() > 16 {
+            continue;
+        }
+        let good = |v: &&&str| (5..=31).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'/' | b':')) && v.to_ascii_uppercase().ends_with(".RAW");
+        let names: Vec<String> = values.iter().filter(good).take(8).map(|v| v.to_ascii_uppercase()).collect();
+        if !names.is_empty() {
+            return Some(names);
+        }
+    }
+    None
+}
+
+/// The speedometer's and tachometer's faces: lit with the headlights where no layout says which are.
+const LIT_GAUGE_TEXTURES: [&str; 2] = ["CPD_SPEEDO", "CPD_TACH"];
+
+/// Whether the texture `name` (a path or a file name, any case) shines with the headlights: one of `backlit` (a
+/// layout's), matched up to the first dot, or a gauge's face without a list.
+pub fn lit_gauge_texture(name: &str, backlit: Option<&[String]>) -> bool {
+    let stem = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("").to_ascii_uppercase();
+    let name = stem(name);
+    !name.is_empty() && backlit.map_or_else(|| LIT_GAUGE_TEXTURES.contains(&name.as_str()), |list| list.iter().any(|l| stem(l) == name))
+}
+
 /// `checkLayout`: the engine's view of a parsed .CPT (`FUN_1401fada0`, range checks `FUN_140200570`/`FUN_140200630`),
 /// each key kept only when its line passes. `None` for a file the engine refuses (no VERSION, or not 1).
 pub fn check_layout(cpt: &Cpt) -> Option<Layout> {
@@ -184,6 +218,7 @@ pub fn check_layout(cpt: &Cpt) -> Option<Layout> {
         let rpm = rest.first().copied().filter(|r| within(*r, 1e6)).unwrap_or(DEFAULT_SHIFT_RPM);
         out.shift_light = Some(ShiftLight { model: light.model, quad: light.quad, rpm });
     }
+    out.backlit = check_backlit(cpt);
     if let Some(m) = cpt.mirror.as_ref().filter(|m| m.len() >= 8) {
         let ok = m[..3].iter().all(|v| within(*v, 64.0))
             && m[3..6].iter().all(|v| within(*v, 1e6))
@@ -222,6 +257,9 @@ pub fn merge_layout(base: &Layout, custom: &Layout, has_model: &dyn Fn(&str) -> 
     }
     if let Some(l) = custom.shift_light.as_ref().filter(|l| found(l.model.as_deref())) {
         out.shift_light = Some(l.clone());
+    }
+    if custom.backlit.is_some() {
+        out.backlit = custom.backlit.clone();
     }
     if custom.mirror.is_some() {
         out.mirror = custom.mirror;
@@ -567,6 +605,34 @@ mod tests {
         assert_eq!(quad.gear_lamps[2], Some(Lamp { model: None, quad: Some(Quad { center: [1.0, 2.9, 2.4], w: 0.1, h: 0.05 }) }));
         assert_eq!(quad.shift_light.unwrap().rpm, 7000.0);
         assert_eq!(layout("VERSION=1\nGEARLAMP_N = 1, 2.9, 2.4, 0, 0.05").unwrap().gear_lamps[2], None, "0 < w");
+    }
+
+    // tests/cockpit3d.test.mjs, BACKLIT.
+    #[test]
+    fn the_textures_lit_with_the_headlights() {
+        let lit = |lines: &str| layout(&format!("VERSION = 1\n{lines}")).unwrap().backlit;
+        let list = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(base().backlit, None);
+        assert_eq!(lit("BACKLIT = CPD_SPEEDO.RAW, cpd_tach.raw"), list(&["CPD_SPEEDO.RAW", "CPD_TACH.RAW"]));
+        assert_eq!(lit("BACKLIT = A.PNG, OK.RAW, ART\\B.RAW, A B.RAW, .RAW"), list(&["OK.RAW"]));
+        assert_eq!(lit("BACKLIT = A.PNG"), None, "no good name: as if it were not there");
+        assert_eq!(lit("BACKLIT ="), list(&[]));
+        let many = |n: usize| lit(&format!("BACKLIT = {}", (0..n).map(|i| format!("T{i}.RAW")).collect::<Vec<_>>().join(",")));
+        assert_eq!(many(10).unwrap().len(), 8);
+        assert_eq!(many(17), None);
+        assert_eq!(lit("BACKLIT = A.RAW\nBACKLIT = B.RAW"), list(&["B.RAW"]));
+        assert_eq!(lit("BACKLIT = A.RAW\nBACKLIT = B.PNG"), list(&["A.RAW"]), "the last good line");
+        assert!(lit_gauge_texture("ART\\cpd_speedo.png", None));
+        assert!(!lit_gauge_texture("CPD_ATLAS.RAW", None));
+        assert!(lit_gauge_texture("CPD_ATLAS.PNG", Some(&["CPD_ATLAS.RAW".into()])), "matched to the first dot");
+        assert!(!lit_gauge_texture("CPD_SPEEDO.RAW", Some(&["CPD_ATLAS.RAW".into()])));
+        assert!(!lit_gauge_texture("CPD_SPEEDO.RAW", Some(&[])));
+        // A custom layout's list replaces the default's; without one the default's stays.
+        let b = Layout { backlit: list(&["CPD_TACH.RAW"]), ..base() };
+        let over = |line: &str| merge_layout(&b, &layout(&format!("VERSION = 1\n{line}")).unwrap(), &|_| true).backlit;
+        assert_eq!(over("BACKLIT = MINE.RAW"), list(&["MINE.RAW"]));
+        assert_eq!(over("BACKLIT ="), list(&[]));
+        assert_eq!(over("FOV = 90"), list(&["CPD_TACH.RAW"]));
     }
 
     #[test]

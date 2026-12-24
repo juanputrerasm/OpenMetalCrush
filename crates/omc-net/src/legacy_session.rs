@@ -647,7 +647,8 @@ impl LegacySession {
     fn greet(&mut self, dpid: u32) {
         let l = self.local();
         let info = InfoPacket {
-            truck: l.truck.clone(),
+            // The original knows no `.TR2`: a destructible truck goes by its `.TRK` twin's name.
+            truck: omc_rules::truck_files::trk_twin(&l.truck),
             unknown1: 1,
             unknown2: 0,
             status: u8::from(l.ready),
@@ -996,7 +997,7 @@ impl LegacySession {
     /// `setTruck(truck)`.
     pub fn set_truck(&mut self, truck: &str) {
         self.local_mut().truck = truck.to_string();
-        self.send(None, Packet::Truck { truck: truck.to_string() });
+        self.send(None, Packet::Truck { truck: omc_rules::truck_files::trk_twin(truck) });
         self.changed();
     }
     /// `setSkill(skill)`.

@@ -506,9 +506,15 @@ pub(crate) fn add_truck(render: &mut RenderData, built: BuiltTruck) -> usize {
     for part in &mut truck.parts {
         link_model_textures(&mut part.model, &scope);
     }
+    for model in truck.destructible.iter_mut().filter_map(|p| p.model.as_mut()) {
+        link_model_textures(model, &scope);
+    }
     if let Some(s) = truck.suspension.as_mut() {
         s.shock_texture = scope.get(&s.shock_texture_name).copied();
         s.bar_texture = scope.get(&s.bar_texture_name).copied();
+    }
+    for f in &mut truck.flags {
+        f.texture = scope.get(&crate::render_data::flag_texture_key(&f.picture)).copied();
     }
     for l in &mut truck.lights {
         l.source_texture = scope.get(&crate::render_data::lamp_texture_key(&l.source)).copied();
@@ -819,7 +825,11 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         // pitch and roll (theta, phi) stay. Zo0NeTTe EURO's ZOONTREE02 is a card drawn on its side, stood up by a quarter
         // roll. The tilt is in the scene's frame, without the move (track-build.js `tilt`).
         let tilt = (billboard && (b.theta.abs() > 1e-4 || b.phi.abs() > 1e-4)).then(|| to_scene_matrix(&euler_matrix(b.theta, b.phi, 0.0), &[0.0; 3]));
-        let crush_car = (b.crush_role == Some(openphotex::mtm::sit::CrushRole::Cab)).then(|| b.crush_group.unwrap_or(0.0) as i64);
+        let crush = b.crush_role.map(|role| {
+            let (car, cab) = (b.crush_group.unwrap_or(0.0) as usize, role == openphotex::mtm::sit::CrushRole::Cab);
+            let most = sit.top_crush.get(car).filter(|_| cab).map_or(0.0, |c| cab_crush_most(&mut models, c));
+            crate::render_data::CrushPart { car, cab, most }
+        });
         let forest = !billboard && b.crush_role.is_none() && !level_box_collides(b.box_type as i32, b.priority, detail);
         objects.push((
             name,
@@ -831,7 +841,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 billboard,
                 forest,
                 moving: false,
-                crush_car,
+                crush,
                 frame_seconds: None,
                 far: None,
                 tilt,
@@ -846,7 +856,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             .filter_map(|(i, (name, o))| {
                 let b = &sit.boxes[o.sit_index?];
                 let model = models.get(name)?;
-                if o.billboard || o.crush_car.is_some() || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
+                if o.billboard || o.crush.is_some_and(|c| c.cab) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
                     return None;
                 }
                 Some((
@@ -1088,6 +1098,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 psi: b.psi,
                 size_ft: b.size_ft,
                 mass: b.mass,
+                modern_ramp: b.modern_ramp,
                 bounds: bounds_of.get(&name).copied().flatten(),
             })
         })
@@ -1124,15 +1135,15 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     // against and which the ground maps read without Smooth terrain.
     let mut drawn_ground = relief_heights.map(|h| omc_rules::terrain_relief::create_relief(h, None));
     // What stands over the ground and keeps the rain and the snow off it (track-build.js `visuals.cover`,
-    // game/ground-maps.js `buildCoverMap`, `buildShelterMap`): the ground boxes, and every placed model that stays where
-    // it is and is wide enough to be a roof. Camera-facing pictures are not.
+    // game/ground-maps.js `buildCoverMap`, `buildShelterMap`): a coarse map, one sample per 32 ft terrain cell, from the
+    // ground boxes' own cell tops and the bounding boxes of large static models. No triangle scan.
     let mut cover: Option<omc_rules::ground_maps::Cover> = None;
     if let (true, Some(ground)) = (visuals.cover, drawn_ground.as_ref()) {
-        use omc_rules::ground_maps::{build_cover_map, build_shelter_map, CoverShape, COVER_MIN_WIDTH_FT, GROUND_MAP_SIDE};
-        let mut shapes: Vec<CoverShape> = Vec::new();
-        if let Some(b) = render.ground_boxes.as_ref() {
-            shapes.push(CoverShape { positions: &b.positions, indices: Some(&b.indices), matrix: None });
-        }
+        use omc_rules::ground_maps::{build_cover_map, build_shelter_map, CoverBox, GroundBoxCells, COVER_MIN_WIDTH_FT, COVER_SIDE};
+        let gb = level.ground_boxes.ra0.as_ref().zip(level.ground_boxes.ra1.as_ref()).map(|(ra0, ra1)| GroundBoxCells {
+            ra0, ra1, step_ft: level.ground_boxes.step_ft, base_ft: level.ground_boxes.base_ft,
+        });
+        let mut boxes: Vec<CoverBox> = Vec::new();
         for (name, o) in &objects {
             let ObjectKind::Box(kind) = o.kind else { continue };
             if o.billboard || kind == 10 || kind as f64 == BOX_MOVING {
@@ -1144,15 +1155,11 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 continue;
             }
             let matrix: [f64; 16] = std::array::from_fn(|k| o.matrix[k] as f64);
-            for part in &model.meshes {
-                shapes.push(CoverShape { positions: &part.positions, indices: None, matrix: Some(matrix) });
-            }
+            boxes.push(CoverBox { min: bounds.min, max: bounds.max, matrix });
         }
-        if !shapes.is_empty() {
-            let top = build_cover_map(&shapes, GROUND_MAP_SIDE);
-            if let Some(shelter) = build_shelter_map(&top, |x, z| ground.height_at(x, z), GROUND_MAP_SIDE) {
-                cover = Some(omc_rules::ground_maps::Cover { side: GROUND_MAP_SIDE, top, shelter });
-            }
+        let top = build_cover_map(gb, |x, z| ground.height_at(x, z), &boxes, COVER_SIDE);
+        if let Some(shelter) = build_shelter_map(&top, |x, z| ground.height_at(x, z), COVER_SIDE) {
+            cover = Some(omc_rules::ground_maps::Cover { side: COVER_SIDE, top, shelter });
         }
         clock.lap("cover");
     }
@@ -1301,7 +1308,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                     billboard: false,
                     forest: false,
                     moving: false,
-                    crush_car: None,
+                    crush: None,
                     frame_seconds: None,
                     far: None,
                     tilt: None,
@@ -1618,6 +1625,14 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
 
 fn drop_props(_: Vec<crate::twin_props::Prop>) {}
 
+/// The most of its height a top-crush car's cab can lose, by its two models' heights as the simulation has them
+/// (track-build.js `cabCrushMost`).
+fn cab_crush_most(models: &mut Models, car: &openphotex::mtm::sit::SitTopCrush) -> f64 {
+    let mut tall = |name: &str, size: Option<[f64; 3]>| models.bounds(&pod_path_title(name)).map_or(size.map_or(0.0, |s| s[2]), |b| b.max[1] - b.min[1]);
+    let (body, cab) = (tall(&car.model_name, car.size_ft), tall(&car.cab_model_name, car.size2_ft));
+    omc_rules::car_crush::crush_most(body, cab)
+}
+
 fn strip_ext(name: &str) -> &str {
     match name.rfind('.') {
         Some(i) if !name[i..].contains('\\') => &name[..i],
@@ -1741,6 +1756,7 @@ mod keepout_tests {
     fn sit_box(position_ft: Option<[f64; 3]>) -> SitBox {
         SitBox {
             position: [0.0; 3],
+            modern_ramp: None,
             theta: 0.0,
             phi: 0.0,
             psi: 0.0,
@@ -1777,7 +1793,7 @@ mod keepout_tests {
             billboard,
             forest: false,
             moving: false,
-            crush_car: None,
+            crush: None,
             frame_seconds: None,
             far: None,
             tilt: None,
@@ -1810,7 +1826,7 @@ mod keepout_tests {
             ("BARN.BIN".to_string(), placed(4, false)),
             ("GONE.BIN".to_string(), placed(0, false)),
         ];
-        let ramps = vec![Ramp { position_ft: [1000.0, 12.0, 2000.0], theta: 0.0, phi: 0.0, psi: 0.0, size_ft: Some([60.0, 80.0, 10.0]), mass: 0.0, bounds: None }];
+        let ramps = vec![Ramp { position_ft: [1000.0, 12.0, 2000.0], theta: 0.0, phi: 0.0, psi: 0.0, size_ft: Some([60.0, 80.0, 10.0]), mass: 0.0, modern_ramp: None, bounds: None }];
         let keepouts = ground_keepouts(&objects, &boxes, &ramps, &mut |n| bounds(n), &|_, _| 12.0);
         assert_eq!(
             keepouts,
@@ -1828,5 +1844,33 @@ mod keepout_tests {
         let line = [CprLinePoint { pos: [100.0, 0.0, 200.0], left: 20.0, right: 25.0 }];
         assert_eq!(cpr_road_keepouts(Some(&line)), vec![Keepout { x: 100.0, z: 200.0, radius: 35.0 }]);
         assert!(cpr_road_keepouts(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render_data::{DestructiblePart, ModelMesh, Texture, TruckPart, TruckRender};
+
+    #[test]
+    fn a_destructible_trucks_parts_take_its_textures() {
+        let model = |texture: &str| Model { meshes: vec![ModelMesh { texture_name: texture.into(), ..Default::default() }], ..Default::default() };
+        let texture = |name: &str| Texture { name: name.into(), width: 1, height: 1, rgba: vec![255; 4], source: crate::render_data::ArtSource::Raw, has_alpha: false };
+        let built = BuiltTruck {
+            render: TruckRender {
+                parts: vec![TruckPart { role: "body".into(), model: model("FRAME.RAW") }],
+                destructible: vec![DestructiblePart::default(), DestructiblePart { model: Some(model("HOOD.RAW")), ..Default::default() }],
+                flags: vec![crate::render_data::TruckFlag { picture: "HOOD".into(), ..Default::default() }],
+                ..Default::default()
+            },
+            textures: vec![texture("FRAME.RAW"), texture("HOOD.RAW"), texture("FLAG:HOOD")],
+            ..Default::default()
+        };
+        let mut render = RenderData { textures: vec![texture("GRASS.RAW")], ..Default::default() };
+        let i = add_truck(&mut render, built);
+        let truck = &render.trucks[i];
+        assert_eq!(truck.parts[0].model.meshes[0].texture, Some(1));
+        assert_eq!(truck.destructible[1].model.as_ref().unwrap().meshes[0].texture, Some(2));
+        assert_eq!(truck.flags[0].texture, Some(3));
     }
 }

@@ -7,13 +7,17 @@
 //! packed in f32s as the JS packs them in typed arrays, and takes the trucks four times as often
 //! (`REPLAY_SAMPLE_TICKS`, 16 Hz): every fourth frame is the game's record, the three between are samples, which a file
 //! carries after its counted records where the games never read. `ring_replay` cuts a replay to the game's 2240
-//! records, for a file MTM2 itself can play. How far each top-crush car is crushed is kept in OpenPhotex's crush block.
+//! records, for a file MTM2 itself can play. How far each top-crush car is crushed is kept in OpenPhotex's crush block,
+//! and which parts of a destructible truck are off or hanging in its parts block (the loose ones are not in a replay).
 //! Playback runs a smooth curve through the frames (Catmull-Rom), so a jump is an arc, not straight chords.
 
 use openphotex::mtm::replay::{
-    MtmReplay, MtmReplayCrush, MtmReplayPenalty, MtmReplayRecord, MtmReplaySample, MtmReplayVehicle, REPLAY_FRAME_TICKS,
+    MtmReplay, MtmReplayCrush, MtmReplayParts, MtmReplayPenalty, MtmReplayRecord, MtmReplaySample, MtmReplayVehicle, REPLAY_FRAME_TICKS,
     REPLAY_PENALTIES_MAX, REPLAY_RING_RECORDS, REPLAY_TICKS_PER_SECOND,
 };
+use crate::catalog::CatalogTruck;
+use crate::truck_files::{is_tr2_file, listed_truck, trk_twin};
+use crate::truck_parts::PartsState;
 use openphotex_sim::mtm2::{euler_to_matrix, zone_level, DAMAGE_ZONES};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::f64::consts::PI;
@@ -118,6 +122,9 @@ pub struct ReplayRecorder {
     crush_now: Vec<f64>,
     penalty_changes: Vec<Change>,
     penalty_now: Vec<f64>,
+    /// Each change of a destructible truck's parts, and as they are.
+    part_changes: Vec<MtmReplayParts>,
+    parts_now: Vec<PartsState>,
     next: u64,
     next_full: u64,
 }
@@ -144,6 +151,8 @@ impl ReplayRecorder {
             crush_now: Vec::new(),
             penalty_changes: Vec::new(),
             penalty_now: Vec::new(),
+            part_changes: Vec::new(),
+            parts_now: Vec::new(),
             next: REPLAY_SAMPLE_TICKS,
             next_full: REPLAY_FRAME_TICKS as u64,
         }
@@ -156,6 +165,19 @@ impl ReplayRecorder {
     /// Frames kept (full and samples).
     pub fn frame_count(&self) -> usize {
         self.frames.len()
+    }
+
+    /// The destructible trucks' parts at `time` (`update`'s `parts`), each change kept.
+    pub fn note_parts(&mut self, time: f64, parts: &[Option<PartsState>]) {
+        let ticks = (time * TPS).round().max(0.0);
+        for (number, state) in parts.iter().enumerate() {
+            if self.parts_now.len() <= number {
+                self.parts_now.resize(number + 1, PartsState::default());
+            }
+            let Some(state) = state.filter(|s| *s != self.parts_now[number]) else { continue };
+            self.parts_now[number] = state;
+            self.part_changes.push(MtmReplayParts { time: ticks, number: number as f64, off: state.off, hanging: state.hanging });
+        }
     }
 
     /// `time` is the simulation's seconds; `poses` each truck's snapshot; `boxes` the objects that moved in this reply;
@@ -323,6 +345,7 @@ impl ReplayRecorder {
         let mut penalties: Vec<MtmReplayPenalty> =
             pen_before.into_iter().filter(|(_, ms)| *ms > 0.0).map(|(slot, total_ms)| MtmReplayPenalty { time: first, slot: slot as f64, total_ms }).collect();
         penalties.extend(pen_after.iter().map(|p| MtmReplayPenalty { time: p.time as f64, slot: p.key as f64, total_ms: p.value }));
+        let parts = parts_from(&self.part_changes, first);
         MtmReplay {
             level: self.config.level.clone(),
             weather: self.config.weather,
@@ -333,8 +356,34 @@ impl ReplayRecorder {
             samples: (!samples.is_empty()).then_some(samples),
             crush: (!crush.is_empty()).then_some(crush),
             penalties: (!penalties.is_empty()).then_some(penalties),
+            parts: (!parts.is_empty()).then_some(parts),
         }
     }
+}
+
+/// The changes of trucks' parts from `time` on, each truck's state as it stood then stamped at it, none when it was whole
+/// (`partsFrom`).
+fn parts_from(changes: &[MtmReplayParts], time: f64) -> Vec<MtmReplayParts> {
+    let mut before: Vec<MtmReplayParts> = Vec::new();
+    for c in changes.iter().filter(|c| c.time < time) {
+        match before.iter_mut().find(|b| b.number == c.number) {
+            Some(b) => *b = c.clone(),
+            None => before.push(c.clone()),
+        }
+    }
+    before.into_iter().filter(|c| c.off != 0 || c.hanging != 0).map(|c| MtmReplayParts { time, ..c }).chain(changes.iter().filter(|c| c.time >= time).cloned()).collect()
+}
+
+/// A replay for the game itself, which knows no `.TR2` (`classicTrucks`): each destructible truck by its `.TRK` twin.
+/// None when one has none in the catalogue's `trucks`: the game could not load it.
+pub fn classic_trucks(mut replay: MtmReplay, trucks: &[CatalogTruck]) -> Option<MtmReplay> {
+    for v in &mut replay.vehicles {
+        if is_tr2_file(&v.truck) {
+            listed_truck(trucks, &v.truck).filter(|t| t.twin)?;
+            v.truck = trk_twin(&v.truck);
+        }
+    }
+    Some(replay)
 }
 
 /// The last value of each key before `first` (in the order each key first came), and the changes from `first` on.
@@ -388,6 +437,9 @@ pub fn ring_replay(replay: &MtmReplay) -> MtmReplay {
         let mut cut: Vec<MtmReplayCrush> = before.into_iter().map(|(car, share)| MtmReplayCrush { time: from, car, share }).collect();
         cut.extend(crush.iter().filter(|c| c.time >= from).cloned());
         out.crush = Some(cut);
+    }
+    if let Some(parts) = &replay.parts {
+        out.parts = Some(parts_from(parts, from));
     }
     out
 }
@@ -499,6 +551,8 @@ pub struct PlayedFrame {
     pub objects: Vec<PlayedObject>,
     /// Each top-crush car's share, or None when the file has none.
     pub crush: Option<Vec<f64>>,
+    /// Which of each truck's destructible parts are off and hanging; a truck the file says nothing of is whole.
+    pub parts: Vec<PartsState>,
 }
 
 /// Playback of a parsed replay (`createPlayback`). `duration` is its length in seconds.
@@ -509,6 +563,7 @@ pub struct Playback {
     objects: Vec<(i64, Vec<Entry>)>,
     crushes: Vec<MtmReplayCrush>,
     crush_cars: usize,
+    part_changes: Vec<MtmReplayParts>,
     first_ticks: f64,
     world_ft: f64,
 }
@@ -633,6 +688,8 @@ impl Playback {
         let mut crushes = replay.crush.clone().unwrap_or_default();
         crushes.sort_by(|a, b| a.time.total_cmp(&b.time));
         let crush_cars = crushes.iter().map(|c| c.car as usize + 1).max().unwrap_or(0);
+        let mut part_changes = replay.parts.clone().unwrap_or_default();
+        part_changes.sort_by(|a, b| a.time.total_cmp(&b.time));
         Playback {
             duration: last,
             vehicle_count: replay.vehicles.len().max(vehicles.len()),
@@ -640,6 +697,7 @@ impl Playback {
             objects,
             crushes,
             crush_cars,
+            part_changes,
             first_ticks: first,
             world_ft,
         }
@@ -710,6 +768,15 @@ impl Playback {
                 crush[c.car as usize] = c.share;
             }
             out.crush = Some(crush);
+        }
+        out.parts = vec![PartsState::default(); self.vehicle_count];
+        for c in &self.part_changes {
+            if c.time > self.first_ticks + t * TPS + 1e-6 {
+                break;
+            }
+            if let Some(p) = out.parts.get_mut(c.number.max(0.0) as usize) {
+                *p = PartsState { off: c.off, hanging: c.hanging };
+            }
         }
         out
     }
@@ -970,9 +1037,43 @@ mod tests {
             samples: None,
             crush: Some(vec![MtmReplayCrush { time: 0.0, car: 2.0, share: 0.5 }]),
             penalties: None,
+            parts: None,
         };
         let cut = ring_replay(&replay);
         assert_eq!(cut.crush, Some(vec![MtmReplayCrush { time: 16384.0, car: 2.0, share: 0.5 }]));
         assert_eq!(Playback::new(&MtmReplay { crush: None, ..replay }, None, 8192.0).at(0.0).crush, None);
+    }
+    #[test]
+    fn a_truck_s_parts_are_kept_and_played() {
+        let mut r = rec("tpark.sit", veh(2));
+        let hang = Some(PartsState { off: 0, hanging: 1 });
+        let off = Some(PartsState { off: 1, hanging: 2 });
+        for n in 1..=16 {
+            let t = f64::from(n) * 0.25;
+            r.note_parts(t, &[if n < 4 { Some(PartsState::default()) } else if n < 12 { hang } else { off }, None]);
+            r.update(t, &[snap(0.0, 0.0), snap(1.0, 0.0)], &[], &|_| 0, None, None);
+        }
+        let whole = r.build(None);
+        assert_eq!(whole.parts.as_ref().map(Vec::len), Some(2), "each change once");
+        let text = write_mtm_replay(&whole);
+        let back = parse_mtm_replay_text(&text).unwrap();
+        assert_eq!(back.parts, whole.parts);
+        let p = Playback::new(&back, None, 8192.0);
+        assert_eq!((p.at(0.0).parts[0], p.at(1.0).parts[0], p.at(3.0).parts[0]), (PartsState::default(), hang.unwrap(), off.unwrap()));
+        assert_eq!(p.at(3.0).parts[1], PartsState::default());
+        // The end alone starts with the parts as they stood.
+        let end = r.build(Some(2.0));
+        let first = &end.parts.as_ref().unwrap()[0];
+        assert_eq!((first.time, first.off, first.hanging), (end.records[0].time, 0, 1));
+    }
+
+    #[test]
+    fn the_game_is_given_the_trk() {
+        let truck = |f: &str| MtmReplayVehicle { truck: f.into(), driver: "A".into() };
+        let of = |v: Vec<MtmReplayVehicle>| ReplayRecorder::new(RecorderConfig { vehicles: v, ..Default::default() }).build(None);
+        let list = [CatalogTruck { file: "A.TR2".into(), twin: true, ..Default::default() }, CatalogTruck { file: "B.TR2".into(), ..Default::default() }];
+        let out = classic_trucks(of(vec![truck("A.TR2"), truck("C.TRK")]), &list).unwrap();
+        assert_eq!(out.vehicles, [truck("A.TRK"), truck("C.TRK")]);
+        assert!(classic_trucks(of(vec![truck("B.TR2")]), &list).is_none());
     }
 }

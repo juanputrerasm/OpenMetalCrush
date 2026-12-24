@@ -7,3 +7,4 @@ pub mod gamepad;
 pub mod keyboard;
 pub mod pad_bindings;
 pub mod rumble;
+pub mod wheel;

@@ -63,6 +63,8 @@ pub struct Ramp {
     pub psi: f64,
     pub size_ft: Option<[f64; 3]>,
     pub mass: f64,
+    /// CP4 beta 0.55's modern ramp: front, centre and rear, percent.
+    pub modern_ramp: Option<[f64; 3]>,
     pub bounds: Option<Bounds>,
 }
 

@@ -1,6 +1,6 @@
 // The trucks' lamps as the base look draws them (render/truck-object.js `createLamps`, render/light-beam.js): light
-// added to the view, not writing depth. A lens is a camera-facing sprite in its own bitmap at its opacity (three.js
-// `SpriteMaterial`, additive); a beam is an open cone with its fuzz texture repeated around and along it, brightest at
+// added to the view, not writing depth. Each vehicle lamp uses one view-aligned profile.
+// A beam is an open cone with its fuzz texture repeated around and along it, brightest at
 // the lamp and fading to nothing at the rim and toward its edges as seen (`beamMaterial`). At the default settings the
 // fog does not dim them (render/atmosphere.js `classicFogDims` with "Volumetric weather" off). As three.js draws them,
 // the colour is encoded to sRGB here (`colorspace_fragment`) and added to the picture in gamma space: the pass draws
@@ -10,7 +10,7 @@
 // is light in the air (`fs_shaft`); the fog dims them as `fogDims` does. With RT_LAMP_SHADOWS (an OpenMetalCrush
 // desktop addition, docs/RAY_TRACING.md) a beam is its lamp's light scattered by the air toward the eye (lamps.wgsl,
 // `lamp_air`), cut where something stands between a point of it and its lamp, as its map by rays says (rt_beams.wgsl),
-// and the renderer draws "Truck lamps"' lenses as that light shows them (kinds 6 and 7, glow.rs `lamp_glare`).
+// with independent optical glow for each view.
 enable wgpu_ray_query;
 #import omc::view::view
 #ifdef RT_LAMP_SHADOWS
@@ -35,12 +35,9 @@ struct VertexIn {
     // A lens's opacity; a beam's intensity.
     @location(3) strength: f32,
     @location(4) layer: u32,
-    // 0 a lens, 1 a beam; with "Truck lamps" 2 a lens without a bitmap (a soft round glow), 3 a lens in its bitmap,
-    // each glowing in its colour (`strength` its glow against white); a Community Patch 3 track light's 4 cone and 5
-    // glow (render/track-lights.js); with ray-traced lamp shadows besides, 6 a lamp's lit glass and glare and 7 a lens
-    // in its bitmap's shape, each in its lamp's colour (glow.rs `lamp_glare`).
+    // 0 original glass, 1 beam, 2 optical glow, 4/5 track cone/glow, 7 tinted glass, 8 beacon.
     @location(5) kind: u32,
-    // A beam's cone's normal; a soft, glaring or toned lens's tone.
+    // The beam cone's normal or the lamp's colour.
     @location(6) normal: vec3<f32>,
 };
 
@@ -101,14 +98,6 @@ fn srgb(c: vec3<f32>) -> vec3<f32> {
 #endif
 }
 
-// A lamp's glass and glare with ray-traced lamp shadows (glow.rs `GLARE_SPAN`, `lamp_glare`): its quad's half side in
-// lenses, where its lit glass fades out (in lenses: the reflector lit inside the lens's rim), the glare's share of the
-// glass's light at its middle, and how fast it falls off by the square of the way out in lenses.
-const GLARE_SPAN: f32 = 3.0;
-const GLASS_EDGE: vec2<f32> = vec2<f32>(0.4, 0.75);
-const GLARE_SHARE: f32 = 0.2;
-const GLARE_FALL: f32 = 3.0;
-
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let t = textureSample(art, art_sampler, in.uv, in.layer);
@@ -117,38 +106,37 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 #else
     let seen = 1.0;
 #endif
-    if in.kind == 0u {
-        return vec4<f32>(srgb(t.rgb) * seen, t.a * in.strength);
-    }
-    if in.kind == 2u || in.kind == 3u {
-        // Lit past white so the lens flares it: the glow is in the colour, not the opacity (three.js's `SpriteMaterial`
-        // colour), so on the plain screen a lamp saturates to its colour's white rather than its bitmap's shade.
-        let rich = rich_seen(in.world, in.clip.xy);
-        if in.kind == 3u {
-            return vec4<f32>(srgb(t.rgb * in.strength) * rich, t.a);
+    if in.kind == 0u || in.kind == 7u {
+        // Preserve the texture's own falloff. Fade the outer texels to avoid
+        // a rectangular border where legacy sprites end abruptly.
+        let edge = abs(2.0 * in.uv - vec2<f32>(1.0));
+        let alpha = t.a * (1.0 - smoothstep(0.8, 1.0, max(edge.x, edge.y)));
+        if in.kind == 0u {
+            return vec4<f32>(srgb(t.rgb) * seen, alpha * in.strength);
         }
+        let peak = max(t.r, max(t.g, t.b));
+        // A lamp without an assigned tone keeps the colours of its dedicated bitmap.
+        let colour = select(in.tone * peak, t.rgb, all(in.tone == vec3<f32>(1.0)));
+        let lit = srgb(colour * in.strength) * rich_seen(in.world, in.clip.xy);
+        return vec4<f32>(lit, alpha);
+    }
+    if in.kind == 2u {
+        let rich = rich_seen(in.world, in.clip.xy);
         // truck-object.js `lensTexture`: a small hot middle in a wide soft glow, worked out here rather than kept.
         let r = length(in.uv - vec2<f32>(0.5)) * 2.0;
         let v = min(1.0, exp(-(r / 0.17) * (r / 0.17)) + 0.3 * pow(max(0.0, 1.0 - r), 2.5));
         return vec4<f32>(srgb(in.tone * (v * in.strength)) * rich, 1.0);
     }
-    if in.kind == 6u || in.kind == 7u {
-        // With ray-traced lamp shadows, "Truck lamps"' lens as its lamp's light shows it, in the lamp's colour (`tone`)
-        // at its glow (`strength`), dimmed by the fog as the lenses above.
-        let rich = rich_seen(in.world, in.clip.xy);
-        if in.kind == 7u {
-            // A lamp without a beam: its bitmap's shape lit in its lamp's colour, not the art's (a tail lamp's red, not
-            // the game's pink).
-            let shape = max(t.r, max(t.g, t.b));
-            return vec4<f32>(srgb(in.tone * (shape * in.strength)) * rich, t.a);
-        }
-        // A lamp with a beam: its glass, a disc within the lens its light leaves by, and a glare about it, gone by the
-        // quad's edge.
-        let r = length(in.uv - vec2<f32>(0.5)) * 2.0 * GLARE_SPAN;
-        let glass = 1.0 - smoothstep(GLASS_EDGE.x, GLASS_EDGE.y, r);
-        let edge = max(1.0 - r / GLARE_SPAN, 0.0);
-        let glare = GLARE_SHARE * edge * edge / (1.0 + GLARE_FALL * r * r);
-        return vec4<f32>(srgb(in.tone * (in.strength * (glass + glare))) * rich, 1.0);
+    if in.kind == 8u {
+        // The beacon and projected light share a colour and phase. Peak emission is set separately.
+        let r = length(in.uv - vec2<f32>(0.5)) * 2.0;
+        let hot = exp(-r * r / 0.065);
+        let halo = 0.22 * pow(max(1.0 - r, 0.0), 2.6);
+        let v = min(1.0, hot + halo) * (1.0 - smoothstep(0.8, 1.0, r));
+        // The very centre of a strong flash blooms toward white.
+        let white_core = 0.16 * exp(-r * r / 0.012) * smoothstep(1.0, 5.0, in.strength);
+        let tone = mix(in.tone, vec3<f32>(1.0), white_core);
+        return vec4<f32>(srgb(tone * (v * in.strength)) * rich_seen(in.world, in.clip.xy), 1.0);
     }
     if in.kind == 5u {
         // A Community Patch 3 track light's glow (render/track-lights.js `glowTexture`): (1 - r)^2 round its middle, in
@@ -356,7 +344,7 @@ fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scal
             continue;
         }
 #ifdef RT_BEAM_MAPPED
-        lit *= lamp_seen_near(in.beam, p, d);
+        lit *= lamp_seen_near(in.beam, p, back);
 #else
         let at = view.eye.xyz + seen_way * (t * scale);
         let to = in.lamp - at;

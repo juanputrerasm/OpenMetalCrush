@@ -6,7 +6,7 @@
 
 use crate::triple::{triple, Reader, Writer};
 use crossbeam_channel::{Receiver, Sender};
-use omc_render::{MovedObject, TruckPose};
+use omc_render::{interpolate_object, MovedObject, TruckPose};
 use omc_sim::session::{Command, Keys, RaceView, Snapshot, Sound};
 use omc_sim::{Session, StepInput, STEP};
 use std::collections::BTreeMap;
@@ -67,6 +67,7 @@ pub struct TruckFrame {
     /// Evo physics: the transfer case, 0 2WD, 1 4WD High, 2 4WD Low (`snapshot` `transfer`; None under the others).
     pub transfer: Option<i32>,
     pub rpm: f64,
+    pub throttle: f64,
     /// Rear brake pressure (a brake lamp lights above `truck_lights::BRAKE_ON`).
     pub brake_rear: f64,
     /// The recovery helicopter, while one flies for this truck (omc-sim `heli_flight`).
@@ -78,6 +79,24 @@ pub struct TruckFrame {
 pub struct NetReply {
     pub reply: omc_net::net_race::TickReply,
     pub codes: Vec<u32>,
+}
+
+/// A level object the simulation moved, before and after the tick's last step (game frame, its model's origin).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedFrame {
+    pub sit_index: i64,
+    pub previous_pos: [f64; 3],
+    pub previous_matrix: [f64; 9],
+    pub pos: [f64; 3],
+    pub matrix: [f64; 9],
+}
+
+impl MovedFrame {
+    /// The object as drawn between the two (the trucks' `alpha`).
+    pub fn drawn(&self, alpha: f64, world_ft: f64) -> MovedObject {
+        let (pos, matrix) = interpolate_object((self.previous_pos, &self.previous_matrix), (self.pos, &self.matrix), alpha, world_ft);
+        MovedObject { sit_index: self.sit_index, pos, matrix }
+    }
 }
 
 /// What a tick publishes.
@@ -92,7 +111,8 @@ pub struct SimFrame {
     pub trucks: Vec<TruckFrame>,
     pub heli_preview: Option<HeliPreview>,
     /// Every object moved so far, at its latest pose (a tick's moves are not lost when a frame skips it).
-    pub moved: Vec<MovedObject>,
+    /// The level objects moved so far, each before and after the tick's last step (`MovedFrame`).
+    pub moved: Vec<MovedFrame>,
     /// The session's race clock for the keyframed models, under the CommPatch4 physics with keyframed collision
     /// (`keyframeClock`, seconds); `None` without it.
     pub keyframe_clock: Option<f64>,
@@ -115,6 +135,8 @@ pub struct SimFrame {
     pub results: Option<RaceView>,
     /// Each truck's crash damage: its code and the dents since its last repair.
     pub damage: Vec<crate::truck_damage::DamageView>,
+    /// The destructible trucks' parts and the loose ones; none when no truck has any.
+    pub parts: Option<omc_sim::truck_parts::PartsView>,
     /// The hull contacts of the last few ticks, each with the tick it came in, so a frame that skips a tick still
     /// throws its sparks ("Rich particles": `race_effects`).
     pub hits: Vec<TickHits>,
@@ -132,7 +154,8 @@ pub struct TickHits {
 /// The ticks of hits a frame keeps.
 const HITS_KEPT: u64 = 16;
 
-pub fn pose_of(s: &Snapshot) -> TruckPose {
+/// A truck's pose for drawing, at `scale` of its size (`World::truck_scale`).
+pub fn pose_of(s: &Snapshot, scale: f64) -> TruckPose {
     TruckPose {
         pos: s.pos,
         matrix: s.matrix,
@@ -140,6 +163,7 @@ pub fn pose_of(s: &Snapshot) -> TruckPose {
         steer: s.steer,
         rear_steer: s.rear_steer,
         tire_angles: [s.tires[0].angle, s.tires[1].angle, s.tires[2].angle, s.tires[3].angle],
+        scale,
     }
 }
 
@@ -205,7 +229,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
     let mut origin_ms: Option<f64> = None;
     let mut input = StepInput { keys: Some(Keys::default()), ..Default::default() };
     let mut paused = false;
-    let mut moved: BTreeMap<i64, MovedObject> = BTreeMap::new();
+    let mut moved: BTreeMap<i64, MovedFrame> = BTreeMap::new();
     let (mut seq, mut busy_total, mut ticks) = (0u64, 0.0, 0u64);
     let mut results: Option<RaceView> = None;
     let mut knocks: Vec<crate::race_audio::Knocks> = Vec::new();
@@ -248,6 +272,18 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                     }
                 }
                 SimCommand::CrashDamage(c) => {
+                    // The destructible trucks' parts go by the switch too, and by a saved race's codes (race.js
+                    // `crashParts`, `seedParts`).
+                    use crate::truck_damage::CrashCommand;
+                    match &c {
+                        CrashCommand::Enable(on) => {
+                            session.command(Command::CrashParts(*on));
+                        }
+                        CrashCommand::Adopt(codes) => {
+                            session.command(Command::SeedParts(codes.clone()));
+                        }
+                        _ => {}
+                    }
                     damage.command(c);
                 }
                 SimCommand::NetReplies(tx) => net = Some(tx),
@@ -282,9 +318,15 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             if let Some(tx) = &net {
                 let _ = tx.send(NetReply { reply: omc_net::net_race::TickReply::from_advance(&adv), codes: damage.codes().to_vec() });
             }
+            // One that did not move in this tick's steps stands where it is.
+            if adv.steps > 0 {
+                for m in moved.values_mut() {
+                    (m.previous_pos, m.previous_matrix) = (m.pos, m.matrix);
+                }
+            }
             for b in &adv.boxes {
                 if let Some(s) = b.sit_index {
-                    moved.insert(s, MovedObject { sit_index: s, pos: b.pos, matrix: b.matrix });
+                    moved.insert(s, MovedFrame { sit_index: s, previous_pos: b.previous_pos, previous_matrix: b.previous_matrix, pos: b.pos, matrix: b.matrix });
                 }
             }
             let tick_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -304,8 +346,8 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             f.steps = adv.steps;
             f.trucks.clear();
             f.trucks.extend(adv.poses.iter().map(|p| TruckFrame {
-                previous: pose_of(&p.previous),
-                current: pose_of(&p.current),
+                previous: pose_of(&p.previous, session.world.truck_scale),
+                current: pose_of(&p.current, session.world.truck_scale),
                 yaw: p.current.euler[2],
                 euler: p.current.euler,
                 speed: p.current.speed,
@@ -314,6 +356,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 gears: p.current.gears,
                 transfer: p.current.transfer,
                 rpm: p.current.rpm,
+                throttle: p.current.throttle,
                 brake_rear: p.current.brake_rear,
                 previous_heli: p.previous.heli,
                 heli: p.current.heli,
@@ -341,6 +384,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             f.ticks = ticks;
             f.results = results.clone();
             f.damage.clone_from(&damage.views);
+            f.parts = adv.parts;
             out.publish();
         } else if results.is_some() {
             let f = out.back();

@@ -80,6 +80,9 @@ fn ground_under(p: vec3<f32>) -> f32 {
     var map = vec2<f32>(-1e6);
     if field.ground_at.z > 0.5 {
         map = textureSampleLevel(ground, ground_sampler, vec2<f32>(p.x, -p.z) * field.ground_at.y, 0.0).rg + field.ground_at.x;
+    } else if field.ground_at.w > 0.5 {
+        // No ground map: the texture holds only the coarse cover in red.
+        map = vec2<f32>(-1e6, textureSampleLevel(ground, ground_sampler, vec2<f32>(p.x, -p.z) * field.ground_at.y, 0.0).r + field.ground_at.x);
     }
     var cover = -1e6;
     if field.ground_at.w > 0.5 {
@@ -247,7 +250,7 @@ fn vs_classic(@builtin(vertex_index) vi: u32, s: Sprite) -> Out {
     var out: Out;
     // three.js's PlaneGeometry: uv y up, flipped to the sheet's rows from the top.
     out.uv = (c + vec2<f32>(q.x + 0.5, 0.5 - q.y)) / grid;
-    out.alpha = s.size_cell.w;
+    out.alpha = s.size_cell.w * step(ground_under(s.pos.xyz), s.pos.y);
     out.age = 0.0;
     out.clip = view.view_proj * vec4<f32>(s.pos.xyz + facing(q.x * s.size_cell.x, q.y * s.size_cell.y), 1.0);
     return out;
@@ -270,11 +273,12 @@ fn fs_classic(in: Out) -> @location(0) vec4<f32> {
 fn vs_line(@builtin(vertex_index) vi: u32, s: Sprite) -> Out {
     var out: Out;
     var p = s.pos.xyz;
+    let visible = step(ground_under(p), p.y);
     if vi % 2u == 1u {
         p += vec3<f32>(-12.0 * 0.05, 3.2, 0.0);
     }
     out.uv = vec2<f32>(0.0);
-    out.alpha = 1.0;
+    out.alpha = visible;
     out.age = 0.0;
     out.clip = view.view_proj * vec4<f32>(p, 1.0);
     return out;
@@ -282,7 +286,7 @@ fn vs_line(@builtin(vertex_index) vi: u32, s: Sprite) -> Out {
 
 @fragment
 fn fs_plain(in: Out) -> @location(0) vec4<f32> {
-    return vec4<f32>(field.color.rgb, field.near.w);
+    return vec4<f32>(field.color.rgb, field.near.w * in.alpha);
 }
 
 // And snow as points (`PointsMaterial` with a soft round sprite): a square facing the eye, as three.js sizes a point.
@@ -291,7 +295,7 @@ fn vs_point(@builtin(vertex_index) vi: u32, s: Sprite) -> Out {
     let q = corner(vi, true);
     var out: Out;
     out.uv = q + 0.5;
-    out.alpha = 1.0;
+    out.alpha = step(ground_under(s.pos.xyz), s.pos.y);
     out.age = 0.0;
     out.clip = view.view_proj * vec4<f32>(s.pos.xyz + facing(q.x * s.size_cell.x, q.y * s.size_cell.y), 1.0);
     return out;
@@ -301,8 +305,8 @@ fn vs_point(@builtin(vertex_index) vi: u32, s: Sprite) -> Out {
 fn fs_point(in: Out) -> @location(0) vec4<f32> {
     // The sprite's radial gradient: opaque at the middle, nothing at the edge.
     let a = max(0.0, 1.0 - length(in.uv - 0.5) * 2.0);
-    if a < 0.004 {
+    if a < 0.004 || in.alpha < 0.004 {
         discard;
     }
-    return vec4<f32>(field.color.rgb, a);
+    return vec4<f32>(field.color.rgb, a * in.alpha);
 }

@@ -176,16 +176,32 @@ pub fn sky_shade(weather: i32) -> f32 {
     art * dark_sky(weather)
 }
 
-/// How a track's backdrop (the far scenery round the horizon) is drawn where the sun does not light it, in a weather,
-/// linear rgb (OMC only): Dusk's and Night's darkened, where the lit lamps leave the classic look's ground at full
-/// light; the rest as painted (an overcast weather's own light already shades it). Dusk's matches the far terrain
+/// A track's backdrop weather look: the linear rgb tint and the share of its own colour it keeps (`setBackdropWeather`),
+/// ported from OpenMTM2 `src/render/track-scene.js` (`BACKDROP_WEATHER`), with Dusk's and Night's darker shades from
+/// `src/game/lighting.js` (`backdropShade`) in their place, as OpenMetalCrush has them. Dusk's matches the far terrain
 /// under its low orange light (measured on TPARK: the backdrop at sRGB 57, 52, 49 against the terrain's 30, 23, 20 at
-/// 0.2 grey), so the far hills and the backdrop read as one.
-pub fn backdrop_shade(weather: i32) -> [f32; 3] {
+/// 0.2 grey), so the far hills and the backdrop read as one; without this an unlit backdrop stays in full daylight under
+/// a rainy or cloudy sky.
+pub fn backdrop_look(weather: i32) -> ([f32; 3], f32) {
     match weather {
-        6 => [0.06, 0.045, 0.04],
-        7 => [0.06; 3],
-        _ => [1.0; 3],
+        6 => ([0.06, 0.045, 0.04], 1.0),
+        7 => ([0.06, 0.06, 0.06], 1.0),
+        w => {
+            const TABLE: [(u32, f32); 9] = [
+                (0xffffff, 1.0),
+                (0xb4b4b8, 0.45),
+                (0x9c9ca2, 0.35),
+                (0x8a8a90, 0.25),
+                (0x8c8c96, 0.4),
+                (0xc6c8cc, 0.4),
+                (0x7a6466, 0.9),
+                (0x3c3d58, 0.8),
+                (0x16161e, 0.6),
+            ];
+            let (hex, saturation) = TABLE.get(w.max(0) as usize).copied().unwrap_or(TABLE[0]);
+            let tint = [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255].map(|c| crate::fog::srgb_to_linear(c as f32 / 255.0));
+            (tint, saturation)
+        }
     }
 }
 
@@ -216,8 +232,17 @@ mod tests {
         assert_eq!(sun_glint(1).0, 0.0);
         assert!(sun_glint(6).1 > sun_glint(0).1);
         assert!(sky_shade(7) < sky_shade(0));
-        assert!(backdrop_shade(6)[0] < 0.1 && backdrop_shade(6)[2] < backdrop_shade(6)[0], "Dusk's dark and warm");
-        assert_eq!(backdrop_shade(0), [1.0; 3]);
+        let (dusk_tint, dusk_sat) = backdrop_look(6);
+        assert!(dusk_tint[0] < 0.1 && dusk_tint[2] < dusk_tint[0], "Dusk's dark and warm");
+        assert_eq!(dusk_sat, 1.0);
+        assert_eq!(backdrop_look(7), ([0.06; 3], 1.0));
+        assert_eq!(backdrop_look(0), ([1.0; 3], 1.0));
+        // Rain's backdrop is greyed and dimmed with OpenMTM2's table (0x8c8c96, saturation 0.4).
+        let (rain_tint, rain_sat) = backdrop_look(4);
+        assert_eq!(rain_sat, 0.4);
+        let c = |v: u8| crate::fog::srgb_to_linear(v as f32 / 255.0);
+        assert_eq!(rain_tint, [c(0x8c), c(0x8c), c(0x96)]);
+        assert!(rain_tint[0] < 0.3);
         let rain = gloss_light(&s, &dusk, 4);
         assert_eq!(rain.zenith[3], 1.5);
         assert_eq!(gloss_light(&s, &dusk, 0).zenith[3], 1.0);

@@ -472,8 +472,9 @@ and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, be
   whose painted art carries its own relief (cracks, letters, irregular stones) loses that relief under a map.
 - Rules compose field by field and no value clears a field: a later rule cannot take away a map an earlier rule gave
   (target the ground by texture rather than by kind to leave some of it without).
-- The clear coat rain lays on ground that faces up cannot be turned off or roughened by a rule, so grass still has a
-  wet sheen in the rain (only a third of its relief reaches the film). A texture used both above and below water
+- How much of rain's shine ground holds comes from its preset alone (`SurfacePreset::rain_sheen`: 0.08 for dirt, sand and
+  grass, 0.25 for rock and mud, 0.35 for concrete, 0.45 for asphalt). It scales both the clear coat rain lays on it and
+  how far `wetRoughness` smooths it, and no rule changes it but by naming another preset. A texture used both above and below water
   takes the same maps in both.
 - Placed models the SIT marks as not colliding (box types 6 and 7, or a priority above the detail level) are drawn
   by `omc-render` `forest.rs`, which has no PBR variant: no pack reaches them (the start gantry's `STLITE` on every

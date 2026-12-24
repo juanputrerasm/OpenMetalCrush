@@ -25,6 +25,36 @@ const COCKPIT_ZOOM_MAX: f64 = 1.4;
 fn zoom_limits(mode: u32) -> (f64, f64) {
     if mode == 0 { (COCKPIT_ZOOM_MIN, COCKPIT_ZOOM_MAX) } else { (ZOOM_MIN, ZOOM_MAX) }
 }
+/// Readout of the user's zoom multiplier, independent of the camera's base
+/// lens or chase distance. The distance/lens scale shrinks when zooming in,
+/// so its reciprocal is the familiar magnification (above 1x means closer).
+pub fn normal_zoom_text(mode: u32, scale: f64) -> Option<String> {
+    if mode == crate::cameras::HOOD_MODE.id || crate::cameras::camera_mode(mode).is_none() || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let label = if crate::cameras::camera_mode(mode).is_some_and(|m| m.dist > 0.0) { "Distance zoom" } else { "Camera zoom" };
+    Some(format!("{label} {:.2}x", 1.0 / scale))
+}
+
+/// A short-lived, stable zoom readout, not an animated caption or chat line.
+/// All input devices renew it immediately, including at the zoom limits.
+#[derive(Debug, Clone, Default)]
+pub struct ZoomReadout {
+    text: String,
+    until: f64,
+}
+
+impl ZoomReadout {
+    pub fn show(&mut self, text: String, now: f64) {
+        self.text = text;
+        self.until = now + 3.0;
+    }
+
+    pub fn visible(&self, now: f64) -> Option<&str> {
+        (!self.text.is_empty() && now < self.until).then_some(self.text.as_str())
+    }
+}
+
 /// The key held to look back.
 pub const LOOK_BACK_KEY: &str = "Backspace";
 
@@ -188,6 +218,23 @@ pub fn turned_target(position: [f64; 3], target: [f64; 3], yaw: f64, pitch: f64)
 mod tests {
     use super::*;
     use crate::cameras::{ChaseCamera, ChaseOptions, Look};
+
+    #[test]
+    fn zoom_readout_is_immediate_updates_in_place_and_expires() {
+        let mut readout = ZoomReadout::default();
+        assert_eq!(readout.visible(0.0), None);
+        readout.show(normal_zoom_text(14, 0.95).unwrap(), 1.0);
+        assert_eq!(readout.visible(1.0), Some("Distance zoom 1.05x"));
+        assert_eq!(readout.visible(3.9), Some("Distance zoom 1.05x"));
+        readout.show(normal_zoom_text(14, 0.5).unwrap(), 3.9);
+        assert_eq!(readout.visible(3.9), Some("Distance zoom 2.00x"));
+        readout.show("FOV Zoom 1x".into(), 4.0);
+        assert_eq!(readout.visible(4.0), Some("FOV Zoom 1x"));
+        assert_eq!(readout.visible(6.99), Some("FOV Zoom 1x"));
+        assert_eq!(readout.visible(7.0), None);
+        assert_eq!(normal_zoom_text(0, 1.4).as_deref(), Some("Camera zoom 0.71x"));
+        assert_eq!(normal_zoom_text(crate::cameras::HOOD_MODE.id, 1.0), None);
+    }
 
     // tests/cameras.test.mjs "the mouse look"
     #[test]

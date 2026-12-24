@@ -1,5 +1,5 @@
 //! Ports `src/truck/mtm-trk.ts`: the Monster Truck Madness truck manifest (.TRK) of MTM1, MTM2 and the Community
-//! Patch "MTM2.1" form.
+//! Patch "MTM2.1" form, and MTM2.2's destructible truck (.TR2), which adds parts, flags and engine sounds (`tr2`).
 //!
 //! It is an assembly manifest: model names, the four static wheel centres, the scrape hull, axle-bar and driveshaft
 //! layout, lights and sounds, as label/value line pairs. It holds no mass, spring rate, gearing or even a tire
@@ -12,6 +12,10 @@
 //! Wheel anchors are three ".x"/".y"/".z" label/value pairs each ("faxle.rtire.static_bpos.x"). Any label of that
 //! shape is gathered as an anchor, so the four wheels need no special case. See docs/TRUCKS.md.
 
+use super::tr2::{
+    engine_sound_of, is_flag_key, is_part_key, is_tr2_name, read_flag_key, read_part_key, MtmEngineSounds, MtmTrkFlag, MtmTrkPart,
+    MTM_MAX_FLAGS, MTM_MAX_PARTS,
+};
 use super::common::{axis_label, js_parse_float, js_parse_int, or_zero, set_axis, Record, Vec3};
 use std::collections::BTreeMap;
 
@@ -24,6 +28,8 @@ pub enum MtmTrkDialect {
     Mtm2,
     #[serde(rename = "MTM2.1")]
     Mtm21,
+    #[serde(rename = "MTM2.2")]
+    Mtm22,
 }
 
 /// One light. `MtmTrkLight`.
@@ -88,6 +94,16 @@ pub struct MtmTrk {
     /// Community Patch 4's custom 3D cockpit: the .CPT a truck names with its last two non-blank lines, `COCKPIT`
     /// then `<name>.CPT` (5..31 characters, no \ / or :), or `None` (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 6).
     pub cockpit: Option<String>,
+    /// MTM2.2: the destructible parts, in file order, at most `MTM_MAX_PARTS`; empty in every other dialect.
+    pub parts: Vec<MtmTrkPart>,
+    /// MTM2.2: how many parts past `MTM_MAX_PARTS` the file names, which are not read.
+    pub parts_ignored: usize,
+    /// MTM2.2: the flags, in file order, at most `MTM_MAX_FLAGS`; empty in every other dialect.
+    pub flags: Vec<MtmTrkFlag>,
+    /// MTM2.2: how many flags past `MTM_MAX_FLAGS` the file names, which are not read.
+    pub flags_ignored: usize,
+    /// MTM2.2: the truck's own engine sounds; all `None` in every other dialect.
+    pub engine_sounds: MtmEngineSounds,
     /// Any other label/value pair, verbatim, last occurrence wins.
     pub unknown_fields: Record<String>,
 }
@@ -119,11 +135,20 @@ fn light_label(label: &str) -> Option<(&str, usize)> {
 ///
 /// Any line set that is not an MTM2 header is read as MTM1, the headerless dialect; use `detectTruckManifest`
 /// first to refuse Evo and CPR manifests.
-pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S]) -> MtmTrk {
+///
+/// `source_name` settles MTM2.2, which the extension decides: a `.TR2` without an "MTM2.2" header is an error, and
+/// "MTM2.2" under any other extension is an MTM2.1 truck without parts. Without a name the header is believed.
+pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>) -> Result<MtmTrk, String> {
     let all: Vec<&str> = input.iter().map(AsRef::as_ref).collect();
     let header_line = all.first().copied().unwrap_or("");
     let upper_header = header_line.to_uppercase();
     let is_mtm2 = upper_header.starts_with("MTM2");
+    let says_tr2 = upper_header.starts_with("MTM2.2");
+    if let Some(name) = source_name.filter(|n| is_tr2_name(n) && !says_tr2) {
+        let head: String = header_line.chars().take(40).collect();
+        return Err(format!("{name}: a .TR2 must open with an \"MTM2.2\" header, not \"{head}\"."));
+    }
+    let is_tr2 = says_tr2 && source_name.is_none_or(is_tr2_name);
     let is_mtm1 = !is_mtm2 && upper_header.starts_with("TRUCKNAME");
     let mut lines: &[&str] = &all;
     if is_mtm2 || is_mtm1 {
@@ -135,7 +160,9 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S]) -> MtmTrk {
     let mut trk = MtmTrk {
         dialect: if is_mtm1 {
             MtmTrkDialect::Mtm1
-        } else if upper_header.starts_with("MTM2.1") {
+        } else if is_tr2 {
+            MtmTrkDialect::Mtm22
+        } else if says_tr2 || upper_header.starts_with("MTM2.1") {
             MtmTrkDialect::Mtm21
         } else {
             MtmTrkDialect::Mtm2
@@ -157,16 +184,78 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S]) -> MtmTrk {
         number_of_lights: None,
         lights: Vec::new(),
         cockpit: mtm_trk_cockpit(&all),
+        parts: Vec::new(),
+        parts_ignored: 0,
+        flags: Vec::new(),
+        flags_ignored: 0,
+        engine_sounds: MtmEngineSounds::default(),
         unknown_fields: Record::default(),
     };
     // Keyed by the index's bits: a positive number's bits order as the number does, as the TS array of lights does.
     let mut lights: BTreeMap<u64, MtmTrkLight> = BTreeMap::new();
     let mut partial: Record<Vec3> = Record::default();
 
+    // The open part block, until a label that is not a part key ends it. A part past the 16th is read and dropped.
+    let mut in_block = false;
+    let mut extra: Option<MtmTrkPart> = None;
+    // The open flag block, likewise.
+    let mut in_flag = false;
+    let mut extra_flag: Option<MtmTrkFlag> = None;
+    let mut sounds_read = [false; 5];
+
     let mut i = 0;
     while i < lines.len() {
         let label = lines[i];
         let value = lines.get(i + 1).copied().unwrap_or("");
+        if is_tr2 {
+            if label == "truckPartModelBaseName" {
+                in_block = true;
+                in_flag = false;
+                if trk.parts.len() < MTM_MAX_PARTS {
+                    trk.parts.push(MtmTrkPart::new(value));
+                } else {
+                    trk.parts_ignored += 1;
+                    extra = Some(MtmTrkPart::new(value));
+                }
+                i += 2;
+                continue;
+            }
+            if !is_part_key(label) {
+                in_block = false;
+            } else if let Some(part) = extra.as_mut().or(trk.parts.last_mut()).filter(|_| in_block) {
+                if read_part_key(part, label, value) {
+                    i += 2;
+                    continue;
+                }
+            }
+            if label == "truckFlagTextureName" {
+                in_flag = true;
+                if trk.flags.len() < MTM_MAX_FLAGS {
+                    trk.flags.push(MtmTrkFlag::new(value));
+                } else {
+                    trk.flags_ignored += 1;
+                    extra_flag = Some(MtmTrkFlag::new(value));
+                }
+                i += 2;
+                continue;
+            }
+            if !is_flag_key(label) {
+                in_flag = false;
+            } else if let Some(flag) = extra_flag.as_mut().or(trk.flags.last_mut()).filter(|_| in_flag) {
+                if read_flag_key(flag, label, value) {
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(sound) = engine_sound_of(label) {
+                // Of a label that is repeated the first counts.
+                if !std::mem::replace(&mut sounds_read[sound], true) {
+                    trk.engine_sounds.set(sound, value);
+                }
+                i += 2;
+                continue;
+            }
+        }
         let owned = || Some(value.to_string());
         match label {
             "truckModelBaseName" | "truckModelName" => trk.truck_model_base_name = owned(),
@@ -186,7 +275,7 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S]) -> MtmTrk {
             "Wave File" => {
                 trk.wave_files.push(value.to_string());
                 i += 1;
-                while i + 1 < lines.len() && !is_mtm_trk_label(lines[i + 1]) {
+                while i + 1 < lines.len() && !is_mtm_trk_label(lines[i + 1], is_tr2) {
                     i += 1;
                     trk.wave_files.push(lines[i].to_string());
                 }
@@ -219,7 +308,7 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S]) -> MtmTrk {
         trk.wheel_anchors.set(&key, vec);
     }
     trk.lights = lights.into_values().collect();
-    trk
+    Ok(trk)
 }
 
 fn read_light_property(light: &mut MtmTrkLight, property: &str, value: &str) {
@@ -251,8 +340,11 @@ fn read_light_property(light: &mut MtmTrkLight, property: &str, value: &str) {
     }
 }
 
-/// The labels that end a "Wave File" run.
-fn is_mtm_trk_label(line: &str) -> bool {
+/// The labels that end a "Wave File" run; a .TR2's flags and engine sounds only do in a .TR2.
+fn is_mtm_trk_label(line: &str, is_tr2: bool) -> bool {
+    if is_tr2 && (matches!(line, "truckFlagTextureName" | "flagPos" | "flagPole" | "flagSize" | "flagPart") || engine_sound_of(line).is_some()) {
+        return true;
+    }
     matches!(
         line,
         "truckModelBaseName"
@@ -268,6 +360,7 @@ fn is_mtm_trk_label(line: &str) -> bool {
             | "Instrument Cluster"
             | "Wave File"
             | "Number of Lights"
+            | "truckPartModelBaseName"
     ) || line.starts_with("Scrape point ")
         || light_label(line).is_some()
         || axis_label(line).is_some()

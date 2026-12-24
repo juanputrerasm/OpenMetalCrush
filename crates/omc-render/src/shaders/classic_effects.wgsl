@@ -3,12 +3,14 @@
 // `PointsMaterial`): the game's twelve-frame puff sprites facing the camera, the flat tread ribbons that fade over the end
 // of their 70 s, and plain points for sparks and drops. A pass of their own after the lamps, blended as three.js blends
 // on its canvas.
-#import omc::view::{view, fog_mix, view_depth}
+#import omc::view::{view, fog_mix, view_depth, air_shadow}
+#import omc::light::{sun_on_dust, ambient_light}
 
 struct Classic {
     // x: the tracks' clock (s); y: their life (s); z: the end of it they fade over (s); w: the puffs' brightness.
     clock: vec4<f32>,
-    // The camera's right and up (scene axes); w of `up`: the picture's height over its width.
+    // The camera's right and up (scene axes); w of `right`: 1 where the puffs take the scene's light (Natural light);
+    // w of `up`: the picture's height over its width.
     right: vec4<f32>,
     up: vec4<f32>,
 };
@@ -39,7 +41,27 @@ struct PuffOut {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layer: u32,
     @location(2) depth: f32,
+    @location(3) light: vec3<f32>,
 };
+
+// Rec. 709's weights: a light's brightness.
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// A puff's light at `at` (its middle `middle`, view depth `depth`), an OpenMetalCrush addition. Without Natural light
+// the game's own: its brightness alone. With it, the scene's light there as a share of the same in the open, so a puff
+// in the sun stays as bright as the game draws it while one in a shadow dims and one at dusk takes the sun's colour:
+// the sky's and the ground's light, and the sun's as much of it as the scene lets through (half at the middle, half
+// at the corner).
+fn puff_light(middle: vec3<f32>, at: vec3<f32>, depth: f32) -> vec3<f32> {
+    if fx.right.w < 0.5 {
+        return vec3<f32>(fx.clock.w);
+    }
+    let sunlit = 0.5 * (air_shadow(middle, depth) + air_shadow(at, depth));
+    let air = mix(ambient_light(vec3<f32>(0.0, -1.0, 0.0)), ambient_light(vec3<f32>(0.0, 1.0, 0.0)), 0.75);
+    let sun = sun_on_dust();
+    let open = air + sun;
+    return fx.clock.w * min((air + sun * sunlit) / max(dot(open, LUMA), 1e-4), vec3<f32>(1.5));
+}
 
 // A puff (`iPlace`: its middle, scene axes, and its side, feet; `iLayer` its frame): a square facing the camera.
 @vertex
@@ -52,14 +74,15 @@ fn vs_puff(@builtin(vertex_index) vi: u32, @location(0) place: vec4<f32>, @locat
     o.uv = vec2<f32>(p.x + 0.5, p.y + 0.5);
     o.layer = layer.x;
     o.depth = view_depth(place.xyz);
+    o.light = puff_light(place.xyz, place.xyz + (fx.right.xyz * p.x + fx.up.xyz * p.y) * place.w * 0.5, o.depth);
     return o;
 }
 
 @fragment
 fn fs_puff(i: PuffOut) -> @location(0) vec4<f32> {
     let t = textureSample(frames, art_sampler, i.uv, i.layer);
-    // The sprite's colour times its brightness, at 0.7 of the frame's own opacity.
-    let c = vec4<f32>(t.rgb * fx.clock.w, 0.7 * t.a);
+    // The sprite's colour times its light, at 0.7 of the frame's own opacity.
+    let c = vec4<f32>(t.rgb * i.light, 0.7 * t.a);
     return vec4<f32>(encode(fog_mix(c.rgb, i.depth)), c.a);
 }
 

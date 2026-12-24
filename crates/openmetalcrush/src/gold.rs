@@ -6,12 +6,13 @@
 //!   Ctrl+T   the player's autopilot: off, auto throttle, full autopilot
 //!   Ctrl+Y   slew mode: the race stands still and the truck the camera is on is moved by hand (arrows move, Q and A
 //!            up and down, End and Page Down yaw, Home and Page Up roll, F5 and F8 pitch, Shift faster)
-//!   Z        Z mode: the technical overlay; - and + zoom the view (0.5x to 16x), Ctrl+L loads a SIT by name, X stops
+//!   Z        Z mode: the technical overlay; Ctrl+L loads a SIT by name, X stops
 //!            the computer trucks' autopilot and starts it again
 //!   0        a screenshot (4 in slew mode)
 //!   Ctrl+W   the weather cycle, through the weathers the track allows
 //!
-//! Alt works in place of Ctrl, as in OpenMTM2. The Z-mode cameras option gives the zoom and Ctrl+L in any race.
+//! Alt works in place of Ctrl, as in OpenMTM2. The Z-mode cameras option enables Ctrl+L in any race.
+//! Custom Patch: FOV zoom has independent race bindings, with the old Z-mode lens and zoom range.
 //!
 //!   Ctrl+B   the collision boxes: wireframe, solid, off (`render/collision-overlay.js`)
 //!
@@ -19,7 +20,9 @@
 //! recognised and say so.
 
 use omc_rules::cheats::{cheat_typed, type_key};
-use omc_rules::z_zoom::{held_zoom, kept_zoom, zoom_factor, ZOOM_HOLD_S, ZOOM_MAX, ZOOM_MIN, ZOOM_ONE, ZOOM_STEP};
+use omc_rules::z_zoom::{kept_zoom, wheel_zoom, zoom_factor, FovZoomInput, ZOOM_ONE};
+#[cfg(test)]
+use omc_rules::z_zoom::ZOOM_STEP;
 use omc_sim::session::{Command, CommandResult, Slew};
 use std::collections::HashSet;
 
@@ -44,8 +47,6 @@ pub enum GoldAct {
     Screenshot,
     /// Ctrl+B: the collision boxes' next mode (render/collision-overlay.js).
     CollisionBoxes,
-    /// The zoom changed: kept for the next races with the option (`onZoom`).
-    KeepZoom(f64),
 }
 
 /// A key's outcome: whether GOLD took it, what to say, what to do.
@@ -72,21 +73,17 @@ pub struct Gold {
     /// Shift as every key event reports it (`shiftKey`, v0.8.0): a Shift whose own key-down never arrived (pressed
     /// before the window had the focus, or remapped by the system) still makes slew mode fast.
     shift_key: bool,
-    hold_way: f64,
-    hold_key: Option<String>,
-    held_for: f64,
-    /// The pad's D-pad zoom held (`padZoom`): -1 out, +1 in, 0 none; and for how long.
-    pad_way: f64,
-    pad_for: f64,
+    /// Independent FOV zoom, -1 out, +1 in, with the original discrete step and held rate.
+    fov_input: FovZoomInput,
     frame_s: f64,
     pub shots: u32,
 }
 
 impl Gold {
-    /// `saved_zoom`: the option's zoom kept from the last race (`settings.zModeZoom`).
+    /// `saved_zoom`: the independent FOV lens kept from the last race.
     pub fn new(z_cameras: bool, saved_zoom: f64) -> Gold {
-        let zoom_value = if z_cameras { kept_zoom(saved_zoom).unwrap_or(ZOOM_ONE) } else { ZOOM_ONE };
-        Gold { gold: false, fps: false, slew: false, autopilot: 0, z_mode: false, zoom_value, z_cameras, typed: String::new(), down: HashSet::new(), shift_key: false, hold_way: 0.0, hold_key: None, held_for: 0.0, pad_way: 0.0, pad_for: 0.0, frame_s: 1.0 / 60.0, shots: 0 }
+        let zoom_value = kept_zoom(saved_zoom).unwrap_or(ZOOM_ONE);
+        Gold { gold: false, fps: false, slew: false, autopilot: 0, z_mode: false, zoom_value, z_cameras, typed: String::new(), down: HashSet::new(), shift_key: false, fov_input: FovZoomInput::default(), frame_s: 1.0 / 60.0, shots: 0 }
     }
 
     /// The view's zoom factor (`camera.zoom`).
@@ -94,30 +91,40 @@ impl Gold {
         zoom_factor(self.zoom_value)
     }
 
-    /// The pad's zoom this frame (`padZoom`): the D-pad's zoom buttons while the race is driven, else 0.
-    pub fn pad_zoom(&mut self, way: f64) {
-        self.pad_way = if way > 0.0 { 1.0 } else if way < 0.0 { -1.0 } else { 0.0 };
-    }
-
     fn z_keys(&self) -> bool {
         self.z_mode || self.z_cameras
     }
 
-    /// Custom Patch: Shift reserves the vertical camera controls only while legacy Z-mode zoom is available.
-    /// The plain Shift key must not suppress camera tilt in normal driving.
-    pub fn legacy_zoom_shift(&self, shift_held: bool) -> bool {
-        shift_held && self.z_keys()
+    pub fn zoom_text(&self) -> String {
+        format!("FOV Zoom {}x", (self.zoom() * 100.0).round() / 100.0)
     }
 
-    fn zoom_text(&self) -> String {
-        format!("Zoom {}x", (self.zoom() * 100.0).round() / 100.0)
+    /// One tap steps the old Z-mode lens; holding continues at its original rate.
+    /// Only the independently configured FOV inputs feed this, never distance zoom.
+    pub fn step_fov(&mut self, way: f64, dt: f64) -> Option<f64> {
+        let next = self.fov_input.step(self.zoom_value, way, dt)?;
+        self.zoom_value = next;
+        Some(next)
     }
 
-    fn set_zoom(&mut self, value: f64, out: &mut GoldKey) {
-        self.zoom_value = value.clamp(ZOOM_MIN, ZOOM_MAX);
-        if self.z_cameras {
-            out.acts.push(GoldAct::KeepZoom(self.zoom_value));
-        }
+    /// Restore the selected camera's configured base lens, independent of distance.
+    pub fn reset_fov(&mut self) -> f64 {
+        self.zoom_value = ZOOM_ONE;
+        self.fov_input = FovZoomInput::default();
+        self.zoom_value
+    }
+
+    /// Shift + mouse wheel uses the same lens and does not affect key holds.
+    pub fn wheel_fov(&mut self, delta_y: f64) -> Option<f64> {
+        let next = wheel_zoom(self.zoom_value, delta_y)?;
+        self.zoom_value = next;
+        Some(next)
+    }
+
+    /// Whether this key forms an active Ctrl/Alt shortcut. Unclaimed Ctrl keys remain normal race inputs.
+    pub fn claims_chord(&self, code: &str) -> bool {
+        (self.z_keys() && code == "KeyL")
+            || (self.gold && matches!(code, "KeyT" | "KeyB" | "KeyW" | "KeyY"))
     }
 
     /// Whether GOLD takes this key for its screenshot, so a number key picks no view (`claims`).
@@ -140,14 +147,13 @@ impl Gold {
     /// A key went down (`onKeyDown`). `chord`: Ctrl or Alt held. `ask` runs a session command and answers.
     #[allow(clippy::too_many_arguments)]
     pub fn key_down(
-        &mut self, code: &str, repeat: bool, chord: bool, shift: bool, weather: (i32, Option<u32>), bindings: &omc_rules::input::bindings::Bindings, ask: &mut dyn FnMut(Command) -> Option<CommandResult>,
+        &mut self, code: &str, repeat: bool, chord: bool, shift: bool, weather: (i32, Option<u32>), _bindings: &omc_rules::input::bindings::Bindings, ask: &mut dyn FnMut(Command) -> Option<CommandResult>,
     ) -> GoldKey {
         let (weather, weather_mask) = weather;
         let mut out = GoldKey::default();
         self.down.insert(code.to_string());
         self.shift_key = shift;
         if repeat {
-            out.taken = self.hold_way != 0.0 && self.hold_key.as_deref() == Some(code);
             return out;
         }
         if !chord {
@@ -172,31 +178,10 @@ impl Gold {
                 _ => {}
             }
         }
-        if self.z_keys() {
-            let zoom_key = !chord && (self.z_mode || shift);
-            if zoom_key && bindings.is("cameraUp", code) {
-                self.set_zoom(self.zoom_value + ZOOM_STEP, &mut out);
-                self.hold_way = -1.0;
-                self.hold_key = Some(code.to_string());
-                self.held_for = 0.0;
-                out.flash = Some(self.zoom_text());
-                out.taken = true;
-                return out;
-            }
-            if zoom_key && bindings.is("cameraDown", code) {
-                self.set_zoom(self.zoom_value - ZOOM_STEP, &mut out);
-                self.hold_way = 1.0;
-                self.hold_key = Some(code.to_string());
-                self.held_for = 0.0;
-                out.flash = Some(self.zoom_text());
-                out.taken = true;
-                return out;
-            }
-            if chord && code == "KeyL" {
-                out.acts.push(GoldAct::LoadSit);
-                out.taken = true;
-                return out;
-            }
+        if self.z_keys() && chord && code == "KeyL" {
+            out.acts.push(GoldAct::LoadSit);
+            out.taken = true;
+            return out;
         }
         if self.z_mode && !chord && code == "KeyX" {
             if let Some(CommandResult::Bool(on)) = ask(Command::CpuStop) {
@@ -249,9 +234,6 @@ impl Gold {
         }
         if code == "KeyZ" && !chord {
             self.z_mode = !self.z_mode;
-            if !self.z_mode && !self.z_cameras {
-                self.zoom_value = ZOOM_ONE;
-            }
             out.flash = Some(format!("Z mode: {}", on_off(self.z_mode)));
             out.taken = true;
         }
@@ -261,10 +243,6 @@ impl Gold {
     pub fn key_up(&mut self, code: &str, shift: bool) {
         self.down.remove(code);
         self.shift_key = shift;
-        if self.hold_key.as_deref() == Some(code) || code.starts_with("Shift") {
-            self.hold_way = 0.0;
-            self.hold_key = None;
-        }
     }
 
     /// The slew input for the session: held keys as -1, 0 or 1 per axis (`slewInput`), on the truck the camera is on.
@@ -286,44 +264,8 @@ impl Gold {
         })
     }
 
-    /// Per frame (`afterRender` and `stepHold`): the held zoom, and the overlay's lines (FRAME's rate, Z mode's panel).
-    pub fn frame(&mut self, dt: f64, counted_dt: f64, level: &str, triangles: u64, models: usize, flash: &mut Option<String>, keep: &mut Option<f64>) -> Vec<String> {
-        if dt > 0.0 {
-            let shift = self.down.contains("ShiftLeft") || self.down.contains("ShiftRight");
-            if self.hold_way != 0.0 && !(self.z_keys() && (self.z_mode || shift)) {
-                self.hold_way = 0.0;
-                self.hold_key = None;
-            }
-            let mut way = 0.0;
-            if self.hold_way != 0.0 {
-                self.held_for += dt;
-                if self.held_for > ZOOM_HOLD_S {
-                    way = self.hold_way;
-                }
-            }
-            if self.pad_way != 0.0 && self.z_keys() {
-                // The D-pad's first touch is one of the game's steps, as a key's; held, it goes on as a key does.
-                if self.pad_for == 0.0 {
-                    self.zoom_value = (self.zoom_value - self.pad_way * ZOOM_STEP).clamp(ZOOM_MIN, ZOOM_MAX);
-                    if self.z_cameras {
-                        *keep = Some(self.zoom_value);
-                    }
-                }
-                self.pad_for += dt;
-                if self.pad_for > ZOOM_HOLD_S {
-                    way = self.pad_way;
-                }
-            } else {
-                self.pad_for = 0.0;
-            }
-            if way != 0.0 {
-                self.zoom_value = held_zoom(self.zoom_value, way, dt).clamp(ZOOM_MIN, ZOOM_MAX);
-                *flash = Some(self.zoom_text());
-                if self.z_cameras {
-                    *keep = Some(self.zoom_value);
-                }
-            }
-        }
+    /// Per frame: the overlay's lines (FRAME's rate, Z mode's panel).
+    pub fn frame(&mut self, counted_dt: f64, level: &str, triangles: u64, models: usize) -> Vec<String> {
         if counted_dt > 0.0 {
             self.frame_s += (counted_dt - self.frame_s) * 0.1;
         }
@@ -409,54 +351,65 @@ mod tests {
     }
 
     #[test]
-    fn shift_only_reserves_camera_tilt_when_z_zoom_is_enabled() {
+    fn ctrl_chords_are_reserved_only_in_their_active_modes() {
         let mut g = Gold::new(false, ZOOM_ONE);
-        assert!(!g.legacy_zoom_shift(false));
-        assert!(!g.legacy_zoom_shift(true), "normal racing must not reserve Shift");
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW", "KeyL", "ControlLeft", "KeyA", "Digit1"] {
+            assert!(!g.claims_chord(code));
+        }
         g.gold = true;
-        assert!(!g.legacy_zoom_shift(true), "GOLD alone is not Z-mode");
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW"] {
+            assert!(g.claims_chord(code));
+        }
+        assert!(!g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("KeyA"));
+        assert!(!g.claims_chord("Digit1"));
         g.z_mode = true;
-        assert!(g.legacy_zoom_shift(true));
-        assert!(!g.legacy_zoom_shift(false), "preserve the existing unshifted camera handling");
-        g.z_mode = false;
-        assert!(!g.legacy_zoom_shift(true), "leaving Z-mode restores normal camera controls");
-
-        let option = Gold::new(true, ZOOM_ONE);
-        assert!(option.legacy_zoom_shift(true), "the Z-mode cameras option keeps legacy Shift zoom");
-        assert!(!option.legacy_zoom_shift(false));
+        assert!(g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("ControlLeft"));
+        assert!(Gold::new(true, ZOOM_ONE).claims_chord("KeyL"));
     }
 
     #[test]
-    fn z_zoom_follows_remapped_view_keys() {
-        let mut saved = std::collections::BTreeMap::new();
-        saved.insert("cameraUp".to_string(), vec!["Home".to_string()]);
-        saved.insert("cameraDown".to_string(), vec!["End".to_string()]);
-        let bindings = omc_rules::input::bindings::merge_bindings(Some(&saved));
+    fn fov_works_without_z_mode_and_keeps_its_original_steps() {
         let mut g = Gold::new(false, ZOOM_ONE);
-        g.z_mode = true;
-        let mut ask = |_: Command| None;
-        assert!(!g.key_down("Minus", false, false, false, (0, None), &bindings, &mut ask).taken);
-        assert!(g.key_down("Home", false, false, false, (0, None), &bindings, &mut ask).taken);
-        assert_eq!(g.zoom_value, ZOOM_ONE + ZOOM_STEP);
-        g.key_up("Home", false);
-        assert_eq!(g.hold_way, 0.0);
-        assert!(g.key_down("End", false, false, false, (0, None), &bindings, &mut ask).taken);
-        assert_eq!(g.zoom_value, ZOOM_ONE);
+        assert_eq!(g.step_fov(1.0, 0.016), Some(ZOOM_ONE - ZOOM_STEP));
+        assert_eq!(g.step_fov(1.0, 0.01), None);
+        for _ in 0..60 { g.step_fov(1.0, 0.016); }
+        assert!(g.zoom_value < ZOOM_ONE - ZOOM_STEP);
+        let at = g.zoom_value;
+        assert_eq!(g.step_fov(0.0, 0.016), None);
+        assert_eq!(g.step_fov(-1.0, 0.016), Some(at + ZOOM_STEP));
+        assert_eq!(Gold::new(false, 32768.0).zoom(), 2.0);
     }
 
     #[test]
-    fn z_mode_zooms_in_the_games_steps() {
+    fn recenter_restores_the_base_lens_for_keys_and_wheel() {
+        for z_mode in [false, true] {
+            let mut g = Gold::new(z_mode, 32768.0);
+            g.step_fov(1.0, 0.016);
+            assert_ne!(g.zoom(), 1.0);
+            assert_eq!(g.reset_fov(), ZOOM_ONE);
+            assert_eq!(g.zoom(), 1.0);
+            assert_eq!(g.wheel_fov(100.0), Some(ZOOM_ONE + ZOOM_STEP));
+            assert_eq!(g.reset_fov(), ZOOM_ONE);
+            assert_eq!(g.zoom(), 1.0);
+            assert_eq!(g.step_fov(1.0, 0.016), Some(ZOOM_ONE - ZOOM_STEP));
+        }
+    }
+
+    #[test]
+    fn z_mode_does_not_steal_tilt_or_reset_the_separate_fov() {
         let mut ask = |_: Command| None;
         let mut g = Gold::new(false, ZOOM_ONE);
         typed(&mut g, "GOLD", &mut ask);
-        g.key_down("KeyZ", false, false, false, (0, None), &omc_rules::input::bindings::merge_bindings(None), &mut ask);
+        let b = omc_rules::input::bindings::merge_bindings(None);
+        g.key_down("KeyZ", false, false, false, (0, None), &b, &mut ask);
         assert!(g.z_mode);
-        let k = g.key_down("Equal", false, false, false, (0, None), &omc_rules::input::bindings::merge_bindings(None), &mut ask);
-        assert!(k.taken);
+        assert!(!g.key_down("Equal", false, false, false, (0, None), &b, &mut ask).taken);
+        assert_eq!(g.step_fov(1.0, 0.016), Some(ZOOM_ONE - ZOOM_STEP));
+        g.key_down("KeyZ", false, false, false, (0, None), &b, &mut ask);
         assert_eq!(g.zoom_value, ZOOM_ONE - ZOOM_STEP);
-        g.key_down("KeyZ", false, false, false, (0, None), &omc_rules::input::bindings::merge_bindings(None), &mut ask);
-        assert_eq!(g.zoom_value, ZOOM_ONE, "leaving Z mode puts the view's zoom back");
-        let w = g.key_down("KeyW", false, true, false, (0, None), &omc_rules::input::bindings::merge_bindings(None), &mut ask);
+        let w = g.key_down("KeyW", false, true, false, (0, None), &b, &mut ask);
         assert_eq!(w.acts, vec![GoldAct::Weather(omc_rules::weather::next_weather(0, None))]);
     }
 }

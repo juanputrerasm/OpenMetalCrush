@@ -17,16 +17,22 @@ pub struct Hall {
     boards: Vec<(String, String, String)>,
     track: usize,
     selected: usize,
+    /// Scroll the selected row into view on the first frame (opened on a race's place).
+    reveal: bool,
 }
 
 impl Hall {
-    pub fn new(ctx: &mut MenuContext) -> Hall {
+    /// `open_track`: the board to open (a track file, or none for the last track used); `selected`: the row to highlight.
+    pub fn new(ctx: &mut MenuContext, open_track: Option<&str>, selected: Option<usize>) -> Hall {
         let mut boards: Vec<(String, String, String)> = ctx.catalog.tracks.iter().map(|t| (t.file.clone(), t.name.clone(), t.race_type.clone())).collect();
         let tournament = ctx.tr("tournament");
         boards.extend(tournament_boards(&ctx.data.hall).into_iter().map(|(k, n)| (k, format!("{n} ({tournament})"), TOURNAMENT_MODE.to_string())));
         let last = ctx.data.extra_str("lastTrack");
-        let track = boards.iter().position(|b| Some(&b.0) == last.as_ref()).unwrap_or(0);
-        Hall { boards, track, selected: 0 }
+        let track = open_track
+            .and_then(|wanted| boards.iter().position(|b| b.0.eq_ignore_ascii_case(wanted)))
+            .or_else(|| boards.iter().position(|b| Some(&b.0) == last.as_ref()))
+            .unwrap_or(0);
+        Hall { boards, track, selected: selected.unwrap_or(0), reveal: true }
     }
 }
 
@@ -76,11 +82,12 @@ impl Screen for Hall {
             }
         }
         let widths = [54.0, 120.0, 149.0, 125.0, 60.0];
+        let reveal = std::mem::take(&mut self.reveal);
         let ev = if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", k + 1));
-            ui.list_rows(FontKind::Px(12), "hall.table", table, &cells, &widths, Some(self.selected), true, false, Some(&mut icon))
+            ui.list_rows(FontKind::Px(12), "hall.table", table, &cells, &widths, Some(self.selected), true, reveal, Some(&mut icon))
         } else {
-            ui.list_in(FontKind::Px(11), "hall.table", table, &cells, &widths, Some(self.selected), true)
+            ui.list_rows(FontKind::Px(11), "hall.table", table, &cells, &widths, Some(self.selected), true, reveal, None)
         };
         if let Some(k) = ev.clicked {
             self.selected = k;
@@ -101,5 +108,28 @@ impl Screen for Hall {
             }
         }
         Nav::Stay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitmap::net::NetView;
+    use crate::bitmap::screens::net_kit::test_support::Harness;
+    use omc_rules::catalog::CatalogTrack;
+
+    #[test]
+    fn opens_the_board_and_row_it_was_given() {
+        let mut h = Harness::new();
+        h.catalog.tracks = vec![
+            CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() },
+            CatalogTrack { file: "OTHER.SIT".into(), name: "Other".into(), race_type: "rally".into(), ..Default::default() },
+        ];
+        h.data.set_extra("lastTrack", serde_json::Value::String("OTHER.SIT".into()));
+        let net = NetView::default();
+        let (hall, _) = h.with(&net, |ctx| Hall::new(ctx, Some("TPARK.SIT"), Some(4)));
+        assert_eq!((hall.track, hall.selected, hall.reveal), (0, 4, true));
+        let (hall, _) = h.with(&net, |ctx| Hall::new(ctx, None, None));
+        assert_eq!((hall.track, hall.selected), (1, 0));
     }
 }

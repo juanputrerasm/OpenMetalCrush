@@ -607,7 +607,9 @@ pub struct Repaired {
 
 /// The repair key (`repair`): as much as the credits buy. A lost wheel is put back first; what is left is spread evenly
 /// over the damage. `Err` says why it did nothing: "wrecked", "cooling", "whole", "credits".
-pub fn repair(c: &mut Combat, i: usize, now: f64) -> Result<Repaired, &'static str> {
+/// `body` says a part of the truck's body is off (a destructible truck's, omc-sim truck_parts.rs): a truck whole but for
+/// that is repaired for nothing.
+pub fn repair(c: &mut Combat, i: usize, now: f64, body: bool) -> Result<Repaired, &'static str> {
     if !running(&c.trucks[i]) {
         return Err("wrecked");
     }
@@ -615,7 +617,13 @@ pub fn repair(c: &mut Combat, i: usize, now: f64) -> Result<Repaired, &'static s
         return Err("cooling");
     }
     if repair_cost(c, i) <= 0.0 {
-        return Err("whole");
+        if !body {
+            return Err("whole");
+        }
+        c.trucks[i].repaired_at = now;
+        c.trucks[i].repairs += 1;
+        say(c, CombatEvent { spent: Some(0.0), wheels_back: Some(Vec::new()), ..CombatEvent::new("repair", i) });
+        return Ok(Repaired { spent: 0.0, wheels_back: Vec::new() });
     }
     let full = c.full;
     let t = &mut c.trucks[i];
@@ -1001,7 +1009,7 @@ mod tests {
         let stuck = apply_hit(&mut rich, 0, &hit("rear", 40.0, -1.0, -1.0));
         assert_eq!(stuck.wheels_off, vec![3]);
         assert!(!stuck.wrecked);
-        assert_eq!(repair(&mut rich, 0, 100.0).unwrap().wheels_back, vec![0]);
+        assert_eq!(repair(&mut rich, 0, 100.0, false).unwrap().wheels_back, vec![0]);
     }
 
     #[test]
@@ -1052,9 +1060,9 @@ mod tests {
             t.global = 500.0;
             t.engine = 100.0;
         }
-        assert_eq!(repair(&mut c, 0, 10.0), Err("credits"));
+        assert_eq!(repair(&mut c, 0, 10.0, false), Err("credits"));
         c.trucks[0].credits = 100.0;
-        assert_eq!(repair(&mut c, 0, 10.0).unwrap().spent, 100.0);
+        assert_eq!(repair(&mut c, 0, 10.0, false).unwrap().spent, 100.0);
         assert!(c.trucks[0].lost[2], "too few for the lost wheel");
         let share = |now: f64, before: f64, full: f64| (now - before) / (full - before);
         let t = &c.trucks[0];
@@ -1065,19 +1073,22 @@ mod tests {
         assert_eq!(t.gearbox, COMBAT_HP.gearbox);
         let g = t.global;
         c.trucks[0].credits = REPAIR_WHEEL + 200.0;
-        let done = repair(&mut c, 0, 20.0).unwrap();
+        let done = repair(&mut c, 0, 20.0, false).unwrap();
         assert_eq!(done.wheels_back, vec![2]);
         assert!(!c.trucks[0].lost[2]);
         assert_eq!(done.spent, REPAIR_WHEEL + 200.0);
         assert!(c.trucks[0].wheels[2] > COMBAT_HP.wheel * REPAIR_WHEEL_BACK);
         assert!(c.trucks[0].global > g && c.trucks[0].global < COMBAT_HP.global);
         c.trucks[0].credits = 1e6;
-        assert_eq!(repair(&mut c, 0, 21.0), Err("cooling"));
-        repair(&mut c, 0, 20.0 + REPAIR_COOL_S).unwrap();
+        assert_eq!(repair(&mut c, 0, 21.0, false), Err("cooling"));
+        repair(&mut c, 0, 20.0 + REPAIR_COOL_S, false).unwrap();
         assert!(repair_cost(&c, 0) <= 0.0);
-        assert_eq!(repair(&mut c, 0, 99.0), Err("whole"));
+        assert_eq!(repair(&mut c, 0, 99.0, false), Err("whole"));
+        let (credits, repairs) = (c.trucks[0].credits, c.trucks[0].repairs);
+        assert_eq!(repair(&mut c, 0, 99.0, true).unwrap(), Repaired { spent: 0.0, wheels_back: vec![] }, "a part back on costs nothing");
+        assert_eq!((c.trucks[0].credits, c.trucks[0].repairs), (credits, repairs + 1));
         wreck(&mut c, 0, -1);
-        assert_eq!(repair(&mut c, 0, 200.0), Err("wrecked"));
+        assert_eq!(repair(&mut c, 0, 200.0, false), Err("wrecked"));
     }
 
     #[test]

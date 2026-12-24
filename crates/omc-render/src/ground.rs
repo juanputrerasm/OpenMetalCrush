@@ -948,8 +948,9 @@ fn cell_map(mesh: &crate::scene::SceneMesh, tiles: &GroundTiles, slot_share: &[u
 
 /// A slot's PBR values and terrain maps, rows 1 to 3 of `place` (ground.wgsl `ground_mat`): row 1 its roughness, metal,
 /// clear coat and half its normal strength; row 2 its wet roughness, its wet darkening over 0.6, its AO strength and its
-/// reflectance; row 3 its pair of maps, which of the two it has (1 normal, 2 ORM) and 4 over the world, then the feet a
-/// world map repeats over in 64ths, low byte first (flags 0: no maps). A slot with no values of its own takes its
+/// reflectance; row 3 its pair of maps, which of the two it has (1 normal, 2 ORM) and 4 over the world,
+/// with how much of rain's shine it holds in 31sts in the five bits over them, then the feet a
+/// world map repeats over in 64ths, low byte first (neither: no maps). A slot with no values of its own takes its
 /// `.TTY`'s preset's.
 fn slot_pbr_rows(tiles: &GroundTiles, map_pairs: u32, s: usize) -> [u8; 12] {
     let to_b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -965,6 +966,7 @@ fn slot_pbr_rows(tiles: &GroundTiles, map_pairs: u32, s: usize) -> [u8; 12] {
             wet_darken: m.wet_darken,
             ao_strength: m.ao_strength,
             reflectance: m.reflectance,
+            rain_sheen: m.preset.rain_sheen(),
             map: None,
         }
     });
@@ -979,9 +981,11 @@ fn slot_pbr_rows(tiles: &GroundTiles, map_pairs: u32, s: usize) -> [u8; 12] {
         to_b(p.ao_strength),
         to_b(p.reflectance),
     ]);
+    let sheen = ((p.rain_sheen.clamp(0.0, 1.0) * 31.0).round() as u8) << 3;
+    r[9] = sheen;
     if let Some(m) = p.map.filter(|m| m.pair < map_pairs && (m.normal || m.orm)) {
         let feet = (m.feet.max(0.0) * 64.0).round().clamp(1.0, 65535.0) as u32;
-        r[8..].copy_from_slice(&[m.pair as u8, m.normal as u8 | (m.orm as u8) << 1 | (m.world as u8) << 2, (feet & 255) as u8, (feet >> 8) as u8]);
+        r[8..].copy_from_slice(&[m.pair as u8, sheen | m.normal as u8 | (m.orm as u8) << 1 | (m.world as u8) << 2, (feet & 255) as u8, (feet >> 8) as u8]);
     }
     r
 }

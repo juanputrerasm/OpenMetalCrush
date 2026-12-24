@@ -5,7 +5,7 @@
 //! the truck runs: mud and wet dirt thickly, dry dirt, sand, grass and gravel as a dust film, snow packed white. The
 //! wheels take it first and fullest; the body takes less, low down, below the top of the tires and splashed above it.
 //! Rain wets the whole truck and slowly rinses off what the tires no longer add; deep water washes the wheels clean at once and
-//! the body more slowly; out of the rain a truck dries in about a minute. A race starts with a clean truck, wet when it
+//! the body more slowly; out of the rain a truck dries fully in 15 seconds. A race starts with a clean truck, wet when it
 //! starts in the rain.
 
 use crate::sound_model::{surface_family, SurfaceFamily};
@@ -21,9 +21,10 @@ const TYPE_SNOW: i32 = 9;
 
 /// The speed at which a tire throws its ground's muck at the full rate, ft/s (about 30 mph); twice as much at most.
 pub const FULL_RATE_FT_S: f64 = 44.0;
-/// How long rain takes to wet a dry truck through, and a wet truck takes to dry out of it, seconds.
+/// How long rain takes to wet a dry truck through, seconds.
 pub const WET_IN_S: f64 = 6.0;
-pub const DRY_OUT_S: f64 = 60.0;
+/// How long a fully wet truck takes to dry outside rain and water, seconds.
+pub const DRY_OUT_S: f64 = 15.0;
 /// How long rain takes to rinse off most of the cover a truck no longer adds to, seconds (`e` times less).
 pub const RAIN_RINSE_S: f64 = 45.0;
 /// How long deep water takes to wash most of the muck off the wheels and off the body, seconds.
@@ -167,7 +168,12 @@ pub fn step(g: &Grime, i: &GrimeIn, dt: f64) -> Grime {
         _ => {
             let floor = if i.weather == SNOW { SNOW_WET } else { 0.0 };
             if wet > floor {
-                wet = floor + (wet - floor) * (-dt / DRY_OUT_S * 3.0).exp();
+                // A finite linear fade: a fully wet truck reaches its weather floor after DRY_OUT_S.
+                // Snap within a tiny tolerance to absorb repeated f32 storage rounding.
+                wet = (wet - dt / DRY_OUT_S).max(floor);
+                if wet - floor <= 1e-4 {
+                    wet = floor;
+                }
             } else if i.weather == SNOW {
                 wet += (floor - wet) * (1.0 - (-dt / WET_IN_S).exp());
             }
@@ -243,10 +249,36 @@ mod tests {
     #[test]
     fn a_wet_truck_dries_out_of_the_rain_and_stays_damp_in_the_snow() {
         assert_eq!(start(RAIN).wet, 1.0);
-        let dry = run(start(RAIN), on(TYPE_CEMENT, 0, 30.0), 60.0);
-        assert!(dry.wet < 0.06, "{dry:?}");
+        let dry = run(start(RAIN), on(TYPE_CEMENT, 0, 30.0), DRY_OUT_S);
+        assert_eq!(dry.wet, 0.0, "{dry:?}");
         let snow = run(start(0), on(TYPE_CEMENT, SNOW, 30.0), 30.0);
         assert!((snow.wet as f64 - SNOW_WET).abs() < 0.01, "{snow:?}");
+    }
+
+    #[test]
+    fn after_water_the_truck_dries_fully_in_fifteen_seconds() {
+        let clear = on(TYPE_CEMENT, 0, 30.0);
+        let water = GrimeIn { in_water: true, ..clear };
+        let wet = step(&start(0), &water, 1.0 / 60.0);
+        assert_eq!(wet.wet, 1.0);
+        for hz in [30, 60, 120, 144, 240] {
+            let mut g = wet;
+            let dt = 1.0 / hz as f64;
+            for _ in 0..(hz * 10) {
+                g = step(&g, &clear, dt);
+            }
+            assert!((g.wet - 1.0 / 3.0).abs() < 1e-4, "gradual drying: {g:?}");
+            for _ in 0..(hz * 5 - 1) {
+                g = step(&g, &clear, dt);
+            }
+            assert!(g.wet > 0.0, "not fully dry before 15 s: {g:?}");
+            g = step(&g, &clear, dt);
+            assert_eq!(g.wet, 0.0, "fully dry at 15 s, {hz} Hz");
+        }
+        let partly_dry = run(wet, clear, 5.0);
+        assert_eq!(step(&partly_dry, &water, 1.0 / 60.0).wet, 1.0);
+        assert_eq!(run(wet, GrimeIn { weather: RAIN, ..clear }, 15.0).wet, 1.0);
+        assert_eq!(run(wet, GrimeIn { weather: SNOW, ..clear }, 15.0).wet, SNOW_WET as f32);
     }
 
     #[test]

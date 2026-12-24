@@ -14,16 +14,18 @@ enable wgpu_ray_query;
 // the spread of the ways its map holds: glow.rs `lamp_shaft`, `shaft_frame`); its light (colour times strength,
 // glow.rs `lamp_strength`; w 1 where it lights what it falls on, 0 for a track light's, whose pool does).
 struct Beam {
+    // xyz: lens center; w: visible shaft reach (the surface loop uses shape.x).
     lamp: vec4<f32>,
     x: vec4<f32>,
     y: vec4<f32>,
+    // xyz: beam axis; w: native surface normalization distance, independent of range/width.
     z: vec4<f32>,
     shape: vec4<f32>,
     light: vec4<f32>,
 };
 
-// The beams' maps (rt.rs `BEAM_BINDING`): after a head of four words (how many beams are mapped this frame and how many
-// of them, the first, light what they fall on, u32s), each mapped beam's `LAMP_SIDE` texels square, how far from where
+// The beams' maps (rt.rs `BEAM_BINDING`): after a head of four words (mapped beam count and one past the last
+// surface-light beam, u32s), each mapped beam's `LAMP_SIDE` texels square, how far from where
 // its light comes from (`lamp_back`) it gets along each way out of there, (x * spread, y * spread, 1) in the beam's
 // frame with x and y spread evenly over -1 to 1. Then the beams themselves.
 @group(0) @binding(27) var<storage, read> lamp_maps: array<f32>;
@@ -80,7 +82,7 @@ fn air_phase(c: f32) -> f32 {
     return mix(henyey_greenstein(c, AIR_FORWARD), henyey_greenstein(c, AIR_BACK), AIR_BACK_SHARE);
 }
 
-// How many beams light what they fall on this frame: the first mapped.
+// End of the mapped surface-light loop; disabled beams within this range are skipped.
 fn lamp_count() -> u32 {
     return min(bitcast<u32>(lamp_maps[1]), min(bitcast<u32>(lamp_maps[0]), LAMP_MAX));
 }
@@ -95,10 +97,14 @@ fn lamp_texel(beam: u32, p: vec3<f32>) -> vec2<f32> {
 
 // Whether beam `beam`'s light reaches the point `p` of its frame `d` feet from where it comes from (`lamp_back`), by
 // the one texel nearest its way: for the light in the air, whose points move from frame to frame for the temporal
-// anti-aliasing to blend.
-fn lamp_seen_near(beam: u32, p: vec3<f32>, d: f32) -> f32 {
+// anti-aliasing to blend. The visible cone may be narrower than the surface-light map, so translate the point
+// from the visible cone's virtual origin to the mapped cone's virtual origin before sampling.
+fn lamp_seen_near(beam: u32, air_p: vec3<f32>, air_back: f32) -> f32 {
+    let shape = lamp_beams[beam].shape;
+    let back = lamp_back(shape.y, shape.w);
+    let p = air_p + vec3<f32>(0.0, 0.0, back - air_back);
     let i = vec2<u32>(lamp_texel(beam, p) + 0.5);
-    return step(d, lamp_maps[LAMP_HEAD + beam * LAMP_SIDE * LAMP_SIDE + i.y * LAMP_SIDE + i.x]);
+    return step(length(p), lamp_maps[LAMP_HEAD + beam * LAMP_SIDE * LAMP_SIDE + i.y * LAMP_SIDE + i.x]);
 }
 
 // How much of beam `beam`'s light reaches the point `p` of its frame (from where its light comes from, `lamp_back`)
@@ -143,11 +149,15 @@ fn lamp_knee(x: f32) -> f32 {
 // On a model (`model`, not the ground) it levels off at `lamp_knee`'s.
 // On a camera-facing card (`card`) it is lit wherever its beams reach, their maps unread: they hold its own tree turned
 // to the sun (rt.rs `fill_still`), which crosses it down its middle.
-fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
+fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let count = lamp_count();
     for (var i = 0u; i < count; i++) {
         let b = lamp_beams[i];
+        // light.w: 0 inactive, 1 active, 2 active but shielded from its own cockpit.
+        if b.light.w < 0.5 || (cockpit && b.light.w > 1.5) {
+            continue;
+        }
         let q = world - b.lamp.xyz;
         let z = dot(q, b.z.xyz);
         let reach = b.shape.x;
@@ -177,7 +187,9 @@ fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> ve
         // As the distance, not its square, from where it matches its pool (`LAMP_GROUND_AT`): its pool did not fall off at
         // all, and as the square the road went dark a cone's length out (user, 2026-12-17).
         // Its light there against a face turned square to it at `at`, before the knee.
-        let at = LAMP_GROUND_AT * reach + back;
+        // Preserve Juan's native falloff reference and model brightness ceiling.
+        // Range changes only the cutoff above, not the denominator of the soft cap.
+        let at = select(LAMP_GROUND_AT * reach + back, b.z.w, b.z.w > 0.0);
         let x = lamp_profile(u2) * lamp_falloff(d - back, reach) * nl * seen * at / d;
         sum += b.light.rgb * (select(x, lamp_knee(x), model) / (at * at));
     }

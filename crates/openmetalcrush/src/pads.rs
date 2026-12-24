@@ -3,9 +3,12 @@
 //! numbering, then the port's rules (omc-rules `input::gamepad`). Rumble through gilrs's force feedback.
 
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
-use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, MappingSource};
+use gilrs::ev::filter::{axis_dpad_to_button, deadzone, Jitter};
+use gilrs::{Axis, Button, EventType, Filter, GamepadId, Gilrs, GilrsBuilder, MappingSource};
 use omc_rules::input::gamepad::{choose_pad, PadState, RumbleSend};
-use std::collections::HashMap;
+use omc_rules::input::pad_bindings::pad;
+use omc_rules::input::wheel::{extra_button, wheel_sample, WheelReading, WheelSample, WheelSettings};
+use std::collections::{BTreeMap, HashMap};
 
 /// The standard mapping's buttons, by index.
 const BUTTONS: [Button; 17] = [
@@ -86,22 +89,73 @@ impl ButtonLog {
     }
 }
 
+/// Each device as a steering wheel sees it: every axis and button by its code, whatever a gamepad would call it, and
+/// before gilrs's dead zone, which takes the steering and a pedal for one stick's two axes.
+#[derive(Debug, Clone, Default)]
+struct RawLog {
+    /// Every axis heard of (-1..1), and every button's value (0..1): a mapping may call a pedal a trigger.
+    axes: BTreeMap<u32, (bool, f64)>,
+    /// The standard button each code presses.
+    buttons: BTreeMap<u32, (Option<usize>, bool)>,
+}
+
+impl RawLog {
+    fn apply(&mut self, ev: &EventType) {
+        let mut press = |b: Button, code: gilrs::ev::Code, down: bool| {
+            self.buttons.insert(code.into_u32(), (standard_index(b), down));
+        };
+        match *ev {
+            EventType::ButtonPressed(b, code) => press(b, code, true),
+            EventType::ButtonReleased(b, code) => press(b, code, false),
+            EventType::ButtonChanged(_, v, code) => {
+                self.axes.insert(code.into_u32(), (true, v as f64));
+            }
+            EventType::AxisChanged(_, v, code) => {
+                self.axes.insert(code.into_u32(), (false, v as f64));
+            }
+            EventType::Disconnected => *self = RawLog::default(),
+            _ => {}
+        }
+    }
+
+    /// The buttons held, in the bindings' numbering, less the pedals `not` (an axis a mapping makes a trigger is a button too).
+    fn pressed(&self, not: &[u32]) -> Vec<bool> {
+        let mut out = vec![false; pad::EXTRA_END];
+        for (code, (standard, down)) in &self.buttons {
+            if let Some(i) = standard.or_else(|| extra_button(*code)).filter(|_| *down && !not.contains(code)) {
+                out[i] = true;
+            }
+        }
+        out
+    }
+}
+
 pub struct Pads {
     gilrs: Option<Gilrs>,
     logs: HashMap<GamepadId, ButtonLog>,
+    raw: HashMap<GamepadId, RawLog>,
+    /// The steering wheel's settings (`useWheel`), as the app last had them.
+    pub wheel: WheelSettings,
     effect: Option<Effect>,
     pub chosen: Option<(GamepadId, PadState)>,
 }
 
 impl Pads {
     pub fn new() -> Pads {
-        Pads { gilrs: Gilrs::new().ok(), logs: HashMap::new(), effect: None, chosen: None }
+        // The default filters are run in `update`, after the wheel has seen each event as it came.
+        let gilrs = GilrsBuilder::new().with_default_filters(false).set_update_state(false).build().ok();
+        Pads { gilrs, logs: HashMap::new(), raw: HashMap::new(), wheel: WheelSettings::default(), effect: None, chosen: None }
     }
 
     /// Reads the pads' events and picks the one to use (`choosePad`).
     pub fn update(&mut self) {
         let Some(g) = self.gilrs.as_mut() else { return };
+        let jitter = Jitter::new();
         while let Some(ev) = g.next_event() {
+            self.raw.entry(ev.id).or_default().apply(&ev.event);
+            // As gilrs's own `next_event` filters them.
+            let Some(ev) = Some(ev).filter_ev(&axis_dpad_to_button, g).filter_ev(&jitter, g).filter_ev(&deadzone, g).filter(|e| !e.is_dropped()) else { continue };
+            g.update(&ev);
             if let Some(c) = change_of(&ev.event) {
                 self.logs.entry(ev.id).or_default().apply(c);
             }
@@ -128,12 +182,46 @@ impl Pads {
                     values,
                     can_rumble: pad.is_ff_supported(),
                     name: pad.name().to_string(),
+                    wheel: None,
                 };
                 (id, state)
             })
             .collect();
         let states: Vec<PadState> = pads.iter().map(|(_, s)| s.clone()).collect();
-        self.chosen = choose_pad(&states).map(|i| pads[i].clone());
+        self.chosen = self.wheel_pad(&pads).or_else(|| choose_pad(&states).map(|i| pads[i].clone()));
+    }
+
+    /// Every axis of the connected devices, for Options to find the wheel's controls (`wheelReadings`).
+    pub fn wheel_readings(&self) -> Vec<WheelReading> {
+        let Some(g) = self.gilrs.as_ref() else { return Vec::new() };
+        g.gamepads()
+            .filter_map(|(id, p)| self.raw.get(&id).map(|raw| (p.os_name().to_string(), raw)))
+            .flat_map(|(device, raw)| raw.axes.iter().map(move |(&axis, &(button, value))| WheelReading { device: device.clone(), axis, button, value }))
+            .collect()
+    }
+
+    /// The steering wheel as a gamepad for the rest of the game: its device's buttons, no sticks (a wheel off its centre
+    /// must not walk the menus) and `wheel`, what drives (`wheelPad`). None when it is off, not set or not connected.
+    fn wheel_pad(&self, pads: &[(GamepadId, PadState)]) -> Option<(GamepadId, PadState)> {
+        if !self.wheel.on {
+            return None;
+        }
+        let g = self.gilrs.as_ref()?;
+        let names: Vec<(GamepadId, String)> = g.gamepads().map(|(id, p)| (id, p.os_name().to_string())).collect();
+        let connected: Vec<&str> = names.iter().map(|(_, n)| n.as_str()).collect();
+        let wheel: WheelSample = wheel_sample(&self.wheel, &connected, &self.wheel_readings())?;
+        let device = &self.wheel.steer.as_ref()?.device;
+        let id = names.iter().find(|(_, n)| n == device)?.0;
+        let own: Vec<u32> = [&self.wheel.steer, &self.wheel.throttle, &self.wheel.brake].into_iter().flatten().filter(|c| c.device == *device).map(|c| c.axis).collect();
+        let mut pressed = self.raw.get(&id).map(|r| r.pressed(&own)).unwrap_or_default();
+        pressed.resize(pad::EXTRA_END, false);
+        let state = pads.iter().find(|(i, _)| *i == id)?.1.clone();
+        // The D-pad may be a hat, whose buttons only the filtered events name.
+        for i in pad::UP..=pad::RIGHT {
+            pressed[i] |= state.pressed[i];
+        }
+        let values = pressed.iter().map(|&p| if p { 1.0 } else { 0.0 }).collect();
+        Some((id, PadState { standard: true, axes: [0.0; 4], pressed, values, wheel: Some(wheel), ..state }))
     }
 
     pub fn pad(&self) -> Option<&PadState> {
@@ -193,7 +281,6 @@ impl Pads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omc_rules::input::pad_bindings::pad;
 
     #[test]
     fn buttons_take_the_standard_mapping_numbers() {

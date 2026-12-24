@@ -20,7 +20,7 @@
 use crate::box_pairs::{for_each_box_pair, BoxPairScratch, PairBox};
 use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
-use crate::course_repair::repair_course;
+use crate::course_repair::{bridge_broken_joins, repair_course};
 use crate::course_route::{joined_segment, obstacle_ahead, off_course, pick_route, CLOSE_FT, STOPPED_FT_S};
 use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control, CpuControl};
 use crate::cpu_pace::{
@@ -35,8 +35,8 @@ use crate::drag_race::{
     CPU_FINISH_COAST_S, TREE_S,
 };
 use crate::heli_flight::{
-    course_look_ahead, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
-    terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT,
+    course_look_ahead, course_spot_behind, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment,
+    step_flight, terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT, RESCUE_BEHIND_FT,
 };
 use crate::init::{SessionInit, TruckInit};
 use crate::mesh_ground::{create_mesh_ground, mesh_obstacles, MeshGround};
@@ -59,6 +59,7 @@ use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, shape_tris, shape_usable, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
+use openphotex_sim::cp4::modern_ramp::{step_modern_ramps, ModernRampState};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
 use openphotex_sim::mtm2::truck::dynamics::probe_contacts;
@@ -378,48 +379,54 @@ const BURIED_UP_FT: f64 = 40.0;
 /// How far round a course point the meshes must lie over the terrain for it to count as inside the ground, feet.
 const COVER_RADIUS_FT: f64 = 48.0;
 
-/// A truck's ground in the air on meshes (`heliGround`): the drivable surface under the course height the helicopter
-/// carries it to or under the truck itself, whichever is higher (`carried`, its height as the step starts), else the
-/// session's ground. The wheels never see it.
+/// A truck's ground in the air (`heliGround`): on meshes the drivable surface under the course height the helicopter
+/// carries it to or under the truck itself, whichever is higher (`carried`, its height as the step starts), and on
+/// ground boxes their top, whichever is higher, else the session's ground. The wheels never see it.
 struct HeliGround<'a> {
-    base: &'a Ground,
-    meshes: &'a MeshGround,
+    world: &'a World,
     reference: f64,
     carried: f64,
 }
 
 impl Mtm2Ground for HeliGround<'_> {
     fn height(&self, x: f64, z: f64) -> f64 {
-        let base = self.base;
-        let from = if self.carried.is_finite() { self.reference.max(self.carried) } else { self.reference };
-        self.meshes.surface_below(x, from + SURFACE_ABOVE_FT, z, 400.0, None, |x, z| base.height(x, z)).unwrap_or_else(|| base.height(x, z))
+        let w = self.world;
+        let base = w.ground.height(x, z);
+        let surface = match &w.tri_meshes {
+            Some(meshes) => {
+                let from = if self.carried.is_finite() { self.reference.max(self.carried) } else { self.reference };
+                meshes.surface_below(x, from + SURFACE_ABOVE_FT, z, 400.0, None, |x, z| w.ground.height(x, z)).unwrap_or(base)
+            }
+            None => base,
+        };
+        w.heli_ground_height(x, z, surface)
     }
     fn normal(&self, x: f64, z: f64, out: &mut [f64; 3]) {
-        self.base.normal(x, z, out)
+        self.world.ground.normal(x, z, out)
     }
     fn surface(&self, x: f64, y: f64, z: f64) -> i32 {
-        self.base.surface(x, y, z)
+        self.world.ground.surface(x, y, z)
     }
     fn tire_surface(&self, x: f64, y: f64, z: f64) -> Option<i32> {
-        self.base.tire_surface(x, y, z)
+        self.world.ground.tire_surface(x, y, z)
     }
     fn water_level_ft(&self) -> Option<f64> {
-        self.base.water_level_ft()
+        self.world.ground.water_level_ft()
     }
     fn water_level_at(&self, x: f64, z: f64) -> Option<f64> {
-        self.base.water_level_at(x, z)
+        self.world.ground.water_level_at(x, z)
     }
     fn weather(&self) -> i32 {
-        self.base.weather()
+        self.world.ground.weather()
     }
     fn ramps(&self) -> &[SimRamp] {
-        self.base.ramps()
+        self.world.ground.ramps()
     }
     fn rules(&self) -> Option<&Mtm2Rules> {
-        self.base.rules()
+        self.world.ground.rules()
     }
     fn world_ft(&self) -> Option<f64> {
-        self.base.world_ft()
+        self.world.ground.world_ft()
     }
 }
 
@@ -591,10 +598,13 @@ pub struct TruckReply {
     pub touch: Option<Touch>,
 }
 
-/// A moved box's pose for drawing: at its model's origin.
+/// A moved box's pose for drawing: at its model's origin, and where the reply's last step found it, which it is drawn
+/// from as the trucks are from their `previous`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxPose {
     pub sit_index: Option<i64>,
+    pub previous_pos: [f64; 3],
+    pub previous_matrix: [f64; 9],
     pub pos: [f64; 3],
     pub matrix: [f64; 9],
     pub euler: [f64; 3],
@@ -660,6 +670,9 @@ pub struct Advance {
     pub wheels_own: Option<serde_json::Value>,
     /// Wheels damage's view (`wheels`): each truck's wheels, the loose ones, the stubs, the log and the dents.
     pub wheels: Option<serde_json::Value>,
+    /// Destructible trucks (`parts`): which parts of each are off or hanging, and the loose ones; none when no truck
+    /// has any.
+    pub parts: Option<crate::truck_parts::PartsView>,
     /// CP4's keyframed models are drawn on the clock they collide on, between its last two ticks as the trucks are
     /// (CP4_EXE_ANALYSIS.md 20.3): seconds; None without any (`keyframeClock`).
     pub keyframe_clock: Option<f64>,
@@ -1130,6 +1143,8 @@ pub struct World {
     pub evo_rules: Option<EvoRules>,
     /// The CPR Skill Level's aids for the player (Options, Advanced; game/cpr-driver.js `cprAids`).
     pub cpr_player_aids: CprAidLevel,
+    /// The trucks' size against their own (`init.truck_scale`; crate::truck_scale).
+    pub truck_scale: f64,
     pub ai_behaviour: AiBehaviour,
     pub step: f64,
     pub max_catch_up: f64,
@@ -1181,6 +1196,43 @@ pub struct World {
 impl World {
     pub fn wrap_delta(&self, d: f64) -> f64 {
         wrap_delta(d, self.world_ft)
+    }
+
+    /// The top of the ground box (`.RA0`/`.RA1`) at (x, z), or None when the cell has none. The game's cell and edge
+    /// rules match `ground_box_height_at`, without its requirement that the box's bottom lie below a point: the
+    /// helicopter sets a truck down on top of a ground box even when it is a deck over the terrain.
+    fn ground_box_top(&self, x: f64, z: f64) -> Option<f64> {
+        let (ra0, ra1) = self.ra.as_ref()?;
+        let n = self.world_cells;
+        let m = (n - 1) as i32;
+        let (xi, zi) = (to_int32(x * 256.0), to_int32(z * 256.0));
+        let (mut col, mut row) = ((xi >> 13) & m, (zi >> 13) & m);
+        let at = |r: i32, c: i32| f64::from(ra1[r as usize * n + c as usize]);
+        if col.wrapping_shl(13) == xi {
+            let west = (col - 1) & m;
+            if at(row, col) < at(row, west) {
+                col = west;
+            }
+        }
+        if row.wrapping_shl(13) == zi {
+            let north = (row - 1) & m;
+            if at(row, col) < at(north, col) {
+                row = north;
+            }
+        }
+        let k = row as usize * n + col as usize;
+        (ra0[k] != ra1[k]).then(|| self.ground_box_base_ft + f64::from(ra1[k]) * self.ground_box_step_ft)
+    }
+
+    /// The ground the helicopter flies over: `base` (terrain or mesh surface) raised to the top of a ground box at
+    /// (x, z) when one is there and higher.
+    fn heli_ground_height(&self, x: f64, z: f64, base: f64) -> f64 {
+        self.ground_box_top(x, z).map_or(base, |top| base.max(top))
+    }
+
+    /// Whether the helicopter's flight ground differs from the session's ground (meshes or ground boxes).
+    fn has_heli_ground(&self) -> bool {
+        self.tri_meshes.is_some() || self.ra.is_some()
     }
 
     /// The ground the autopilot and its course read (game/course-ground.js): on a track built of meshes the drivable
@@ -1336,6 +1388,10 @@ pub struct Session {
     tide: Option<Tide>,
     tide_substeps: u32,
     tide_calls: u32,
+    /// CP4 beta 0.55's modern ramps (CP4_EXE_ANALYSIS.md 25.2): what each truck's ramps remember, empty on a level with
+    /// none, and the steps of the tick so far (they run once a physics tick).
+    modern_ramps: Vec<ModernRampState>,
+    modern_calls: u32,
     /// CP4 beta 0.54 hotfix 2's keyframed shapes (CP4_EXE_ANALYSIS.md 20.3): whether any model asked for one (the JS's
     /// `kfShapes.size`), the shapes built, the 16.16 clock they are posed at (0 at the start and a saved race's load, one
     /// tick more before each physics tick while the race runs), the steps of the tick so far, and the simulated time
@@ -1360,6 +1416,8 @@ pub struct Session {
     before: Vec<f64>,
     dirty: Vec<usize>,
     dirty_flag: Vec<bool>,
+    /// Each level box's pose before the last step (its centre): what a reply's `previous_pos` is made of.
+    box_before: Vec<([f64; 3], [f64; 9])>,
     pair_met: HashMap<usize, u64>,
     pair_step: u64,
     obstacle_grid: Option<ObstacleGrid>,
@@ -1392,6 +1450,11 @@ pub struct Session {
     /// after them, the mode's before the mutator's.
     mutator: Option<Box<dyn crate::extensions::ExtensionRuntime>>,
     loose: Vec<LooseBox>,
+    /// The loose boxes of every owner in the order they were thrown, the oldest first: they share one cap
+    /// (`MOST_LOOSE`, game/loose-cap.js).
+    loose_order: std::collections::VecDeque<(u8, u64)>,
+    /// The destructible trucks' parts (truck_parts.rs), whose loose ones are in `loose` too, after the mutator's.
+    pub(crate) parts: crate::truck_parts::TruckParts,
 }
 
 /// A loose box a runtime threw (`extraBoxes`): whose it is, its number, the box, and the pose it goes back to.
@@ -1636,6 +1699,18 @@ impl Session {
         };
         // Loose Wheels (Options, Game): a mutator beside any mode, at its own few hooks (`createMutatorSession`).
         let mutator = crate::extensions::create_mutator_session(init.loose_wheels.0.as_ref(), init.trucks.len());
+        // At the size the mode races its trucks (race.js `scaleParts`).
+        let part_scale = init.truck_scale.unwrap_or(1.0);
+        let part_specs: Vec<_> = init
+            .trucks
+            .iter()
+            .map(|t| {
+                let mut parts = t.truck.parts.clone();
+                parts.iter_mut().for_each(|p| crate::truck_scale::scale_part(p, part_scale));
+                parts
+            })
+            .collect();
+        let crash_damage = init.crash_damage != Some(false);
         let physics = PhysicsModel::of_rules(init.rules.as_deref());
         let ai_behaviour = match init.ai_behaviour.as_deref() {
             Some("mtm2") => AiBehaviour::Mtm2,
@@ -1843,7 +1918,7 @@ impl Session {
                 b0.src.box_type
             };
             let src = LevelBoxSource { box_type, ..b0.src.clone() };
-            let solid = if b0.src.mass >= 1.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
+            let solid = if b0.src.mass > 0.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
             let Some(mut b) = create_level_box(&src, solid.as_ref()) else { continue };
             let mut meta = BoxMeta { sit_index: b0.sit_index, has_model: b0.model_name.is_some(), draw_offset: b0.draw_offset, ..BoxMeta::default() };
             // CP4's offCentreCollision (10.6): a model whose vertical centre is further from its origin than its height
@@ -1962,6 +2037,7 @@ impl Session {
             physics,
             evo_rules,
             cpr_player_aids: cpr_aids(init.cpr_skill.as_deref()),
+            truck_scale: init.truck_scale.unwrap_or(1.0),
             ai_behaviour,
             step,
             max_catch_up,
@@ -2012,7 +2088,7 @@ impl Session {
         let options = CourseBuildOptions { sonic_track, grip_k: Some(if sonic_track && difficulty == difficulty::PROFESSIONAL { 2.0 } else { 1.75 }) };
         let race_built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
             let h = |x: f64, z: f64| world.ap_height(x, z);
-            let built = build_course(straights, &h, &options);
+            let built = bridge_broken_joins(build_course(straights, &h, &options), &h, &options).0;
             if world.ai_behaviour == AiBehaviour::Omtm2 { repair_course(built, &h, &options).0 } else { built }
         };
         let built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
@@ -2125,6 +2201,7 @@ impl Session {
             _ => None,
         };
         let tide_substeps = if cp4_model { substeps_n } else { 1 };
+        let modern_ramps = vec![ModernRampState::default(); if world.all_ramps.iter().any(|r| r.modern.is_some()) { trucks.len() } else { 0 }];
         let net_policy_cp4 = init.net.as_ref().and_then(|n| n.policy.as_deref()) == Some("cp4");
         if let Some(race) = race.as_mut() {
             // 4x4 Evolution 2's physics: a checkpoint counts driven through either way (EVO2_PHYSICS.md 12).
@@ -2354,6 +2431,8 @@ impl Session {
         let n = trucks.len();
         let list_count = world.list_cells.count();
         let boxes_n = level_boxes.len();
+        let box_before = level_boxes.iter().map(|b| (b.pos, b.matrix)).collect();
+        let parts = crate::truck_parts::TruckParts::new(part_specs, crash_damage && world.rules.crash_damage);
         let mut session = Session {
             world,
             trucks,
@@ -2389,6 +2468,8 @@ impl Session {
             tide,
             tide_substeps,
             tide_calls: 0,
+            modern_ramps,
+            modern_calls: 0,
             kf_any,
             kf_shapes: kf_list,
             surface_box_sources,
@@ -2405,6 +2486,7 @@ impl Session {
             before: Vec::new(),
             dirty: Vec::new(),
             dirty_flag: vec![false; boxes_n],
+            box_before,
             pair_met: HashMap::new(),
             pair_step: 0,
             obstacle_grid: None,
@@ -2445,6 +2527,8 @@ impl Session {
             ext_held: vec![false; n],
             mutator: None,
             loose: Vec::new(),
+            loose_order: std::collections::VecDeque::new(),
+            parts,
         };
         if let Some(e) = extension.as_mut() {
             e.start(&mut session);
@@ -2527,6 +2611,13 @@ impl Session {
         self.box_meta.iter().position(|m| m.sit_index == Some(sit))
     }
 
+    /// The poses the boxes moved so far have now are what the next step starts from (`keepBoxes`).
+    fn keep_boxes(&mut self) {
+        for &k in &self.dirty {
+            self.box_before[k] = (self.level_boxes[k].pos, self.level_boxes[k].matrix);
+        }
+    }
+
     /// Level box `k`'s pose goes out with the reply (`dirty.add(box)`).
     pub(crate) fn mark_box_dirty(&mut self, k: usize) {
         if !self.dirty_flag[k] {
@@ -2566,16 +2657,18 @@ impl Session {
         self.mutator.as_deref()
     }
 
-    /// A runtime's thrown box (`movableBoxes`): `owner` 0 the mode, 1 the mutator; kept in that order.
+    /// A runtime's thrown box (`movableBoxes`): `owner` 0 the mode, 1 the mutator, 2 the trucks' parts; kept in that
+    /// order. Past the most there are at once (`MOST_LOOSE`, all owners together) the oldest goes: the owner finds its
+    /// box gone (`loose_box`).
     pub(crate) fn add_loose_box(&mut self, owner: u8, id: u64, sim: SimBox) {
         let at = self.loose.iter().position(|b| b.owner > owner).unwrap_or(self.loose.len());
         let safe = BoxSafe::default();
         self.loose.insert(at, LooseBox { owner, id, sim, safe });
-    }
-
-    /// A runtime's thrown box gone (the oldest past its most).
-    pub(crate) fn drop_loose_box(&mut self, owner: u8, id: u64) {
-        self.loose.retain(|b| b.owner != owner || b.id != id);
+        self.loose_order.push_back((owner, id));
+        while self.loose_order.len() > crate::extensions::loose_wheels_core::MOST_LOOSE {
+            let Some((owner, id)) = self.loose_order.pop_front() else { break };
+            self.loose.retain(|b| b.owner != owner || b.id != id);
+        }
     }
 
     /// A runtime's thrown box, by its number.
@@ -2682,11 +2775,12 @@ fn create_truck(
             None
         };
         let figures = cpr::cpr_spec(&anchors, spec.truck.spec.scrape_points.as_deref().unwrap_or(&[]), own.cpr.clone().map(|c| c.into_setup()));
-        let p = cpr::create_cpr_params(
+        let mut p = cpr::create_cpr_params(
             &figures,
             &tire,
             &cpr::CprCarSetup { cpu: Some(spec.autopilot), auto_shift: setup.auto_shift, difficulty: Some(difficulty), aids },
         );
+        crate::truck_scale::scale_cpr(&mut p, world.truck_scale);
         let st = cpr::create_cpr_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
         let part = CprPart { safe: st.cpr.clone(), state: st.cpr, params: p };
         (part.params.base.clone(), st.base, TruckModel::Cpr(Box::new(part)))
@@ -2710,7 +2804,7 @@ fn create_truck(
         let tread = (if is_evo { own.evo.and_then(|e| e.tread) } else { None })
             .or(setup.tire_cut.map(f64::from))
             .unwrap_or(if is_evo { 1.0 } else { 0.0 });
-        let p = evo::create_evo_params(
+        let mut p = evo::create_evo_params(
             &evo_spec,
             rules,
             &evo::EvoGeometry {
@@ -2719,6 +2813,7 @@ fn create_truck(
             },
             &evo::EvoSetup { difficulty: Some(difficulty), cpu: Some(spec.autopilot), auto_shift: setup.auto_shift, tread: Some(tread), ..Default::default() },
         );
+        crate::truck_scale::scale_evo(&mut p, world.truck_scale);
         let st = evo::create_evo_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
         let part = EvoPart { safe: st.evo.clone(), state: st.evo, params: p };
         (part.params.base.clone(), st.base, TruckModel::Evo(Box::new(part)))
@@ -2735,6 +2830,7 @@ fn create_truck(
             let g = Mtm2TruckGeometry { wheel_anchors: Some(cpr_anchors::cpr_anchors_for_sag(&rest, params.sag_ft)), ..geometry };
             params = create_truck_params(&g, &setup);
         }
+        crate::truck_scale::scale_params(&mut params, world.truck_scale);
         let state = create_truck_state(&spec.start.pos, heading, gear::FIRST, Some(&params));
         (params, state, TruckModel::Mtm2)
     };
@@ -3422,8 +3518,10 @@ impl Session {
         // The at-rest reset and lift-off run only in the race state, not through the countdown (10.3).
         // In a drag under CP4 beta 0.55's "stay crashed" no truck is racing for the recovery: no reset, stuck count or lift.
         let no_recovery = self.drag_no_recovery();
+        // An EVO driver gets itself out (it reverses, or warps back to its line): 4x4 Evolution never rights or lifts a
+        // computer vehicle (EVO2_EXE_ANALYSIS.md 11.2, 12.5).
         for t in self.trucks.iter_mut() {
-            t.recovery.racing = go && !t.remote && !no_recovery;
+            t.recovery.racing = go && !t.remote && !no_recovery && !(t.autopilot && t.evo_driver.is_some());
         }
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         let n = self.trucks.len();
@@ -3642,11 +3740,16 @@ impl Session {
             t.previous.pos[2] += dz;
             t.wraps += 1;
         }
+        if !self.modern_ramps.is_empty() {
+            self.modern_ramp_step();
+        }
         if self.world.rules.crash_damage {
             for t in self.trucks.iter_mut() {
                 note_hull(t);
             }
         }
+        // The parts of the trucks this machine drives, by those contacts (a mode with hit points wears them by its hits).
+        self.parts_contacts();
         for j in 0..self.stirring.len() {
             let k = self.stirring[j];
             let b = &mut self.level_boxes[k];
@@ -3755,7 +3858,18 @@ impl Session {
             let h = |x: f64, z: f64| world.ap_height(x, z);
             let course: &[CourseSegment] = if self.drag.is_some() { &[] } else { &world.course };
             let ap = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, course, &h) };
+            // The checkpoints judge a mode's small trucks by their full-size hull (crate::truck_scale).
+            let scale = world.truck_scale;
+            let own: Vec<[f64; 48]> = if scale == 1.0 { Vec::new() } else { self.trucks.iter().map(|t| t.state.points).collect() };
+            if scale != 1.0 {
+                for t in self.trucks.iter_mut() {
+                    t.state.points = crate::truck_scale::full_hull(&t.state.points, &t.params, scale);
+                }
+            }
             race_tick(self.race.as_mut().expect("a race"), &mut self.trucks, dt, &ap, None);
+            for (t, points) in self.trucks.iter_mut().zip(own) {
+                t.state.points = points;
+            }
         }
         let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: None };
         let race = self.race.as_ref().expect("a race");
@@ -4325,6 +4439,7 @@ impl Session {
         let here = t.state.pos;
         let racing = self.race.as_ref().is_some_and(|r| r.summit.is_none() && race_started(r));
         // An extension may name its own spot (Hockey: the rink's centre).
+        let extension_spot = self.extension.as_ref().and_then(|e| e.heli_spot(self, i)).is_some();
         let spot = self.extension.as_ref().and_then(|e| e.heli_spot(self, i)).or_else(|| if racing && w.checkpoint_heli && i == 0 { self.last_checkpoint_spot(i) } else { None })
             .or_else(|| if racing && w.cp4_rules_055.heli_segment_start && i == 0 { self.segment_start_spot(i) } else { None })
             .or_else(|| {
@@ -4333,6 +4448,16 @@ impl Session {
                     .map(|s| (s.pos, s.heading))
             })
             .unwrap_or(([here[0], w.course_ground(here[0], here[2], here[1]), here[2]], t.state.euler[2]));
+        // The rescue sets the truck down 200 ft back along the course behind its nearest point, so it never drops it
+        // where it picked it up. An extension, checkpoint or segment-start spot names its own place.
+        let spot = if extension_spot || (racing && i == 0 && (w.checkpoint_heli || w.cp4_rules_055.heli_segment_start)) {
+            spot
+        } else {
+            let driven = oriented_course(&w.course, self.reversed);
+            course_spot_behind(&driven, &spot.0, RESCUE_BEHIND_FT, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                .map(|s| (s.pos, s.heading))
+                .unwrap_or(spot)
+        };
         let mut target = spot.0;
         for k in [0, 2] {
             target[k] = here[k] + w.wrap_delta(target[k] - here[k]);
@@ -4558,14 +4683,15 @@ impl Session {
         let w = &self.world;
         let t = &mut self.trucks[i];
         let reference = heli_reference(t);
-        if let Some(m) = &w.tri_meshes {
+        let heli_active = w.has_heli_ground();
+        if heli_active {
             let flying = t.state.heli_timer > 0.0;
             // A lift just begun (`lift_off`) set its hover over the session's ground, the bare terrain under the
-            // meshes: from now on it is carried over the helicopter's (`HeliGround`), so the hover is made over that,
-            // and a truck inside or under the ground there is set over it (`lift_off`'s own rule for a truck under its
-            // ground). OMC, user 2026-12-18.
+            // meshes and ground boxes: from now on it is carried over the helicopter's (`HeliGround`), so the hover is
+            // made over that, and a truck inside or under the ground there is set over it (`lift_off`'s own rule for a
+            // truck under its ground). OMC, user 2026-12-18.
             if flying && !t.on_heli_ground && t.state.hover > 0.0 {
-                let heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+                let heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 let hover = t.state.pos[1] - heli.height(t.state.pos[0], t.state.pos[2]);
                 t.state.hover = if hover < 0.0 { truck_radius(&t.params) * 2.0 } else { hover };
             }
@@ -4575,12 +4701,12 @@ impl Session {
         let limit = std::cell::Cell::new(t.state.pos[1] - drop);
         let below = || limit.get();
         let (heli, view);
-        let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
-            (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+        let base: &dyn Mtm2Ground = match (t.on_heli_ground, w.ground.evo_mesh()) {
+            (true, _) if heli_active => {
+                heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 &heli
             }
-            (_, _, Some(mesh)) => {
+            (_, Some(mesh)) => {
                 view = mesh.below(&below);
                 &view
             }
@@ -4654,6 +4780,27 @@ impl Session {
         t.snd.splash = t.snd.splash || t.state.splash;
     }
 
+    /// CP4 beta 0.55's modern ramps, once a physics tick after the contacts: with CP4's 10 ms substeps, once every
+    /// `tide_substeps` steps.
+    fn modern_ramp_step(&mut self) {
+        self.modern_calls += 1;
+        if self.modern_calls < self.tide_substeps {
+            return;
+        }
+        self.modern_calls = 0;
+        let w = &self.world;
+        let dt = w.step * self.tide_substeps as f64;
+        for (t, m) in self.trucks.iter_mut().zip(&mut self.modern_ramps) {
+            // A remote truck's flight is its owner's; a helicopter carries a lifted one. The Evo and CART models have
+            // their own state.
+            if t.remote || t.flight.is_some() || t.state.heli_timer > 0.0 || !matches!(t.model, TruckModel::Mtm2) {
+                *m = ModernRampState::default();
+                continue;
+            }
+            step_modern_ramps(m, &mut t.state, &t.params, &w.all_ramps, |x, z| w.ground.height(x, z), dt, w.world_ft);
+        }
+    }
+
     /// Truck `i`'s post-step, on the ground its step had (on 4x4 Evolution's mesh ground, `post_step_below`).
     fn post_step_truck_physics(&mut self, i: usize) {
         let dt = self.world.step;
@@ -4662,14 +4809,14 @@ impl Session {
         let t = &mut self.trucks[i];
         let reference = heli_reference(t);
         let heli;
-        let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
-            (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+        let base: &dyn Mtm2Ground = match (t.on_heli_ground, w.ground.evo_mesh()) {
+            (true, _) if w.has_heli_ground() => {
+                heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 &heli
             }
             // On 4x4 Evolution's mesh ground the post-step reads the meshes probe by probe (`post_step_below`), the ground
             // that hides a lost wheel laid over each reading.
-            (_, _, Some(mesh)) => {
+            (_, Some(mesh)) => {
                 post_step_below(&mut t.state, &t.params, mesh, dt, lost.as_ref());
                 return;
             }
@@ -5667,6 +5814,12 @@ pub enum Command {
     ModeOwn { state: serde_json::Value, from: i64 },
     /// Another machine's trucks' wheels (`wheelsOwn`): Loose Wheels' `net_own` shape, local indexes.
     WheelsOwn(serde_json::Value),
+    /// Another machine's truck: which of its parts are off and hanging, by bit (`partsOwn`).
+    PartsOwn { truck: usize, off: u32, hanging: u32 },
+    /// The Crash Damage key: the destructible trucks' parts go by it too (`crashParts`).
+    CrashParts(bool),
+    /// A saved race's damage codes by truck, for their parts (`seedParts`).
+    SeedParts(Vec<u32>),
 }
 
 /// What a command changed.
@@ -6206,6 +6359,8 @@ impl Session {
             self.kf_calls = 0;
             self.pose_keyframed(0.0);
         }
+        self.modern_ramps.fill(ModernRampState::default());
+        self.modern_calls = 0;
         let Some(race) = self.race.as_mut() else { return false };
         if self.drag.is_some() {
             return false;
@@ -6300,6 +6455,20 @@ impl Session {
             Command::Mode(state) => CommandResult::Bool(self.with_extension(|e, s| e.apply_net(s, &state)).unwrap_or(false)),
             Command::ModeOwn { state, from } => CommandResult::Bool(self.with_extension(|e, s| e.apply_net_own(s, from, &state)).unwrap_or(false)),
             Command::WheelsOwn(list) => CommandResult::Bool(self.with_mutator(|m, s| m.apply_net_own(s, -1, &list)).unwrap_or(false)),
+            Command::PartsOwn { truck, off, hanging } => {
+                self.adopt_parts(truck, off, hanging);
+                CommandResult::Bool(true)
+            }
+            Command::CrashParts(on) => {
+                self.parts.set_enabled(on);
+                CommandResult::Bool(true)
+            }
+            Command::SeedParts(codes) => {
+                for (i, code) in codes.into_iter().enumerate() {
+                    self.parts.seed(i, code);
+                }
+                CommandResult::Bool(true)
+            }
             Command::ModeAuthority(owner) => {
                 self.net_authority = Some(if owner { "owner" } else { "follower" }.to_string());
                 CommandResult::Bool(true)
@@ -6622,6 +6791,9 @@ impl Session {
         while self.time + step <= target {
             // The same sum the loop tests next: whether this step is its last.
             self.keep_previous = !(self.time + step + step <= target);
+            if self.keep_previous {
+                self.keep_boxes();
+            }
             self.step(input);
             steps += 1;
         }
@@ -6644,16 +6816,19 @@ impl Session {
             .iter()
             .map(|&k| {
                 let (b, m) = (&self.level_boxes[k], &self.box_meta[k]);
-                let mut pos = b.pos;
-                if let Some(o) = m.draw_offset {
-                    let mm = &b.matrix;
-                    for i in 0..3 {
-                        pos[i] += mm[i * 3] * o[0] + mm[i * 3 + 1] * o[1] + mm[i * 3 + 2] * o[2];
+                let at_origin = |mut pos: [f64; 3], mm: &[f64; 9]| {
+                    if let Some(o) = m.draw_offset {
+                        for i in 0..3 {
+                            pos[i] += mm[i * 3] * o[0] + mm[i * 3 + 1] * o[1] + mm[i * 3 + 2] * o[2];
+                        }
                     }
-                }
-                BoxPose { sit_index: m.sit_index, pos, matrix: b.matrix, euler: b.euler }
+                    pos
+                };
+                let (was, was_matrix) = &self.box_before[k];
+                BoxPose { sit_index: m.sit_index, previous_pos: at_origin(*was, was_matrix), previous_matrix: *was_matrix, pos: at_origin(b.pos, &b.matrix), matrix: b.matrix, euler: b.euler }
             })
             .collect();
+        self.keep_boxes();
         for &k in &self.dirty {
             self.dirty_flag[k] = false;
         }
@@ -6702,6 +6877,7 @@ impl Session {
             wheels_own: if self.world.online { self.mutator.as_ref().and_then(|m| m.net_own(self)) } else { None },
             // Loose Wheels: each truck's wheels, the loose ones, the stubs and what came off (free roam too).
             wheels: self.mutator.as_ref().map(|m| m.view(self, 0.0)),
+            parts: self.parts_view(),
             keyframe_clock: self.kf_any.then(|| max(0.0, (self.kf_clock - KF_TICK) / 65536.0 + (target - self.kf_tick_end))),
         }
     }
@@ -7130,11 +7306,12 @@ mod heli_drop_tests {
     #[test]
     fn rescue_passes_over_a_thin_model_and_matches_the_preview() {
         let mut s = rescue_session();
+        // Nearest point to the truck is (700, 500); the rescue is 200 ft back along the course, at (700, 300).
         s.world.course = vec![CourseSegment::Straight(CourseStraight {
-            ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 400.0], end: [700.0, 100.0, 600.0],
+            ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 0.0], end: [700.0, 100.0, 1000.0],
             dec_point: 0.0, speed: 0.0, speed_limit: 0.0, track_width: 0.0, last_entry: false,
         })];
-        let mut model = create_box(&[603.0, 150.0, 500.0], &[0.2, 100.0, 40.0], 0.0, &[0.0, 0.0, 0.2]);
+        let mut model = create_box(&[603.0, 150.0, 397.0], &[0.2, 100.0, 40.0], 0.0, &[0.0, 0.0, 0.2]);
         s.world.walls.push(model.clone());
         s.world.wall_tree.push(None);
         // A taller model outside the sweep cannot raise the path.
@@ -7145,7 +7322,7 @@ mod heli_drop_tests {
         assert_eq!(s.helicopter_drop(), Some(path.drop));
         let vertices: Vec<_> = path.vertices().collect();
         assert_eq!(vertices[0], [500.0, 110.0, 500.0]);
-        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 500.0]));
+        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 300.0]));
         assert!((208.0..235.0).contains(&vertices[1][1]));
         s.call_helicopter(0);
         let mut crossed = false;
@@ -7162,7 +7339,18 @@ mod heli_drop_tests {
             }
         }
         assert!(crossed);
-        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 500.0]);
+        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 300.0]);
+    }
+
+    #[test]
+    fn rescue_never_sets_the_truck_down_closer_than_200_ft_back_along_the_course() {
+        let mut s = rescue_session();
+        s.world.course = vec![CourseSegment::Straight(CourseStraight {
+            ctype: 1, cspeed_type: 0, start: [0.0, 100.0, 0.0], end: [0.0, 100.0, 1000.0],
+            dec_point: 0.0, speed: 0.0, speed_limit: 0.0, track_width: 0.0, last_entry: false,
+        })];
+        s.trucks[0].state.pos = [0.0, 108.0, 600.0];
+        assert_eq!(s.helicopter_drop(), Some([0.0, 100.0, 400.0]));
     }
 
     #[test]

@@ -30,7 +30,7 @@ use crate::shadows::{self, Caster, CasterUniform, Cascades, ShadowUniform, CASCA
 use crate::timing::{GpuTimer, GpuTimes};
 use crate::truck::{truck_matrices, TruckPose};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, DVec3, Mat4, Quat, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -186,6 +186,9 @@ pub struct RaceDraw<'a> {
     /// is summed at each lit point, put out or not; none while none is lit. Drawn only where the race's pipelines have
     /// them (`RenderVisuals::pools`).
     pub pools: &'a [PoolLight],
+    /// Independent effects; replacing the headlight pools with mapped RT beams must not remove these.
+    pub beacon_pools: &'a [PoolLight],
+    pub spark_pool: Option<PoolLight>,
     pub rear_pools: &'a [PoolLight],
     /// The classic look's ground is lit (weather-scene.js `set`: its lit twin in the weathers that light the lamps).
     pub ground_lit: bool,
@@ -195,10 +198,24 @@ pub struct RaceDraw<'a> {
     pub truck_looks: &'a [crate::extensions::combat_scene::TruckLook],
     /// The loose wheels (combat-scene.js: a truck's own tire drawn on its own).
     pub loose_tires: &'a [crate::extensions::combat_scene::LooseTire],
+    /// The parts that came off destructible trucks (loose-parts.js).
+    pub loose_parts: &'a [crate::extensions::combat_scene::LoosePart],
+    /// The trucks' flags as they wave this frame (truck-flags.js).
+    pub flags: &'a [FlagSheet],
     /// The 4x4 Evolution lens groups glowing this frame (truck-object.js `createEvoLampGlow` `update`).
     pub lamp_glows: &'a [LampGlow],
     /// OMC's wet and dirty trucks (omc-rules `truck_grime`), by `FrameInput::trucks`: none for clean, dry trucks.
     pub grime: &'a [TruckGrime],
+}
+
+/// A flag's cloth this frame: whose it is in `FrameInput::trucks`, which of its model's flags, and its vertices and their
+/// normals in the body's scene frame (omc-rules `flag_cloth`'s order).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FlagSheet {
+    pub truck: usize,
+    pub flag: usize,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
 }
 
 /// How dirty and wet a truck is drawn (OMC only; omc-rules `truck_grime::Grime`, world.wgsl's grime): how much of its
@@ -262,25 +279,42 @@ pub struct SunDraw<'a> {
     pub flare: bool,
 }
 
+/// A lamp's lens as drawn this frame: its place on the body (`at`, body feet in the game's axes), its aim there, its
+/// brightness (the base look's opacity or "Truck lamps"' glow against white), and whether it is mirrored: a lamp on the
+/// body's right (`x > 0`), as the game mirrors its flat bitmap decal (MONSTER_EXE_ANALYSIS.md 11b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensDraw {
+    pub at: [f32; 3],
+    pub aim: [f32; 3],
+    pub strength: f32,
+    pub mirror: bool,
+}
+
 /// A lamp of truck `truck` (its place in `FrameInput::trucks`), lamp `lamp` of its model's, as the base look draws it
-/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens's centre and opacity, the
+/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens and its brightness, the
 /// beam's start, aim and intensity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LampDraw {
     pub truck: usize,
     pub lamp: usize,
-    pub lens: Option<([f32; 3], f32)>,
+    /// A TRK kind-3 driving lamp, separate from the main headlights and flashing beacons.
+    pub roof: bool,
+    /// For an animated beacon, whether its reflector rotates. None for an ordinary lamp.
+    pub beacon: Option<bool>,
+    pub lens: Option<LensDraw>,
     pub beam: Option<([f32; 3], [f32; 3], f32)>,
-    /// "Truck lamps" (truck-object.js `createRichLamps`): the lens glows in its colour (`lens.1` its glow against white,
-    /// a soft round glow in `tone` where the lamp has no bitmap) and the beam is light in the air (light-beam.js
+    /// "Truck lamps" (truck-object.js `createRichLamps`): the lens glows in its colour (`lens.strength` its glow against
+    /// white, a soft round glow in `tone` where the lamp has no bitmap) and the beam is light in the air (light-beam.js
     /// `shaftMaterial`, `beam.2` its intensity) in `tone`.
     pub rich: bool,
     pub tone: [f32; 3],
+    /// A lamp on a part that came off its truck: the part's matrix in the scene, in the body's place.
+    pub on: Option<Mat4>,
 }
 
-/// Most lights on the ground at once (the headlights' four pools, the start gantry's light, Community Patch 3's eight
-/// nearest track lights): view.wgsl `pool_*`.
-pub const POOL_LIGHTS: usize = 16;
+/// Up to four headlights, four roof banks, eight beacon pools, four rear lights, eight track lights, the gantry and spark.
+/// Match every pool array in view.wgsl. Only the active entries are evaluated by the shaders.
+pub const POOL_LIGHTS: usize = 32;
 
 /// A spot light on what is lit (three.js `SpotLight`, render/weather-scene.js's pools, start-lamps.js's light): where it
 /// is and what it aims at (scene feet), its half-angle (rad) and soft edge (`penumbra`, 0 to 1), how far it reaches
@@ -297,6 +331,159 @@ pub struct PoolLight {
     pub colour: [f32; 3],
     /// Only vehicle light pools cast the optional ray-traced light shadows.
     pub vehicle: bool,
+    /// A roof-driving-lamp fallback pool, including the extra bank on trucks with main headlights.
+    pub roof_only: bool,
+    /// Own roof lamp, blocked for direct illumination of the 3D cockpit only.
+    pub cabin_blocked: bool,
+    /// Rotating beacon: normal of the reflector's sweep plane, in scene axes; zero for an ordinary spot.
+    pub beacon_up: [f32; 3],
+}
+
+/// Use fallback pools only when individual lamps cannot be mapped (including non-RT).
+fn configured_headlight_pool(p: PoolLight, mapped: bool, lighting: omc_rules::settings::LightingSettings) -> Option<PoolLight> {
+    if p.roof_only {
+        // Juan's individual roof lamps replace this pool when mapped, not in addition to it.
+        return (!mapped && p.intensity > 0.0).then_some(PoolLight {
+            distance: p.distance * lighting.roof_range_scale(),
+            intensity: p.intensity * lighting.roof_surface_scale(),
+            ..p
+        });
+    }
+    (!mapped && p.intensity > 0.0).then_some(PoolLight {
+        distance: p.distance * lighting.range_scale(),
+        ..p
+    })
+}
+
+fn configured_beacon_pool(p: PoolLight, lighting: omc_rules::settings::LightingSettings) -> Option<PoolLight> {
+    let intensity = p.intensity * lighting.beacon_scale();
+    (intensity > 0.0).then_some(PoolLight { intensity, ..p })
+}
+
+/// Change the visible length without changing the lens radius or cone slope.
+fn visible_headlight_beam(beam: crate::scene::Beam, scale: f32) -> crate::scene::Beam {
+    if scale == 1.0 {
+        return beam;
+    }
+    crate::scene::Beam { length: beam.length * scale, rim: (beam.base + (beam.rim - beam.base) * scale).max(0.0), ..beam }
+}
+
+/// Each bank of driving lamps uses only its own independent visible-beam settings.
+fn lamp_beam_adjustment(roof: bool, lighting: omc_rules::settings::LightingSettings) -> (f32, f32) {
+    if roof { (lighting.roof_beam_length_scale(), lighting.roof_beam_alpha()) } else { (lighting.beam_length_scale(), lighting.beam_alpha()) }
+}
+
+/// Calibrate the visible roof shaft against the truck's unsoftened main headlights,
+/// without changing its native cone, surface strength or lens. At zero the ratio
+/// matches the stock MTM2 roof coefficient (approximately 30.3%); at full it is 300%.
+/// Use the authored model so blinking/damage never changes the reference.
+fn roof_air_scale(beam: &crate::scene::Beam, lamps: &[crate::scene::TruckLamp], ratio: f32) -> f32 {
+    let unit = |b: &crate::scene::Beam| crate::glow::lamp_strength(b, 1.0, 1.0);
+    let native = unit(beam);
+    if !native.is_finite() || native <= 0.0 { return 1.0; }
+    let (sum, count) = lamps.iter()
+        .filter(|l| l.main_headlight)
+        .filter_map(|l| l.beam.as_ref())
+        .map(unit)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .fold((0.0, 0usize), |(sum, n), v| (sum + v, n + 1));
+    // Roof-only trucks have no headlight reference: use the standard MTM2 main headlight.
+    let reference = if count > 0 { sum / count as f32 } else {
+        unit(&crate::scene::Beam { length: 75.0, base: 0.7, rim: 11.0, fuzz: None })
+    };
+    let scale = ratio * reference / native;
+    if scale.is_finite() { scale } else { 1.0 }
+}
+
+/// The non-RT shaft paths use a common opacity/intensity for both driving-lamp banks.
+/// Apply the selected ratio directly; surface pools remain independent.
+fn non_rt_beam_brightness(roof: bool, lighting: omc_rules::settings::LightingSettings) -> f32 {
+    if roof { lighting.roof_beam_strength_ratio() } else { 1.0 }
+}
+
+/// Widen the individual lamp's surface cone toward the broad 2.81 pool angle without merging
+/// sources or narrowing any unusually broad authored lamps. Its drawn air cone stays independent.
+fn lamp_surface_spread(native: f32, width: f32) -> f32 {
+    let native_angle = native.atan();
+    let wide_angle = omc_rules::truck_lights::DEFAULT_POOL_ANGLE as f32;
+    if width == 0.0 || native_angle >= wide_angle { return native; }
+    (native_angle + (wide_angle - native_angle) * width).tan()
+}
+
+/// A mapped beam is built from its visible shaft. Restore its original reach and
+/// photometric normalization separately from the user-controlled cutoff.
+/// Juan's soft cap for model faces uses the native reference distance: changing
+/// range must not lower that cap and make signs, walls or other models go dark.
+fn configure_mapped_lamp(b: &mut crate::rt::BeamFrame, light: [f32; 3], mapped: bool, roof: bool, lighting: omc_rules::settings::LightingSettings) {
+    let (range, length, width) = if roof {
+        (lighting.roof_range_scale(), lighting.roof_beam_length_scale(), lighting.roof_width_mix())
+    } else {
+        (lighting.range_scale(), lighting.beam_length_scale(), lighting.width_mix())
+    };
+    let old_reach = b.shape[0] / length;
+    let old_back = b.shape[1] / b.shape[3].max(1e-4);
+    // z.w was unused. x.w/y.w hold the excluded truck instance indices.
+    b.z[3] = 0.25 * old_reach + old_back;
+    if range != 1.0 || length != 1.0 || (mapped && width != 0.0) {
+        let reach = if length == range { b.shape[0] } else { old_reach * range };
+        let spread = if mapped { lamp_surface_spread(b.shape[3], width) } else { b.shape[3] };
+        b.shape[0] = reach;
+        b.shape[2] = b.shape[1] + spread * reach;
+        b.shape[3] = spread;
+    }
+    let strength = if roof { lighting.roof_surface_scale() } else { 1.0 };
+    b.light = if mapped {
+        [light[0] * strength, light[1] * strength, light[2] * strength, 1.0]
+    } else {
+        [0.0; 4]
+    };
+}
+
+/// The exterior of the seated truck is deliberately absent from the RT scene.
+/// Mark its roof light for cockpit receivers only; keep its world shadow map and beam.
+fn shield_cockpit_roof(b: &mut crate::rt::BeamFrame, roof: bool, source: Option<usize>, cockpit: Option<usize>) {
+    if b.light[3] >= 0.5 && roof && cockpit.is_some() && source == cockpit {
+        b.light[3] = 2.0;
+    }
+}
+
+/// Count one mapped roof source per truck when the optional optimization is enabled.
+fn truck_beam_count(lamps: &[LampDraw], combine_roof: bool) -> usize {
+    let mut roofs = std::collections::HashSet::new();
+    lamps.iter().filter(|l| l.beam.is_some() && (!combine_roof || !l.roof || roofs.insert(l.truck))).count()
+}
+
+/// A roof driving lamp in truck-local scene axes. The color already includes its original strength.
+#[derive(Clone, Copy, Debug)]
+struct RtRoofBeam {
+    at: Vec3,
+    dir: Vec3,
+    beam: crate::scene::Beam,
+    light: [f32; 3],
+    air_light: [f32; 3],
+}
+
+/// One approximate shared roof projection, conserving the sum of lamp strengths.
+/// Use Iron Verdict's straight-ahead aim and long, wide cone as the combined-bank reference.
+/// Keep the origin at the actual lamp bank on each truck, and cover its physical lateral span.
+/// Single lamps and individual lens glows retain their original geometry.
+fn combine_roof_beams(lamps: &[RtRoofBeam]) -> Option<RtRoofBeam> {
+    let first = *lamps.first()?;
+    if lamps.len() == 1 { return Some(first); }
+    let at = lamps.iter().map(|l| l.at).sum::<Vec3>() / lamps.len() as f32;
+    // The scene's forward axis is -Z. Iron Verdict's roof lamps point straight ahead (0 heading/pitch).
+    let dir = Vec3::NEG_Z;
+    // Reference shape in feet, before applying the independent length, ray length and width sliders.
+    let length = 75.0;
+    let base = 0.3;
+    let span = lamps.iter().map(|l| {
+        let offset = l.at - at;
+        (offset - dir * offset.dot(dir)).length()
+    }).fold(0.0_f32, f32::max);
+    let rim = 11.0 + span;
+    let light = std::array::from_fn(|k| lamps.iter().map(|l| l.light[k]).sum::<f32>());
+    let air_light = std::array::from_fn(|k| lamps.iter().map(|l| l.air_light[k]).sum::<f32>());
+    Some(RtRoofBeam { at, dir, beam: crate::scene::Beam { length, base, rim, fuzz: None }, light, air_light })
 }
 
 /// The 3D cockpit (render/cockpit3d.js), hung from truck `truck` of the frame: cockpit `cockpit` of the scene, each
@@ -310,6 +497,8 @@ pub struct CockpitDraw {
     pub turns: [([f32; 3], f32); 4],
     pub gear_lamp: Option<usize>,
     pub shift_light: bool,
+    /// Cockpit shadows (`Settings::cockpit_shadows`): the cab throws the sun's shadow on itself.
+    pub sun_shadows: bool,
 }
 
 /// The rear-view mirror's second view (race.js `renderMirror`, render/cockpit3d.js `drawMirror`): its camera, its
@@ -372,9 +561,9 @@ pub(crate) struct Vertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Instance {
-    model: [f32; 16],
-    info: [u32; 4],
+pub(crate) struct Instance {
+    pub(crate) model: [f32; 16],
+    pub(crate) info: [u32; 4],
 }
 
 #[repr(C)]
@@ -403,6 +592,7 @@ struct ViewUniform {
     pool_at: [[f32; 4]; POOL_LIGHTS],
     pool_way: [[f32; 4]; POOL_LIGHTS],
     pool_cone: [[f32; 4]; POOL_LIGHTS],
+    pool_beacon_up: [[f32; 4]; POOL_LIGHTS],
     pool_colour: [[f32; 4]; POOL_LIGHTS],
     pools: [f32; 4],
     // The start gantry with "Truck lamps" (start_lamps.rs, world.wgsl `START_LAMPS`): the red and the green bar's face
@@ -412,7 +602,8 @@ struct ViewUniform {
     // Each bar's own box (start_lamps.rs `GantryFrame::bars`) and how many.
     gantry_bars: [[f32; 4]; crate::start_lamps::GANTRY_BARS * 2],
     gantry_bar_count: [f32; 4],
-    // OMC: the backdrop's shade where unlit in this weather, rgb (`light_rig::backdrop_shade`); w unused.
+    // OMC: the backdrop's weather tint in rgb and its share of its own colour in w (`light_rig::backdrop_look`,
+    // track-scene.js `BACKDROP_WEATHER`).
     backdrop: [f32; 4],
     // The track's own light tint (view.wgsl `tint`, `light_rig::tint_light`), rgb; w unused.
     tint: [f32; 4],
@@ -425,6 +616,13 @@ struct ViewUniform {
     lamps_air: [f32; 4],
     // PBR material layers (view.wgsl `pbr`, docs/PBR_MATERIALS.md): wetness, night factor, env strength, relief scale.
     pbr: [f32; 4],
+    // Desktop cockpit only: precise camera-relative world transforms and clip matrices.
+    // A cab's vertices never need to travel through the large track coordinates for rasterization.
+    cab_relative: [[f32; 16]; 5],
+    cab_clip: [[f32; 16]; 5],
+    cab_enabled: [f32; 4],
+    // Each texture cycle's frame now (view.wgsl `cycles`, `cycle_frames`).
+    cycles: [[f32; 4]; 8],
 }
 
 /// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
@@ -468,9 +666,19 @@ fn pool_uniform(pools: &[PoolLight], ground_lit: bool, model_glow: f32) -> ([[f3
         at[i] = [p.position[0], p.position[1], p.position[2], p.intensity];
         way[i] = [d.x, d.y, d.z, p.distance];
         cone[i] = [p.angle.cos(), (p.angle * (1.0 - p.penumbra)).cos(), p.decay, if p.vehicle { 1.0 } else { 0.0 }];
-        colour[i] = [p.colour[0], p.colour[1], p.colour[2], 0.0];
+        colour[i] = [p.colour[0], p.colour[1], p.colour[2], p.cabin_blocked as u32 as f32];
     }
     (at, way, cone, colour, [pools.len().min(POOL_LIGHTS) as f32, ground_lit as u32 as f32, model_glow, 0.0])
+}
+
+/// The rotating reflector sweeps in its own truck's horizontal plane in every view.
+fn beacon_up_uniform(pools: &[PoolLight]) -> [[f32; 4]; POOL_LIGHTS] {
+    let mut up = [[0.0; 4]; POOL_LIGHTS];
+    for (i, p) in pools.iter().take(POOL_LIGHTS).enumerate() {
+        let n = Vec3::from(p.beacon_up).normalize_or_zero();
+        up[i] = [n.x, n.y, n.z, if n == Vec3::ZERO { 0.0 } else { 1.0 }];
+    }
+    up
 }
 
 #[repr(C)]
@@ -492,7 +700,7 @@ struct LineVertex {
 
 /// Which world pipeline draws a part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-struct PipeKey {
+pub(crate) struct PipeKey {
     blended: bool,
     double_sided: bool,
     bias: bool,
@@ -511,6 +719,11 @@ struct PipeKey {
 }
 
 impl PipeKey {
+    /// A solid sheet drawn from both sides (the trucks' flags).
+    pub(crate) fn two_sided() -> PipeKey {
+        PipeKey { double_sided: true, ..Default::default() }
+    }
+
     /// A key only some Community Patch 3 or PBR materials take: its pipelines are built for the track that has them
     /// (`Pipelines::need`), not with every set.
     fn rare(&self) -> bool {
@@ -520,12 +733,12 @@ impl PipeKey {
 
 /// A run of indices drawn with one texture array and one pipeline.
 #[derive(Debug, Clone, Copy)]
-struct Draw {
-    array: usize,
-    key: PipeKey,
-    first_index: u32,
-    index_count: u32,
-    base_vertex: i32,
+pub(crate) struct Draw {
+    pub(crate) array: usize,
+    pub(crate) key: PipeKey,
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+    pub(crate) base_vertex: i32,
 }
 
 /// Instances a truck takes: the body, four wheels, two axles, two driveshafts.
@@ -589,12 +802,16 @@ struct LoadedTruck {
     shaft: Vec<Draw>,
     ribbons: Option<crate::scene::TruckRibbons>,
     ribbon_pbr: [Option<u32>; 2],
+    /// Its flags, drawn with the ribbons (`truck_parts::draw_flags`).
+    flags: Vec<crate::scene::TruckFlag>,
     /// The body's vertices as loaded, which a dented body's own copy starts from.
     body_template: Vec<Vertex>,
     /// The lamps (`glow`).
     lamps: Vec<crate::scene::TruckLamp>,
     /// A 4x4 Evolution truck's lens groups' glow draws (`TruckModel::glows`).
     glows: Vec<Vec<Draw>>,
+    /// A destructible truck's parts (`TruckModel::destructible`): each one's vertices in the body, and its draws.
+    parts: Vec<(std::ops::Range<u32>, Vec<Draw>)>,
 }
 
 /// The recovery helicopters (heli.rs, heli-object.js): the airframe's, the rotors' blades' and discs' draws (drawn with
@@ -610,8 +827,10 @@ struct LoadedHeli {
 
 /// A loaded 3D cockpit: its cab's, moving parts' (with each pivot in the body's scene frame) and lamps' draws.
 struct LoadedCockpit {
+    /// The cab's middle in the body frame (scene axes) and its reach from there, feet.
+    bound: (Vec3, f32),
     lit_cab: Vec<Draw>,
-    lit_needles: [Option<Vec<Draw>>; 2],
+    lit_parts: [Option<Vec<Draw>>; 4],
     cab: Vec<Draw>,
     parts: [Option<(Vec<Draw>, Vec3)>; 4],
     gear_lamps: [Vec<Draw>; 6],
@@ -639,6 +858,8 @@ struct TrackShadows {
     enabled: bool,
     map: wgpu::Texture,
     map_layers: Vec<wgpu::TextureView>,
+    /// The map's layer for a 3D cockpit, where the track has one and the look the sun's shadows, traced or not.
+    cab_layer: Option<usize>,
     kept: wgpu::Texture,
     caster_buf: wgpu::Buffer,
     static_group: wgpu::BindGroup,
@@ -736,6 +957,8 @@ struct Track {
     /// MTM2's blimp: its draws (with the trucks) and where it is drawn this frame (`update_blimp`).
     blimp: Vec<Draw>,
     blimp_at: Option<Mat4>,
+    /// The texture cycles its parts run through (`Geometry::cycles`).
+    cycles: Vec<TextureCycle>,
     /// The keyframed placed models' poses (keyframed.rs).
     keyframed: Option<crate::keyframed::Keyframed>,
     /// GOLD's collision boxes (collision_overlay.rs), made when first asked for.
@@ -1328,7 +1551,10 @@ impl Renderer {
             }
             let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
             // The pass times, and the indirect draws' first instance that Skip hidden scenery's bundles take (occlusion.rs).
-            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            let mut features = adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
             // The saved shader cache, where the backend has one (pipeline_cache.rs).
             let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
             if cached.is_some() {
@@ -1385,7 +1611,10 @@ impl Renderer {
                 }
             }
             let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
-            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            let mut features = adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
             let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
             if cached.is_some() {
                 features |= wgpu::Features::PIPELINE_CACHE;
@@ -1790,6 +2019,7 @@ impl Renderer {
         self.ssr = None;
         self.visuals = RenderVisuals::default();
         self.truck_parts.dented.clear();
+        self.truck_parts.loose.clear();
         self.particles = None;
         self.ruts = None;
         self.classic = None;
@@ -1803,6 +2033,19 @@ impl Renderer {
     pub fn set_truck_body(&mut self, index: usize, model: usize, body: Option<(&[f32], &[f32])>) {
         let Some(template) = self.track.as_ref().and_then(|t| t.trucks.get(model)).map(|m| &m.body_template) else { return };
         self.truck_parts.set_body(&self.device, &self.queue, index, model, template, body);
+    }
+
+    /// Loose part `id`, part `part` of truck model `model`, with the places and normals it came off with (scene feet, in
+    /// the order of its vertices in the body); one never given is drawn as built.
+    pub fn set_loose_part(&mut self, id: u64, model: usize, part: usize, body: (&[f32], &[f32])) {
+        let Some(m) = self.track.as_ref().and_then(|t| t.trucks.get(model)) else { return };
+        let Some(template) = m.parts.get(part).and_then(|(v, _)| m.body_template.get(v.start as usize..v.end as usize)) else { return };
+        self.truck_parts.set_loose(&self.device, &self.queue, id, template, body.0, body.1);
+    }
+
+    /// Lets go of the loose parts that are gone (`keep`: the numbers still there).
+    pub fn keep_loose_parts(&mut self, keep: impl Fn(u64) -> bool) {
+        self.truck_parts.loose.retain(|id, _| keep(*id));
     }
 
     /// The weather changed in a race (race.js `setWeather`: `updateSky`): the dome takes that weather's sky art and its
@@ -1927,6 +2170,14 @@ impl Renderer {
     pub fn advance_keyframes(&mut self, dt: f64, clock: Option<f64>, crush: Option<&[f64]>) {
         if let Some(k) = self.track.as_mut().and_then(|t| t.keyframed.as_mut()) {
             k.advance(dt, clock, crush);
+        }
+    }
+
+    /// A live placed model's vertices as they now are (`Keyframes::live`: a top-crush car's body or cab with Options'
+    /// "Realistic car crushing"), before `render`.
+    pub fn set_live_model(&mut self, id: u32, positions: &[f32], normals: &[f32]) {
+        if let Some(k) = self.track.as_mut().and_then(|t| t.keyframed.as_mut()) {
+            k.set_live(&self.queue, id, positions, normals);
         }
     }
 
@@ -2107,7 +2358,9 @@ impl Renderer {
         let up = to_scene(c.up).as_vec3().normalize_or(Vec3::Y);
         let far = f.draw_distance_ft.max(64.0);
         let view = look_to_rh(eye, fwd, up);
-        let mut proj = perspective_rh((c.fov_deg as f32).to_radians(), aspect, NEAR_FT, far);
+        // From inside a small truck its cab is nearer than the usual half foot (race.js `CAMERA_NEAR_FT`).
+        let near = NEAR_FT * f.race.inside.and_then(|k| f.trucks.get(k)).map_or(1.0, |t| t.pose.scale as f32);
+        let mut proj = perspective_rh((c.fov_deg as f32).to_radians(), aspect, near, far);
         // The 3D cockpit's centre row (render/cockpit3d.js `placeCamera`: three.js `projectionMatrix.elements[9]`).
         proj.z_axis.y = f.race.centre_shift;
         // MTM2's water reflections (render/water-mirror.js): with the eye over the game's water, the world mirrored in the
@@ -2303,8 +2556,6 @@ impl Renderer {
             _ => proj,
         };
         let mip_bias = if self.visuals.taau && f.layer.is_none() { omc_rules::aa::taau_mip_bias(self.visuals.render_scale as f64) as f32 } else { 0.0 };
-        // The texture cycles run at 15 frames a second (track-scene.js `TEXTURE_CYCLE_FPS`).
-        let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
         // The start gantry with "Truck lamps" (start-lamps.js `update`): its glows, and in the dark its light.
         let gantry = match self.track.as_ref().filter(|t| !t.gantry.is_empty()) {
             Some(t) => {
@@ -2327,20 +2578,17 @@ impl Renderer {
         let traced_lamps = self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some());
         let air = omc_rules::truck_lights::beam_air(f.light.weather);
         let rt_air = omc_rules::truck_lights::traced_beam_air(f.light.weather).max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
-        let truck_beams = f.race.lamps.iter().filter(|l| l.beam.is_some()).count();
+        let lighting = self.visuals.lighting;
+        let combine_roof = traced_lamps && lighting.combine_roof_lights;
+        let truck_beams = truck_beam_count(f.race.lamps, combine_roof);
         let lamp_lights = traced_lamps && truck_beams <= crate::rt::BEAM_MAX && self.track.as_ref().and_then(|t| t.rt.as_ref()).is_some_and(|r| r.borrow().maps_beams());
-        // The lights on the ground, where the race's pipelines sum them (`RenderVisuals::pools`): the headlights' pools,
-        // the gantry's light and the track lights' nearest pools. Where the lamps are lights there are no truck pools: the
-        // truck the cockpit view sits in lights the way with its lamps' lights too, its lamps undrawn (`inside`), so the
-        // cockpit and the outside views see one light (its pool lit the road far more strongly; user, 2026-12-17). The
-        // rear lights' pools on the road (`RaceDraw::rear_pools`) stay with either: no beam of theirs is a light.
-        let race_pools: Vec<PoolLight> = if lamp_lights {
-            Vec::new()
-        } else {
-            f.race.pools.to_vec()
-        };
-        let pools: Vec<PoolLight> = race_pools
-            .into_iter()
+        // Each mapped headlight retains its own light and shadows at any width.
+        // Roof lamps may optionally share one map per truck. Pools are fallback only.
+        // Beacons, sparks, rear lamps, track lamps and the gantry are independent.
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied()
+            .filter_map(|p| configured_headlight_pool(p, lamp_lights, lighting))
+            .chain(f.race.spark_pool)
+            .chain(f.race.beacon_pools.iter().copied().filter_map(|p| configured_beacon_pool(p, lighting)))
             .chain(gantry.light)
             .chain(crate::track_lights::pools(&track_lights))
             .chain(f.race.rear_pools.iter().copied())
@@ -2358,7 +2606,7 @@ impl Renderer {
             sun: [sun[0], sun[1], sun[2], f.light.sun],
             // w: the classic look's unlit ground's brightness (weather-scene.js `applyLight`: `min(1, k)`; in the weathers
             // that light the lamps the ground is lit instead, its lit twin under `POOLS`, `view.pools.y`).
-            light: [f.light.ambient, cycle, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
+            light: [f.light.ambient, 0.0, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
             copies,
             shadow: ShadowUniform::default(),
             sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
@@ -2373,6 +2621,7 @@ impl Renderer {
             pool_at: pool_u.0,
             pool_way: pool_u.1,
             pool_cone: pool_u.2,
+            pool_beacon_up: beacon_up_uniform(&pools),
             pool_colour: pool_u.3,
             pools: pool_u.4,
             gantry_face: gantry.faces,
@@ -2380,8 +2629,8 @@ impl Renderer {
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
             backdrop: {
-                let b = crate::light_rig::backdrop_shade(f.light.weather);
-                [b[0], b[1], b[2], 0.0]
+                let (tint, saturation) = crate::light_rig::backdrop_look(f.light.weather);
+                [tint[0], tint[1], tint[2], saturation]
             },
             tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
             rt: {
@@ -2397,6 +2646,10 @@ impl Renderer {
                 self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
                 self.visuals.pbr_relief_percent,
             ),
+            cab_relative: [[0.0; 16]; 5],
+            cab_clip: [[0.0; 16]; 5],
+            cab_enabled: [0.0; 4],
+            cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2527,6 +2780,8 @@ impl Renderer {
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+        // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
+        let mut cab_sphere: Option<(Vec3, f32)> = None;
         // Per-object motion draws for TAAU (empty when TAAU is off).
         let mut motion_draws: Vec<crate::motion::MotionDraw> = Vec::new();
         let mut dented_motion_draws: Vec<(usize, u32, u32, u32)> = Vec::new();
@@ -2615,7 +2870,7 @@ impl Renderer {
                 // and the body, the body its own.
                 let grime = f.race.grime.get(k_truck).copied();
                 // The hubs' height over the body's origin as the wheels are drawn (`truck_matrices`' pivots).
-                let hub_ft = (0..4).map(|i| (d.pose.axles[i / 2].1 + model.tire_lift[i]) as f32).sum::<f32>() / 4.0;
+                let hub_ft = (0..4).map(|i| (d.pose.axle(i / 2).1 + model.tire_lift[i]) as f32).sum::<f32>() / 4.0;
                 let cover = |g: &TruckGrime, k: usize| match k {
                     0 => g.body,
                     1..=4 => g.wheels,
@@ -2705,6 +2960,8 @@ impl Renderer {
                 truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
                 inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
             }
+            // The trucks' flags (truck-flags.js), in their bodies' frames.
+            crate::truck_parts::draw_flags(f, &bodies, |d| t.trucks.get(d).map_or(&[][..], |m| &m.flags), t.truck_capacity, &mut inst, &mut ribbon_draws, &mut ribbon_verts);
             // The loose wheels (combat-scene.js: `tireModel`, the truck's own tire on its own), drawn with the trucks.
             for lt in f.race.loose_tires {
                 let Some(model) = f.trucks.get(lt.truck).and_then(|d| t.trucks.get(d.model)) else { continue };
@@ -2716,6 +2973,28 @@ impl Renderer {
                 inst.push(Instance { model: lt.model.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_TIRE.to_bits(), 0] });
                 if tracing {
                     rt_parts.push((crate::rt::RtPart::Wheel { model: f.trucks[lt.truck].model, wheel: lt.wheel }, lt.model));
+                }
+            }
+            // The parts that came off destructible trucks (loose-parts.js), each as its truck's model has it, or from its own
+            // vertices when it was dented. Like the loose wheels they are in no sun shadow map.
+            self.truck_parts.loose_now.clear();
+            for lp in f.race.loose_parts {
+                let Some((_, draws)) = t.trucks.get(lp.model).and_then(|m| m.parts.get(lp.part)) else { continue };
+                // Never on a body's place, which the truck reflections go by.
+                if inst.len() % TRUCK_SLOTS == 0 {
+                    inst.push(Instance { model: Mat4::ZERO.to_cols_array(), info: [0; 4] });
+                }
+                if inst.len() >= t.truck_capacity {
+                    break;
+                }
+                if self.truck_parts.loose.contains_key(&lp.id) {
+                    self.truck_parts.loose_now.push((inst.len() as u32, lp.id, lp.model, lp.part));
+                } else {
+                    truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                }
+                inst.push(Instance { model: lp.matrix.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_BODY.to_bits(), 0] });
+                if tracing {
+                    rt_parts.push((crate::rt::RtPart::Part { model: lp.model, part: lp.part }, lp.matrix));
                 }
             }
             // Time Attack's ghost (race.js `ghostTruck`): the player's truck at the ghost's pose, see-through, casting no
@@ -2741,20 +3020,34 @@ impl Renderer {
             // The 3D cockpit (render/cockpit3d.js `pose`, `update`): the cab and the lamps hang from the body as they
             // are, each moving part stands at its pivot turned about its axis; it takes no sun shadow and casts none.
             if let Some((cd, lc, Some(body))) = f.race.cockpit.and_then(|cd| Some((cd, t.cockpits.get(cd.cockpit)?, bodies.get(cd.truck).copied().flatten()))) {
-                fn add<'d>(m: Mat4, draws: &'d [Draw], inst: &mut Vec<Instance>) -> (u32, &'d [Draw]) {
+                // Subtract the camera from the chassis in f64 before any conversion to GPU floats.
+                // Compose the camera's rotation and projection with each local part on the CPU.
+                // Keep the original world matrix for lighting and secondary views.
+                let (relative, rotation) = cockpit_camera_matrices(&f.trucks[cd.truck].pose, c);
+                let mut current_clips = [Mat4::IDENTITY; 5];
+                u.cab_enabled[0] = 1.0;
+                cab_sphere = cd.sun_shadows.then(|| (body.transform_point3(lc.bound.0), lc.bound.1 * body.x_axis.truncate().length()));
+                let mut place = |local: Mat4, part: usize, inst: &mut Vec<Instance>| {
+                    let rel = relative * local.as_dmat4();
+                    let mv = rotation * rel;
+                    let drawn = (drawn_proj.as_dmat4() * mv).as_mat4();
+                    current_clips[part] = (proj.as_dmat4() * mv).as_mat4();
+                    u.cab_relative[part] = rel.as_mat4().to_cols_array();
+                    u.cab_clip[part] = drawn.to_cols_array();
                     let slot = inst.len() as u32;
-                    inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
-                    (slot, draws)
-                }
-                let mut placed: Vec<(u32, &[Draw])> = vec![add(body, if cd.instruments_on { &lc.lit_cab } else { &lc.cab }, &mut inst)];
+                    inst.push(Instance { model: (body * local).to_cols_array(), info: [2, 0, 0, part as u32 + 1] });
+                    slot
+                };
+                let mut placed: Vec<(u32, &[Draw])> = vec![(place(Mat4::IDENTITY, 0, &mut inst), if cd.instruments_on { &lc.lit_cab } else { &lc.cab })];
                 // Cockpit instances have no truck grime. Its unused y word carries the selected PRN123 row (1..6).
                 inst[placed[0].0 as usize].info[1] = cd.gear_lamp.filter(|&k| k < 6).map_or(0, |k| k as u32 + 1);
                 for (k, part) in lc.parts.iter().enumerate() {
                     if let Some((draws, pivot)) = part {
                         let (axis, angle) = cd.turns[k];
                         let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                        let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
-                        placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
+                        let draws = if cd.instruments_on { lc.lit_parts.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
+                        let local = Mat4::from_rotation_translation(turn, *pivot);
+                        placed.push((place(local, k + 1, &mut inst), draws));
                     }
                 }
                 // The stock plate is recoloured in its own material. Custom cockpits can still draw a separate lamp.
@@ -2763,21 +3056,21 @@ impl Renderer {
                     placed.push((cab_slot, lamp));
                 }
                 if cd.shift_light {
-                    placed.push(add(body, &lc.shift_light, &mut inst));
+                    placed.push((place(Mat4::IDENTITY, 0, &mut inst), &lc.shift_light));
                 }
                 for (slot, draws) in placed {
                     cockpit_draws.extend(draws.iter().map(|dr| (dr, slot)));
                 }
                 if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
-                    let cslot = mp.push_instance(crate::motion::cockpit_part_key(0), body);
+                    let cslot = mp.push_clip_instance(crate::motion::cockpit_part_key(0),
+                        Mat4::from_cols_array(&u.cab_clip[0]), current_clips[0]);
                     for dr in lc.cab.iter().filter(|dr| !dr.key.blended) {
                         motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: cslot });
                     }
                     for (k, part) in lc.parts.iter().enumerate() {
-                        if let Some((draws, pivot)) = part {
-                            let (axis, angle) = cd.turns[k];
-                            let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                            let pslot = mp.push_instance(crate::motion::cockpit_part_key(1 + k as u32), body * Mat4::from_rotation_translation(turn, *pivot));
+                        if let Some((draws, _)) = part {
+                            let pslot = mp.push_clip_instance(crate::motion::cockpit_part_key(1 + k as u32),
+                                Mat4::from_cols_array(&u.cab_clip[k + 1]), current_clips[k + 1]);
                             for dr in draws.iter().filter(|dr| !dr.key.blended) {
                                 motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: pslot });
                             }
@@ -2797,7 +3090,7 @@ impl Renderer {
                         rt_parts.push((crate::rt::RtPart::Heli, root));
                     }
                     let mut parts = vec![(root, &lh.airframe)];
-                    for r in &crate::heli::ROTORS {
+                    for r in crate::heli::ROTORS.iter().filter(|_| !lh.blades.is_empty()) {
                         let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
                         parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
                     }
@@ -2850,8 +3143,8 @@ impl Renderer {
         });
         let mirror_draws = mirror.is_some_and(|m| m.redraw || self.mirror.as_ref().is_none_or(|t| t.size != m.size));
 
-        // The lamps (render/truck-object.js `createLamps`): the beams, then the lenses facing the frame's camera, and
-        // the lenses again facing the mirror's.
+        // The beams, then one glow per lamp. A lamp can face the mirror and point away from the main camera,
+        // so each view needs its own lens vertices (render/truck-object.js `createLamps`).
         // Each kind in its own list, so a run is one texture array's lamps of that kind (a draw each).
         let (mut beam_verts, mut lens_verts, mut mirror_verts) = (Vec::new(), Vec::new(), Vec::new());
         let (mut beam_runs, mut lens_runs, mut mirror_lens_runs) = (Vec::new(), Vec::new(), Vec::new());
@@ -2864,87 +3157,85 @@ impl Renderer {
         let mut truck_shafts = 0usize;
         // The truck of each of the trucks' beams, in order.
         let mut shaft_trucks: Vec<usize> = Vec::new();
-        // And its light where it is not drawn in the air (the cockpit's truck's: its shaft is drawn dark).
-        let mut inside_light: Vec<Option<[f32; 3]>> = Vec::new();
+        // Surface brightness for each truck beam, independent of the visible air brightness.
+        let mut surface_lights: Vec<([f32; 3], bool)> = Vec::new();
+        let mut pending_roofs = std::collections::BTreeMap::<usize, Vec<RtRoofBeam>>::new();
         if let Some(t) = &self.track {
             let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
             let (right, up_axis) = axes(&view);
-            let mirror_axes = mirror_view.filter(|_| mirror_draws).map(|(_, _, v, _)| axes(&v));
+            let mirror_axes = mirror_view.filter(|_| mirror_draws).map(|(me, _, v, _)| (me, axes(&v)));
             let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
             for l in f.race.lamps {
                 // The truck the cockpit view sits in: only its lamps' lights, where they are lights (`race_pools`).
-                let inside = f.race.inside == Some(l.truck);
+                let inside = l.on.is_none() && f.race.inside == Some(l.truck);
                 if inside && !lamp_lights {
                     continue;
                 }
                 let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
-                let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
+                let body = l.on.as_ref().unwrap_or(body);
+                let Some(model) = t.trucks.get(d.model) else { continue };
+                let Some(lamp) = model.lamps.get(l.lamp) else { continue };
                 if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
+                    let (length_scale, beam_alpha) = lamp_beam_adjustment(l.roof, lighting);
                     if traced_lamps {
                         // A "Truck lamps" beam's strength is its level times the air (race_looks.rs); a base look's its
                         // level times its cone's opacity: either as that level of its lamp's light (glow.rs `lamp_shaft`).
                         let level = if l.rich { intensity as f64 / (omc_rules::truck_lights::SHAFT_INTENSITY * air) } else { intensity as f64 / omc_rules::truck_lights::BEAM_INTENSITY };
                         let strength = level as f32 * crate::glow::lamp_strength(&beam, pool_strength(l.rich), crate::glow::LAMP_SHARE) * crate::light_rig::night_scene(f.light.weather);
-                        // The truck the cockpit view sits in: its light, not its light in the air, which from just behind its
-                        // lamps was a white blot on the road ahead (`inside_light`).
+                        // The truck the cockpit view sits in: its light, not its light in the air.
+                        // A soft visible shaft never dims its actual surface light.
                         let light = l.tone.map(|c| c * strength);
-                        shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &beam, eye, if inside { [0.0; 3] } else { light }));
-                        truck_shafts += 1;
-                        shaft_trucks.push(l.truck);
-                        inside_light.push(inside.then_some(light));
+                        let air_scale = if l.roof { roof_air_scale(&beam, &model.lamps, lighting.roof_beam_strength_ratio()) } else { 1.0 };
+                        let air_light = if inside { [0.0; 3] } else { light.map(|c| c * air_scale * beam_alpha) };
+                        if combine_roof && l.roof {
+                            pending_roofs.entry(l.truck).or_default().push(RtRoofBeam { at: scene_local(at), dir: scene_local(dir), beam, light, air_light });
+                        } else {
+                            let visible = visible_headlight_beam(beam, length_scale);
+                            shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &visible, eye, air_light));
+                            truck_shafts += 1;
+                            shaft_trucks.push(l.truck);
+                            surface_lights.push((light, l.roof));
+                        }
                     } else if l.rich {
                         // The eye the shaft is aimed at is the frame's camera's, the mirror's too (`aimShaft`).
                         let beam = crate::scene::Beam { rim: beam.base + (beam.rim - beam.base).max(0.0) * 1.5, ..beam };
-                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)).into_iter().map(|mut v| { v.shape[3] += 2.0; v }));
+                        let beam = visible_headlight_beam(beam, length_scale);
+                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting))).into_iter().map(|mut v| { v.shape[3] += 2.0; v }));
                     } else if let Some(fuzz) = beam.fuzz {
-                        let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
+                        let beam = visible_headlight_beam(beam, length_scale);
+                        let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting));
                         crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
                     }
                 }
                 if inside {
                     continue;
                 }
-                // The lens: the base look's bitmap at its opacity; "Truck lamps"' bitmap glowing, as large as the TRK
-                // makes it, or without one a soft round glow 2.6 radii across in the lamp's tone (`createRichLamps`).
-                let Some((centre, strength)) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
-                let (kind, half, array, layer) = match (lamp.lens, l.rich) {
-                    (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
-                    (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
-                    (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
-                    (None, false) => continue,
-                };
-                let world = body.transform_point3(scene_local(centre));
-                // With ray-traced lamp shadows, "Truck lamps"' lens as its lamp's light shows it (docs/RAY_TRACING.md,
-                // "Lamps"): a lamp with a beam its lit glass and glare, as wide as the lens its light leaves by (glow.rs
-                // `lamp_glare`), any other its bitmap's shape in its own colour (a kind with none, white, keeps its art's),
-                // each turned with its truck (`turned_with`).
-                let traced_lens = traced_lamps && l.rich;
-                let own_tone = l.tone != [1.0; 3];
-                let (kind, world, half, strength, array, layer) = match (l.beam.zip(lamp.beam), kind) {
-                    (Some(((_, dir, _), beam)), _) if traced_lens && own_tone => {
-                        let aim = body.transform_vector3(scene_local(dir));
-                        let g = crate::glow::lamp_glare(&beam, world, strength, Some(aim), eye);
-                        (crate::glow::LensKind::Glare(l.tone), g.centre, g.half, g.strength, 0, 0)
-                    }
-                    (_, crate::glow::LensKind::Bitmap) if traced_lens && own_tone => (crate::glow::LensKind::Toned(l.tone), world, half, strength, array, layer),
-                    _ => (kind, world, half, strength, array, layer),
-                };
-                let body_up = body.transform_vector3(Vec3::Y);
-                let turn = |r: Vec3, u: Vec3| if traced_lens { crate::glow::turned_with(r, u, body_up) } else { (r, u) };
-                let (lens_right, lens_up) = turn(right, up_axis);
-                let quad = crate::glow::lens_quad(world, half, lens_right, lens_up, strength, layer, kind);
-                crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
-                if let Some((mr, mu)) = mirror_axes {
-                    let (mr, mu) = turn(mr, mu);
-                    let quad = crate::glow::lens_quad(world, half, mr, mu, strength, layer, kind);
-                    crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, array, &quad);
+                let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
+                crate::glow::append_vehicle_lens(&mut lens_runs, &mut lens_verts, body,
+                    scene_local(lens.at), scene_local(lens.aim), eye, right, up_axis, lamp,
+                    lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
+                if let Some((me, (mr, mu))) = mirror_axes {
+                    crate::glow::append_vehicle_lens(&mut mirror_lens_runs, &mut mirror_verts, body,
+                        scene_local(lens.at), scene_local(lens.aim), me, mr, mu, lamp,
+                        lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
                 }
+            }
+            // A combined roof bank uses one shaft and one mapped surface source, still in the
+            // truck portion of the beam list. No headlight, beacon or individual lens is merged.
+            for (truck, lamps) in pending_roofs {
+                let (Some(Some(body)), Some(l)) = (bodies.get(truck), combine_roof_beams(&lamps)) else { continue };
+                let (length_scale, _) = lamp_beam_adjustment(true, lighting);
+                let visible = visible_headlight_beam(l.beam, length_scale);
+                shaft_verts.extend(crate::glow::lamp_shaft(body, l.at, l.dir, &visible, eye, l.air_light));
+                truck_shafts += 1;
+                shaft_trucks.push(truck);
+                surface_lights.push((l.light, true));
             }
             // The start gantry's glows (start-lamps.js), soft round lenses in the lit bar's colour.
             for g in &gantry.glows {
                 let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
                 crate::glow::push_run(&mut lens_runs, &mut lens_verts, 0, &quad);
-                if let Some((mr, mu)) = mirror_axes {
+                if let Some((_, (mr, mu))) = mirror_axes {
                     let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, mr, mu, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
                     crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, 0, &quad);
                 }
@@ -3051,9 +3342,10 @@ impl Renderer {
                         .take(crate::rt::BEAM_MAX)
                         .enumerate()
                         .map(|(i, c)| {
-                            let mut b = crate::glow::shaft_frame(c, lamp_lights && i < truck_shafts);
-                            if let Some(Some([r, g, bl])) = inside_light.get(i).filter(|_| i < truck_shafts) {
-                                (b.light[0], b.light[1], b.light[2]) = (*r, *g, *bl);
+                            let mut b = crate::glow::shaft_frame(c, false);
+                            if let Some(&(light, roof)) = surface_lights.get(i).filter(|_| i < truck_shafts) {
+                                configure_mapped_lamp(&mut b, light, lamp_lights, roof, lighting);
+                                shield_cockpit_roof(&mut b, roof, shaft_trucks.get(i).copied(), f.race.cockpit.map(|c| c.truck));
                             }
                             if let Some((first, end)) = own(i).filter(|_| i < truck_shafts) {
                                 (b.x[3], b.y[3]) = (first as f32, end as f32);
@@ -3087,7 +3379,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, 0, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -3203,6 +3495,12 @@ impl Renderer {
                 stats.triangles += dented_casts.1;
             }
         }
+        // The 3D cockpit's own map, with the cascades or the rays.
+        if let (Some(t), Some(sphere), true) = (self.track.as_ref(), cab_sphere, sun_up && !self.sun_shadows_held) {
+            if let Some(fit) = self.draw_cab_shadow(&mut encoder, t, Vec3::from(sun), sphere, &cockpit_draws, &mut stats) {
+                u.shadow.set_cab(&fit, t.shadows.cab_layer.unwrap_or(0));
+            }
+        }
         // The rear-view mirror's picture (race.js `renderMirror`, render/cockpit3d.js `drawMirror`): the scene again from
         // its camera, into its own picture, which the HUD shows (`hud::MIRROR_IMAGE`). The view's uniform is the
         // mirror's for its pass and the frame's after it (copied in between, in the encoder's order).
@@ -3223,6 +3521,8 @@ impl Renderer {
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 // Its beams are aimed at the race camera's eye: they do not stop at its depth.
                 lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
+                // These views have a different eye. Use the original world transform here.
+                cab_enabled: [0.0; 4],
                 ..u
             };
             self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&mu));
@@ -3337,6 +3637,8 @@ impl Renderer {
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 // Its beams are aimed at the race camera's eye: they do not stop at its depth.
                 lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
+                // These views have a different eye. Use the original world transform here.
+                cab_enabled: [0.0; 4],
                 ..u
             };
             // "Realistic water" breaks up and blurs what it mirrors: the mirrored world is drawn without the sun's
@@ -3902,6 +4204,19 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
                 stats.triangles += (dr.index_count / 3) as u64;
             }
         }
+        // The parts that came off dented, each from its own vertices, which start at its first in the body.
+        for &(slot, id, model, part) in &w.parts.loose_now {
+            let (Some(buf), Some((verts, draws))) = (w.parts.loose.get(&id), t.trucks.get(model).and_then(|m| m.parts.get(part))) else { continue };
+            pass.set_vertex_buffer(0, buf.slice(..));
+            for dr in draws.iter().filter(|dr| dr.key.blended == blended) {
+                pass.set_pipeline(w.pipelines.world(false, dr.key));
+                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                bind_group2(pass, dr.key);
+                pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, -(verts.start as i32), slot..slot + 1);
+                stats.draw_calls += 1;
+                stats.triangles += (dr.index_count / 3) as u64;
+            }
+        }
         if !blended && !w.ribbon_draws.is_empty() {
             if let Some((buf, _)) = &w.parts.ribbons {
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -4254,6 +4569,28 @@ fn truck_reach(t: &TruckModel) -> f32 {
     mesh_reach(&t.body).max(wheels).max(axles)
 }
 
+/// For the desktop cockpit, camera-relative body and view rotation in double precision.
+fn cockpit_camera_matrices(pose: &TruckPose, camera: &CameraInput) -> (DMat4, DMat4) {
+    let m = pose.matrix.map(|v| v * pose.scale);
+    let p = std::array::from_fn::<_, 3, _>(|i| pose.pos[i] - camera.position[i]);
+    let relative = DMat4::from_cols_array_2d(&[
+        [m[0], m[3], -m[6], 0.0],
+        [m[1], m[4], -m[7], 0.0],
+        [-m[2], -m[5], m[8], 0.0],
+        [p[0], p[1], -p[2], 1.0],
+    ]);
+    let f = to_scene(camera.forward).normalize_or(DVec3::NEG_Z);
+    let side = f.cross(to_scene(camera.up)).normalize_or(DVec3::X);
+    let up = side.cross(f);
+    let rotation = DMat4::from_cols_array_2d(&[
+        [side.x, up.x, -f.x, 0.0],
+        [side.y, up.y, -f.y, 0.0],
+        [side.z, up.z, -f.z, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    (relative, rotation)
+}
+
 /// A right-handed view looking along `dir` (three.js's camera: -z forward in view space).
 pub(crate) fn look_to_rh(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
     let f = dir.normalize();
@@ -4446,6 +4783,26 @@ struct Geometry {
     rare: std::collections::BTreeSet<PipeKey>,
     /// Deduplicated PBR materials uploaded to group 2 (`pbr_materials`).
     pbr_materials: Vec<PbrMatGpu>,
+    /// The texture cycles the parts run through, numbered from 1 in the vertices' flags.
+    cycles: Vec<TextureCycle>,
+}
+
+/// A texture cycle (MRGL_TEXTURECYCLE): how many frames, and how long each lasts, seconds.
+type TextureCycle = (u8, f32);
+
+/// How long a frame lasts where the record gives none (track-scene.js `TEXTURE_CYCLE_FRAME_S`).
+const TEXTURE_CYCLE_FRAME_S: f64 = 1.0 / 15.0;
+/// How many cycles a scene tells apart: the vertices' five bits, 0 for none.
+const TEXTURE_CYCLES: usize = 31;
+
+/// The frame each cycle shows at `time_s`, four a vector, the first (0: no cycle) always 0.
+pub(crate) fn cycle_frames(cycles: &[TextureCycle], time_s: f64) -> [[f32; 4]; 8] {
+    let mut out = [[0.0; 4]; 8];
+    for (i, &(frames, seconds)) in cycles.iter().take(TEXTURE_CYCLES).enumerate() {
+        let seconds = if seconds > 0.0 { seconds as f64 } else { TEXTURE_CYCLE_FRAME_S };
+        out[(i + 1) / 4][(i + 1) % 4] = ((time_s / seconds).floor() as u64 % frames.max(1) as u64) as f32;
+    }
+    out
 }
 
 impl Geometry {
@@ -4457,6 +4814,22 @@ impl Geometry {
         let idx = self.pbr_materials.len() as u32;
         self.pbr_materials.push(gpu);
         idx
+    }
+
+    /// The number of a material's texture cycle, 0 for none. Past `TEXTURE_CYCLES`, one with as many frames, else still.
+    fn register_cycle(&mut self, m: &Material) -> u32 {
+        if m.frames < 2 {
+            return 0;
+        }
+        let cycle = (m.frames, m.frame_seconds);
+        let at = self.cycles.iter().position(|c| *c == cycle).or_else(|| {
+            if self.cycles.len() < TEXTURE_CYCLES {
+                self.cycles.push(cycle);
+                return Some(self.cycles.len() - 1);
+            }
+            self.cycles.iter().position(|c| c.0 == m.frames)
+        });
+        at.map_or(0, |i| i as u32 + 1)
     }
 }
 
@@ -4481,7 +4854,7 @@ fn cp3_words(c: &crate::scene::Cp3) -> [u32; 2] {
 }
 
 /// A vertex of a part drawn with `mat`: its colour (the vertex colour times the material's), its layer, lamp, cut-out,
-/// lighting and texture cycle packed in `flags`.
+/// lighting packed in `flags` (its texture cycle's number is `Geometry::add`'s).
 pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], normal: Option<[f32; 3]>, vc: [u8; 4]) -> Vertex {
     let color = std::array::from_fn(|k| ((vc[k] as u32 * mat.color[k] as u32) / 255) as u8);
     // A layer is under 256 (track_scene.rs `MAX_LAYERS`): bits 8 to 15 hold the alpha test and the emissive light.
@@ -4497,13 +4870,12 @@ pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], norma
         Lighting::Flat => (1, 0),
         Lighting::Smooth => (1, normal.is_some() as u32),
     };
-    let frames = (mat.frames.max(1) as u32).min(31);
     Vertex {
         pos,
         uv,
         color,
         ext: mat.cp3.map(|c| cp3_words(&c)).unwrap_or([0; 2]),
-        flags: layer | ((mat.alpha_ref.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | (frames << 21) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
+        flags: layer | ((mat.alpha_ref.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
         normal: normal.unwrap_or([0.0, 1.0, 0.0]),
     }
 }
@@ -4517,12 +4889,15 @@ impl Geometry {
         // Each vertex takes its part's material (a vertex shared by two parts takes the last).
         let mut material = vec![Material::default(); n];
         let mut pbr_ids: Vec<Option<u32>> = vec![None; n];
+        let mut cycles = vec![0u32; n];
         for p in &m.parts {
             let pbr_id = p.material.pbr.as_ref().map(|pm| self.register_pbr(pm));
+            let cycle = self.register_cycle(&p.material);
             for &i in &m.indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
                 if let Some(slot) = material.get_mut(i as usize) {
                     *slot = p.material;
                     pbr_ids[i as usize] = pbr_id;
+                    cycles[i as usize] = cycle;
                 }
             }
         }
@@ -4531,6 +4906,7 @@ impl Geometry {
             let uv = if m.uvs.len() >= (i + 1) * 2 { [m.uvs[i * 2], m.uvs[i * 2 + 1]] } else { [0.0, 0.0] };
             let normal = (m.normals.len() >= (i + 1) * 3).then(|| [m.normals[i * 3], m.normals[i * 3 + 1], m.normals[i * 3 + 2]]);
             let mut v = material_vertex(mat, [m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]], uv, normal, vc);
+            v.flags |= cycles[i] << 21;
             if let Some(id) = pbr_ids[i] {
                 v.ext = [id, 0];
             }
@@ -4616,20 +4992,20 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             },
-            // The sun's shadow cascades and their compared sampler.
+            // The sun's shadow cascades and their compared sampler (in the vertex stage too: the dust's light).
             wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
         ]
         .into_iter()
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
-        // The scene the rays see (rt.rs), on a device that traces them.
-        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
+        // The scene the rays see (rt.rs), on a device that traces them (in the vertex stage too: the dust's light).
+        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::VERTEX_FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
         .collect::<Vec<_>>(),
     });
     let caster_uniform = wgpu::BindingType::Buffer {
@@ -4990,7 +5366,7 @@ fn build_parts(i: &PartsInput) -> Parts {
             // The ground map the weather's part carries (render/scenery.js builds one for the water and the weather).
             ground: scene.weather.ground_map.as_ref().filter(|g| g.side > 0 && g.heights.len() == (g.side * g.side) as usize).map(|g| (g.side as usize, g.heights.as_slice())),
             reference_ft: scene.weather.ground_map.as_ref().map(|g| g.reference_ft).or(scene.water.as_ref().and_then(|w| w.level_ft)).unwrap_or(0.0),
-            // One ground map: the weather's where it made one (precipitation.rs, with the volume on).
+            // One ground map: the weather's where it made one (precipitation.rs, with or without the volume).
             shared_ground: precipitation.as_ref().and_then(|p| p.ground_view.as_ref()),
             detail: scene.water.as_ref().and_then(|w| w.detail.as_ref()),
             cloud: i.cloud.as_ref(),
@@ -5327,6 +5703,401 @@ mod present_mode_tests {
     use wgpu::PresentMode::*;
 
     #[test]
+    fn own_roof_cockpit_shield_preserves_world_lighting() {
+        let initial = crate::rt::BeamFrame { light: [3.0, 2.0, 1.0, 1.0], ..Default::default() };
+        for (roof, source, cockpit, shielded) in [
+            (true, Some(2), Some(2), true),
+            (false, Some(2), Some(2), false),
+            (true, Some(1), Some(2), false),
+            (true, Some(2), None, false),
+            (true, None, None, false),
+        ] {
+            let mut beam = initial;
+            shield_cockpit_roof(&mut beam, roof, source, cockpit);
+            assert_eq!(beam.light, [3.0, 2.0, 1.0, if shielded { 2.0 } else { 1.0 }]);
+            assert_eq!(beam.shape, initial.shape);
+            assert_eq!(crate::rt::surface_light_end(&[beam]), 1);
+        }
+        let mut inactive = crate::rt::BeamFrame::default();
+        shield_cockpit_roof(&mut inactive, true, Some(2), Some(2));
+        assert_eq!(inactive.light, [0.0; 4]);
+        let pool = PoolLight { roof_only: true, cabin_blocked: true, intensity: 1.0, ..Default::default() };
+        let fallback = configured_headlight_pool(pool, false, omc_rules::settings::LightingSettings::modern()).unwrap();
+        assert!(fallback.cabin_blocked);
+        let (_, _, _, colour, _) = pool_uniform(&[fallback, PoolLight::default()], true, 1.0);
+        assert_eq!((colour[0][3], colour[1][3]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn lighting_blends_heads_without_affecting_beacons() {
+        use omc_rules::settings::LightingSettings;
+        let d = LightingSettings::default();
+        let m = LightingSettings::modern();
+        let l = LightingSettings { headlight_width: 50, headlight_range: 150, ..d };
+        let p = PoolLight { distance: 300.0, intensity: 8.0, vehicle: true, ..Default::default() };
+        assert_eq!(configured_headlight_pool(p, true, d), None);
+        assert_eq!(configured_headlight_pool(p, false, d), Some(p));
+        assert_eq!(configured_headlight_pool(p, true, l), None);
+        assert_eq!(configured_headlight_pool(p, true, m), None);
+        let fallback = configured_headlight_pool(p, false, l).unwrap();
+        assert_eq!(fallback.distance, 450.0);
+        assert_eq!(fallback.intensity, 8.0);
+        assert!(fallback.vehicle);
+        assert_eq!(configured_beacon_pool(p, d), Some(p));
+        assert_eq!(configured_beacon_pool(p, LightingSettings { beacon_intensity: 0, ..d }), None);
+        assert_eq!(configured_beacon_pool(p, m), Some(p));
+        assert_eq!(configured_beacon_pool(p, LightingSettings { beacon_intensity: 50, ..l }), Some(p));
+        let full = configured_beacon_pool(p, LightingSettings { beacon_intensity: 100, ..d }).unwrap();
+        assert_eq!(full.intensity, 16.0);
+        assert_eq!(full.distance, p.distance);
+    }
+
+    #[test]
+    fn roof_lamps_retain_native_projection_at_every_headlight_width() {
+        use omc_rules::settings::LightingSettings;
+        let colour = [3.0, 2.0, 1.0];
+        for width in [0, 50, 100] {
+            for range in [100, 150, 200] {
+                let l = LightingSettings { headlight_width: width, headlight_range: range, beam_softness: 100, ..LightingSettings::default() };
+                assert_eq!(lamp_beam_adjustment(true, l), (1.0, 1.0));
+                assert_eq!(lamp_beam_adjustment(false, l), (l.beam_length_scale(), l.beam_alpha()));
+                let shape = [300.0, 1.0, 31.0, 0.1];
+                let mut b = crate::rt::BeamFrame { shape, ..Default::default() };
+                configure_mapped_lamp(&mut b, colour, true, true, l);
+                assert_eq!(b.light, [3.0, 2.0, 1.0, 1.0]);
+                assert_eq!(b.shape, shape);
+                configure_mapped_lamp(&mut b, colour, false, true, l);
+                assert_eq!(b.light, [0.0; 4]);
+                let roof = PoolLight { roof_only: true, distance: 300.0, intensity: 8.0, ..Default::default() };
+                assert_eq!(configured_headlight_pool(roof, true, l), None);
+                assert_eq!(configured_headlight_pool(roof, false, l), Some(roof));
+            }
+        }
+    }
+
+    #[test]
+    fn modern_headlights_do_not_hide_later_roof_lamps() {
+        use omc_rules::settings::LightingSettings;
+        use crate::rt::{BeamFrame, surface_light_end};
+        let native = BeamFrame { shape: [300.0, 1.0, 31.0, 0.1], ..Default::default() };
+        let no_surface = BeamFrame::default();
+        let colour = [3.0, 2.0, 1.0];
+        let mut previous_roof = None;
+        for settings in [LightingSettings::default(), LightingSettings { headlight_width: 100, beam_softness: 100, ..LightingSettings::default() }] {
+            let mut head = native;
+            let mut roof = native;
+            configure_mapped_lamp(&mut head, colour, true, false, settings);
+            configure_mapped_lamp(&mut roof, colour, true, true, settings);
+            let beams = [head, roof, no_surface];
+            assert_eq!(surface_light_end(&beams), 2);
+            assert_eq!(beams[1], roof);
+            assert_eq!(roof.light[3], 1.0);
+            if let Some(previous) = previous_roof {
+                assert_eq!(roof, previous);
+                assert!(head.shape[3] > native.shape[3]);
+            }
+            assert_eq!(head.light[3], 1.0);
+            // Also test the original regression directly: an air-only beam before a mapped roof.
+            assert_eq!(surface_light_end(&[no_surface, roof, no_surface]), 2);
+            previous_roof = Some(roof);
+            assert_eq!(surface_light_end(&[no_surface, no_surface]), 0);
+            assert_eq!(surface_light_end(&[]), 0);
+            assert_eq!(surface_light_end(&[roof, no_surface, roof]), 3);
+        }
+    }
+
+    #[test]
+    fn individual_headlights_remain_mapped_at_all_widths() {
+        use omc_rules::settings::LightingSettings;
+        let native = crate::rt::BeamFrame { lamp: [2.0, 3.0, 4.0, 0.0], shape: [300.0, 1.0, 31.0, 0.1], ..Default::default() };
+        let mut previous = 0.0;
+        for width in [0, 25, 50, 75, 100] {
+            let l = LightingSettings { headlight_width: width, ..LightingSettings::default() };
+            let mut head = native;
+            configure_mapped_lamp(&mut head, [3.0, 2.0, 1.0], true, false, l);
+            assert_eq!(head.light[3], 1.0);
+            assert!(head.light[0] > 0.0 && head.light[1] > 0.0 && head.light[2] > 0.0);
+            assert_eq!(head.lamp, native.lamp);
+            assert_eq!(head.shape[0], native.shape[0]);
+            assert!(head.shape[3] > previous);
+            previous = head.shape[3];
+            if width == 0 { assert_eq!(head.shape, native.shape); }
+            if width == 100 {
+                assert!((head.shape[3].atan() - omc_rules::truck_lights::DEFAULT_POOL_ANGLE as f32).abs() < 1e-6);
+            }
+        }
+        assert_eq!(lamp_surface_spread(2.0, LightingSettings::modern().width_mix()), 2.0);
+    }
+
+    #[test]
+    fn roof_range_and_ray_length_scale_up_to_3000_percent() {
+        use omc_rules::settings::LightingSettings;
+        use crate::scene::Beam;
+        let d = LightingSettings::default();
+        let l = LightingSettings { roof_light_range: 3000, roof_light_width: 40, roof_beam_length: 3000, roof_beam_softness: 100, ..d };
+        let native = crate::rt::BeamFrame { shape: [160.0, 0.4, 27.44, 0.169], ..Default::default() };
+        let colour = [3.0, 2.0, 1.0];
+        let mut head = native;
+        let mut head_default = native;
+        configure_mapped_lamp(&mut head, colour, true, false, l);
+        configure_mapped_lamp(&mut head_default, colour, true, false, d);
+        assert_eq!(head, head_default);
+        assert_eq!(lamp_beam_adjustment(false, l), (1.0, 1.0));
+        let (length, alpha) = lamp_beam_adjustment(true, l);
+        assert_eq!(length, 30.0);
+        assert!((alpha - 0.2).abs() < 1e-6);
+        let beam = Beam { length: 40.0, base: 0.4, rim: 3.0, fuzz: None };
+        let drawn = visible_headlight_beam(beam, length);
+        assert_eq!(drawn.length, 1200.0);
+        // shaft_frame uses 1.5x shaft length and 4x surface reach.
+        let mut roof = crate::rt::BeamFrame { lamp: [0.0, 0.0, 0.0, 1800.0], shape: [4800.0, 0.4, 811.6, 0.169], ..Default::default() };
+        configure_mapped_lamp(&mut roof, colour, true, true, l);
+        assert_eq!(roof.shape[0], 4800.0);
+        assert!(roof.shape[3] > native.shape[3]);
+        assert_eq!(roof.light[3], 1.0);
+        assert!(roof.light.iter().all(|v| v.is_finite()));
+        assert_eq!(roof.lamp[3], 1800.0);
+        let pool = PoolLight { distance: 160.0, intensity: 8.0, roof_only: true, ..Default::default() };
+        assert_eq!(configured_headlight_pool(pool, false, l).unwrap().distance, 4800.0);
+        assert_eq!(configured_headlight_pool(pool, true, l), None);
+        assert_eq!(configured_headlight_pool(PoolLight { roof_only: false, ..pool }, false, l).unwrap().distance, 160.0);
+        // Modern uses exactly the requested roof values.
+        let modern = LightingSettings::modern();
+        assert_eq!(lamp_beam_adjustment(true, modern).0, 30.0);
+        assert!((lamp_beam_adjustment(true, modern).1 - 0.6).abs() < 1e-6);
+        assert_eq!(non_rt_beam_brightness(true, modern), 3.0);
+    }
+
+    #[test]
+    fn headlight_range_and_visible_length_are_independent() {
+        use omc_rules::settings::LightingSettings;
+        use crate::scene::Beam;
+        let d = LightingSettings::default();
+        let colour = [3.0, 2.0, 1.0];
+        let beam = Beam { length: 75.0, base: 1.0, rim: 8.5, fuzz: None };
+        let head_pool = PoolLight { roof_only: false, distance: 300.0, intensity: 8.0, ..Default::default() };
+        for range in [100, 150, 200] {
+            let mut reference = None;
+            for length in [100, 125, 150] {
+                let heads = LightingSettings { headlight_range: range, beam_length: length, ..d };
+                let (scale, alpha) = lamp_beam_adjustment(false, heads);
+                assert_eq!((scale, alpha), (length as f32 / 100.0, 1.0));
+                assert_eq!(lamp_beam_adjustment(true, heads), (1.0, 1.0));
+                let visible = visible_headlight_beam(beam, scale);
+                assert_eq!(visible.length, beam.length * scale);
+                let initial_reach = 300.0 * scale;
+                let visible_reach = 112.5 * scale;
+                let mut head = crate::rt::BeamFrame {
+                    shape: [initial_reach, 1.0, 1.0 + 0.1 * initial_reach, 0.1],
+                    lamp: [0.0, 0.0, 0.0, visible_reach],
+                    ..Default::default()
+                };
+                configure_mapped_lamp(&mut head, colour, true, false, heads);
+                let expected_reach = 300.0 * heads.range_scale();
+                assert_eq!(head.shape[0], expected_reach);
+                assert_eq!(head.lamp[3], visible_reach);
+                assert_eq!(configured_headlight_pool(head_pool, false, heads).unwrap().distance, expected_reach);
+                if let Some((shape, light)) = reference {
+                    assert_eq!((head.shape, head.light), (shape, light));
+                }
+                reference = Some((head.shape, head.light));
+            }
+        }
+    }
+
+    #[test]
+    fn roof_range_and_visible_length_are_independent() {
+        use omc_rules::settings::LightingSettings;
+        use crate::scene::Beam;
+        let d = LightingSettings::default();
+        let colour = [3.0, 2.0, 1.0];
+        let beam = Beam { length: 40.0, base: 1.0, rim: 5.0, fuzz: None };
+        let roof_pool = PoolLight { roof_only: true, distance: 160.0, intensity: 8.0, ..Default::default() };
+        for range in [100, 1500, 3000] {
+            let mut reference = None;
+            for length in [50, 100, 1500, 3000] {
+                let roof = LightingSettings { roof_light_range: range, roof_beam_length: length, ..d };
+                let (scale, alpha) = lamp_beam_adjustment(true, roof);
+                assert_eq!((scale, alpha), (length as f32 / 100.0, 1.0));
+                assert_eq!(lamp_beam_adjustment(false, roof), (1.0, 1.0));
+                let visible = visible_headlight_beam(beam, scale);
+                assert_eq!(visible.length, beam.length * scale);
+                let initial_reach = 160.0 * scale;
+                let visible_reach = 60.0 * scale;
+                let mut frame = crate::rt::BeamFrame {
+                    shape: [initial_reach, 1.0, 1.0 + 0.1 * initial_reach, 0.1],
+                    lamp: [0.0, 0.0, 0.0, visible_reach],
+                    ..Default::default()
+                };
+                configure_mapped_lamp(&mut frame, colour, true, true, roof);
+                let expected_reach = 160.0 * roof.roof_range_scale();
+                assert_eq!(frame.shape[0], expected_reach);
+                assert_eq!(frame.lamp[3], visible_reach);
+                assert_eq!(configured_headlight_pool(roof_pool, false, roof).unwrap().distance, expected_reach);
+                if let Some((shape, light)) = reference {
+                    assert_eq!((frame.shape, frame.light), (shape, light));
+                }
+                reference = Some((frame.shape, frame.light));
+            }
+        }
+    }
+
+    #[test]
+    fn extending_lamp_range_does_not_dim_nearby_signs() {
+        use omc_rules::settings::LightingSettings;
+        use crate::rt::BeamFrame;
+        // A face turned square to the lamp, on-axis, 20 ft ahead. The shader
+        // uses a different soft cap for scenery than for the sloping ground.
+        // Evaluate its normalized lighting term (without fog/shadow).
+        let irradiance = |b: BeamFrame, model: bool| -> f32 {
+            let back = b.shape[1] / b.shape[3];
+            let distance = 20.0 + back;
+            let fade = (1.0 - (20.0 / b.shape[0]).powi(4)).powi(2);
+            let at = b.z[3];
+            let x = fade * at / distance;
+            let response = if model { 0.1 * (x / 0.1).min(10.0).tanh() } else { x };
+            b.light[0] * response / (at * at)
+        };
+        let stock = BeamFrame { shape: [160.0, 0.4, 27.44, 0.169], ..Default::default() };
+        let color = [1800.0; 3];
+        let mut native = stock;
+        configure_mapped_lamp(&mut native, color, true, true, LightingSettings::default());
+        assert_eq!(native.shape, stock.shape);
+        assert_eq!(native.light, [1800.0, 1800.0, 1800.0, 1.0]);
+        assert_eq!(native.z[3], 0.25 * stock.shape[0] + stock.shape[1] / stock.shape[3]);
+        let mut extended = stock;
+        configure_mapped_lamp(&mut extended, color, true, true,
+            LightingSettings { roof_light_range: 3000, ..Default::default() });
+        assert_eq!(extended.z[3], native.z[3]);
+        assert_eq!(extended.light, native.light);
+        assert!(irradiance(extended, true) >= irradiance(native, true));
+        assert!(irradiance(extended, false) >= irradiance(native, false));
+        let mut modern = stock;
+        configure_mapped_lamp(&mut modern, color, true, true,
+            LightingSettings { roof_beam_length: 100, ..LightingSettings::modern() });
+        assert_eq!(modern.z[3], native.z[3]);
+        let ratio = LightingSettings::modern().roof_surface_scale();
+        assert!(irradiance(modern, true) >= irradiance(native, true) * ratio * 0.9999);
+        // Model and ground both retain positive roof contributions; the surface
+        // cutoff and visible ray length are independent of the power reference.
+        let mut long_ray = BeamFrame { shape: [4800.0, 0.4, 811.6, 0.169], ..stock };
+        configure_mapped_lamp(&mut long_ray, color, true, true, LightingSettings::modern());
+        assert_eq!(long_ray.z[3], modern.z[3]);
+        assert_eq!(long_ray.shape, modern.shape);
+        assert_eq!(long_ray.light, modern.light);
+        assert!(include_str!("shaders/lamps.wgsl").contains("b.z.w, b.z.w > 0.0"));
+    }
+
+    #[test]
+    fn roof_intensity_changes_both_air_and_surface_but_softness_changes_only_air() {
+        use crate::scene::{Beam, TruckLamp};
+        use omc_rules::settings::LightingSettings;
+        let head = Beam { length: 75.0, base: 0.7, rim: 11.0, fuzz: None };
+        let roof = Beam { length: 40.0, base: 0.4, rim: 3.0, fuzz: None };
+        let lamps = [
+            TruckLamp { main_headlight: true, lens: None, radius: 1.0, beam: Some(head) },
+            TruckLamp { main_headlight: false, lens: None, radius: 0.5, beam: Some(roof) },
+        ];
+        let main = crate::glow::lamp_strength(&head, 1.0, 1.0);
+        let surface = crate::glow::lamp_strength(&roof, 1.0, 1.0);
+        assert!((surface / main - 0.303).abs() < 0.001);
+        for (brightness, expected) in [(0, 0.303), (50, 1.6515), (100, 3.0)] {
+            for softness in [0, 25, 50, 75, 100] {
+                let settings = LightingSettings { roof_beam_brightness: brightness, roof_beam_softness: softness, ..Default::default() };
+                let scale = roof_air_scale(&roof, &lamps, settings.roof_beam_strength_ratio());
+                assert!((surface * scale / main - expected).abs() < 1e-6);
+                assert_eq!(roof_air_scale(&roof, &lamps[1..], settings.roof_beam_strength_ratio()), scale);
+                assert!((non_rt_beam_brightness(true, settings) - expected).abs() < 1e-6);
+                assert_eq!(non_rt_beam_brightness(false, settings), 1.0);
+                let air = surface * scale * settings.roof_beam_alpha();
+                assert!((air / main - expected * settings.roof_beam_alpha()).abs() < 1e-6);
+                let mut ground = crate::rt::BeamFrame { shape: [300.0, 1.0, 31.0, 0.1], ..Default::default() };
+                let mut original = ground;
+                configure_mapped_lamp(&mut ground, [1.0; 3], true, true, settings);
+                configure_mapped_lamp(&mut original, [1.0; 3], true, true, LightingSettings::default());
+                assert_eq!(ground.shape, original.shape);
+                assert_eq!(ground.z, original.z);
+                assert_eq!(ground.light[3], original.light[3]);
+                let surface_ratio = expected / 0.303;
+                assert!((ground.light[0] / original.light[0] - surface_ratio).abs() < 1e-5);
+                assert_eq!(ground.light[0], ground.light[1]);
+                let pool = PoolLight { roof_only: true, distance: 160.0, intensity: 8.0, ..Default::default() };
+                assert!((configured_headlight_pool(pool, false, settings).unwrap().intensity / pool.intensity - surface_ratio).abs() < 1e-5);
+                let head = PoolLight { roof_only: false, ..pool };
+                assert_eq!(configured_headlight_pool(head, false, settings), Some(head));
+            }
+        }
+    }
+
+    #[test]
+    fn roof_combination_is_per_truck_and_never_combines_headlights() {
+        let lamp = LampDraw { truck: 0, lamp: 0, roof: false, beacon: None, lens: None, beam: Some(([0.0; 3], [0.0, 0.0, 1.0], 1.0)), rich: true, tone: [1.0; 3], on: None };
+        let roof = LampDraw { roof: true, ..lamp };
+        let lens_only = LampDraw { beam: None, ..roof };
+        let lamps = [lamp, lamp, roof, roof, roof, LampDraw { truck: 1, ..roof }, LampDraw { truck: 1, ..roof }, lens_only];
+        assert_eq!(truck_beam_count(&lamps, false), 7);
+        assert_eq!(truck_beam_count(&lamps, true), 4); // 2 heads and one roof per truck
+        let source = RtRoofBeam { at: Vec3::new(-2.0, 8.0, 0.0), dir: Vec3::NEG_Z,
+            beam: crate::scene::Beam { length: 80.0, base: 0.5, rim: 8.5, fuzz: None }, light: [2.0, 3.0, 4.0], air_light: [6.0, 9.0, 12.0] };
+        let one = combine_roof_beams(&[source]).unwrap();
+        assert_eq!((one.at, one.dir, one.beam.length, one.beam.rim, one.light), (source.at, source.dir, 80.0, 8.5, source.light));
+        assert!(combine_roof_beams(&[]).is_none());
+        let merged = combine_roof_beams(&[source, RtRoofBeam { at: Vec3::new(2.0, 8.0, 0.0), ..source }]).unwrap();
+        assert_eq!(merged.at, Vec3::new(0.0, 8.0, 0.0));
+        assert_eq!(merged.dir, Vec3::NEG_Z);
+        assert_eq!(merged.light, [4.0, 6.0, 8.0]);
+        assert_eq!(merged.air_light, [12.0, 18.0, 24.0]);
+        assert_eq!(one.air_light, source.air_light);
+        assert_eq!(merged.beam.length, 75.0);
+        assert_eq!(merged.beam.base, 0.3);
+        assert!((merged.beam.rim - 13.0).abs() < 1e-4);
+        // A different truck's shorter, angled lamps use the same reference direction and
+        // cone, anchored to that truck's own roof bank instead of Iron Verdict's body coordinates.
+        let angled = RtRoofBeam {
+            at: Vec3::new(-2.0, 6.0, 1.0),
+            dir: Vec3::new(-0.1, -0.07, -1.0).normalize(),
+            beam: crate::scene::Beam { length: 40.0, base: 0.4, rim: 3.0, fuzz: None },
+            ..source
+        };
+        let angled_bank = combine_roof_beams(&[
+            angled,
+            RtRoofBeam { at: Vec3::new(2.0, 6.0, 1.0), dir: Vec3::new(0.1, -0.07, -1.0).normalize(), ..angled }
+        ]).unwrap();
+        assert_eq!(angled_bank.at, Vec3::new(0.0, 6.0, 1.0));
+        assert_eq!(angled_bank.dir, Vec3::NEG_Z);
+        assert_eq!(angled_bank.beam, merged.beam);
+        assert_eq!(angled_bank.light, merged.light);
+        assert_eq!(angled_bank.air_light, merged.air_light);
+    }
+
+    #[test]
+    fn beam_length_preserves_cone_angle() {
+        let beam = crate::scene::Beam { length: 100.0, base: 1.0, rim: 11.0, fuzz: None };
+        let short = visible_headlight_beam(beam, 0.5);
+        assert_eq!(short.length, 50.0);
+        assert_eq!(short.base, beam.base);
+        assert_eq!(short.rim, 6.0);
+    }
+
+    #[test]
+    fn only_rotating_beacons_supply_a_sweep_plane_in_pool_order() {
+        let tilted = PoolLight { beacon_up: [0.0, 3.0, 4.0], ..Default::default() };
+        let up = beacon_up_uniform(&[PoolLight::default(), tilted, PoolLight::default()]);
+        assert_eq!(up[0], [0.0; 4]);
+        assert_eq!(up[1], [0.0, 0.6, 0.8, 1.0]);
+        assert!(up[2..].iter().all(|&n| n == [0.0; 4]));
+    }
+
+    #[test]
+    fn pool_arrays_fit_all_lights_and_match_the_shader() {
+        assert!(POOL_LIGHTS >= 30);
+        let shader = include_str!("shaders/view.wgsl");
+        for name in ["pool_at", "pool_way", "pool_cone", "pool_beacon_up", "pool_colour", "pool_owner"] {
+            assert!(shader.contains(&format!("{name}: array<vec4<f32>, {POOL_LIGHTS}>")));
+        }
+    }
+
+    #[test]
     fn vsync_off_takes_immediate_then_mailbox_else_wgpus_own() {
         assert_eq!(present_mode(&[Fifo, Immediate], true), Fifo);
         assert_eq!(present_mode(&[Fifo, Immediate], false), Immediate);
@@ -5339,6 +6110,25 @@ mod present_mode_tests {
         assert_eq!(mirror_present_mode(&[Fifo, Immediate, Mailbox]), Mailbox);
         assert_eq!(mirror_present_mode(&[Fifo, Immediate]), Immediate);
         assert_eq!(mirror_present_mode(&[Fifo]), AutoNoVsync);
+    }
+
+    #[test]
+    fn each_texture_cycle_runs_at_its_own_time() {
+        let mut geo = Geometry::default();
+        let part = |frames, frame_seconds| Material { frames, frame_seconds, ..Default::default() };
+        let ids = [(1, 0.0), (8, 1.0 / 64.0), (3, 0.0), (8, 1.0 / 64.0)].map(|(n, s)| geo.register_cycle(&part(n, s)));
+        assert_eq!(ids, [0, 1, 2, 1]);
+        let at = cycle_frames(&geo.cycles, 0.5);
+        // 32 frames in, back at the first of 8; seven fifteenths in, the second of 3.
+        assert_eq!(at[0], [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(cycle_frames(&geo.cycles, 5.0 / 64.0 + 1e-6)[0], [0.0, 5.0, 1.0, 0.0]);
+        // Past the 31st, one with as many frames.
+        for k in 0..40 {
+            geo.register_cycle(&part(2, 1.0 + k as f32));
+        }
+        assert_eq!(geo.cycles.len(), TEXTURE_CYCLES);
+        assert_eq!(geo.register_cycle(&part(8, 9.0)), 1);
+        assert_eq!(geo.register_cycle(&part(5, 9.0)), 0);
     }
 
     #[test]

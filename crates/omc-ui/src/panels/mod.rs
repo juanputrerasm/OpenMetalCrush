@@ -75,6 +75,10 @@ pub trait PanelHost {
     fn hardware(&self) -> Hardware;
     /// The buttons of the gamepad in use, pressed or not, in the standard order.
     fn pad_buttons(&mut self) -> Vec<bool>;
+    /// Every axis of the connected devices, to find a steering wheel's controls by.
+    fn wheel_readings(&mut self) -> Vec<omc_rules::input::wheel::WheelReading> {
+        Vec::new()
+    }
     /// Both motors in turn: "ok", "no gamepad" or "no rumble".
     fn test_rumble(&mut self) -> &'static str;
     fn is_fullscreen(&self) -> bool;
@@ -142,6 +146,8 @@ pub enum Screen {
 pub enum PanelAction {
     /// Put these settings to use and store them (Save, Import, Setup): the live settings become them.
     Use(Box<Settings>),
+    /// Store just the Options window height, leaving the live game settings and their draft alone.
+    SetOptionsHeight(u32),
     /// The mount list changed at once (the POD manager, Add or Reload POD.INI, Setup): store it in the live settings.
     SetMounts(Mounts),
     /// The mounted archives changed: mount again and read the catalogue afresh (ui/pod-refresh.js).

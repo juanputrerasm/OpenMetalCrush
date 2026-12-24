@@ -11,7 +11,7 @@ use omc_rules::air_calls::{air_call, AirCall, AirCallSwitches};
 use omc_rules::sound_model::{
     bridge_voice, corner_sample, engine_voices, gear_sound, horn_sample, impact_sound, mtm1_corner_sample, mtm1_skid_sample, mtm1_spin_sample, mtm1_variant,
     skid_rate, skid_surface, spin_action, spin_sample, splash_gain, tire_sliding, wade_gain, EchoTap, EngineInput, SpinAction, SpinTire, TruckSound,
-    VariantPicker, BRIDGE_SURFACES, MTM1_SKID_SPEED, UNDERWATER_PITCH, YEEHAW_GAIN,
+    VariantPicker, EngineSounds, BRIDGE_SURFACES, NO_SOUND, MTM1_SKID_SPEED, UNDERWATER_PITCH, YEEHAW_GAIN,
 };
 
 const ENGINE_LOOPS: [&str; 3] = ["STARTIDL", "M1-2-M2", "ACCEL3B"];
@@ -136,6 +136,10 @@ pub struct TruckAudio {
     corner_pick: VariantPicker,
     spin_pick: VariantPicker,
     last_horn: i32,
+    /// The trucks' own engine sounds (`.TR2`), those the install cannot play given up as the race starts, and whether
+    /// they are heard (Options, Advanced: "Trucks' own engine sounds").
+    own: Vec<Option<EngineSounds>>,
+    own_on: bool,
     muted: bool,
     preloaded: bool,
     rng: Xorshift,
@@ -166,9 +170,39 @@ impl TruckAudio {
             corner_pick: VariantPicker::new(),
             spin_pick: VariantPicker::new(),
             last_horn: -1,
+            own: Vec::new(),
+            own_on: true,
             muted: false,
             preloaded: false,
             rng: Xorshift(seed | 1),
+        }
+    }
+
+    /// The trucks' own engine sounds, by truck: each takes the place of the game's, played just as it is.
+    pub fn with_engine_sounds(mut self, own: Vec<Option<EngineSounds>>) -> TruckAudio {
+        self.own = own;
+        self
+    }
+
+    /// The switch in Options, at once (`setOwn`): the trucks with sounds of their own start their engines afresh.
+    pub fn set_own_sounds(&mut self, m: &mut dyn Mixer, on: bool) {
+        if std::mem::replace(&mut self.own_on, on) == on {
+            return;
+        }
+        for (t, _) in self.trucks.iter_mut().zip(&self.own).filter(|(_, own)| own.is_some()) {
+            for v in t.engine.iter_mut().flatten() {
+                stop(m, v);
+            }
+            t.engine = None;
+        }
+    }
+
+    /// What truck `i` plays for the game's engine sound `stock`: its own, the game's, or none for a gear change it
+    /// silences.
+    fn engine_sample(&self, i: usize, stock: &'static str) -> Option<&str> {
+        match self.own.get(i).and_then(|o| o.as_ref()).filter(|_| self.own_on) {
+            Some(own) => own.of(stock),
+            None => Some(stock),
         }
     }
 
@@ -278,6 +312,12 @@ impl TruckAudio {
         if !self.preloaded {
             self.preloaded = true;
             m.preload(&PRELOAD);
+            // One the install cannot play leaves the game's.
+            for (_, name) in self.own.iter_mut().flatten().flat_map(|o| o.all()) {
+                if name.as_deref().is_some_and(|n| n != NO_SOUND && !m.has_sample(n)) {
+                    *name = None;
+                }
+            }
         }
         if self.muted {
             return events;
@@ -332,7 +372,8 @@ impl TruckAudio {
         // The engine.
         if self.trucks[i].engine.is_none() && near {
             let mut voices = [None; 3];
-            for (k, name) in ENGINE_LOOPS.iter().enumerate() {
+            for (k, stock) in ENGINE_LOOPS.into_iter().enumerate() {
+                let Some(name) = self.engine_sample(i, stock) else { continue };
                 let o = PlayOptions { random_start: true, ..PlayOptions::looped(0.0) }.at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
                 voices[k] = m.play(name, &o);
             }
@@ -509,11 +550,12 @@ impl TruckAudio {
             let gear = self.trucks[i].gear.and_then(|from| gear_sound(from, s.gear));
             // One gear sound at a time per truck, and not within a second of the last.
             self.trucks[i].gear_cooldown = (self.trucks[i].gear_cooldown - dt).max(0.0);
+            let gear = gear.and_then(|stock| self.engine_sample(i, stock)).map(str::to_string);
             if let Some(name) = gear {
                 if self.trucks[i].gear_cooldown == 0.0 {
                     stop(m, &mut self.trucks[i].gear_voice);
                     let o = self.opt(0.8, i, pos).rate(pitch).echo(&self.trucks[i].echo);
-                    self.trucks[i].gear_voice = m.play(name, &o);
+                    self.trucks[i].gear_voice = m.play(&name, &o);
                     self.trucks[i].gear_cooldown = 1.0;
                 }
             }
@@ -675,6 +717,28 @@ mod tests {
             }
         }
         assert_eq!(m.plays.iter().filter(|p| p.name.starts_with("SUSPEN")).count(), 1);
+    }
+
+    #[test]
+    fn a_trucks_own_engine_sounds_take_the_games_place_and_the_switch_gives_them_back() {
+        let mut m = RecordingMixer::new();
+        m.missing.insert("LOST".into());
+        let name = |s: &str| Some(s.to_string());
+        let own = EngineSounds { idle: name("TDIDLE"), run: name("LOST"), throttle: None, second_gear: name("TDSHIFT"), third_gear: name(NO_SOUND) };
+        let mut t = TruckAudio::new(2, 0, TruckAudioOptions::default(), 7).with_engine_sounds(vec![Some(own), None]);
+        let both = |gear| vec![frame(TruckSound { gear, ..sound() })[0].clone(), frame(TruckSound { gear, ..sound() })[0].clone()];
+        t.update(&mut m, DT, &both(4), [0.0; 3], Some(10.0), false);
+        assert_eq!(m.names(), ["TDIDLE", "M1-2-M2", "ACCEL3B", "STARTIDL", "M1-2-M2", "ACCEL3B"]);
+        // Into second and, over a second later, third: its own, then nothing; the other truck has the game's.
+        t.update(&mut m, DT, &both(5), [0.0; 3], Some(10.0), false);
+        t.update(&mut m, 2.0, &both(6), [0.0; 3], Some(10.0), false);
+        assert_eq!(m.names()[6..], ["TDSHIFT", "2NDGEAR", "3RDGEAR"]);
+        // Switched off: its engine starts afresh with the game's, the other's runs on.
+        let (idle, others) = (m.plays[0].id, m.plays[3].id);
+        t.set_own_sounds(&mut m, false);
+        assert!(!m.playing(idle) && m.playing(others));
+        t.update(&mut m, DT, &both(6), [0.0; 3], Some(10.0), false);
+        assert_eq!(m.names()[9..], ENGINE_LOOPS);
     }
 
     #[test]

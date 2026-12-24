@@ -7,7 +7,7 @@
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
-use super::widgets::{button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
+use super::widgets::{aligned_slider_u32, button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
@@ -15,8 +15,9 @@ use omc_rules::about::{build_kind, resolve_skin};
 use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
 use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
-use omc_rules::input::bindings::{code_label, merge_bindings, ActionGroup, Bindings, ACTIONS};
-use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_press, pad_actions, pad_button_label};
+use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
+use omc_rules::input::wheel::{axis_number, WheelCapture, WheelPart};
+use omc_rules::input::pad_bindings::{edit_pad_binding, pad_conflict_for, is_bindable_pad_input, merge_pad_bindings, pad_actions, pad_button_label, supports_stick_directions};
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
 use omc_rules::settings::*;
@@ -54,14 +55,28 @@ fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bo
 /// The tabs, in OpenMTM2's order.
 pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
 /// Display's pages (`display`).
-const DISPLAY_TABS: [&str; 4] = ["Standard", "Advanced", "Ray tracing", "PBR"];
+const DISPLAY_TABS: [&str; 5] = ["Standard", "Advanced", "Ray tracing", "Lighting", "PBR"];
 const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay", "Free Camera", "GOLD / Z-mode"];
 const CONTROL_BOLD_FONT: &str = "omc-control-bold";
 
-/// The Options dialog's largest size, the same on every page (its content; the title bar and margins are added), and
-/// how much of the window is left round it.
-const OPTIONS_MAX: egui::Vec2 = egui::vec2(1040.0, 720.0);
+/// OMC Custom Patch: keep the existing width and default height, but let the user resize
+/// the single shared window vertically. Clamp the actual height to the available display
+/// without overwriting the preferred height on a smaller display.
+const OPTIONS_MAX_WIDTH: f32 = 1040.0;
 const OPTIONS_EDGE: f32 = 32.0;
+const OPTIONS_MIN_HEIGHT: f32 = 300.0;
+const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
+
+#[derive(Clone, Copy)]
+struct HeightDrag {
+    start: f32,
+    height: f32,
+}
+
+fn options_height_limits(screen_height: f32) -> (f32, f32) {
+    let max = (screen_height - OPTIONS_EDGE).max(120.0);
+    (OPTIONS_MIN_HEIGHT.min(max), max)
+}
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -76,8 +91,18 @@ enum Confirm {
     Import(Box<Settings>, String),
 }
 
-struct PadListen {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BindingTarget {
     action: &'static str,
+    /// None adds an alternative, Some edits just that slot.
+    slot: Option<usize>,
+}
+
+/// What the steering wheel's rows say until one is set.
+const WHEEL_NOTE: &str = "Set each control in turn: press Set, then move the wheel or the pedal as asked. The wheel's buttons and paddles are given to actions above, as a gamepad's are.";
+
+struct PadListen {
+    target: BindingTarget,
     until: Instant,
     before: Vec<bool>,
 }
@@ -92,12 +117,16 @@ pub struct OptionsPanel {
     draft: Settings,
     stored: Settings,
     tab: usize,
+    height_drag: Option<HeightDrag>,
     sub: HashMap<&'static str, usize>,
     only_extension: Option<String>,
-    listening: Option<&'static str>,
+    listening: Option<BindingTarget>,
     note: String,
     escape_at: Option<Instant>,
     pad: Option<PadListen>,
+    /// The steering wheel's control being set, and until when.
+    wheel: Option<(WheelCapture, Instant)>,
+    wheel_note: String,
     pad_until: Option<Instant>,
     pad_note: String,
     rumble_said: Option<String>,
@@ -127,12 +156,15 @@ impl Default for OptionsPanel {
             draft: Settings::default(),
             stored: Settings::default(),
             tab: 0,
+            height_drag: None,
             sub: HashMap::new(),
             only_extension: None,
             listening: None,
             note: String::new(),
             escape_at: None,
             pad: None,
+            wheel: None,
+            wheel_note: WHEEL_NOTE.into(),
             pad_until: None,
             pad_note: String::new(),
             rumble_said: None,
@@ -153,8 +185,8 @@ impl Default for OptionsPanel {
     }
 }
 
-const KEYS_NOTE: &str = "Pick an action, then press the key to use for it. Escape cancels.";
-const PAD_NOTE: &str = "The left stick steers and the triggers or the left stick work the pedals (Gamepad pedals). Pick an action, then press the gamepad button to use for it.";
+const KEYS_NOTE: &str = "Click a key to replace it, + to add another, or × to remove one. Escape cancels.";
+const PAD_NOTE: &str = "Click a button to replace it, + to add another, or × to remove one. Move the right stick to bind camera directions. Escape cancels.";
 
 impl OptionsPanel {
     pub fn new() -> OptionsPanel {
@@ -189,6 +221,7 @@ impl OptionsPanel {
             return;
         }
         self.open = true;
+        self.height_drag = None;
         self.draft = live.clone();
         self.stored = live.clone();
         if let Some(i) = tab.and_then(|n| TABS.iter().position(|t| *t == n)) {
@@ -197,6 +230,8 @@ impl OptionsPanel {
         self.only_extension = extension.map(String::from);
         self.listening = None;
         self.pad = None;
+        self.wheel = None;
+        self.wheel_note = WHEEL_NOTE.into();
         self.note = KEYS_NOTE.into();
         self.pad_note = PAD_NOTE.into();
         self.rumble_said = None;
@@ -224,9 +259,20 @@ impl OptionsPanel {
 
     /// While a key is being bound every key goes to the panel: the app gives it here first, by its `KeyboardEvent.code`
     /// name. True when the panel took it.
+    #[cfg(test)]
     pub fn capture_key(&mut self, code: &str) -> bool {
+        self.capture_key_with_shift(code, false)
+    }
+
+    pub fn capture_key_with_shift(&mut self, code: &str, shift: bool) -> bool {
         if !self.open {
             return false;
+        }
+        if self.wheel.is_some() && code == "Escape" {
+            self.wheel = None;
+            self.wheel_note = "Cancelled.".into();
+            self.escape_at = Some(Instant::now());
+            return true;
         }
         if self.pad.is_some() && code == "Escape" {
             self.pad = None;
@@ -234,40 +280,53 @@ impl OptionsPanel {
             self.escape_at = Some(Instant::now());
             return true;
         }
-        let Some(action) = self.listening.take() else { return false };
+        let Some(target) = self.listening else { return false };
+        let action = target.action;
+        // A FOV binding accepts either a single key or Shift+key. Do not capture
+        // the modifier itself while the player is forming the combination.
+        if is_fov_action(action) && matches!(code, "ShiftLeft" | "ShiftRight") {
+            return true;
+        }
+        self.listening = None;
         if code == "Escape" {
             self.note = "Cancelled.".into();
             self.escape_at = Some(Instant::now());
             return true;
         }
+        let chord;
+        let code = if is_fov_action(action) && shift {
+            chord = format!("Shift+{code}");
+            chord.as_str()
+        } else { code };
         let mut bindings = merge_bindings(Some(&self.draft.bindings));
-        for (&other, keys) in &mut bindings.0 {
-            if other != action {
-                keys.retain(|c| c != code);
-            }
-        }
-        bindings.0.insert(action, vec![code.to_string()]);
-        self.draft.bindings = bindings.0.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let label = ACTIONS.iter().find(|a| a.id == action).map(|a| a.label).unwrap_or(action);
-        self.note = format!("{label}: {}.", code_label(code));
+        let previous = conflict_for(&bindings, code, action);
+        edit_binding(&mut bindings.0, action, target.slot, code.to_string());
+        self.draft.bindings = bindings.0.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        self.note = if let Some(other) = previous {
+            format!("Moved {} from {} to {}.", code_label(code), pad_action_label(other), pad_action_label(action))
+        } else {
+            format!("{}: {}.", pad_action_label(action), code_label(code))
+        };
         true
     }
 
     /// Whether every key should come here (a key is being bound).
     pub fn capturing_keys(&self) -> bool {
-        self.open && (self.listening.is_some() || self.pad.is_some())
+        self.open && (self.listening.is_some() || self.pad.is_some() || self.wheel.is_some())
     }
 
     /// Whether the gamepad is the panel's (a button is being bound, or was just bound): the menus leave it alone
     /// (`context.padCapture`).
     pub fn pad_captured(&self) -> bool {
-        self.pad.is_some() || self.pad_until.is_some_and(|t| Instant::now() < t)
+        self.pad.is_some() || self.wheel.is_some() || self.pad_until.is_some_and(|t| Instant::now() < t)
     }
 
     fn close(&mut self) {
+        self.finish_height_drag();
         self.open = false;
         self.listening = None;
         self.pad = None;
+        self.wheel = None;
         self.out.push(PanelAction::Closed);
     }
 
@@ -295,21 +354,21 @@ impl OptionsPanel {
         }
         let t = Tr(strings);
         self.poll_pad(host);
+        self.poll_wheel(host);
         let recently_cancelled = self.escape_at.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
         let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some();
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
-        // OMC (user, 2026-12-17): one size for every page, between the old pages' 820 x 560 and Keys' 1320 x 1200, so
-        // the dialog does not jump as the tabs change; Keys keeps its compact two columns in it. Within the window
-        // always, and scrolled on a small one or with larger UI fonts.
+        // One shared width and height, independent of the selected tab. The scroll area
+        // takes all the additional space; the footer and resize grip remain visible.
         let screen = ctx.content_rect();
         let margin = ctx.global_style().spacing.window_margin.sum();
-        // The title bar over the content (a line of text and its padding).
-        let title_h = 28.0;
+        let (min_height, max_height) = options_height_limits(screen.height());
+        let preferred = self.height_drag.map_or(self.stored.options_window_height as f32, |drag| drag.height);
         let size = egui::vec2(
-            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX.x) - margin.x).max(160.0),
-            ((screen.height() - OPTIONS_EDGE - title_h).min(OPTIONS_MAX.y) - margin.y).max(120.0),
+            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0),
+            preferred.clamp(min_height, max_height),
         );
         // Opened in the middle, then moved by its title bar wherever the player likes, and held inside the window. Still
         // modal: while it is open the game and the menus take no input (openmetalcrush panels.rs `blocks_game_input`).
@@ -320,8 +379,8 @@ impl OptionsPanel {
             .movable(true)
             .constrain(true)
             .fixed_size(size)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(screen.center())
+            .pivot(Align2::LEFT_TOP)
+            .default_pos(screen.center() - size * 0.5)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in TABS.iter().enumerate() {
@@ -331,7 +390,7 @@ impl OptionsPanel {
                     }
                 });
                 ui.separator();
-                let footer_h = 34.0;
+                let footer_h = 34.0 + OPTIONS_GRIP_HEIGHT + ui.spacing().item_spacing.y;
                 let body_h = (ui.available_height() - footer_h).max(80.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("omc-options-page", self.tab)).show(ui, |ui| {
@@ -351,9 +410,57 @@ impl OptionsPanel {
                 });
                 ui.separator();
                 self.footer(ui, &t, host);
+                ui.add_space((ui.available_height() - OPTIONS_GRIP_HEIGHT).max(0.0));
+                self.height_grip(ui, size.y, min_height, max_height, modal_up);
             });
         self.dialogs(ctx, &t);
         std::mem::take(&mut self.out)
+    }
+
+    /// A full-width bottom grip. Use a fixed-size Window instead of egui's two-axis
+    /// resize state so a temporary screen-size clamp never changes the saved preference.
+    fn height_grip(&mut self, ui: &mut Ui, height: f32, min: f32, max: f32, blocked: bool) {
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
+        let response = ui.interact(
+            rect,
+            Id::unique("omc-options-height-grip"),
+            if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
+        ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+        let color = if response.hovered() || response.dragged() {
+            ui.visuals().widgets.hovered.fg_stroke.color
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        };
+        for offset in [-2.0, 2.0] {
+            let center = rect.center() + egui::vec2(0.0, offset);
+            ui.painter().line_segment(
+                [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
+                egui::Stroke::new(1.0, color),
+            );
+        }
+        if response.drag_started() {
+            self.height_drag = Some(HeightDrag { start: height, height });
+        }
+        if let (Some(drag), Some(delta)) = (&mut self.height_drag, response.total_drag_delta()) {
+            drag.height = (drag.start + delta.y).clamp(min, max).round();
+            ui.ctx().request_repaint();
+        }
+        if self.height_drag.is_some() && !response.dragged() {
+            self.finish_height_drag();
+        }
+    }
+
+    fn finish_height_drag(&mut self) {
+        let Some(drag) = self.height_drag.take() else { return };
+        // Clicking the grip or dragging only horizontally must not replace the preferred
+        // height with the temporarily clamped value on a smaller display.
+        if (drag.height - drag.start).abs() < 1.0 {
+            return;
+        }
+        let height = drag.height.round() as u32;
+        self.stored.options_window_height = height;
+        self.draft.options_window_height = height;
+        self.out.push(PanelAction::SetOptionsHeight(height));
     }
 
     /// A page's sub-tabs (`subTabbed`): the buttons, and which one is shown.
@@ -412,6 +519,7 @@ impl OptionsPanel {
         // The game's videos (game/videos.js): off and greyed while the install has none.
         let videos = self.has_videos;
         toggle_enabled(ui, &t.s("Play intro videos"), &mut s.intro_videos, videos, Some(&t.s("The game's start videos at launch, read from the install's VIDEOS folder")));
+        toggle(ui, &t.s("Skip start screen"), &mut s.skip_start_screen, Some(&t.s("At launch, open Driver Check-in instead of the Start screen. Not in the games. From the next start")));
         toggle_enabled(ui, &t.s("Play win / lose videos"), &mut s.result_videos, videos, Some(&t.s("A video after each race for your place: first, last or between")));
         let exe = self.exe_version.clone();
         let auto = if resolve_skin("auto", exe.as_deref()) == "classic" { t.s("Automatic (classic)") } else { t.s("Automatic (modern)") };
@@ -438,12 +546,12 @@ impl OptionsPanel {
     }
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
-        // OMC (user, 2026-12-17): the page in four, as it had grown past one screen: what every player sets, then the
-        // finer picture settings, and the two desktop additions that each have a page of their own.
+        // Display's separate pages keep related controls together.
         match self.subtabs(ui, t, "Display", &DISPLAY_TABS) {
             0 => self.display_standard(ui, t),
             1 => self.display_advanced(ui, t),
             2 => self.display_ray_tracing(ui, t),
+            3 => self.display_lighting(ui, t),
             _ => self.display_pbr(ui, t),
         }
     }
@@ -471,6 +579,7 @@ impl OptionsPanel {
         let fov_hint = t.s("How wide the external cameras see, in degrees across a 4:3 screen; 90 is Monster Truck Madness 2's lens. The cockpit keeps the game's");
         slider(ui, &t.s("Field of view"), &mut s.chase_fov, FOV_ACROSS_MIN, FOV_ACROSS_MAX, 5.0, &|v| t.a("<<1>> degrees", &[&v.round().to_string()]), Some(&fov_hint));
         toggle(ui, &t.s("V-sync"), &mut s.vsync, Some(&t.s("Draw with the display's refresh. Off draws as fast as the machine allows")));
+        toggle(ui, &t.s("Automatic full screen"), &mut s.auto_fullscreen, Some(&t.s("Enter full screen when a race starts, and return to a window after it, unless it was already full screen before the race. Off, full screen is only switched by hand. From the next race")));
         // One list: picking a rate switches the limit on.
         let mut limit = if s.fps_limit { s.fps_limit_value } else { 0 };
         let mut rates: Vec<(u32, String)> = vec![(0, t.s("Off"))];
@@ -490,6 +599,7 @@ impl OptionsPanel {
         toggle(ui, &t.s("Lens flare"), &mut s.sun_flare, Some(&t.s("With Smooth textures: the sun's flare across the screen. Off keeps the sun and moon")));
         toggle(ui, &t.s("Tire tracks"), &mut s.tire_tracks, None);
         toggle(ui, &t.s("Water splashes"), &mut s.water_splash, None);
+        toggle(ui, &t.s("Realistic car crushing"), &mut s.realistic_crush, Some(&t.s("Cars made to be driven over, such as the two in Arizona, dent where the tires press them, and throw glass, bits, dust and steam. Off, the game's own flattening. A sight only: the trucks drive the same. From the next race")));
         // OMC's own (user 2026-12-08): the trucks take the ground's muck and the weather's water (omc-rules truck_grime).
         toggle(ui, &t.s("Wet and dirty trucks"), &mut s.truck_grime, Some(&t.s("The wheels and the body pick up mud, dust and snow off the ground they run on, and get wet in the rain and in water; rain slowly rinses them, deep water washes them and they dry out of the rain. Not in OpenMTM2. From the next race")));
         let mut dust = dust_level(s);
@@ -598,16 +708,64 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
-        // How strongly bright paint glows at Dusk, Night and Pitch Black, against OMC's own (100%; an OpenMetalCrush
-        // desktop addition, user 2026-12-18): the lamps' light on models (most of it from Ray-traced lamp shadows'
-        // beams), and also the plain lamp pools and the screen's glow, so it is offered without ray tracing too.
-        s.night_glow = s.night_glow.min(omc_rules::settings::NIGHT_GLOW_MAX);
-        slider_u32(ui, &t.s("Night glow"), &mut s.night_glow, 0, omc_rules::settings::NIGHT_GLOW_MAX, 5, &|v| format!("{v}%"), Some(&t.s("How strongly yellow paint, signs and other bright faces glow at Dusk, Night and Pitch Black in the truck lamps' light, most of all with Ray-traced lamp shadows, and in the screen's glow: 100% is OpenMetalCrush's own, 0% none, 150% as before it was softened. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
             muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
         }
+    }
+
+    /// Display's Lighting page: preserve Juan's ray tracing switches and allow independent visual tuning.
+    fn display_lighting(&mut self, ui: &mut Ui, t: &Tr) {
+        let s = &mut self.draft;
+        s.lighting = s.lighting.clamped();
+        heading(ui, &t.s("Headlights"));
+        let pct = |v| format!("{v}%");
+        aligned_slider_u32(ui, &t.s("Headlight length"), &mut s.lighting.headlight_range, 100, 200, 5, &pct, Some(&t.s("Distance reached by headlight illumination on the road and scenery. 100% is 0.8.1 and 2.81; 200% doubles the reach. Does not change the visible ray length.")));
+        aligned_slider_u32(ui, &t.s("Headlight width"), &mut s.lighting.headlight_width, 0, 100, 5, &pct, Some(&t.s("Widen each individual ray-traced headlight from the original 0.8.1 cone (0%) toward the broad 2.81 coverage (100%). Each retains its own shadows; roof lights are unaffected. Non-ray-traced headlights already use the wide pools.")));
+        aligned_slider_u32(ui, &t.s("Headlight ray length"), &mut s.lighting.beam_length, omc_rules::settings::HEADLIGHT_RAY_LENGTH_MIN, omc_rules::settings::HEADLIGHT_RAY_LENGTH_MAX, 1, &|v| if v == 100 { "0%".into() } else { format!("+{}%", v.saturating_sub(100)) }, Some(&t.s("Extra length of the visible headlight rays in the air. 0% is the original 0.8.1 length; +50% is one and a half times that length. Does not change the distance lit on the ground.")));
+        aligned_slider_u32(ui, &t.s("Headlight ray softness"), &mut s.lighting.beam_softness, 0, 100, 5, &pct, Some(&t.s("Reduces the visibility of harsh light rays in the air down to a faint glow at 100%. Does not dim the light falling on the road or the lens.")));
+        ui.separator();
+        heading(ui, &t.s("Roof lights"));
+        aligned_slider_u32(ui, &t.s("Roof light length"), &mut s.lighting.roof_light_range, 100, 3000, 5, &pct, Some(&t.s("Distance reached by roof light illumination on the road and scenery. 100% is the original 0.8.1 reach; 3000% is thirty times that reach. Does not change visible ray length or headlights.")));
+        aligned_slider_u32(ui, &t.s("Roof light width"), &mut s.lighting.roof_light_width, 0, 100, 5, &pct, Some(&t.s("Widen the ray-traced roof light cones from their original width (0%) toward broad coverage (100%). Non-ray-traced roof lights already use a broad pool.")));
+        aligned_slider_u32(ui, &t.s("Roof light ray length"), &mut s.lighting.roof_beam_length, 50, 3000, 1, &pct, Some(&t.s("Length of the visible roof light rays in the air. 100% is the original length; 3000% is thirty times that length. Does not change the distance lit on the ground.")));
+        aligned_slider_u32(ui, &t.s("Roof light intensity"), &mut s.lighting.roof_beam_brightness, 0, 100, 1, &pct, Some(&t.s("Strength of the roof lights on surfaces and in the air, before ray softness. 0% preserves original surface lighting and the MTM2 ray reference (30.3% of a headlight); 100% raises native surface intensity by about 9.9 times and rays to 300% of a headlight. Does not change lamp lenses.")));
+        aligned_slider_u32(ui, &t.s("Roof light ray softness"), &mut s.lighting.roof_beam_softness, 0, 100, 5, &pct, Some(&t.s("0% retains the selected roof light intensity. 100% softens the visible rays to 20% of that brightness. Does not dim the road or lamp lenses.")));
+        ui.add_space(6.0);
+        let border = ui.visuals().strong_text_color();
+        egui::Frame::group(ui.style())
+            .stroke(egui::Stroke::new(1.5, border))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.checkbox(&mut s.lighting.combine_roof_lights, t.s("Combine roof lights")).on_hover_text(t.s("Combine multiple roof driving lamps into one ray-traced source to reduce GPU workload. From the next race."));
+                muted(ui, &t.s("Uses one shared light and ray at the center of each roof lamp bank, with Iron Verdict's forward aim and cone. All roof sliders still apply. Individual lenses, headlights and beacons stay separate. This can improve ray-tracing performance, but shadows and narrow light patterns are less accurate."));
+            });
+        ui.add_space(6.0);
+        ui.separator();
+        heading(ui, &t.s("Other lighting"));
+        aligned_slider_u32(ui, &t.s("Roof beacon intensity"), &mut s.lighting.beacon_intensity, 0, 100, 5, &pct, Some(&t.s("Monster Patrol (MTM1 and MTM2) roof illumination. Default and Modern (50%) use half-headlight strength, 0% disables projected light, 100% is full headlight strength. The visible flashing lights remain independent. Needs Truck lamps.")));
+        s.night_glow = s.night_glow.min(NIGHT_GLOW_MAX);
+        aligned_slider_u32(ui, &t.s("Night glow"), &mut s.night_glow, 0, NIGHT_GLOW_MAX, 5, &pct, Some(&t.s("How strongly yellow paint, signs and other bright faces glow at Dusk, Night and Pitch Black in the truck lamps' light, most of all with Ray-traced lamp shadows, and in the screen's glow: 100% is OpenMetalCrush's own, 0% none, 150% as before it was softened. From the next race")));
+        muted(ui, &t.s("Lighting changes take effect from the next race. Enable Truck lamps for vehicle-controlled lighting."));
+        ui.add_space(10.0);
+        ui.separator();
+        heading(ui, &t.s("Lighting presets"));
+        muted(ui, &t.s("These buttons replace all the lighting values above. You can fine-tune the sliders afterward. Ray tracing and other graphics options remain unchanged."));
+        ui.horizontal_wrapped(|ui| {
+            let size = egui::vec2(ui.available_width().min(220.0), 36.0);
+            if ui.add(egui::Button::new(t.s("Reset to Default")).min_size(size))
+                .on_hover_text(t.s("Restore the standard OpenMetalCrush 0.8.1 lighting values.")).clicked() {
+                s.lighting = LightingSettings::default();
+                s.night_glow = 100;
+            }
+            if ui.add(egui::Button::new(t.s("Apply Modern Preset")).min_size(size))
+                .on_hover_text(t.s("Apply wider, softer headlights and long-range, brighter roof driving lights. Roof length and ray length 3000%, width 50%, intensity 100%, ray softness 50%.")).clicked() {
+                s.lighting = LightingSettings::modern();
+                s.night_glow = 100;
+            }
+        });
     }
 
     /// Display's PBR page: physically based material layers.
@@ -713,6 +871,8 @@ impl OptionsPanel {
         if page != 1 {
             self.pad = None;
             self.pad_note = PAD_NOTE.into();
+            self.wheel = None;
+            self.wheel_note = WHEEL_NOTE.into();
         }
         if page >= 3 {
             self.shortcut_reference(ui, t, page);
@@ -723,15 +883,25 @@ impl OptionsPanel {
             ui.checkbox(&mut self.draft.free_look, t.s("Enable Mouse Camera Control"))
                 .on_hover_text(t.s("Mouse movement rotates the race camera; does not affect menu navigation or wheel zoom."));
             ui.checkbox(&mut self.draft.mouse_wheel_zoom, t.s("Enable Mouse Wheel Zoom"))
-                .on_hover_text(t.s("Use the mouse wheel for Camera Zoom In and Camera Zoom Out."));
+                .on_hover_text(t.s("Use the mouse wheel for normal camera zoom (distance in chase views)."));
+            ui.checkbox(&mut self.draft.mouse_wheel_fov_zoom, t.s("Enable Shift + Mouse Wheel FOV Zoom"))
+                .on_hover_text(t.s("Hold Shift and scroll to change field of view without moving the camera. Works independently of normal wheel zoom and Z-mode. If disabled, the wheel works normally while Shift is held."));
             let wheel = self.draft.mouse_wheel_zoom;
-            ui.add_enabled(wheel, egui::Checkbox::new(&mut self.draft.mouse_wheel_zoom_reverse, t.s("Reverse Mouse Wheel Zoom")));
+            let fov = self.draft.mouse_wheel_fov_zoom;
+            ui.add_enabled(wheel || fov, egui::Checkbox::new(&mut self.draft.mouse_wheel_zoom_reverse, t.s("Reverse Mouse Wheel Zoom")))
+                .on_hover_text(t.s("Reverse both distance zoom and Shift + wheel FOV zoom."));
             let reverse = self.draft.mouse_wheel_zoom_reverse;
-            row(ui, &t.s("Camera Zoom In"), None, |ui| {
+            row(ui, &t.s("Camera Distance In"), None, |ui| {
                 ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel down" } else { "Wheel up" }));
             });
-            row(ui, &t.s("Camera Zoom Out"), None, |ui| {
+            row(ui, &t.s("Camera Distance Out"), None, |ui| {
                 ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel up" } else { "Wheel down" }));
+            });
+            row(ui, &t.s("Camera FOV Zoom In"), None, |ui| {
+                ui.label(t.s(if !fov { "Disabled" } else if reverse { "Shift + Wheel down" } else { "Shift + Wheel up" }));
+            });
+            row(ui, &t.s("Camera FOV Zoom Out"), None, |ui| {
+                ui.label(t.s(if !fov { "Disabled" } else if reverse { "Shift + Wheel up" } else { "Shift + Wheel down" }));
             });
             return;
         }
@@ -752,12 +922,30 @@ impl OptionsPanel {
                     control_heading(ui, &t.s(action.group.label()));
                     group = Some(action.group);
                 }
-                let text = if self.listening == Some(action.id) { "...".to_string() } else if bindings.keys(action.id).is_empty() { t.s("Unassigned") } else { bindings.keys(action.id).iter().map(|c| code_label(c)).collect::<Vec<_>>().join(" / ") };
-                let hint = (action.id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
-                let picked = row(ui, &t.s(action.label), hint.as_deref(), |ui| ui.selectable_label(self.listening == Some(action.id), text).clicked());
-                if picked {
-                    self.listening = Some(action.id);
-                    self.note = t.a("Press a key for \"<<1>>\"...", &[&t.s(action.label)]);
+                let keys = bindings.keys(action.id);
+                let labels: Vec<_> = keys.iter().map(|c| code_label(c)).collect();
+                let active = self.listening.filter(|l| l.action == action.id);
+                let hint = match action.id {
+                    "recenter" => Some(t.s("Reserved for future VR support; currently has no effect.")),
+                    "recenterCamera" => Some(t.s("Resets camera direction, distance and FOV zoom.")),
+                    "zoomIn" | "zoomOut" => Some(t.s("Moves the chase camera closer or farther; fixed-position views keep their existing lens zoom.")),
+                    "fovZoomIn" | "fovZoomOut" => Some(t.s("Changes the field of view without moving the camera. Assign a key or Shift + key; works without Z-mode.")),
+                    _ => None,
+                };
+                let edit = row(ui, &t.s(action.label), hint.as_deref(), |ui| binding_controls(ui, t, &labels, active));
+                match edit {
+                    Some(BindingClick::Remove(i)) => {
+                        let mut next = keys.to_vec();
+                        next.remove(i);
+                        self.draft.bindings.insert(action.id.to_string(), next);
+                        self.listening = None;
+                        self.note = t.a("Cleared: <<1>>.", &[&code_label(&keys[i])]);
+                    }
+                    Some(BindingClick::Capture(slot)) => {
+                        self.listening = Some(BindingTarget { action: action.id, slot });
+                        self.note = t.a(if is_fov_action(action.id) { "Press a key or Shift + key for \"<<1>>\"..." } else { "Press a key for \"<<1>>\"..." }, &[&t.s(action.label)]);
+                    }
+                    None => {}
                 }
             }
             ui.add_space(4.0);
@@ -775,37 +963,51 @@ impl OptionsPanel {
         row(ui, &t.s("Steering"), None, |ui| { ui.label(t.s("Left stick")); });
         muted(ui, &t.s(&self.pad_note));
         let pad = merge_pad_bindings(Some(&s.pad_bindings));
-        let listening = self.pad.as_ref().map(|p| p.action);
+        let listening = self.pad.as_ref().map(|p| p.target);
         let mut picked = None;
+        let mut cleared = None;
         let mut group = Some(ActionGroup::Driving);
         for id in pad_actions() {
             let action = ACTIONS.iter().find(|a| a.id == id).expect("pad action has a shared label");
             if group != Some(action.group) {
                 if group == Some(ActionGroup::Camera) {
                     look_back_options(ui, t, s);
-                    ui.checkbox(&mut s.pad_camera_rotation, t.s("Enable Right Stick Camera Control"))
-                        .on_hover_text(t.s("Disables both axes of the right stick for camera rotation only. Camera buttons, zoom and quick chat still work."));
                 }
                 control_heading(ui, &t.s(action.group.label()));
                 group = Some(action.group);
             }
             let label = action.label;
-            let text = if listening == Some(id) {
-                "...".to_string()
-            } else if pad.buttons(id).is_empty() {
-                t.s("None")
-            } else {
-                pad.buttons(id).iter().map(|b| t.s(&pad_button_label(*b))).collect::<Vec<_>>().join(" / ")
+            let labels: Vec<_> = pad.buttons(id).iter().map(|b| t.s(&pad_button_label(*b))).collect();
+            let active = listening.filter(|l| l.action == id);
+            let hint = match id {
+                "recenter" => Some(t.s("Reserved for future VR support; currently has no effect.")),
+                "recenterCamera" => Some(t.s("Resets camera direction, distance and FOV zoom.")),
+                "zoomIn" | "zoomOut" => Some(t.s("Moves the chase camera closer or farther; fixed-position views keep their existing lens zoom.")),
+                "fovZoomIn" | "fovZoomOut" => Some(t.s("Changes the field of view without moving the camera. Assign a button or right-stick direction; works without Z-mode.")),
+                _ => None,
             };
-            let hint = (id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
-            if row(ui, &t.s(label), hint.as_deref(), |ui| ui.selectable_label(listening == Some(id), text).clicked()) {
-                picked = Some(id);
+            let edit = row(ui, &t.s(label), hint.as_deref(), |ui| binding_controls(ui, t, &labels, active));
+            match edit {
+                Some(BindingClick::Remove(i)) => cleared = Some((id, i)),
+                Some(BindingClick::Capture(slot)) => picked = Some(BindingTarget { action: id, slot }),
+                None => {}
             }
         }
-        if let Some(id) = picked {
-            // A button held when the wait starts (A, pressing this very button) must be let go first.
-            self.pad = Some(PadListen { action: id, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
-            self.pad_note = t.a("Press a gamepad button for \"<<1>>\"...", &[&t.s(pad_action_label(id))]);
+        if let Some((id, i)) = cleared {
+            let mut next = pad.buttons(id).to_vec();
+            let removed = next.remove(i);
+            self.draft.pad_bindings.insert(id.to_string(), next);
+            self.pad = None;
+            self.pad_note = t.a("Cleared: <<1>>.", &[&pad_button_label(removed)]);
+        }
+        if let Some(target) = picked {
+            // A button held when the wait starts must be let go first.
+            self.wheel = None;
+            self.pad = Some(PadListen { target, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+            self.pad_note = t.a(
+                if supports_stick_directions(target.action) { "Press a button or move the right stick for \"<<1>>\"..." } else { "Press a gamepad button for \"<<1>>\"..." },
+                &[&t.s(pad_action_label(target.action))],
+            );
         }
         ui.add_space(4.0);
         if ui.button(t.s("Reset gamepad")).clicked() {
@@ -839,6 +1041,7 @@ impl OptionsPanel {
                 _ => t.s("This pad has no rumble"),
             });
         }
+        self.wheel_rows(ui, t);
         control_heading(ui, &t.s(ActionGroup::Multiplayer.label()));
         muted(ui, &t.s("Quick chat: hold Back (View) and point the right stick."));
     }
@@ -982,16 +1185,14 @@ impl OptionsPanel {
                     ("Toggle Z-mode", "Z"),
                 ]);
                 control_heading(ui, &t.s("Legacy Z-mode Controls"));
-                muted(ui, &t.s("While GOLD is active, press Z for legacy zoom and scene statistics, including polygon and model counts."));
-                shortcut_row(ui, t, "Legacy zoom (increase)", &key("cameraUp"));
-                shortcut_row(ui, t, "Legacy zoom (decrease)", &key("cameraDown"));
-                shortcut_row(ui, t, "Increase zoom (Shift)", &shifted("cameraUp"));
-                shortcut_row(ui, t, "Decrease zoom (Shift)", &shifted("cameraDown"));
+                muted(ui, &t.s("While GOLD is active, press Z for scene statistics, including polygon and model counts."));
+                shortcut_row(ui, t, "Camera FOV Zoom In", &key("fovZoomIn"));
+                shortcut_row(ui, t, "Camera FOV Zoom Out", &key("fovZoomOut"));
                 shortcut_rows(ui, t, &[
                     ("Load situation", "Ctrl / Alt + L"),
                     ("Stop / start CPU trucks", "X"),
                 ]);
-                muted(ui, &t.s("Legacy zoom uses the Camera Up / Down bindings. Hold Shift when only the Z-mode cameras option is enabled; no Shift is needed in active Z-mode. X requires active Z-mode. This is separate from the normal Camera Zoom controls."));
+                muted(ui, &t.s("FOV zoom now has its own bindings under Keys. It works with or without GOLD or Z-mode and does not move the chase camera. X requires active Z-mode."));
                 control_heading(ui, &t.s("Slew Controls"));
                 muted(ui, &t.s("Slew mode lets you reposition and rotate the truck without normal driving physics."));
                 shortcut_rows(ui, t, &[
@@ -1008,16 +1209,79 @@ impl OptionsPanel {
         }
     }
 
+    /// The steering wheel's rows (`WHEEL_CONTROLS`): its switch, each control to set, and how far it turns.
+    fn wheel_rows(&mut self, ui: &mut Ui, t: &Tr) {
+        control_heading(ui, &t.s("Steering wheel"));
+        let w = &mut self.draft.wheel;
+        toggle(ui, &t.s("Use the steering wheel"), &mut w.on, Some(&t.s("Drive with the wheel and pedals set below. Off, or with the wheel unplugged, a gamepad drives as before")));
+        muted(ui, &t.s(&self.wheel_note));
+        let mut picked = None;
+        for part in WheelPart::ALL {
+            let set = w.control(part);
+            let waiting = self.wheel.as_ref().is_some_and(|(c, _)| c.part == part);
+            let label = if waiting { "...".to_string() } else { set.map_or_else(|| t.s("Set"), |c| t.a("Axis <<1>>", &[&axis_number(c.axis).to_string()])) };
+            let device = set.map(|c| c.device.clone());
+            row(ui, &t.s(part.label()), device.as_deref(), |ui| {
+                if ui.add(egui::Button::selectable(waiting, label)).clicked() {
+                    picked = Some(part);
+                }
+            });
+        }
+        let pc = |v: u32| format!("{v}%");
+        slider_u32(ui, &t.s("Wheel turn for full lock"), &mut w.turn, 10, 100, 5, &pc, Some(&t.s("How much of the wheel's own turn steers all the way: less turns the truck with less of the wheel. On a 900 degree wheel, 30% is about a third of a turn each way")));
+        slider_u32(ui, &t.s("Wheel dead zone"), &mut w.dead_zone, 0, 25, 1, &pc, Some(&t.s("How far the wheel turns before it steers")));
+        ui.add_space(4.0);
+        if ui.button(t.s("Forget the wheel")).clicked() {
+            for part in WheelPart::ALL {
+                w.set(part, None);
+            }
+            w.on = false;
+            self.wheel = None;
+            self.wheel_note = "The steering wheel's controls are cleared.".into();
+        }
+        if let Some(part) = picked {
+            self.pad = None;
+            self.wheel = Some((WheelCapture::new(part), Instant::now() + PAD_WAIT * 2));
+            self.wheel_note = part.ask().into();
+        }
+    }
+
+    /// The wheel's control being set: found once it is moved as asked, or the wait running out (`listenWheel`).
+    fn poll_wheel(&mut self, host: &mut dyn PanelHost) {
+        let Some((capture, until)) = self.wheel.as_mut() else { return };
+        let part = capture.part;
+        if let Some(found) = capture.feed(&host.wheel_readings()) {
+            self.wheel_note = format!("{}: {}.", part.label(), found.device);
+            self.draft.wheel.set(part, Some(found));
+            // The wheel is in use from its steering on: no second switch to find.
+            self.draft.wheel.on |= part == WheelPart::Steer;
+            self.wheel = None;
+            self.pad_until = Some(Instant::now() + PAD_RELEASE);
+        } else if Instant::now() > *until {
+            self.wheel = None;
+            self.wheel_note = "Cancelled.".into();
+        }
+    }
+
     /// The pad being bound: the first button newly pressed, or the wait running out (`listenPad`).
     fn poll_pad(&mut self, host: &mut dyn PanelHost) {
         let Some(listen) = self.pad.as_mut() else { return };
         let now = host.pad_buttons();
-        let pressed = new_press(&listen.before, &now);
+        let pressed = (0..now.len()).find(|&i| {
+            is_bindable_pad_input(listen.target.action, i) && now[i] && !listen.before.get(i).copied().unwrap_or(false)
+        });
         listen.before = now;
         if let Some(button) = pressed {
-            let action = listen.action;
-            self.draft.pad_bindings = bind_pad_button(Some(&self.draft.pad_bindings), action, button);
-            self.pad_note = format!("{}: {}.", pad_action_label(action), pad_button_label(button));
+            let target = listen.target;
+            let action = target.action;
+            let pad = merge_pad_bindings(Some(&self.draft.pad_bindings));
+            let previous = pad_conflict_for(&pad, button, action);
+            self.draft.pad_bindings = edit_pad_binding(Some(&self.draft.pad_bindings), action, target.slot, button);
+            self.pad_note = if let Some(other) = previous {
+                format!("Moved {} from {} to {}.", pad_button_label(button), pad_action_label(other), pad_action_label(action))
+            } else {
+                format!("{}: {}.", pad_action_label(action), pad_button_label(button))
+            };
             self.pad = None;
             self.pad_until = Some(Instant::now() + PAD_RELEASE);
         } else if Instant::now() > listen.until {
@@ -1158,6 +1422,7 @@ impl OptionsPanel {
             }
             3 => {
                 toggle(ui, &t.s("3D cockpit"), &mut s.cockpit3d, h("Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race").as_deref());
+                toggle(ui, &t.s("Cockpit shadows"), &mut s.cockpit_shadows, h("Community Patch 4's cockpit shadows: in the 3D cockpit the roof and pillars throw the sun's shadow on the dash, and the cab goes dark under a bridge. Enhanced look only").as_deref());
                 choose(ui, "opt-cp4-coll", &t.s("CP4 collisions"), &mut s.cp4_collision, &[(Cp4Collision::Triangles, t.s("Triangles")), (Cp4Collision::Classic, t.s("Classic boxes"))], h("Under the CommPatch4 physics: props meet the trucks by their own shapes, as Community Patch 4 does, or by the boxes round them, as Monster Truck Madness 2 does. From the next race").as_deref());
                 toggle(
                     ui,
@@ -1191,6 +1456,7 @@ impl OptionsPanel {
             }
             4 => {
                 toggle(ui, &t.s("Terrain overlap"), &mut s.terrain_overlap, h("The ground tiles overlap by two pixels, as Monster Truck Madness 2 draws them. Off, they meet edge to edge, as MTM1 draws them. Some HD texture packs need it on. From the next race").as_deref());
+                toggle(ui, &t.s("Trucks' own engine sounds"), &mut s.truck_engine_sounds, h("Trucks made for MTM2.2 (.TR2) can bring their own engine and gear change sounds. Off, every truck keeps Monster Truck Madness 2's").as_deref());
                 toggle(ui, &t.s("Shift gears in automatic"), &mut s.shift_in_auto, h("With Automatic gears: the shift keys and a gamepad's LB and RB still change gear, to shift down before a corner. The chosen gear holds until the engine reaches its redline or drops too low, then the automatic box takes over again. Not in the games").as_deref());
                 toggle(ui, &t.s("OpenMTM2 font in-game"), &mut s.system_font, h("Every text in the race, the replays and the fly-bys (the timing board, the messages, the names, the map, the gauges and the loading screen) in OpenMTM2's own font instead of the game's bitmap fonts. Not in the games").as_deref());
                 s.hud_text_size = s.hud_text_size.clamp(HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX);
@@ -1230,6 +1496,7 @@ impl OptionsPanel {
                     s.evo_grass = grass > 0;
                 }
                 toggle(ui, &t.s("Evo particles"), &mut s.evo_particles, h("4x4 Evolution tracks: the game's tire debris, in the ground's colour, by surface (gravel, grass, sand, mud, snow) from spinning and sliding tires, and the leaves on Autumn. From the next race").as_deref());
+                toggle(ui, &t.s("Evo engine counters"), &mut s.evo_engine_counters, h("4x4 Evolution vehicles: the engine's oil pressure, water temperature, fuel and boost over the drive mode, shown with the dashboard gauges. The games work none of them out, so the figures are OpenMTM2's own and for show: they never change how the vehicle drives").as_deref());
                 toggle(ui, &t.s("Evo AI life"), &mut s.evo_life, h("4x4 Evolution tracks: the game's AI life, four flocks of birds that follow the computer drivers' line, circle, land and take off when a truck comes near, as the game's ailife setting. From the next race").as_deref());
                 toggle(ui, &t.s("Evo forest"), &mut s.evo_forest, h("4x4 Evolution tracks without a vegetation file (the first game's): a forest generated over every tile its .TEX marks for trees, as 4x4 Evolution 2 does, from the track's own tree models. From the next race").as_deref());
                 slider_u32(ui, &t.s("Evo forest model distance"), &mut s.evo_forest_model_ft, EVO_FOREST_MODEL_FT_MIN, EVO_FOREST_MODEL_FT_MAX, EVO_FOREST_MODEL_FT_STEP, &|v| t.a("<<1>> ft", &[&v.to_string()]), h("4x4 Evolution tracks: how near the trees of a forest chunk are drawn as 3D models; farther ones are flat pictures. Farther looks better and costs frames. 512 ft is the default").as_deref());
@@ -1340,7 +1607,7 @@ impl OptionsPanel {
         let s = &mut self.draft;
         toggle(ui, &t.s("Camera clearance"), &mut s.camera_clearance, Some(&t.s("The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game")));
         toggle(ui, &t.s("Follow the slope"), &mut s.camera_follow_slope, Some(&t.s("The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2")));
-        toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Zoom with Shift and - or + (hold them to zoom on smoothly; a gamepad's D-pad left and right), orbit with Insert and Delete, and the Inertia view, in any race without GOLD mode. The zoom is kept for the next races")));
+        toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Enable the Inertia view and Z-mode track-loading shortcut in any race without GOLD. FOV zoom is independently configurable under Keys and works without this option.")));
         toggle(ui, &t.s("Reverse camera tilt"), &mut s.camera_tilt_swap, Some(&t.s("Keypad plus raises the chase camera and keypad minus lowers it; the game's keys do the opposite. A gamepad's right stick tilts it either way")));
         // The main mouse look switch now lives in Keys > Mouse (same saved freeLook setting).
         toggle(ui, &t.s("Click to look"), &mut s.free_look_drag, Some(&t.s("With Free look: the mouse looks round only while a button is held on the picture, so moving it off the screen does not turn the camera")));
@@ -1562,7 +1829,9 @@ impl OptionsPanel {
                 }
                 (Some(true), Confirm::Import(s, _)) => {
                     // They replace the stored settings at once, and the dialog closes (its controls showed the old ones).
+                    let height = self.stored.options_window_height;
                     self.draft = *s;
+                    self.draft.options_window_height = height;
                     self.store();
                     self.close();
                 }
@@ -1645,6 +1914,64 @@ fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {
     ui.add_space(5.0);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindingClick {
+    Capture(Option<usize>),
+    Remove(usize),
+}
+
+/// Keep the compact, paired control rows. When several long bindings do not fit,
+/// the row opens an individual binding list instead of clipping or hiding them.
+fn binding_controls(ui: &mut Ui, t: &Tr, labels: &[String], active: Option<BindingTarget>) -> Option<BindingClick> {
+    ui.spacing_mut().item_spacing.x = 3.0;
+    let adding = active.is_some_and(|l| l.slot.is_none());
+    let mut edit = None;
+    if ui.add(egui::Button::selectable(adding, if adding { "..." } else { "+" }).small())
+        .on_hover_text(t.s("Add another binding")).clicked() {
+        edit = Some(BindingClick::Capture(None));
+    }
+    if labels.is_empty() {
+        ui.add(egui::Label::new(t.s("Unassigned")).truncate());
+        return edit;
+    }
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = |label: &str| ui.painter().layout_no_wrap(label.to_string(), font.clone(), ui.visuals().text_color()).size().x;
+    let needed: f32 = labels.iter().map(|label| width(label) + 36.0).sum();
+    let show_list = needed > ui.available_width();
+    if show_list {
+        let summary = if active.is_some_and(|l| l.slot.is_some()) { "...".to_string() } else { labels.join(" / ") };
+        let response = ui.add(egui::Button::new(&summary).truncate()).on_hover_text(t.s("Edit individual bindings"));
+        egui::Popup::menu(&response).show(|ui| {
+            for (i, label) in labels.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let editing = active.is_some_and(|l| l.slot == Some(i));
+                    if ui.button(if editing { "..." } else { label }).clicked() {
+                        edit = Some(BindingClick::Capture(Some(i)));
+                        ui.close();
+                    }
+                    if ui.small_button("×").on_hover_text(t.s("Remove this binding")).clicked() {
+                        edit = Some(BindingClick::Remove(i));
+                        ui.close();
+                    }
+                });
+            }
+        });
+    } else {
+        // Options cells flow right-to-left, so reverse the list to show it in stored order.
+        for (i, label) in labels.iter().enumerate().rev() {
+            let editing = active.is_some_and(|l| l.slot == Some(i));
+            if ui.small_button("×").on_hover_text(t.s("Remove this binding")).clicked() {
+                edit = Some(BindingClick::Remove(i));
+            }
+            if ui.add(egui::Button::selectable(editing, if editing { "..." } else { label }).truncate())
+                .on_hover_text(label).clicked() {
+                edit = Some(BindingClick::Capture(Some(i)));
+            }
+        }
+    }
+    edit
+}
+
 /// The section headings use a separate real bold face, keeping the ordinary rows compact.
 fn control_heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
@@ -1725,6 +2052,7 @@ mod tests {
     #[derive(Default)]
     struct Host {
         buttons: Vec<bool>,
+        axes: Vec<omc_rules::input::wheel::WheelReading>,
     }
 
     impl PanelHost for Host {
@@ -1742,6 +2070,9 @@ mod tests {
         }
         fn pad_buttons(&mut self) -> Vec<bool> {
             self.buttons.clone()
+        }
+        fn wheel_readings(&mut self) -> Vec<omc_rules::input::wheel::WheelReading> {
+            self.axes.clone()
         }
         fn test_rumble(&mut self) -> &'static str {
             "no gamepad"
@@ -1803,7 +2134,7 @@ mod tests {
                 let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
                 assert!(screen.contains_rect(rect), "{name} at {w}x{h}: {rect:?}");
                 // One size for every page (no jump between tabs), no wider than the one size allows.
-                assert!(rect.width() <= OPTIONS_MAX.x + 40.0, "{name}: {rect:?}");
+                assert!(rect.width() <= OPTIONS_MAX_WIDTH + 40.0, "{name}: {rect:?}");
                 let first = *first.get_or_insert(rect);
                 assert!((rect.size() - first.size()).length() < 1.0, "{name} at {w}x{h} is {:?}, the first page {:?}", rect.size(), first.size());
                 if w >= 1280.0 && h >= 800.0 {
@@ -1812,6 +2143,94 @@ mod tests {
                 assert!((rect.center().x - w / 2.0).abs() < 1.0 && (rect.center().y - h / 2.0).abs() < 1.0, "{name} not opened centred: {rect:?}");
             }
         }
+    }
+
+    #[test]
+    fn resizing_is_vertical_shared_and_saved_without_applying_the_draft() {
+        let mut host = Host::default();
+        let strings = Strings::default();
+        let ctx = Context::default();
+        OptionsPanel::install_fonts(&ctx);
+        let mut panel = OptionsPanel::new();
+        let mut live = Settings::default();
+        panel.open(&live, &mut host, Some("Keys"), None);
+        let large = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut pass = |panel: &mut OptionsPanel, ctx: &Context, screen, events| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_pass(input, |ctx| {
+                actions.extend(panel.show(ctx, &strings, &mut host));
+            });
+            out.textures_delta.clear();
+            let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("dialog");
+            let grip = ctx.read_response(Id::unique("omc-options-height-grip")).expect("resize grip").rect;
+            (rect, grip, actions)
+        };
+        pass(&mut panel, &ctx, large, vec![]);
+        let (original, grip, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert!(original.contains_rect(grip) && original.bottom() - grip.bottom() < 18.0, "grip at bottom");
+        panel.draft.laps = 9;
+        let from = grip.center();
+        let to = from + egui::vec2(100.0, 160.0);
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default()
+        };
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(from), click(from, true)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(to)]).2.is_empty(), "no disk write halfway through a drag");
+        let (_, _, actions) = pass(&mut panel, &ctx, large, vec![click(to, false)]);
+        let [PanelAction::SetOptionsHeight(height)] = actions.as_slice() else { panic!("expected only the height action: {actions:?}") };
+        assert_eq!(*height, OPTIONS_DEFAULT_HEIGHT + 160);
+        live.options_window_height = *height;
+        let (resized, grip, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert_eq!(resized.width(), original.width());
+        assert_eq!(resized.left_top(), original.left_top(), "bottom grip keeps the top edge fixed");
+        assert!((resized.height() - original.height() - 160.0).abs() < 1.0, "{original:?} -> {resized:?}");
+        assert!(panel.unsaved());
+        assert_eq!(panel.draft.laps, 9);
+        assert_eq!(panel.stored.laps, live.laps);
+        assert_eq!(panel.stored.options_window_height, live.options_window_height);
+        // A purely horizontal drag is ignored, even though the grip is draggable.
+        let from = grip.center();
+        let to = from + egui::vec2(100.0, 0.0);
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(from), click(from, true)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(to)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![click(to, false)]).2.is_empty());
+        // Switching all tabs keeps the shared dimensions.
+        for tab in 0..TABS.len() {
+            panel.tab = tab;
+            let (rect, _, actions) = pass(&mut panel, &ctx, large, vec![]);
+            assert_eq!(rect.size(), resized.size());
+            assert!(actions.is_empty());
+        }
+        // A smaller display temporarily clamps the layout, not the saved height.
+        for _ in 0..3 {
+            pass(&mut panel, &ctx, small, vec![]);
+        }
+        let (clamped, grip, actions) = pass(&mut panel, &ctx, small, vec![]);
+        assert!(small.contains_rect(clamped) && clamped.contains_rect(grip), "{clamped:?}, {grip:?}");
+        assert!(actions.is_empty());
+        assert_eq!(panel.stored.options_window_height, live.options_window_height);
+        pass(&mut panel, &ctx, large, vec![]);
+        let (restored, _, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert_eq!(restored.size(), resized.size());
+
+        // Discard the unrelated change, close, and load the saved preference in a new context.
+        panel.request_close(None);
+        assert!(matches!(panel.confirm, Some(Confirm::Close(None))));
+        panel.confirm = None;
+        panel.close();
+        assert!(!panel.is_open());
+        let saved = Settings::from_json(&live.to_json());
+        let mut reopened = OptionsPanel::new();
+        reopened.open(&saved, &mut Host::default(), Some("Display"), None);
+        assert!(!reopened.unsaved());
+        let ctx2 = Context::default();
+        OptionsPanel::install_fonts(&ctx2);
+        pass(&mut reopened, &ctx2, large, vec![]);
+        let (rect, _, actions) = pass(&mut reopened, &ctx2, large, vec![]);
+        assert_eq!(rect.size(), resized.size());
+        assert!(actions.is_empty());
     }
 
     /// The dialog moves where its title bar is dragged, and stays inside the window when dragged past its edge.
@@ -1945,36 +2364,61 @@ mod tests {
     }
 
     #[test]
-    fn a_key_bound_leaves_the_action_that_had_it_and_escape_cancels() {
+    fn keyboard_alternatives_add_replace_move_without_erasing_siblings() {
         let mut host = Host::default();
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
         assert!(!panel.capture_key("KeyQ"), "nothing is being bound");
-        let accelerate = merge_bindings(None).keys("accelerate").to_vec();
-        panel.listening = Some("brake");
+        panel.listening = Some(BindingTarget { action: "brake", slot: None });
         assert!(panel.capturing_keys());
-        assert!(panel.capture_key(&accelerate[0]));
+        assert!(panel.capture_key("KeyW"));
         let now = merge_bindings(Some(&panel.draft.bindings));
-        assert_eq!(now.keys("brake"), [accelerate[0].clone()]);
-        assert!(!now.keys("accelerate").contains(&accelerate[0]));
-        assert!(!now.keys("accelerate").is_empty());
-        panel.listening = Some("brake");
+        assert_eq!(now.keys("brake"), ["ArrowDown", "KeyS", "KeyW"]);
+        assert_eq!(now.keys("accelerate"), ["ArrowUp"]);
+        assert!(panel.note.contains("Moved"));
+        panel.listening = Some(BindingTarget { action: "brake", slot: Some(1) });
         assert!(panel.capture_key("KeyB"));
         let now = merge_bindings(Some(&panel.draft.bindings));
         assert!(now.keys("handbrake").is_empty());
-        assert_eq!(now.keys("brake"), ["KeyB"]);
+        assert_eq!(now.keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
+        panel.listening = Some(BindingTarget { action: "brake", slot: None });
+        assert!(panel.capture_key("KeyW"));
+        assert_eq!(merge_bindings(Some(&panel.draft.bindings)).keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
         assert!(panel.unsaved());
-        panel.listening = Some("left");
+        panel.listening = Some(BindingTarget { action: "left", slot: None });
         assert!(panel.capture_key("Escape"));
         assert_eq!(panel.note, "Cancelled.");
+        assert_eq!(merge_bindings(Some(&panel.draft.bindings)).keys("left"), ["ArrowLeft", "KeyA"]);
+        let saved = Settings::from_json(&panel.draft.to_json());
+        assert_eq!(merge_bindings(Some(&saved.bindings)).keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
+    }
+
+    #[test]
+    fn fov_capture_accepts_shift_chords_without_stealing_plain_tilt() {
+        let mut host = Host::default();
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        let target = BindingTarget { action: "fovZoomOut", slot: None };
+        panel.listening = Some(target);
+        assert!(panel.capture_key_with_shift("ShiftLeft", true));
+        assert_eq!(panel.listening, Some(target));
+        assert!(panel.capture_key_with_shift("Minus", true));
+        let b = merge_bindings(Some(&panel.draft.bindings));
+        assert_eq!(b.keys("fovZoomOut"), ["Shift+Minus", "Shift+NumpadSubtract"]);
+        assert_eq!(b.keys("cameraUp"), ["Minus", "NumpadSubtract"]);
+        panel.listening = Some(BindingTarget { action: "fovZoomIn", slot: Some(0) });
+        assert!(panel.capture_key_with_shift("KeyJ", false));
+        let b = merge_bindings(Some(&panel.draft.bindings));
+        assert_eq!(b.keys("fovZoomIn"), ["KeyJ", "Shift+NumpadAdd"]);
+        assert_eq!(b.keys("cameraDown"), ["Equal", "NumpadAdd"]);
     }
 
     #[test]
     fn a_pad_button_is_bound_once_let_go_and_pressed() {
-        let mut host = Host { buttons: vec![true, false, false] };
+        let mut host = Host { buttons: vec![true, false, false], axes: Vec::new() };
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
-        panel.pad = Some(PadListen { action: "camera", until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        panel.pad = Some(PadListen { target: BindingTarget { action: "camera", slot: Some(0) }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
         panel.poll_pad(&mut host);
         assert!(panel.pad.is_some(), "A was already held");
         host.buttons = vec![true, false, true];
@@ -1982,6 +2426,51 @@ mod tests {
         assert!(panel.pad.is_none());
         assert!(panel.pad_captured());
         assert_eq!(merge_pad_bindings(Some(&panel.draft.pad_bindings)).buttons("camera"), [2]);
+    }
+
+    #[test]
+    fn the_steering_wheel_is_in_use_once_its_steering_is_set() {
+        use omc_rules::input::wheel::WheelReading;
+        let mut host = Host { buttons: Vec::new(), axes: Vec::new() };
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        panel.wheel = Some((WheelCapture::new(WheelPart::Steer), Instant::now() + PAD_WAIT));
+        for value in [0.0, 0.2, 0.5] {
+            assert!(!panel.draft.wheel.on && panel.pad_captured());
+            host.axes = vec![WheelReading { device: "Wheel".into(), axis: 0, button: false, value }];
+            panel.poll_wheel(&mut host);
+        }
+        assert!(panel.wheel.is_none() && panel.draft.wheel.on);
+        assert_eq!(panel.draft.wheel.steer.as_ref().map(|c| (c.device.as_str(), c.full)), Some(("Wheel", 1.0)));
+        // Kept with the rest of the settings.
+        assert_eq!(Settings::from_json(&panel.draft.to_json()).wheel, panel.draft.wheel);
+    }
+
+    #[test]
+    fn a_right_stick_direction_can_be_captured_but_not_for_driving() {
+        use omc_rules::input::pad_bindings::pad;
+        let mut host = Host { buttons: vec![false; pad::RS_DOWN + 1], axes: Vec::new() };
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        host.buttons[pad::RS_LEFT] = true;
+        panel.pad = Some(PadListen { target: BindingTarget { action: "zoomIn", slot: None }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_some(), "a stick held on entry is not captured");
+        host.buttons[pad::RS_LEFT] = false;
+        panel.poll_pad(&mut host);
+        host.buttons[pad::RS_LEFT] = true;
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_none());
+        let b = merge_pad_bindings(Some(&panel.draft.pad_bindings));
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT, pad::RS_LEFT]);
+        assert!(b.buttons("viewLeft").is_empty());
+        panel.pad = Some(PadListen { target: BindingTarget { action: "shiftUp", slot: Some(0) }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        host.buttons[pad::RS_RIGHT] = true;
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_some());
+        host.buttons[pad::A] = true;
+        panel.poll_pad(&mut host);
+        assert_eq!(merge_pad_bindings(Some(&panel.draft.pad_bindings)).buttons("shiftUp"), [pad::A]);
     }
 
     #[test]

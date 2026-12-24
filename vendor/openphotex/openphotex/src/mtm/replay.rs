@@ -41,6 +41,15 @@
 //!                                   number (0 the first) and the share of its crush, 0 intact to 1 flat
 //! ```
 //!
+//! A third block holds which destructible parts a truck has lost (MTM2.2's .TR2, `truck::tr2`), which no record
+//! carries either:
+//!
+//! ```text
+//! OpenMTM2 parts / 1 / <count>
+//! time,number,off,hanging           one line each time a truck's parts change: the vehicle's number and two
+//!                                   16-bit masks, bit n for the .TR2's part n: come off, and hanging from its hinge
+//! ```
+//!
 //! Community Patch 4 2.0.52.4 adds its own block right after the last record, written only when a Parallel race
 //! (.CPX) recorded wall penalties (OpenMTM2 docs/CP4_ENGINE_UPDATES.md 11):
 //!
@@ -71,6 +80,10 @@ pub const REPLAY_SAMPLES_VERSION: u32 = 1;
 pub const REPLAY_CRUSH_HEADING: &str = "OpenMTM2 crush";
 pub const REPLAY_CRUSH_VERSION: u32 = 1;
 
+/// The heading of the lost parts block after the counted records, and its version.
+pub const REPLAY_PARTS_HEADING: &str = "OpenMTM2 parts";
+pub const REPLAY_PARTS_VERSION: u32 = 1;
+
 /// A Parallel race's wall penalty: at `time` (record clock) vehicle `slot`'s total became `total_ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +103,19 @@ pub struct MtmReplayCrush {
     pub car: f64,
     /// 0 intact to 1 flat.
     pub share: f64,
+}
+
+/// A truck's destructible parts from a moment on (the parts block): bit n is its .TR2's part n.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtmReplayParts {
+    /// In 1/65536 s.
+    pub time: f64,
+    pub number: f64,
+    /// The parts that have come off. A JavaScript number, as the writer masks it to 16 bits.
+    pub off: u32,
+    /// The parts hanging from their hinges.
+    pub hanging: u32,
 }
 
 /// A vehicle's pose between two records (the extension block).
@@ -167,6 +193,9 @@ pub struct MtmReplay {
     /// The crush block's changes, oldest first (`None` in a file the game wrote).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crush: Option<Vec<MtmReplayCrush>>,
+    /// The parts block's changes, oldest first (`None` in a file the game wrote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<MtmReplayParts>>,
     /// Community Patch 4's penalty events, oldest first (a Parallel race's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub penalties: Option<Vec<MtmReplayPenalty>>,
@@ -207,7 +236,7 @@ fn int_or0(s: Option<&str>, d: &str) -> f64 {
 }
 
 fn is_heading(line: &str) -> bool {
-    line == REPLAY_SAMPLES_HEADING || line == REPLAY_CRUSH_HEADING || line == REPLAY_PENALTIES_HEADING
+    line == REPLAY_SAMPLES_HEADING || line == REPLAY_CRUSH_HEADING || line == REPLAY_PARTS_HEADING || line == REPLAY_PENALTIES_HEADING
 }
 
 /// Read a replay; `None` when it is not one (no `demoLevel` header). `parseMtmReplay` on bytes.
@@ -331,6 +360,7 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
     // The extension blocks, wherever they start after the records, in any order.
     let mut samples = Vec::new();
     let mut crush = Vec::new();
+    let mut parts = Vec::new();
     let mut penalties = Vec::new();
     while i < lines.len() {
         let heading = lines[i];
@@ -348,7 +378,7 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
             }
             continue;
         }
-        if heading != REPLAY_SAMPLES_HEADING && heading != REPLAY_CRUSH_HEADING {
+        if heading != REPLAY_SAMPLES_HEADING && heading != REPLAY_CRUSH_HEADING && heading != REPLAY_PARTS_HEADING {
             i += 1;
             continue;
         }
@@ -384,6 +414,18 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
                 n += 1.0;
                 i += 1;
             }
+        } else if heading == REPLAY_PARTS_HEADING && version == REPLAY_PARTS_VERSION as f64 {
+            let mut n = 0.0;
+            while n < count && i < lines.len() {
+                let v = numbers(at(i));
+                if v.len() >= 4 && v.iter().all(|x| x.is_finite()) {
+                    // A mask is a small whole number: `as i64` keeps the low 16 bits as JavaScript's `& 0xffff` does.
+                    let mask = |x: f64| (x as i64 & 0xffff) as u32;
+                    parts.push(MtmReplayParts { time: v[0], number: v[1], off: mask(v[2]), hanging: mask(v[3]) });
+                }
+                n += 1.0;
+                i += 1;
+            }
         }
     }
     Some(MtmReplay {
@@ -395,6 +437,7 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
         records,
         samples: (!samples.is_empty()).then_some(samples),
         crush: (!crush.is_empty()).then_some(crush),
+        parts: (!parts.is_empty()).then_some(parts),
         penalties: (!penalties.is_empty()).then_some(penalties),
     })
 }
@@ -505,6 +548,13 @@ pub fn write_mtm_replay(replay: &MtmReplay) -> String {
         out.extend([REPLAY_CRUSH_HEADING.into(), REPLAY_CRUSH_VERSION.to_string(), crush.len().to_string()]);
         for c in crush {
             out.push(format!("{},{},{}", js::num(round(c.time)), js::num(round(c.car)), fixed(c.share, 4)));
+        }
+    }
+    let parts = replay.parts.as_deref().unwrap_or(&[]);
+    if !parts.is_empty() {
+        out.extend([REPLAY_PARTS_HEADING.into(), REPLAY_PARTS_VERSION.to_string(), parts.len().to_string()]);
+        for p in parts {
+            out.push(format!("{},{},{},{}", js::num(round(p.time)), js::num(round(p.number)), p.off & 0xffff, p.hanging & 0xffff));
         }
     }
     format!("{}\r\n", out.join("\r\n"))

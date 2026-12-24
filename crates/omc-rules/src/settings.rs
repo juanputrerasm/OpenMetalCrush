@@ -28,6 +28,9 @@ pub const EVO_FOREST_MODEL_FT_MIN: u32 = 128;
 pub const EVO_FOREST_MODEL_FT_MAX: u32 = 4096;
 pub const EVO_FOREST_MODEL_FT_STEP: u32 = 64;
 
+/// OMC's preferred Options dialog height, in logical (egui) points. The display clamps the actual height.
+pub const OPTIONS_DEFAULT_HEIGHT: u32 = 708;
+
 pub const SETTINGS_VERSION: u32 = 17;
 /// The format name an exported options file carries (`OPTIONS_FILE_FORMAT`).
 pub const OPTIONS_FILE_FORMAT: &str = "openmtm2-options";
@@ -310,6 +313,78 @@ impl<'de> Deserialize<'de> for WeatherChoice {
 /// `Settings::night_glow`).
 pub const NIGHT_SKY_RANGE: (u32, u32) = (0, 400);
 pub const NIGHT_GLOW_MAX: u32 = 150;
+/// Headlight ray length is stored as an absolute percentage of the original 0.8.1 shaft.
+/// The Options slider displays the extension above this original length (0 to +50%).
+pub const HEADLIGHT_RAY_LENGTH_MIN: u32 = 100;
+pub const HEADLIGHT_RAY_LENGTH_MAX: u32 = 150;
+
+/// Custom Patch: independently tune surface reach and visible beam length for each driving lamp bank.
+/// Percentages are relative to the 0.8.1 renderer, except width (0 native, 100 broad individual cones)
+/// and beacon intensity (50 is the original beacon's half-headlight strength).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LightingSettings {
+    pub headlight_range: u32,
+    pub headlight_width: u32,
+    pub beam_length: u32,
+    pub beam_softness: u32,
+    pub roof_light_range: u32,
+    pub roof_light_width: u32,
+    pub roof_beam_length: u32,
+    pub roof_beam_brightness: u32,
+    pub roof_beam_softness: u32,
+    pub combine_roof_lights: bool,
+    pub beacon_intensity: u32,
+}
+
+impl Default for LightingSettings {
+    fn default() -> Self {
+        Self { headlight_range: 100, headlight_width: 0, beam_length: 100, beam_softness: 0, roof_light_range: 100, roof_light_width: 0, roof_beam_length: 100, roof_beam_brightness: 0, roof_beam_softness: 0, combine_roof_lights: false, beacon_intensity: 50 }
+    }
+}
+
+impl LightingSettings {
+    pub const fn modern() -> Self {
+        // The 2.81 ground reach is the same 4x TRK length; retain that reach and widen the individual headlight cones.
+        // Keep the R8 full headlight beam length and reach; soften its shaft, and extend/brighten the roof bank.
+        Self { headlight_range: 100, headlight_width: 100, beam_length: 100, beam_softness: 100, roof_light_range: 3000, roof_light_width: 50, roof_beam_length: 3000, roof_beam_brightness: 100, roof_beam_softness: 50, combine_roof_lights: false, beacon_intensity: 50 }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            headlight_range: self.headlight_range.clamp(100, 200),
+            headlight_width: self.headlight_width.min(100),
+            beam_length: self.beam_length.clamp(HEADLIGHT_RAY_LENGTH_MIN, HEADLIGHT_RAY_LENGTH_MAX),
+            beam_softness: self.beam_softness.min(100),
+            roof_light_range: self.roof_light_range.clamp(100, 3000),
+            roof_light_width: self.roof_light_width.min(100),
+            roof_beam_length: self.roof_beam_length.clamp(50, 3000),
+            roof_beam_brightness: self.roof_beam_brightness.min(100),
+            roof_beam_softness: self.roof_beam_softness.min(100),
+            combine_roof_lights: self.combine_roof_lights,
+            beacon_intensity: self.beacon_intensity.min(100),
+        }
+    }
+
+    pub fn range_scale(self) -> f32 { self.headlight_range.clamp(100, 200) as f32 / 100.0 }
+    pub fn width_mix(self) -> f32 { self.headlight_width.min(100) as f32 / 100.0 }
+    pub fn beam_length_scale(self) -> f32 { self.beam_length.clamp(HEADLIGHT_RAY_LENGTH_MIN, HEADLIGHT_RAY_LENGTH_MAX) as f32 / 100.0 }
+    /// Soften the visible shafts down to 20% without reducing the light falling on surfaces.
+    pub fn beam_alpha(self) -> f32 { 1.0 - 0.8 * self.beam_softness.min(100) as f32 / 100.0 }
+    pub fn roof_range_scale(self) -> f32 { self.roof_light_range.clamp(100, 3000) as f32 / 100.0 }
+    pub fn roof_width_mix(self) -> f32 { self.roof_light_width.min(100) as f32 / 100.0 }
+    pub fn roof_beam_length_scale(self) -> f32 { self.roof_beam_length.clamp(50, 3000) as f32 / 100.0 }
+    /// Visible air brightness relative to an unsoftened main headlight.
+    pub fn roof_beam_strength_ratio(self) -> f32 {
+        let t = self.roof_beam_brightness.min(100) as f32 / 100.0;
+        0.303 + (3.0 - 0.303) * t
+    }
+    /// Surface power relative to each authored lamp's native 0.8.1 strength.
+    /// Keep Default exactly native, and apply the same relative intensity adjustment as the rays.
+    pub fn roof_surface_scale(self) -> f32 { self.roof_beam_strength_ratio() / 0.303 }
+    pub fn roof_beam_alpha(self) -> f32 { 1.0 - 0.8 * self.roof_beam_softness.min(100) as f32 / 100.0 }
+    pub fn beacon_scale(self) -> f32 { self.beacon_intensity.min(100) as f32 / 50.0 }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -438,6 +513,8 @@ pub struct Settings {
     /// A `.LOC` from the install that rewords the game's text, "" for the standard wording.
     pub wording: String,
     pub skin: Skin,
+    /// OMC's local Options window height. Saved independently of the options draft.
+    pub options_window_height: u32,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -463,8 +540,10 @@ pub struct Settings {
     pub pad_rumble_strength: u32,
     pub pad_rumble_level: u8,
     pub pad_pedals: PadPedalsSetting,
-    /// Right-stick camera rotation (not camera buttons or chat).
-    pub pad_camera_rotation: bool,
+    /// A steering wheel and its pedals (`input::wheel`).
+    pub wheel: crate::input::wheel::WheelSettings,
+    /// Marks settings with independently bindable right-stick directions, including explicit unassignments.
+    pub pad_axis_bindings: bool,
     /// Key code overrides by action (`input::bindings`).
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
@@ -485,6 +564,11 @@ pub struct Settings {
     /// Every in-game text in OpenMTM2's own font (Russo One) instead of an installed game's bitmap fonts; on by default
     /// from v0.8.0 (settings version 17), off in the classic presets.
     pub system_font: bool,
+    /// Open Driver Check-in at launch instead of the Start screen. Off by default (Options, Advanced, OMTM2).
+    pub skip_start_screen: bool,
+    /// Enter full screen when a race starts and return to a window after it, unless the menus were already full screen
+    /// (Options, Display; off by default).
+    pub auto_fullscreen: bool,
     /// OMC only (user, 2026-12-03; not in OpenMTM2): the race HUD's text size, percent (`options_lists::hud_text_scale`):
     /// the timing board, the gauges' figures, the drive mode and the loading board. The version mark keeps its size.
     pub hud_text_size: u32,
@@ -498,6 +582,8 @@ pub struct Settings {
     pub mtm1_particles: bool,
     pub original_backdrops: bool,
     pub mtm1_sounds: bool,
+    /// A `.TR2` truck's own engine and gear change sounds (Advanced, OMTM2).
+    pub truck_engine_sounds: bool,
     pub mtm1_earth_sky: bool,
     pub terrain_overlap: bool,
     pub mtm1_no_overlap: bool,
@@ -526,6 +612,8 @@ pub struct Settings {
     /// Mouse wheel zoom is independent of mouse look.
     pub mouse_wheel_zoom: bool,
     pub mouse_wheel_zoom_reverse: bool,
+    /// Shift + wheel is a separate optical FOV control.
+    pub mouse_wheel_fov_zoom: bool,
     /// Shared keyboard/gamepad Look Back behavior for each camera group.
     pub momentary_cockpit_look_back: bool,
     pub momentary_external_look_back: bool,
@@ -537,6 +625,9 @@ pub struct Settings {
     pub chase_mirror: bool,
     pub chase_mirror_size: ChaseMirrorSize,
     pub cockpit3d: bool,
+    /// Community Patch 4 beta 0.55 hotfix 3's cockpit shadows (its `cockpitShadows`, on by default there too): the 3D
+    /// cab throws the sun's shadow on itself, and takes the track's.
+    pub cockpit_shadows: bool,
     pub mirror_on: bool,
     pub cockpit_look: bool,
     pub cp4_collision: Cp4Collision,
@@ -566,6 +657,8 @@ pub struct Settings {
     pub ai_sfx_reduce: bool,
     pub camera_tilt: Map<String, Value>,
     pub z_mode_zoom: f64,
+    /// Independently adjustable race lens, using the original Z zoom units.
+    pub camera_fov_zoom: f64,
     pub camera_zoom: Map<String, Value>,
     /// Each view's turn round the truck (View Left, View Right), radians, kept for the next races (OMC; user
     /// 2026-12-07): `{ [view]: number }` as `camera_tilt`.
@@ -574,6 +667,9 @@ pub struct Settings {
     pub dust_effects: bool,
     pub tire_tracks: bool,
     pub water_splash: bool,
+    /// Top-crush cars dent where the tires press them and throw bits, dust and steam (`car_crush`, `crush_effects`;
+    /// OpenMTM2 `realisticCrush`); off, the game's two-frame model.
+    pub realistic_crush: bool,
     /// OMC only (user, 2026-12-08; not in OpenMTM2): the trucks pick up mud, dust and snow off the ground they run on and
     /// get wet in the rain and in water (`truck_grime`). On by default; off in the classic presets.
     pub truck_grime: bool,
@@ -637,6 +733,7 @@ pub struct Settings {
     /// How strongly bright paint glows at Dusk, Night and Pitch Black, percent of OMC's own (omc-render
     /// `light_rig::DARK_GLOW`): the lamps' light on models and the lens's glow, 0 to 150 (user, 2026-12-18).
     pub night_glow: u32,
+    pub lighting: LightingSettings,
     /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
     /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
     /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
@@ -655,6 +752,8 @@ pub struct Settings {
     pub backdrops: bool,
     pub sun_flare: bool,
     pub evo_particles: bool,
+    /// A 4x4 Evolution vehicle's oil, water, fuel and boost over its drive mode (`evo_engine`; the port's own figures).
+    pub evo_engine_counters: bool,
     pub evo_forest: bool,
     /// How near a 4x4 Evolution forest chunk's nearest edge must be for its trees to be drawn as models, feet; beyond
     /// it they are flat pictures (cards). 512 was the fixed distance (`FOREST_MODEL_FT`); user 2026-12-15.
@@ -722,6 +821,7 @@ impl Default for Settings {
             team_picks: Map::new(),
             wording: String::new(),
             skin: Skin::Auto,
+            options_window_height: OPTIONS_DEFAULT_HEIGHT,
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,
@@ -747,7 +847,8 @@ impl Default for Settings {
             pad_rumble_strength: 70,
             pad_rumble_level: 3,
             pad_pedals: PadPedalsSetting::Triggers,
-            pad_camera_rotation: true,
+            wheel: Default::default(),
+            pad_axis_bindings: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
             checkpoint_heli: false,
@@ -763,6 +864,8 @@ impl Default for Settings {
             names: 0,
             name_transparency: 0.5,
             system_font: true,
+            skip_start_screen: false,
+            auto_fullscreen: false,
             hud_text_size: 100,
             solo_chat: true,
             caption_bar: false,
@@ -773,6 +876,7 @@ impl Default for Settings {
             mtm1_particles: false,
             original_backdrops: false,
             mtm1_sounds: false,
+            truck_engine_sounds: true,
             mtm1_earth_sky: false,
             terrain_overlap: true,
             mtm1_no_overlap: true,
@@ -797,6 +901,7 @@ impl Default for Settings {
             free_look: true,
             mouse_wheel_zoom: true,
             mouse_wheel_zoom_reverse: false,
+            mouse_wheel_fov_zoom: true,
             momentary_cockpit_look_back: true,
             momentary_external_look_back: true,
             free_look_invert: false,
@@ -807,6 +912,7 @@ impl Default for Settings {
             chase_mirror: false,
             chase_mirror_size: ChaseMirrorSize::Original,
             cockpit3d: true,
+            cockpit_shadows: true,
             mirror_on: false,
             cockpit_look: false,
             cp4_collision: Cp4Collision::Triangles,
@@ -835,12 +941,14 @@ impl Default for Settings {
             ai_sfx_reduce: false,
             camera_tilt: Map::new(),
             z_mode_zoom: 65536.0,
+            camera_fov_zoom: 65536.0,
             camera_zoom: Map::new(),
             camera_turn: Map::new(),
             auto_stage: true,
             dust_effects: true,
             tire_tracks: true,
             water_splash: true,
+            realistic_crush: true,
             truck_grime: true,
             water_reflections: false,
             truck_reflections: false,
@@ -878,6 +986,7 @@ impl Default for Settings {
             cloud_size: crate::sky::DEFAULT_CLOUD_SIZE,
             night_sky: 100,
             night_glow: 100,
+            lighting: LightingSettings::default(),
             realistic_water: true,
             pbr_materials: false,
             pbr_auto_maps: true,
@@ -888,6 +997,7 @@ impl Default for Settings {
             backdrops: false,
             sun_flare: true,
             evo_particles: true,
+            evo_engine_counters: true,
             evo_forest: true,
             evo_forest_model_ft: EVO_FOREST_MODEL_FT,
             evo_life: true,
@@ -1004,6 +1114,37 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     if !at_least(stored, 17.0) {
         stored.insert("systemFont".into(), true.into());
     }
+    // The old checkbox controlled hard-coded axes separately from the saved button bindings.
+    // Keep those axes (and any explicitly assigned physical buttons) for existing enabled saves,
+    // or preserve the disabled behavior by explicitly unassigning the default axes.
+    let legacy_rotation = stored.remove("padCameraRotation").and_then(|v| v.as_bool()).unwrap_or(true);
+    if stored.get("padAxisBindings") != Some(&Value::Bool(true)) {
+        use crate::input::pad_bindings::pad;
+        let bindings = stored.entry("padBindings").or_insert_with(|| Value::Object(Map::new()));
+        if !bindings.is_object() { *bindings = Value::Object(Map::new()); }
+        let bindings = bindings.as_object_mut().expect("pad bindings map");
+        for (id, direction) in [
+            ("viewLeft", pad::RS_LEFT), ("viewRight", pad::RS_RIGHT),
+            ("cameraUp", pad::RS_UP), ("cameraDown", pad::RS_DOWN),
+        ] {
+            if let Some(buttons) = bindings.get_mut(id).and_then(Value::as_array_mut) {
+                if legacy_rotation && !buttons.iter().any(|v| v.as_u64() == Some(direction as u64)) {
+                    buttons.push(Value::from(direction));
+                }
+            } else if !legacy_rotation {
+                bindings.insert(id.into(), Value::Array(Vec::new()));
+            }
+        }
+        stored.insert("padAxisBindings".into(), true.into());
+    }
+    // Preserve the old visible lens if Z-mode cameras was enabled. A stale zoom
+    // value from a previously disabled Z-mode must not change an ordinary camera.
+    if !stored.contains_key("cameraFovZoom") {
+        let old = if stored.get("zModeCameras") == Some(&Value::Bool(true)) {
+            stored.get("zModeZoom").and_then(Value::as_f64).and_then(crate::z_zoom::kept_zoom)
+        } else { None };
+        stored.insert("cameraFovZoom".into(), old.unwrap_or(crate::z_zoom::ZOOM_ONE).into());
+    }
     stored.insert("version".into(), SETTINGS_VERSION.into());
     stored.remove("showHiddenTrucks");
     stored.remove("mtm1TerrainOverlap");
@@ -1018,6 +1159,16 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     }
     stored.remove("films");
     stored.remove("copyFilms");
+    // Older saves can contain both AO spellings (the old field and an extra
+    // field carried forward by the settings writer). Serde treats an alias
+    // and its canonical key as duplicate fields, even if both values agree.
+    // Normalize before reading the typed settings, or the entire profile
+    // can fall back to defaults. Prefer a valid explicit current value.
+    if let Some(old) = stored.remove("rtAo") {
+        if !stored.get("rtAmbientOcclusion").is_some_and(Value::is_boolean) && old.is_boolean() {
+            stored.insert("rtAmbientOcclusion".into(), old);
+        }
+    }
     // OMC 0.8.0's Ray-traced vehicle lights (shadows from the trucks' light pools) are the lamps' shadows here
     // (docs/RAY_TRACING.md), which shadow every ground light. A save that has none takes them from it; the old key stays
     // in `extra`, untouched.
@@ -1047,6 +1198,16 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     if !is_preset(stored.get("graphics")) {
         stored.remove("graphics");
     }
+    // R12 no longer permits shorter-than-stock headlight rays. The saved representation stays absolute.
+    // R9/R10 linked roof length to reach. Preserve that appearance for saves without a separate length.
+    if let Some(lighting) = stored.get_mut("lighting").and_then(Value::as_object_mut) {
+        if let Some(length) = lighting.get("beamLength").and_then(Value::as_u64) {
+            lighting.insert("beamLength".into(), Value::from(length.clamp(HEADLIGHT_RAY_LENGTH_MIN as u64, HEADLIGHT_RAY_LENGTH_MAX as u64)));
+        }
+        if let Some(range) = lighting.get("roofLightRange").and_then(Value::as_u64) {
+            lighting.entry("roofBeamLength").or_insert_with(|| Value::from(range.clamp(100, 3000)));
+        }
+    }
     // Every shipped extension's settings, completed with its defaults; unknown extensions are not kept.
     let mut extensions = extension_setting_defaults();
     let old = stored.get("extensions").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -1071,6 +1232,13 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
+/// Exclusive destination of a race mouse-wheel event (positive deltas zoom out).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraWheelAction {
+    Distance(f64),
+    Fov(f64),
+}
+
 impl Settings {
     /// The wheel is independent of mouse rotation; positive deltas zoom out.
     pub fn camera_wheel_delta(&self, delta: f64) -> Option<f64> {
@@ -1078,6 +1246,19 @@ impl Settings {
             return None;
         }
         Some(if self.mouse_wheel_zoom_reverse { -delta } else { delta })
+    }
+
+    /// Shift routes the wheel exclusively to FOV, even with ordinary wheel
+    /// zoom disabled. If Shift+wheel is disabled, the wheel acts as usual.
+    /// The existing reverse-wheel preference applies to both actions.
+    pub fn camera_wheel_action(&self, delta: f64, shift: bool) -> Option<CameraWheelAction> {
+        if shift && self.mouse_wheel_fov_zoom {
+            if !delta.is_finite() || delta == 0.0 {
+                return None;
+            }
+            return Some(CameraWheelAction::Fov(if self.mouse_wheel_zoom_reverse { -delta } else { delta }));
+        }
+        self.camera_wheel_delta(delta).map(CameraWheelAction::Distance)
     }
 
     pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
@@ -1157,6 +1338,7 @@ pub fn options_file(settings: &Settings, exported_iso: &str) -> String {
     let mut s = settings.to_value();
     if let Value::Object(m) = &mut s {
         m.remove("omcMounts");
+        m.remove("optionsWindowHeight");
     }
     let file = OptionsFile { format: OPTIONS_FILE_FORMAT, version: SETTINGS_VERSION, exported: exported_iso, settings: s };
     format!("{}\n", serde_json::to_string_pretty(&file).unwrap_or_default())
@@ -1177,6 +1359,7 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
     let mut settings = settings;
     settings.insert("version".into(), version.into());
     settings.remove("omcMounts");
+    settings.remove("optionsWindowHeight");
     Ok(Settings::migrate(Value::Object(settings)))
 }
 
@@ -1362,6 +1545,81 @@ mod tests {
     }
 
     #[test]
+    fn lighting_presets_and_old_settings() {
+        let d = LightingSettings::default();
+        assert_eq!(load(json!({})).lighting, d);
+        let partial = load(json!({ "lighting": { "headlightWidth": 65 } })).lighting;
+        assert_eq!(partial, LightingSettings { headlight_width: 65, ..d });
+        let m = LightingSettings::modern();
+        assert_eq!(m.width_mix(), 1.0);
+        assert_eq!(m.range_scale(), 1.0);
+        assert_eq!(d.range_scale(), 1.0);
+        assert_eq!(d.beam_length_scale(), 1.0);
+        assert_eq!(m.beam_length_scale(), 1.0);
+        assert_eq!(d.beacon_scale(), 1.0);
+        assert!((m.beam_alpha() - 0.2).abs() < 1e-6);
+        assert_eq!(m.beacon_scale(), 1.0);
+        let mut s = Settings::default();
+        s.lighting = m;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, m);
+    }
+
+    #[test]
+    fn lighting_slider_bounds() {
+        let l = LightingSettings { headlight_range: 0, headlight_width: 999, beam_length: 0, beam_softness: 999, beacon_intensity: 999, ..LightingSettings::default() }.clamped();
+        assert_eq!(l, LightingSettings { headlight_range: 100, headlight_width: 100, beam_length: 100, beam_softness: 100, beacon_intensity: 100, ..LightingSettings::default() });
+        assert_eq!(l.beacon_scale(), 2.0);
+        assert_eq!(l.beam_length_scale(), 1.0);
+        assert_eq!(LightingSettings { beam_length: 50, ..l }.beam_length_scale(), 1.0);
+        assert_eq!(LightingSettings { beam_length: 125, ..l }.beam_length_scale(), 1.25);
+        let upper = LightingSettings { headlight_range: 999, beam_length: 999, ..l }.clamped();
+        assert_eq!((upper.headlight_range, upper.beam_length), (200, 150));
+        assert_eq!(LightingSettings { beacon_intensity: 0, ..l }.beacon_scale(), 0.0);
+    }
+
+    #[test]
+    fn roof_lighting_defaults_bounds_and_roundtrip() {
+        for l in [LightingSettings::default(), load(json!({ "lighting": {"headlightWidth": 100} })).lighting] {
+            assert_eq!((l.roof_range_scale(), l.roof_width_mix(), l.roof_beam_length_scale(), l.roof_beam_alpha()), (1.0, 0.0, 1.0, 1.0));
+            assert_eq!(l.roof_beam_strength_ratio(), 0.303);
+            assert!(!l.combine_roof_lights);
+        }
+        let m = LightingSettings::modern();
+        assert_eq!((m.roof_light_range, m.roof_light_width, m.roof_beam_length, m.roof_beam_brightness, m.roof_beam_softness, m.combine_roof_lights), (3000, 50, 3000, 100, 50, false));
+        assert_eq!((m.roof_range_scale(), m.roof_width_mix(), m.roof_beam_length_scale(), m.roof_beam_strength_ratio()), (30.0, 0.5, 30.0, 3.0));
+        assert!((m.roof_beam_alpha() - 0.6).abs() < 1e-6);
+        let l = LightingSettings { roof_light_range: 3999, roof_light_width: 999, roof_beam_length: 3999, roof_beam_brightness: 999, roof_beam_softness: 999, combine_roof_lights: true, ..LightingSettings::default() }.clamped();
+        assert_eq!((l.roof_light_range, l.roof_light_width, l.roof_beam_length, l.roof_beam_brightness, l.roof_beam_softness), (3000, 100, 3000, 100, 100));
+        assert_eq!(l.roof_range_scale(), 30.0);
+        assert_eq!(l.roof_beam_length_scale(), 30.0);
+        assert_eq!(LightingSettings { roof_beam_length: 0, ..l }.clamped().roof_beam_length, 50);
+        assert!((l.roof_beam_alpha() - 0.2).abs() < 1e-6);
+        assert_eq!(l.roof_beam_strength_ratio(), 3.0);
+        assert!((LightingSettings { roof_beam_brightness: 50, ..l }.roof_beam_strength_ratio() - 1.6515).abs() < 1e-6);
+        assert_eq!(LightingSettings { roof_light_range: 0, ..l }.clamped().roof_light_range, 100);
+        let mut s = Settings::default();
+        s.lighting = l;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    #[test]
+    fn lighting_settings_restore_independent_ray_lengths() {
+        let l = load(json!({"lighting": {"headlightRange": 180, "beamLength": 50, "roofLightRange": 1500, "roofBeamLength": 75, "roofBeamBrightness": 65}})).lighting;
+        assert_eq!(l, LightingSettings { headlight_range: 180, beam_length: 100, roof_light_range: 1500, roof_beam_length: 75, roof_beam_brightness: 65, ..LightingSettings::default() });
+        // Saved shorter headlight rays return to stock length; independent roof lengths remain unchanged.
+        let value = serde_json::to_value(l).unwrap();
+        assert_eq!(value["beamLength"], json!(100));
+        let longer = load(json!({"lighting": {"beamLength": 125}})).lighting;
+        assert_eq!(longer.beam_length, 125);
+        assert_eq!(value["roofBeamLength"], json!(75));
+        let linked = load(json!({"lighting": {"headlightRange": 180, "roofLightRange": 3000}})).lighting;
+        assert_eq!((linked.headlight_range, linked.beam_length, linked.roof_light_range, linked.roof_beam_length), (180, 100, 3000, 3000));
+        let mut s = Settings::default();
+        s.lighting = l;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    #[test]
     fn track_lengths_survive_reload_and_leave_unedited_tracks_on_defaults() {
         let mut s = load(json!({ "defaultCircuitLapsOn": true, "defaultCircuitLaps": 6 }));
         s.track_lengths.insert("a.sit".into(), 2);
@@ -1415,6 +1673,45 @@ mod tests {
     }
 
     #[test]
+    fn old_and_new_rt_ao_keys_do_not_reset_a_saved_profile() {
+        // A complete pre-camera-update configuration can retain both names,
+        // including unrelated custom sound, lighting, rendering and control values.
+        let mut original = Settings::default();
+        original.sound.music = 0.0;
+        original.sound.effects = 0.4;
+        original.graphics = GraphicsChoice::Custom;
+        original.rt_lamp_shadows = true;
+        original.menu_music = false;
+        original.bindings.insert("accelerate".into(), vec!["ArrowUp".into()]);
+        original.ambient_occlusion = true;
+        original.rt_ambient_occlusion = false;
+        let mut saved = original.to_value();
+        saved["rtAo"] = json!(true);
+        let restored = Settings::from_json(&saved.to_string());
+        assert_eq!(restored, original);
+        assert!(!restored.to_value().as_object().unwrap().contains_key("rtAo"));
+        assert_eq!(Settings::from_json(&restored.to_json()), restored);
+    }
+
+    #[test]
+    fn the_legacy_rt_ao_value_is_used_only_without_a_valid_current_value() {
+        for (v, expected) in [
+            (json!({"rtAo": true}), true),
+            (json!({"rtAo": false, "rtAmbientOcclusion": true}), true),
+            (json!({"rtAo": true, "rtAmbientOcclusion": false}), false),
+            (json!({"rtAo": true, "rtAmbientOcclusion": "invalid"}), true),
+            (json!({"rtAo": "invalid", "rtAmbientOcclusion": true}), true),
+        ] {
+            let mut v = v;
+            v["ambientOcclusion"] = json!(true);
+            let s = load(v);
+            assert!(s.ambient_occlusion);
+            assert_eq!(s.rt_ambient_occlusion, expected);
+            assert!(!s.to_value().as_object().unwrap().contains_key("rtAo"));
+        }
+    }
+
+    #[test]
     fn backdrops_stay_off_by_default_and_a_saved_choice_sticks() {
         assert!(!Settings::default().backdrops);
         let first = load(json!({ "version": 5, "backdrops": false, "look": "classic" }));
@@ -1442,6 +1739,16 @@ mod tests {
         assert_eq!(load(json!({ "version": 7, "graphics": "dlss", "aa": "msaa" })).graphics, GraphicsChoice::Off);
         // aa.test.mjs: an unknown way takes Auto.
         assert_eq!(load(json!({ "version": 6, "aa": "dlss" })).aa, AaChoice::Auto);
+    }
+
+    #[test]
+    fn options_height_is_a_local_preference_with_a_backward_compatible_default() {
+        assert_eq!(Settings::from_json("{}").options_window_height, OPTIONS_DEFAULT_HEIGHT);
+        assert_eq!(Settings::from_json(r#"{"optionsWindowHeight":-1}"#).options_window_height, OPTIONS_DEFAULT_HEIGHT);
+        let s = Settings { options_window_height: 930, ..Settings::default() };
+        assert_eq!(Settings::from_json(&s.to_json()).options_window_height, 930);
+        let exported = options_file(&s, "2026-12-20T00:00:00Z");
+        assert!(serde_json::from_str::<Value>(&exported).unwrap()["settings"].get("optionsWindowHeight").is_none());
     }
 
     #[test]
@@ -1508,19 +1815,75 @@ mod tests {
     fn camera_device_options_default_and_round_trip() {
         let old = load(json!({ "freeLook": false }));
         assert!(!old.free_look);
-        assert!(old.pad_camera_rotation && old.mouse_wheel_zoom);
+        assert!(old.pad_axis_bindings && old.mouse_wheel_zoom);
         assert!(!old.mouse_wheel_zoom_reverse);
         assert_eq!(old.camera_wheel_delta(100.0), Some(100.0));
         assert_eq!(old.camera_wheel_delta(-100.0), Some(-100.0));
-        let custom = Settings { pad_camera_rotation: false, mouse_wheel_zoom: false, mouse_wheel_zoom_reverse: true, ..Default::default() };
+        let custom = Settings { mouse_wheel_zoom: false, mouse_wheel_zoom_reverse: true, ..Default::default() };
         let read = Settings::from_json(&custom.to_json());
-        assert!(!read.pad_camera_rotation && !read.mouse_wheel_zoom);
+        assert!(read.pad_axis_bindings && !read.mouse_wheel_zoom);
         assert!(read.mouse_wheel_zoom_reverse);
         assert_eq!(read.camera_wheel_delta(100.0), None);
         let reversed = Settings { mouse_wheel_zoom: true, ..read };
         assert_eq!(reversed.camera_wheel_delta(100.0), Some(-100.0));
         assert_eq!(reversed.camera_wheel_delta(0.0), None);
         assert_eq!(reversed.camera_wheel_delta(f64::NAN), None);
+    }
+
+    #[test]
+    fn shifted_wheel_routes_to_fov_only_and_respects_independent_switches() {
+        use CameraWheelAction::*;
+        let mut s = load(json!({ "freeLook": false }));
+        assert!(s.mouse_wheel_fov_zoom);
+        assert_eq!(s.camera_wheel_action(-100.0, false), Some(Distance(-100.0)));
+        assert_eq!(s.camera_wheel_action(-100.0, true), Some(Fov(-100.0)));
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Fov(100.0)));
+        s.mouse_wheel_zoom = false;
+        assert_eq!(s.camera_wheel_action(-100.0, false), None);
+        assert_eq!(s.camera_wheel_action(-100.0, true), Some(Fov(-100.0)));
+        s.mouse_wheel_zoom_reverse = true;
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Fov(-100.0)));
+        assert_eq!(s.camera_wheel_action(0.0, true), None);
+        assert_eq!(s.camera_wheel_action(f64::INFINITY, true), None);
+        s.mouse_wheel_fov_zoom = false;
+        let s = Settings::from_json(&s.to_json());
+        assert!(!s.mouse_wheel_fov_zoom);
+        assert_eq!(s.camera_wheel_action(100.0, true), None);
+        let s = Settings { mouse_wheel_zoom: true, ..s };
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Distance(-100.0)));
+        assert_eq!(s.camera_wheel_action(100.0, false), Some(Distance(-100.0)));
+    }
+
+    #[test]
+    fn fov_zoom_migration_respects_previously_visible_lens_and_persists() {
+        let enabled = load(json!({"zModeCameras": true, "zModeZoom": 32768.0}));
+        assert_eq!(enabled.camera_fov_zoom, 32768.0);
+        let disabled = load(json!({"zModeCameras": false, "zModeZoom": 32768.0}));
+        assert_eq!(disabled.camera_fov_zoom, crate::z_zoom::ZOOM_ONE);
+        let custom = Settings { camera_fov_zoom: 81920.0, ..Default::default() };
+        assert_eq!(Settings::from_json(&custom.to_json()).camera_fov_zoom, 81920.0);
+    }
+
+    #[test]
+    fn legacy_stick_checkbox_migrates_to_individual_bindings() {
+        use crate::input::pad_bindings::{merge_pad_bindings, pad};
+        let enabled = load(json!({"padCameraRotation": true, "padBindings": {"cameraUp": [1], "viewLeft": []}}));
+        let b = merge_pad_bindings(Some(&enabled.pad_bindings));
+        assert_eq!(b.buttons("cameraUp"), [1, pad::RS_UP]);
+        assert_eq!(b.buttons("viewLeft"), [pad::RS_LEFT]);
+        assert_eq!(b.buttons("viewRight"), [pad::RS_RIGHT]);
+        let mut disabled = load(json!({"padCameraRotation": false, "padBindings": {"cameraUp": [1]}}));
+        let b = merge_pad_bindings(Some(&disabled.pad_bindings));
+        assert_eq!(b.buttons("cameraUp"), [1]);
+        assert!(b.buttons("viewLeft").is_empty());
+        assert!(b.buttons("cameraDown").is_empty());
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT]);
+        disabled.pad_bindings.insert("viewLeft".into(), vec![pad::RS_LEFT]);
+        disabled.pad_bindings.insert("cameraUp".into(), vec![]);
+        let read = Settings::from_json(&disabled.to_json());
+        let b = merge_pad_bindings(Some(&read.pad_bindings));
+        assert_eq!(b.buttons("viewLeft"), [pad::RS_LEFT]);
+        assert!(b.buttons("cameraUp").is_empty());
     }
 
     #[test]
@@ -1697,6 +2060,14 @@ mod tests {
         assert_eq!(old.names, 0);
         assert!(old.drag_beams);
         assert_eq!(load(json!({ "version": 13, "names": 2 })).names, 2);
+        assert!(!d.skip_start_screen, "off by default");
+        assert!(!old.skip_start_screen);
+        assert!(load(json!({ "skipStartScreen": true })).skip_start_screen);
+        assert!(Settings::from_json(&Settings { skip_start_screen: true, ..Default::default() }.to_json()).skip_start_screen);
+        assert!(!d.auto_fullscreen, "off by default");
+        assert!(!old.auto_fullscreen, "older saves leave it off");
+        assert!(load(json!({ "autoFullscreen": true })).auto_fullscreen);
+        assert!(Settings::from_json(&Settings { auto_fullscreen: true, ..Default::default() }.to_json()).auto_fullscreen);
     }
 
     #[test]
@@ -1746,7 +2117,7 @@ mod tests {
     #[test]
     fn the_json_keys_are_openmtm2s() {
         let v = Settings::default().to_value();
-        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "omcMounts"] {
+        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(v["net"]["chatFadeS"], 8);

@@ -239,6 +239,9 @@ pub fn key_action(state: Option<&Value>, index: usize) -> (Option<&'static str>,
         return (None, Some("No repairs: credits are off in Options"));
     }
     if f(me, "cost") <= 0.0 {
+        if b(me, "partsOff") {
+            return (Some("repair"), None);
+        }
         return (None, Some("Your truck needs no repair"));
     }
     if f(me, "credits") <= 0.0 {
@@ -326,7 +329,7 @@ pub fn hud(state: &Value, race: &HudRace, names: &[String], t: Tr<'_>, watched: 
             "repair" => {
                 repaired.push(truck_i);
                 let spent = f(Some(e), "spent");
-                if mine && (!dm || spent > 0.0) {
+                if mine && spent > 0.0 {
                     flashes.push(t("Repaired for <<1>> credits", &[&js(spent)]));
                 }
             }

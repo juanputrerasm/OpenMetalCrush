@@ -25,6 +25,9 @@ struct MotionUniform {
 struct MotionInstance {
     curr_model: [f32; 16],
     prev_model: [f32; 16],
+    // Cockpit: both model fields already contain unjittered local-to-clip transforms.
+    drawn_clip: [f32; 16],
+    clip_space: [u32; 4],
 }
 
 /// One indexed draw call for the motion pass, referencing a geometry slice and an instance slot.
@@ -160,7 +163,18 @@ impl MotionPass {
     pub fn push_instance(&mut self, key: u64, curr_model: Mat4) -> u32 {
         let prev_model = self.history.record(key, curr_model);
         let slot = self.staged.len() as u32;
-        self.staged.push(MotionInstance { curr_model: curr_model.to_cols_array(), prev_model: prev_model.to_cols_array() });
+        self.staged.push(MotionInstance { curr_model: curr_model.to_cols_array(),
+            prev_model: prev_model.to_cols_array(), drawn_clip: [0.0; 16], clip_space: [0; 4] });
+        slot
+    }
+
+    /// Match the cockpit's stable projection exactly, with the preceding frame's unjittered
+    /// local-to-clip matrix for reprojection. The keys are separate from the world's models.
+    pub fn push_clip_instance(&mut self, key: u64, drawn_clip: Mat4, curr_clip: Mat4) -> u32 {
+        let prev_clip = self.history.record(key, curr_clip);
+        let slot = self.staged.len() as u32;
+        self.staged.push(MotionInstance { curr_model: curr_clip.to_cols_array(),
+            prev_model: prev_clip.to_cols_array(), drawn_clip: drawn_clip.to_cols_array(), clip_space: [1, 0, 0, 0] });
         slot
     }
 

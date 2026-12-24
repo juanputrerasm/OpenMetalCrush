@@ -2,7 +2,7 @@
 //! press, and the buttons that press it, in the standard mapping's numbering. The left stick steers and the triggers or
 //! stick work the pedals; those stay fixed. The options keep only what the player changed (`settings.padBindings`).
 
-use super::bindings::ACTIONS;
+use super::bindings::{ACTIONS, ActionGroup};
 use std::collections::BTreeMap;
 
 /// Standard-mapping button numbers (`PAD`).
@@ -24,25 +24,40 @@ pub mod pad {
     pub const LEFT: usize = 14;
     pub const RIGHT: usize = 15;
     pub const HOME: usize = 16;
+    // Virtual inputs, beyond the existing 0..32 physical button namespace.
+    pub const RS_LEFT: usize = 32;
+    pub const RS_RIGHT: usize = 33;
+    pub const RS_UP: usize = 34;
+    pub const RS_DOWN: usize = 35;
+    /// A steering wheel's buttons past the standard ones (wheel.rs `extra_button`), up to `EXTRA_END`.
+    pub const EXTRA: usize = 36;
+    pub const EXTRA_END: usize = 128;
 }
 
 /// A readable name for each standard-mapping button.
 pub const PAD_BUTTON_NAMES: [&str; 17] = [
-    "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "Left stick", "Right stick", "D-pad up", "D-pad down",
+    "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "Left stick click", "Right stick click", "D-pad up", "D-pad down",
     "D-pad left", "D-pad right", "Home",
 ];
 
 /// A button's name; buttons past the standard ones are numbered.
 pub fn pad_button_label(i: usize) -> String {
-    PAD_BUTTON_NAMES.get(i).map(|s| s.to_string()).unwrap_or_else(|| format!("{}", i + 1))
+    match i {
+        pad::RS_LEFT => "Right stick left".into(),
+        pad::RS_RIGHT => "Right stick right".into(),
+        pad::RS_UP => "Right stick up".into(),
+        pad::RS_DOWN => "Right stick down".into(),
+        pad::EXTRA..pad::EXTRA_END => format!("{}", i - pad::EXTRA + 1),
+        _ => PAD_BUTTON_NAMES.get(i).map(|s| s.to_string()).unwrap_or_else(|| format!("{}", i + 1)),
+    }
 }
 
 /// The actions read by the driving input itself (gamepad.rs), not as keys.
 pub const PAD_DRIVE_ACTIONS: [&str; 5] = ["shiftUp", "shiftDown", "handbrake", "zoomIn", "zoomOut"];
 
 /// The app reads these directly so that pad camera buttons work independently of keyboard assignments.
-pub const PAD_CAMERA_ACTIONS: [&str; 7] = [
-    "viewLeft", "viewRight", "cameraUp", "cameraDown", "viewForward", "viewBackward", "recenterCamera",
+pub const PAD_CAMERA_ACTIONS: [&str; 9] = [
+    "viewLeft", "viewRight", "cameraUp", "cameraDown", "viewForward", "viewBackward", "recenterCamera", "fovZoomIn", "fovZoomOut",
 ];
 
 /// The actions a button can be given: the keys' actions less the sticks' and triggers', and the zoom (`PAD_ACTIONS`).
@@ -59,6 +74,10 @@ pub fn default_pad_buttons(id: &str) -> &'static [usize] {
         "handbrake" => &[pad::DOWN],
         "helicopter" => &[pad::Y],
         "camera" => &[pad::X],
+        "viewLeft" => &[pad::RS_LEFT],
+        "viewRight" => &[pad::RS_RIGHT],
+        "cameraUp" => &[pad::RS_UP],
+        "cameraDown" => &[pad::RS_DOWN],
         "recenterCamera" => &[pad::RS],
         "dashboard" => &[pad::A],
         "map" => &[pad::B],
@@ -81,15 +100,24 @@ impl PadBindings {
     }
 }
 
-fn is_button(b: usize) -> bool {
-    b < 32
+pub fn is_right_stick_direction(b: usize) -> bool {
+    (pad::RS_LEFT..=pad::RS_DOWN).contains(&b)
+}
+
+/// Analog camera directions can be reassigned independently, without changing the fixed driving axes.
+pub fn supports_stick_directions(id: &str) -> bool {
+    ACTIONS.iter().any(|a| a.id == id && a.group == ActionGroup::Camera)
+}
+
+pub fn is_bindable_pad_input(id: &str, b: usize) -> bool {
+    b < pad::RS_LEFT || (pad::EXTRA..pad::EXTRA_END).contains(&b) || (is_right_stick_direction(b) && supports_stick_directions(id))
 }
 
 /// The defaults with the player's changes on top. A saved empty list unbinds the action; unknown actions are ignored.
 pub fn merge_pad_bindings(saved: Option<&BTreeMap<String, Vec<usize>>>) -> PadBindings {
     let mut merged = BTreeMap::new();
     for id in pad_actions() {
-        let list = saved.and_then(|s| s.get(id)).filter(|l| l.iter().all(|&b| is_button(b)));
+        let list = saved.and_then(|s| s.get(id)).filter(|l| l.iter().all(|&b| is_bindable_pad_input(id, b)));
         merged.insert(id, list.cloned().unwrap_or_else(|| default_pad_buttons(id).to_vec()));
     }
     PadBindings(merged)
@@ -103,14 +131,32 @@ pub fn pad_conflict_for(bindings: &PadBindings, button: usize, except: &str) -> 
 /// Gives `button` to `action` alone: the button leaves any other action, and the action keeps only this button.
 /// Returns the changes to store.
 pub fn bind_pad_button(saved: Option<&BTreeMap<String, Vec<usize>>>, action: &str, button: usize) -> BTreeMap<String, Vec<usize>> {
-    let merged = merge_pad_bindings(saved);
     let mut next = saved.cloned().unwrap_or_default();
+    if !pad_actions().contains(&action) || !is_bindable_pad_input(action, button) { return next; }
+    let merged = merge_pad_bindings(saved);
     for id in pad_actions() {
         if id != action && merged.buttons(id).contains(&button) {
             next.insert(id.to_string(), merged.buttons(id).iter().copied().filter(|&b| b != button).collect());
         }
     }
     next.insert(action.to_string(), vec![button]);
+    next
+}
+
+/// Add or replace one button, preserving all other alternatives.
+pub fn edit_pad_binding(saved: Option<&BTreeMap<String, Vec<usize>>>, action: &'static str, slot: Option<usize>, button: usize) -> BTreeMap<String, Vec<usize>> {
+    if !pad_actions().contains(&action) || !is_bindable_pad_input(action, button) {
+        return saved.cloned().unwrap_or_default();
+    }
+    let mut merged = merge_pad_bindings(saved);
+    let before = merged.clone();
+    super::bindings::edit_binding(&mut merged.0, action, slot, button);
+    let mut next = saved.cloned().unwrap_or_default();
+    for (id, buttons) in merged.0 {
+        if before.buttons(id) != buttons.as_slice() {
+            next.insert(id.to_string(), buttons);
+        }
+    }
     next
 }
 
@@ -133,12 +179,16 @@ pub fn pad_key_buttons(bindings: &PadBindings) -> BTreeMap<usize, &'static str> 
     out
 }
 
-/// The race's buttons acting as keys while the race is driven (ui/gamepad-nav.js, the `driving()` loop): each bound
-/// button whose state changed between two samples, as its action and whether it went down. The caller presses or lets
-/// go of the action's first key.
+/// Edges of an action's combined button state. Holding a second alternative
+/// must not trigger another press or release the first while either remains held.
 pub fn pad_key_changes(bindings: &PadBindings, before: &[bool], now: &[bool]) -> Vec<(&'static str, bool)> {
-    let at = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
-    pad_key_buttons(bindings).into_iter().filter(|&(i, _)| at(now, i) != at(before, i)).map(|(i, action)| (action, at(now, i))).collect()
+    let mut states = BTreeMap::<&'static str, (bool, bool)>::new();
+    for (i, action) in pad_key_buttons(bindings) {
+        let state = states.entry(action).or_default();
+        state.0 |= before.get(i).copied().unwrap_or(false);
+        state.1 |= now.get(i).copied().unwrap_or(false);
+    }
+    states.into_iter().filter_map(|(action, (was, is))| (was != is).then_some((action, is))).collect()
 }
 
 /// The first button newly pressed between two samples of a pad's buttons, or None (Options' capture).
@@ -170,13 +220,30 @@ mod tests {
         assert_eq!(b.buttons("viewBackward"), [pad::LS]);
         assert_eq!(b.buttons("viewForward"), [pad::BACK]);
         assert_eq!(b.buttons("recenterCamera"), [pad::RS]);
-        assert!(b.buttons("cameraDown").is_empty());
+        assert_eq!(b.buttons("cameraDown"), [pad::RS_DOWN]);
         let before = vec![false; 17];
         let mut held = before.clone();
         held[pad::LS] = true;
         assert!(pad_held(&held, b.buttons("viewBackward")));
         assert_eq!(pad_key_changes(&b, &before, &held), [("viewBackward", true)]);
         assert_eq!(pad_key_changes(&b, &held, &before), [("viewBackward", false)]);
+    }
+
+    #[test]
+    fn fov_zoom_has_separate_assignable_gamepad_actions() {
+        let b = merge_pad_bindings(None);
+        assert!(b.buttons("fovZoomIn").is_empty());
+        assert!(b.buttons("fovZoomOut").is_empty());
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT]);
+        let saved = bind_pad_button(None, "fovZoomIn", pad::RS_RIGHT);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("fovZoomIn"), [pad::RS_RIGHT]);
+        assert!(b.buttons("viewRight").is_empty());
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT]);
+        let mut pressed = vec![false; pad::RS_DOWN + 1];
+        pressed[pad::RS_RIGHT] = true;
+        assert!(pad_held(&pressed, b.buttons("fovZoomIn")));
+        assert!(!pad_held(&pressed, b.buttons("zoomIn")));
     }
 
     #[test]
@@ -203,6 +270,48 @@ mod tests {
         assert_eq!(pad_key_buttons(&b).get(&pad::B), None);
         assert_eq!(new_press(&[false, false], &[false, true]), Some(1));
         assert_eq!(new_press(&[true], &[true]), None);
+    }
+
+    #[test]
+    fn right_stick_direction_can_move_to_another_camera_action_or_be_cleared() {
+        let saved = bind_pad_button(None, "zoomIn", pad::RS_UP);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("zoomIn"), [pad::RS_UP]);
+        assert!(b.buttons("cameraUp").is_empty());
+        let mut saved = bind_pad_button(Some(&saved), "cameraDown", pad::RS_RIGHT);
+        assert!(merge_pad_bindings(Some(&saved)).buttons("viewRight").is_empty());
+        saved.insert("viewLeft".into(), vec![]);
+        assert!(merge_pad_bindings(Some(&saved)).buttons("viewLeft").is_empty());
+        assert_eq!(bind_pad_button(Some(&saved), "handbrake", pad::RS_DOWN), saved);
+    }
+
+    #[test]
+    fn alternatives_move_individually_and_share_action_edges() {
+        let saved = edit_pad_binding(None, "camera", None, pad::A);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("camera"), [pad::X, pad::A]);
+        assert!(b.buttons("dashboard").is_empty());
+        let saved = edit_pad_binding(Some(&saved), "camera", None, pad::A);
+        assert_eq!(merge_pad_bindings(Some(&saved)).buttons("camera"), [pad::X, pad::A]);
+        let saved = edit_pad_binding(Some(&saved), "camera", Some(0), pad::B);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("camera"), [pad::B, pad::A]);
+        assert!(b.buttons("map").is_empty());
+        let mut a = vec![false; 17];
+        let none = a.clone();
+        a[pad::A] = true;
+        let mut both = a.clone();
+        both[pad::B] = true;
+        let mut second = none.clone();
+        second[pad::B] = true;
+        assert_eq!(pad_key_changes(&b, &none, &a), [("camera", true)]);
+        assert!(pad_key_changes(&b, &a, &both).is_empty());
+        assert!(pad_key_changes(&b, &both, &second).is_empty());
+        assert_eq!(pad_key_changes(&b, &second, &none), [("camera", false)]);
+        let saved = edit_pad_binding(Some(&saved), "horn", None, pad::A);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("camera"), [pad::B]);
+        assert_eq!(b.buttons("horn"), [pad::A]);
     }
 
     // ui/gamepad-nav.js: while driving, the bound buttons press and let go of their actions' keys; the drive's own

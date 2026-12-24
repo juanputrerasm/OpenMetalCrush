@@ -12,7 +12,8 @@ struct Caster {
     // xy: the sun's way across the ground, the sine and cosine of a facing object's turn; zw: the world copy's offset.
     turn: vec4<f32>,
     // x: 1 to leave the loose objects out (the kept copy); y: the cascade; z: 1 for the ground in every copy of the
-    // world (Natural light: sun-shadows.js `enableSunShadows` `natural`), instance i its copy i, and w its instance.
+    // world (Natural light: sun-shadows.js `enableSunShadows` `natural`), instance i its copy i, and w its instance; 2 for
+    // the trucks and the 3D cockpit, whose `info.y` is the mud's colour or the gear, not the flags above.
     mode: vec4<u32>,
     // The world's nine copies for the ground (x, z offset in scene feet; w 0 where the cascade cannot reach it).
     copies: array<vec4<f32>, 9>,
@@ -85,7 +86,7 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 #else
     // A shadow shell's placement while the camera is inside one (shells.rs, sun-shadows.js `_updateShells`: info.y
     // bit 1), and in the kept copy what the simulation has moved (bit 0): outside every clip volume, not drawn.
-    if (inst.info.y & 2u) != 0u || (caster.mode.x == 1u && (inst.info.y & 1u) != 0u) {
+    if caster.mode.z != 2u && ((inst.info.y & 2u) != 0u || (caster.mode.x == 1u && (inst.info.y & 1u) != 0u)) {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }

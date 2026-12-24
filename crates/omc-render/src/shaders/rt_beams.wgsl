@@ -13,6 +13,7 @@ enable wgpu_ray_query;
 #import omc::rt::{rt_nearest_but, RT_MASK_ALL}
 
 struct Beam {
+    // xyz: lens center; w: actual visible shaft reach.
     lamp: vec4<f32>,
     x: vec4<f32>,
     y: vec4<f32>,
@@ -43,7 +44,8 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let b = beams[id.z];
-    let len = max(b.shape.x, 1e-3);
+    // Cover both surface light and longer visible beams without changing surface falloff.
+    let len = max(max(b.shape.x, b.lamp.w), 1e-3);
     let s = (vec2<f32>(id.xy) + 0.5) / f32(SIDE) * 2.0 - 1.0;
     var far = CLEAR;
     // The ways a texel or so past the cone's side are read only by its edge's blend.

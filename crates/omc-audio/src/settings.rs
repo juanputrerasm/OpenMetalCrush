@@ -30,6 +30,8 @@ pub struct SoundSettings {
     pub kooky_horn: bool,
     /// MTM1's skid sounds.
     pub mtm1_sounds: bool,
+    /// The trucks' own engine sounds, where a `.TR2` names any.
+    pub truck_engine_sounds: bool,
     /// Community Patch 3: computer trucks high in the air may honk, or whoop, 6 to 10 times less often.
     pub ai_horn: bool,
     pub ai_yeehaw: bool,
@@ -51,6 +53,7 @@ impl Default for SoundSettings {
             menu_music: true,
             kooky_horn: false,
             mtm1_sounds: false,
+            truck_engine_sounds: true,
             ai_horn: true,
             ai_yeehaw: true,
             ai_sfx_reduce: false,
@@ -77,6 +80,7 @@ impl From<&omc_rules::settings::Settings> for SoundSettings {
             menu_music: s.menu_music,
             kooky_horn: s.kooky_horn,
             mtm1_sounds: s.mtm1_sounds,
+            truck_engine_sounds: s.truck_engine_sounds,
             ai_horn: s.ai_horn,
             ai_yeehaw: s.ai_yee_haw,
             ai_sfx_reduce: s.ai_sfx_reduce,

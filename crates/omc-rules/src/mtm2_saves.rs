@@ -6,6 +6,7 @@ use crate::catalog::{Catalog, CatalogTrack, CatalogTruck};
 use crate::hall_of_fame::{add_entry, Hall, HallEntry};
 use crate::profile::{clean_garage, clean_name, new_driver, Driver, Profiles};
 use openphotex::mtm::high_scores::{MtmHighScore, MtmHighScoreTrack};
+use crate::truck_files::{listed_truck, truck_stem};
 use openphotex::mtm::player_pro::{new_mtm_driver, MtmDriver, MtmPlayerPro};
 use serde_json::json;
 
@@ -13,17 +14,13 @@ fn key(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
-fn no_trk(s: &str) -> &str {
-    s.strip_suffix(".trk").unwrap_or(s)
-}
-
-/// `findTruck`: by its file (with or without `.TRK`) or its name.
+/// `findTruck`: by its file (with or without the extension; the listed one of a `.TRK` and `.TR2` pair) or its name.
 pub fn find_truck<'a>(trucks: &'a [CatalogTruck], text: &str) -> Option<&'a CatalogTruck> {
     let k = key(text);
     if k.is_empty() {
         return None;
     }
-    trucks.iter().find(|t| key(&t.file) == k || no_trk(&key(&t.file)) == no_trk(&k) || key(&t.name) == k)
+    listed_truck(trucks, &k).or_else(|| trucks.iter().find(|t| key(truck_stem(&t.file)) == truck_stem(&k) || key(&t.name) == k))
 }
 
 /// `findTrack`: by its name or its file.

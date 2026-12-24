@@ -13,7 +13,8 @@ use openphotex_sim::mtm2::{create_box, Mtm2TruckState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-/// A loose wheel's mass (slugs, about 400 lb), and the most kept; the oldest goes first.
+/// A loose wheel's mass (slugs, about 400 lb), and the most kept, loose parts included (`Session::add_loose_box`); the
+/// oldest goes first.
 pub const LOOSE_WHEEL_SLUGS: f64 = 12.0;
 pub const MOST_LOOSE: usize = 12;
 /// A hit lasts at most this many steps before it is counted.
@@ -54,7 +55,8 @@ pub struct Loose {
     pub seed: u64,
 }
 
-/// The loose wheels of one runtime (`createLooseWheels`): at most `MOST_LOOSE`, the oldest going first.
+/// The loose wheels of one runtime (`createLooseWheels`); one whose box the session let go of is dropped at the next
+/// throw.
 #[derive(Debug, Clone, Default)]
 pub struct LooseWheels {
     pub owner: u8,
@@ -87,10 +89,7 @@ impl LooseWheels {
         *next_id += 1;
         self.loose.push(Loose { id, truck: i, wheel, seed: id * 7919 });
         s.add_loose_box(self.owner, id, b);
-        if self.loose.len() > MOST_LOOSE {
-            let old = self.loose.remove(0);
-            s.drop_loose_box(self.owner, old.id);
-        }
+        self.loose.retain(|l| s.loose_box(self.owner, l.id).is_some());
     }
 
     /// The loose wheels for the drawing (`view`): `{ id, truck, wheel, seed, pos, matrix }`.

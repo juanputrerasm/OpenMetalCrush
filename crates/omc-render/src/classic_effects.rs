@@ -127,6 +127,20 @@ pub struct ClassicFrame {
     pub light: f32,
 }
 
+/// The defines the classic effects' shader is made with: the light functions read as Natural light has them (the puffs
+/// take them only where `upload`'s `lit` says).
+/// `traced`: the sun's shadow is a ray (`RT_SHADOWS`), the cascades not drawn.
+fn defines(linear: bool, traced: bool) -> Vec<&'static str> {
+    let mut d = vec!["NATURAL_LIGHT"];
+    if linear {
+        d.push("LINEAR_OUT");
+    }
+    if traced {
+        d.push("RT_SHADOWS");
+    }
+    d
+}
+
 /// The classic effects' pipelines, art and buffers for a race.
 pub struct ClassicEffects {
     puff: Option<wgpu::RenderPipeline>,
@@ -151,8 +165,8 @@ pub struct ClassicEffects {
 impl ClassicEffects {
     /// For pictures of `format` and `samples` (the world's).
     #[allow(clippy::too_many_arguments)]
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, samples: u32, linear: bool, art: &ClassicArt) -> Result<ClassicEffects, String> {
-        let module = shaders.module(d, CLASSIC_EFFECTS, if linear { &["LINEAR_OUT"] } else { &[] })?;
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, samples: u32, linear: bool, traced: bool, art: &ClassicArt) -> Result<ClassicEffects, String> {
+        let module = shaders.module(d, CLASSIC_EFFECTS, &defines(linear, traced))?;
         let side = art.side.max(1);
         // The frames as layers: dust and the smoke of a hit tinted, the grey dust off Cement in the art's grey (all
         // grey with "MTM2 classic dust").
@@ -322,8 +336,9 @@ impl ClassicEffects {
 
     /// Sends a frame (`f`) to the GPU for the next `draw`: the camera's right and up (scene axes) face the puffs, and
     /// `aspect` is the picture's width over its height.
-    /// `film`: the frame is a replay's, whose tracks go into its own ring (`film`).
-    pub fn upload(&mut self, q: &wgpu::Queue, f: &mut ClassicFrame, right: [f32; 3], up: [f32; 3], aspect: f32, film: bool) {
+    /// `film`: the frame is a replay's, whose tracks go into its own ring (`film`). `lit`: the puffs take the scene's
+    /// light, its colour and the sun's shadows (Natural light).
+    pub fn upload(&mut self, q: &wgpu::Queue, f: &mut ClassicFrame, right: [f32; 3], up: [f32; 3], aspect: f32, film: bool, lit: bool) {
         let puffs = f.puffs.len().min(PUFF_POOL);
         let sparks = f.sparks.len().min(SPARK_POOL);
         let drops = f.drops.len().min(DROP_POOL);
@@ -344,7 +359,7 @@ impl ClassicEffects {
         }
         let u = ClassicUniform {
             clock: [f.clock as f32, TRACK_LIFE_S, TRACK_FADE_S, f.light],
-            right: [right[0], right[1], right[2], 0.0],
+            right: [right[0], right[1], right[2], if lit { 1.0 } else { 0.0 }],
             up: [up[0], up[1], up[2], 1.0 / aspect.max(1e-3)],
         };
         q.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));

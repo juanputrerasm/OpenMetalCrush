@@ -214,8 +214,7 @@ pub fn skill_index(word: &str) -> Option<usize> {
 }
 
 fn bare(file: &str) -> String {
-    let u = file.trim().to_uppercase();
-    u.strip_suffix(".TRK").map(String::from).unwrap_or(u)
+    omc_rules::truck_files::truck_stem(&file.trim().to_uppercase()).to_string()
 }
 
 fn sit_stem(file: &str) -> String {

@@ -8,7 +8,7 @@
 //! stands there is none: the box's top is not the ground. The snow on the box's top is kept thin along the course as
 //! the road's is (`course_share_at`).
 
-use crate::ground_maps::{shelter_at, GROUND_MAP_SIDE};
+use crate::ground_maps::{shelter_at, COVER_SIDE};
 use crate::terrain_relief::{index_circles, smoothstep, wrap_ft, world_noise, Circles, CELL_FT, GRID, MASK};
 
 /// The depth on level, open ground where it drifts deepest, feet (`SNOW_MAX_FT`).
@@ -133,7 +133,7 @@ impl<'a> SnowCover<'a> {
             share *= snow_beside_course(self.course.beyond(cell, wx, wz));
         }
         if self.shelter.is_some() {
-            share *= 1.0 - shelter_at(self.shelter, wx, wz, GROUND_MAP_SIDE);
+            share *= 1.0 - shelter_at(self.shelter, wx, wz, COVER_SIDE);
         }
         SNOW_MAX_FT * hold * snow_drift(wx, wz) * share
     }
@@ -171,7 +171,7 @@ mod tests {
     //! varies along x only, where the two triangles of a cell are that plane) with the course's circles and the held
     //! corners made as terrain-relief.js `buildReliefData` makes them, since the drawn ground is ported beside this.
     use super::*;
-    use crate::ground_maps::{build_cover_map, build_shelter_map, CoverShape};
+    use crate::ground_maps::{build_cover_map, build_shelter_map, CoverBox, COVER_SIDE};
 
     const CELLS: usize = GRID * GRID;
     fn near(a: f64, b: f64, e: f64) {
@@ -334,10 +334,9 @@ mod tests {
 
     #[test]
     fn under_a_bridge_no_snow_lies_and_it_comes_in_a_little_under_the_edge() {
-        let deck = [960.0, 60.0, -960.0, 1280.0, 60.0, -960.0, 1280.0, 60.0, -1120.0, 960.0, 60.0, -1120.0];
-        let idx = [0, 1, 2, 0, 2, 3];
-        let cover = build_cover_map(&[CoverShape { positions: &deck, indices: Some(&idx), matrix: None }], GROUND_MAP_SIDE);
-        let shelter = build_shelter_map(&cover, ground(vec![10; CELLS]), GROUND_MAP_SIDE).unwrap();
+        let deck = CoverBox { min: [-160.0, 0.0, -80.0], max: [160.0, 0.0, 80.0], matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1120., 60., -1040., 1.] };
+        let cover = build_cover_map(None, |x, z| ground(vec![10; CELLS])(x, z), &[deck], COVER_SIDE);
+        let shelter = build_shelter_map(&cover, ground(vec![10; CELLS]), COVER_SIDE).unwrap();
         let snow = SnowCover::new(ground(vec![10; CELLS]), &[], None, Some(&shelter));
         let bare = SnowCover::new(ground(vec![10; CELLS]), &[], None, None);
         assert_eq!(snow.depth_at(1120.0, 1040.0, None), 0.0);

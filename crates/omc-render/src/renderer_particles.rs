@@ -31,7 +31,7 @@ impl Renderer {
             let up = to_scene(camera.up).as_vec3().normalize_or(Vec3::Y);
             let right = fwd.cross(up).normalize_or(Vec3::X);
             let up = right.cross(fwd);
-            c.upload(&self.queue, f, right.to_array(), up.to_array(), aspect, film);
+            c.upload(&self.queue, f, right.to_array(), up.to_array(), aspect, film, self.visuals.light);
         }
     }
 
