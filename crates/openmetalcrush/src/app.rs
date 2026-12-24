@@ -57,11 +57,15 @@ pub struct Race {
     /// The enhanced look's filtered textures.
     pub filtered: bool,
     pub terrain: Option<Mtm2Terrain>,
+    /// The top-crush cars that dent, with Options' "Realistic car crushing" on a track with some (`crushed_cars`).
+    pub crushed: Option<crate::crushed_cars::CrushedScene>,
     /// The drawn ground with Smooth terrain (`race_ground`), and each truck model's wheels to seat on it.
     pub ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     pub seats: Vec<crate::race_ground::Seat>,
     /// Each built truck's Hood eye (by render model), an Evolution vehicle's (`cameras::evo_hood_eye`; OMC only).
     pub hood_eyes: Vec<Option<[f64; 3]>>,
+    /// Each built truck's engine (by render model), an Evolution vehicle's, for its counters.
+    pub evo_engines: Vec<Option<omc_rules::evo_engine::Engine>>,
     pub straights: Vec<Straight>,
     pub checkpoints: usize,
     pub weather: i32,
@@ -200,6 +204,9 @@ pub struct App {
     seats: Vec<crate::race_ground::Seat>,
     /// `Race::hood_eyes`.
     hood_eyes: Vec<Option<[f64; 3]>>,
+    /// `Race::evo_engines`, and the player's counters (race.js `engineState`).
+    evo_engines: Vec<Option<omc_rules::evo_engine::Engine>>,
+    evo_counters: omc_rules::evo_engine::Counters,
     /// 4x4 Evolution's grass and AI life's birds this race (`evo_scenery`).
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
@@ -260,6 +267,11 @@ pub struct App {
     debris: Option<crate::tire_debris::TireDebris>,
     /// What the extension mode draws (`race_scene`: render/extensions/loader.js), for a mode that draws.
     race_scene: Option<crate::race_scene::RaceScene>,
+    /// The top-crush cars that dent (`crushed_cars`), and the replay's own while one is up.
+    crushed: Option<crate::crushed_cars::CrushedScene>,
+    crushed_film: Option<crate::crushed_cars::CrushedScene>,
+    /// The sparks they throw this frame.
+    crush_sparks: Vec<omc_rules::crush_effects::CrushSparks>,
     /// The race's GPU side loading (`begin_load`), until `attach` takes it.
     gpu_load: Option<GpuLoad>,
     /// The race's track and what it loaded besides, its trucks lent to `truck_models`: kept while a headset can be
@@ -405,6 +417,8 @@ impl App {
             ground: race.ground.clone(),
             seats: race.seats.clone(),
             hood_eyes: race.hood_eyes.clone(),
+            evo_engines: race.evo_engines.clone(),
+            evo_counters: Default::default(),
             ground_clock: omc_render::ground::GroundClock::default(),
             checkpoints: race.checkpoints,
             race_hud: race_hud::RaceHud::new(race.hud.clone()),
@@ -446,6 +460,9 @@ impl App {
             classic: None,
             debris: None,
             race_scene: None,
+            crushed: None,
+            crushed_film: None,
+            crush_sparks: Vec::new(),
             gpu_load: None,
             kept_load: None,
             pane_lasers: crate::vr_pane::PaneLasers::default(),
@@ -1198,8 +1215,12 @@ impl App {
             let time_attack = self.mode.as_ref().is_some_and(|m| m.manifest.id == "time-attack");
             // Wheels damage draws its loose wheels and stubs as Combat does (`{ looseWheels: !!looseWheels }`).
             let loose_wheels = race.session.mutator().is_some();
-            let (scene, needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
+            let (scene, mut needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
             self.race_scene = scene;
+            // The crushed cars' bits and dust are drawn as Combat's debris and smoke.
+            self.crushed = race.crushed.take();
+            self.crushed_film = None;
+            needs.combat |= self.crushed.is_some();
             needs
         };
         renderer.begin_race_load(omc_render::RaceLoad {
@@ -1263,6 +1284,7 @@ impl App {
         self.player_evo = !self.watching && race.session.evo_vehicle(0);
         self.full_cockpit = !(race.session.evo_vehicle(0) || race.session.cpr_vehicle(0));
         self.shown_transfer = None;
+        self.evo_counters = Default::default();
         self.evo = race.evo.take();
         self.collision_boxes = std::mem::take(&mut race.collision_boxes);
         self.sight_boxes = std::mem::take(&mut race.sight_boxes);
@@ -2346,6 +2368,12 @@ impl App {
             self.race_hud.say(text, *seconds, *at);
         }
         let watched = frame.trucks.get(target);
+        // The player's Evo vehicle's engine counters, stepped by the frame (race.js `stepEvoEngine`).
+        let engine = self.slot_models.first().filter(|_| self.player_evo && !fly_by).and_then(|&m| self.evo_engines.get(m)?.as_ref());
+        if let (Some(engine), Some(mine)) = (engine, frame.trucks.first()) {
+            self.evo_counters.step(engine, mine.rpm, mine.throttle, mine.speed, if self.paused { 0.0 } else { dt });
+        }
+        let engine_figures = engine.filter(|_| self.shell.settings.evo_engine_counters).map(|_| self.evo_counters.figures(self.shell.settings.units));
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
@@ -2367,6 +2395,7 @@ impl App {
             gears: watched.map(|t| t.gears).unwrap_or(3),
             // The indicator: the player's Evo vehicle's transfer case, shown all along (not with the camera flown free).
             drive: self.shown_transfer.filter(|_| self.player_evo && !(self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by)),
+            engine: engine_figures.as_ref(),
             steer: shown.get(target).map(|p| p.steer).unwrap_or(0.0),
             view: self.rig.view,
             cockpit_mode,
@@ -2401,6 +2430,40 @@ impl App {
             }
         }
         let draw_ft = crate::race_settings::draw_distance_ft(&self.shell.settings);
+        // The top-crush cars under the trucks as drawn (race.js `crushedCars.frame`).
+        self.crush_sparks.clear();
+        if let Some(cars) = self.crushed.as_mut().filter(|_| !fly_by) {
+            // A replay drew its own over them.
+            if self.crushed_film.take().is_some() {
+                cars.send_all(&mut run.renderer);
+            }
+            let (terrain, drawn) = (self.terrain.as_ref(), self.ground.as_deref());
+            let floor = |x: f64, z: f64, _y: f64| match drawn {
+                Some(g) => g.ground_at(x, z),
+                None => terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0),
+            };
+            let from = shown.get(target).map(|p| p.pos);
+            let trucks = crate::crushed_cars::trucks_of(shown.iter().map(Some), &self.slot_models, &self.truck_models, &self.seats);
+            let out = cars.frame(
+                &mut run.renderer,
+                &omc_rules::crush_effects::CrushFrame {
+                    dt: if self.paused || self.frozen { 0.0 } else { dt },
+                    shares: &frame.crush,
+                    trucks: &trucks,
+                    near: &|p| nearest_copy(p, from.unwrap_or(p), w),
+                    floor_at: &floor,
+                },
+                omc_rules::weather::weather_look(self.weather).light,
+            );
+            self.crush_sparks = out.sparks;
+            for s in &out.sounds {
+                self.audio.crunch(s, false);
+            }
+            // With a mode's scene they are drawn with its own.
+            if self.race_scene.is_none() {
+                run.renderer.upload_extension_scene(&cars.extra);
+            }
+        }
         // After the camera is placed: the arrow faces it, and what the mode draws as the race runs (race.js).
         if let Some(rs) = self.race_scene.as_mut().filter(|_| !fly_by) {
             let (terrain, drawn) = (self.terrain.as_ref(), self.ground.as_deref());
@@ -2423,6 +2486,7 @@ impl App {
                 world_ft: self.world_ft,
                 floor_at: &floor,
                 ghost,
+                extra: self.crushed.as_ref().map(|c| &c.extra),
             };
             rs.frame(&mut run.renderer, &sf);
         }
@@ -2566,6 +2630,9 @@ impl App {
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);
             }
+            for s in &self.crush_sparks {
+                fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);
+            }
             run.renderer.upload_particles(&fx.pool);
             // The ploughed snow's map is drawn about the eye (tire-effects.js `ruts.update`'s `eye: listener`).
             run.renderer.update_ruts(&mut fx.ring, self.weather == 5, camera.position, fx_dt);
@@ -2588,6 +2655,9 @@ impl App {
             let light = if self.shell.settings.natural_light { (omc_rules::weather::weather_look(self.weather).light * 1.15).min(1.0) } else { 1.0 };
             fx.race_frame(&rf, if still { 0.0 } else { dt }, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), light, &mut self.hits_seen);
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
+                fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true);
+            }
+            for s in &self.crush_sparks {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true);
             }
             run.renderer.upload_classic(&mut fx.out, &camera);
@@ -3563,8 +3633,15 @@ impl App {
             ui.race_frame = true;
         }
         // A replay draws the mode's dressing and nothing that runs (replay.js: `createExtensionScene` without `update`).
-        if let Some(rs) = self.race_scene.as_ref() {
-            run.renderer.upload_extension_scene(&rs.still_frame());
+        let still = self.race_scene.as_ref().map(|rs| rs.still_frame());
+        if let Some(f) = &still {
+            run.renderer.upload_extension_scene(f);
+        }
+        // The film's top-crush cars are its own: whole at first, but for what it says of them.
+        if let (None, Some(cars)) = (&self.crushed_film, &self.crushed) {
+            let mut cars = cars.clone();
+            cars.reset();
+            self.crushed_film = Some(cars);
         }
         let scene = crate::replay::ReplayScene {
             renderer: &mut run.renderer,
@@ -3587,6 +3664,8 @@ impl App {
             ground_down: self.ground_clock.down,
             fx_ground: crate::race_effects::GroundState { snow_down: self.ground_clock.down, wet: self.ground_clock.wet, filled: self.ground_clock.filled },
             free_look: self.shell.settings.replay_free_look,
+            crushed: self.crushed_film.as_mut(),
+            still: still.unwrap_or_default(),
         };
         self.bodies_lent = true;
         // Over the picture: the names, the caption and the version mark (`race_hud::replay_layer`), then the panels'

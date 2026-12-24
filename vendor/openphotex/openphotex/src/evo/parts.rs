@@ -43,6 +43,41 @@ pub fn parse_evo_parts_text(input: &str) -> Vec<EvoPart> {
     split_blocks(&text).into_iter().map(part).collect()
 }
 
+/// The groups of a vehicle's body (its `.SMF`) that are drawn whatever parts it has: 4x42.exe's list (`0x67d198`), and
+/// the two it adds at full detail (`0x5d43f0`). Its axles and lamps are taken out of the body and drawn apart
+/// (`0x5d3ad0`, `0x5d6f50`), so they belong to the list as well. `EVO_BASE_GROUPS`.
+pub const EVO_BASE_GROUPS: [&str; 36] = [
+    "BEDCOVR", "BODY", "BUMPERF", "BUMPERR", "CLADFR", "CLADLT", "CLADRR", "CLADRT", "GLASSE", "MIRRORL", "MIRRORR", "UNDBODY",
+    "WIPERLT", "WIPERRR", "WIPERRT", "XHAUST", "RFRACK", "SPARE", "SPARE2", "STEPS", "SUPPORT",
+    "COCKPIT", "GLASSI",
+    "AXLEF", "AXLEFL", "AXLER", "AXLERL",
+    "LIGHTBC", "LIGHTBL", "LIGHTBR", "LIGHTFL", "LIGHTFR", "LIGHTHL", "LIGHTHR", "LIGHTRL", "LIGHTRR",
+];
+
+/// The body groups that the parts fitted (`codes`, a `.TRK`'s `stock_parts`) add: their `Models` (`0x5ea8e0`), upper
+/// case, in the order fitted. `evoFittedGroups`.
+pub fn evo_fitted_groups(codes: &[impl AsRef<str>], parts: &[EvoPart]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for code in codes {
+        let code = js_trim(code.as_ref()).to_lowercase();
+        // The last part of a code, as the TS's Map keeps it.
+        let Some(part) = parts.iter().rev().find(|p| p.code.to_lowercase() == code) else { continue };
+        for group in part.models.to_uppercase().split_whitespace() {
+            if !out.iter().any(|g| g == group) {
+                out.push(group.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Whether a body's group is drawn with those parts on (`evo_fitted_groups`). A group the game does not know never is.
+/// `evoGroupDrawn`.
+pub fn evo_group_drawn(group: &str, fitted: &[String]) -> bool {
+    let group = group.to_uppercase();
+    EVO_BASE_GROUPS.contains(&group.as_str()) || fitted.contains(&group)
+}
+
 /// `text.split(/^--- Part \d+ ---$/m).slice(1)`: with \r gone, the multiline anchors match at \n, U+2028 and U+2029.
 fn split_blocks(text: &str) -> Vec<&str> {
     // Every line's byte range, the terminators excluded.
@@ -110,5 +145,22 @@ fn part(block: &str) -> EvoPart {
         weight_mod: n("Weight Mod"),
         models: text("Models"),
         fields,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bodys_groups_with_and_without_the_part_that_names_them() {
+        let parts = parse_evo_parts_text(
+            "partCount\n2\n--- Part 1 ---\nName\nBush guard\nCode\nBushguard\nModels\nBUSHBAR\nNotes\n\n--- Part 2 ---\nName\nFog lights\nCode\nFogLights\nModels\nFOGB1 FOGB2\nNotes\n\nsignature: 0 0",
+        );
+        let fitted = evo_fitted_groups(&["bushguard ", "FogLights", "NoSuchPart"], &parts);
+        assert_eq!(fitted, ["BUSHBAR", "FOGB1", "FOGB2"]);
+        assert!(["Body", "GLASSI", "AXLER", "LIGHTHL", "BushBar", "FOGB2"].iter().all(|g| evo_group_drawn(g, &fitted)));
+        assert!(!["SNORKEL", "WINCH", "FOGR1", "DRIVER", "MyGroup"].iter().any(|g| evo_group_drawn(g, &fitted)));
+        assert!(!evo_group_drawn("BUSHBAR", &evo_fitted_groups(&[] as &[&str], &parts)));
     }
 }

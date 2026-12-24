@@ -8,6 +8,15 @@
   screen, and the first menu screen after it returns to a window. A race started while the menus were already full
   screen stays full screen.
 
+### 4x4 Evolution trucks
+
+- **Fitted parts, as the games draw them:** a truck shows the bush guard, fog lights, skid plates, roll bar and so on that
+  it is sold with, and no others. This needs 4x4 Evolution 2's `PARTS.POD` mounted, which serves Evo 1's trucks too;
+  without it trucks show no parts. Before, every truck wore every part its model holds (`foreign_truck.rs`).
+- **Evo engine counters** (Options, Advanced, EVO; `evoEngineCounters`, on by default): oil pressure, water temperature, fuel
+  and boost over the drive mode, for Evo 1 and 2 vehicles. Neither game works these out, so the figures are the port's
+  own and never affect driving (`evo_engine.rs`).
+
 ### Community Patch 4 beta 0.55 hotfix 3
 
 - **Modern Ramps:** a ramp with Traxx's Modern Ramp values launches trucks by them.
@@ -16,6 +25,20 @@
   sun's shadow on the dash, with ray-traced sun shadows too (`shadows.rs` `cab_fit`).
 - **`BACKLIT`:** a `.CPT` may name the cockpit textures that light with the headlights.
 - **Online with beta 0.55:** the game announces and accepts its network version, 0x3406. Before, each side refused the other.
+
+### Ray tracing
+
+- **Ray-traced global illumination is much faster on large pictures:** it traces fewer rays the more pixels there are, one to
+  2 by 2 pixels up to about 1280x800 and one to 8 by 8 at 4K (`post.rs` `rtgi_divisor`).
+
+### Top-crush cars
+
+- **Realistic car crushing** (Options, Effects; `realistic_crush`, on by default): a top-crush car dents where the tires
+  press it. One wheel leaves its own track, the next pass flattens more, and the sides bulge and crease (`car_crush.rs`).
+  Glass, bits of metal and paint, dust and a few sparks fly with a crunch, more the faster it is crushed, and a flattened
+  car steams for a while (`crush_effects.rs`). It is a sight only: the trucks drive over the car as before.
+- **The flattened cab stops level with the body,** as in Monster Truck Madness 2. Before, it was played on to its last
+  frame and vanished inside the car. This holds with the option off, too.
 
 ### Fixes
 

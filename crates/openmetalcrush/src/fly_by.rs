@@ -51,6 +51,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         cp3_shading: (settings.reflections, settings.cp4_normal_map_strength),
         waterfalls: settings.cp4_waterfalls,
         shadow_shells: settings.cp4_shadow_shells,
+        realistic_crush: false,
         veg_grass: omc_rules::options_lists::grass_level(settings) > 0,
         grass_level: omc_rules::options_lists::grass_level(settings),
         evo_life: settings.evo_life,

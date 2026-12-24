@@ -825,7 +825,11 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         // pitch and roll (theta, phi) stay. Zo0NeTTe EURO's ZOONTREE02 is a card drawn on its side, stood up by a quarter
         // roll. The tilt is in the scene's frame, without the move (track-build.js `tilt`).
         let tilt = (billboard && (b.theta.abs() > 1e-4 || b.phi.abs() > 1e-4)).then(|| to_scene_matrix(&euler_matrix(b.theta, b.phi, 0.0), &[0.0; 3]));
-        let crush_car = (b.crush_role == Some(openphotex::mtm::sit::CrushRole::Cab)).then(|| b.crush_group.unwrap_or(0.0) as i64);
+        let crush = b.crush_role.map(|role| {
+            let (car, cab) = (b.crush_group.unwrap_or(0.0) as usize, role == openphotex::mtm::sit::CrushRole::Cab);
+            let most = sit.top_crush.get(car).filter(|_| cab).map_or(0.0, |c| cab_crush_most(&mut models, c));
+            crate::render_data::CrushPart { car, cab, most }
+        });
         let forest = !billboard && b.crush_role.is_none() && !level_box_collides(b.box_type as i32, b.priority, detail);
         objects.push((
             name,
@@ -837,7 +841,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 billboard,
                 forest,
                 moving: false,
-                crush_car,
+                crush,
                 frame_seconds: None,
                 far: None,
                 tilt,
@@ -852,7 +856,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             .filter_map(|(i, (name, o))| {
                 let b = &sit.boxes[o.sit_index?];
                 let model = models.get(name)?;
-                if o.billboard || o.crush_car.is_some() || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
+                if o.billboard || o.crush.is_some_and(|c| c.cab) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
                     return None;
                 }
                 Some((
@@ -1304,7 +1308,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                     billboard: false,
                     forest: false,
                     moving: false,
-                    crush_car: None,
+                    crush: None,
                     frame_seconds: None,
                     far: None,
                     tilt: None,
@@ -1621,6 +1625,14 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
 
 fn drop_props(_: Vec<crate::twin_props::Prop>) {}
 
+/// The most of its height a top-crush car's cab can lose, by its two models' heights as the simulation has them
+/// (track-build.js `cabCrushMost`).
+fn cab_crush_most(models: &mut Models, car: &openphotex::mtm::sit::SitTopCrush) -> f64 {
+    let mut tall = |name: &str, size: Option<[f64; 3]>| models.bounds(&pod_path_title(name)).map_or(size.map_or(0.0, |s| s[2]), |b| b.max[1] - b.min[1]);
+    let (body, cab) = (tall(&car.model_name, car.size_ft), tall(&car.cab_model_name, car.size2_ft));
+    omc_rules::car_crush::crush_most(body, cab)
+}
+
 fn strip_ext(name: &str) -> &str {
     match name.rfind('.') {
         Some(i) if !name[i..].contains('\\') => &name[..i],
@@ -1781,7 +1793,7 @@ mod keepout_tests {
             billboard,
             forest: false,
             moving: false,
-            crush_car: None,
+            crush: None,
             frame_seconds: None,
             far: None,
             tilt: None,

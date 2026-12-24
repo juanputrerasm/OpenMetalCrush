@@ -733,6 +733,14 @@ keeps the art's places wherever the art has the control.
 - **OMC:** `track_scene::adapt_with` does the same: the mesh and frame 0 of its keyframes tilted, the other frames as
   the model has them.
 
+### A crushed car's cab vanishes inside its body
+
+- **OpenMTM2:** `src/render/track-scene.js` `poseCrushed` played the cab's model by its crush as a share of the most it can
+  be, 0 to 1, so at the full crush it stood at the flat frame, 2.3 ft under the body's top on the stock wreck. MONSTER.EXE
+  (0x54ec00) takes the crushed fraction itself, 0.4375 at most there, which leaves the roof level with the body's top.
+- **OMC (fixed, 2026-12-24):** `omc-rules` `keyframe_spline::crush_weights`. Fixed the same way in OpenMTM2
+  (`shared/keyframe-spline.js` `crushWeights`).
+
 ### FM109's train falls off its bridge to the valley floor
 
 - **OpenMTM2:** `worker/evo-track-build.js` runs 4x4 Evolution 2's CTrain as MTM2's moving object

@@ -122,7 +122,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
     let pbr_active = settings.pbr_materials;
-    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
+    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
     track_race(&vfs, o, times)
 }
 
@@ -164,6 +164,8 @@ pub struct TrackRace<'a> {
     pub waterfalls: bool,
     /// Options' "Roofed arenas lit as outdoors" (`cp4ShadowShells`, render/sun-shadows.js `enableSunShadows`).
     pub shadow_shells: bool,
+    /// Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
+    pub realistic_crush: bool,
     /// Community Patch 4's grass (the Grass slider is not None, render/track-scene.js `grass`).
     pub veg_grass: bool,
     /// The Evo grass slider's level (`grassLevel`) and Options' "Evo AI life" (4x4 Evolution tracks).
@@ -331,6 +333,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     if !t.shadow_shells {
         adapted.scene.shadow_shells.clear();
     }
+    let crushed = t.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
@@ -431,9 +434,11 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
             sky_average: adapted.sky_average,
             ambience: adapted.ambience.clone(),
             filtered: look == Look::Enhanced,
+            crushed,
             terrain,
             ground,
             seats,
+            evo_engines: build.render.trucks.iter().map(|t| t.evo_engine.clone()).collect(),
             hood_eyes: build.render.trucks.iter().map(|t| t.driver_head.map(omc_rules::cameras::evo_hood_eye)).collect(),
             straights,
             checkpoints,

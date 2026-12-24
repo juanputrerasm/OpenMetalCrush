@@ -2173,6 +2173,14 @@ impl Renderer {
         }
     }
 
+    /// A live placed model's vertices as they now are (`Keyframes::live`: a top-crush car's body or cab with Options'
+    /// "Realistic car crushing"), before `render`.
+    pub fn set_live_model(&mut self, id: u32, positions: &[f32], normals: &[f32]) {
+        if let Some(k) = self.track.as_mut().and_then(|t| t.keyframed.as_mut()) {
+            k.set_live(&self.queue, id, positions, normals);
+        }
+    }
+
     /// AI life's birds this frame (render/evo-life.js `update`), before `render`.
     pub fn update_evo_life(&mut self, birds: &[crate::evo_life::BirdDraw]) {
         if let Some(l) = self.track.as_mut().and_then(|t| t.evo_life.as_mut()) {

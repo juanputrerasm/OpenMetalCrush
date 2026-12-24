@@ -120,7 +120,7 @@ Silent updates to v0.7.5, ported under the same version:
     session's race clock when the frame has one (`SimFrame::keyframe_clock`, from `Advance::keyframe_clock`, as
     race.js passes `keyframeClock`): the spline over the first 16 frames, frame 0 until the green flag; otherwise the
     morphing loop on the world's clock (straight from frame to frame, 0.5 s a frame without a placement's own time),
-    and a top-crush cab at its car's crush (`crushFrame`, from `SimFrame::crush` and a replay's film). The world's
+    and a top-crush cab at its car's crush (`crush_weights`, from `SimFrame::crush` and a replay's film). The world's
     clock runs on while a race is paused and stops in a paused fly-by, as race.js and fly-by.js pass `dt`; a replay
     has no race clock. Instead of three.js's morph targets per mesh, the placements of a model that share a pose (its
     frame time and crush car) share one copy of its vertices in the track's buffer, into which a compute pass
@@ -201,6 +201,10 @@ Silent updates to v0.7.5, ported under the same version:
   - `mtmnet` `check_client`: a message type that is not text is refused (server 0.4.4; fixtures regenerated).
   - Not needed in OMC: room-session.js's held notices (OMC's room session queues its events, polled after creation).
 
+- **Realistic car crushing (`realistic_crush`, OpenMTM2's docs/VISUALS.md "Crushed cars"):** done. `omc-rules` `car_crush` and
+  `crush_effects` are `car-crush.js` and `crush-effects.js`, and a test holds them to the same figures. `openmetalcrush`
+  `crushed_cars` gives each car a model of its own whose vertices the renderer is sent (`omc-render` `Keyframes::live`),
+  so shadows, mirrors and ray tracing see the dents. The bits and dust are drawn with the extension modes'.
 - **Destructible trucks (`.TR2`, OpenMTM2's docs/DESTRUCTIBLE_TRUCKS.md, not in a release yet):** done. `omc-rules`
   `truck_files` and `truck_parts` (the hinge turn, the crush), `omc-sim` `truck_parts` (when a part hangs and comes
   off), `openmetalcrush` `truck_damage` (the pose) and `loose_parts`. Departures, all in drawing:
@@ -270,6 +274,10 @@ Silent updates to v0.7.5, ported under the same version:
   at its brightness (`track_scene::evo_glow_groups`, `race_looks::evo_glows`, renderer `LampGlow`, world.wgsl's glow
   instance). Unlike OpenMTM2, whose glow shares the body's geometry, the glow does not follow a dented panel. Tests:
   `truck_lights` `evolution_lamp_groups_pair_light_and_glow`, `omc-assets/tests/evo_lamps.rs` (Evo 2's TRUCK.POD).
+- **A 4x4 Evolution vehicle's fitted parts and engine counters (both games in one pass):** the body's part groups follow
+  the TRK's stock parts through PARTS.TXT (`foreign_truck::evo_truck`, `evo_models::decode_smf_model_kept`, OpenPhotex
+  `evo_group_drawn`; OpenMTM2 docs/EVO2_EXE_ANALYSIS.md 6.8). The four counters are `omc-rules` `evo_engine` (game/evo-engine.js),
+  drawn by `race_hud::engine_hud`. Tests: `evo_engine`, `omc-assets/tests/evo_part_groups.rs`.
 - **Each view's tilt and wheel zoom kept (race.js `keptTilt`, `createCameraLook`'s `saved` and `onZoom`):** a
   player's report: the wheel's zoom started afresh every race. OMC never read or wrote `settings.cameraTilt` and
   `settings.cameraZoom`. Now the rig takes them at the start (`CameraRig::keep`) and gives back what the keys and the

@@ -144,6 +144,15 @@ pub enum ObjectKind {
     Tree,
 }
 
+/// Which part of which top-crush car an object is (its SIT group), and the most of its height a cab can lose (omc-rules
+/// `car_crush::crush_most`, by its two models' heights as the simulation has them; 0 for a body).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrushPart {
+    pub car: usize,
+    pub cab: bool,
+    pub most: f64,
+}
+
 /// A model placed in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedObject {
@@ -159,8 +168,8 @@ pub struct PlacedObject {
     pub forest: bool,
     /// Moved by the simulation (a mover, a path's object): drawn by itself.
     pub moving: bool,
-    /// A top-crush car's cab (its group): shown by how far it is crushed.
-    pub crush_car: Option<i64>,
+    /// A top-crush car's body or cab: the cab is shown by how far it is crushed.
+    pub crush: Option<CrushPart>,
     /// An animated model's time a frame (4x4 Evolution's `timePerFrame`).
     pub frame_seconds: Option<f64>,
     /// A 4x4 Evolution tree's far card: its model and matrix.
@@ -331,6 +340,8 @@ pub struct TruckRender {
     /// origin): where 4x42.exe's Hood view sits (OMC only, user 2026-12-14; omc-rules `cameras::evo_hood_eye`). None
     /// for the other games' trucks.
     pub driver_head: Option<[f64; 3]>,
+    /// An Evolution vehicle's engine, for its counters (`omc_rules::evo_engine`).
+    pub evo_engine: Option<omc_rules::evo_engine::Engine>,
     /// A destructible truck's parts (`.TR2`), in the manifest's order; empty for any other.
     pub destructible: Vec<DestructiblePart>,
     /// The flags it flies (`.TR2`): those with their picture and their place.

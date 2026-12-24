@@ -1563,7 +1563,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
     // object): its placements that share a pose (the same frame time and crush car) share one copy of its vertices,
     // posed each frame (omc-render `keyframed`).
     let animated = |m: &Model| m.keyframes.len() > 1;
-    let mut posed: HashMap<(usize, bool, String, u64, Option<i64>), usize> = HashMap::new();
+    let mut posed: HashMap<(usize, bool, String, u64, Option<usize>), usize> = HashMap::new();
     for o in r.objects.iter().filter(|o| !o.forest || r.models.get(o.model).is_some_and(animated)) {
         let Some(model) = r.models.get(o.model) else {
             continue;
@@ -1573,7 +1573,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let tilt = o.tilt.filter(|_| o.billboard);
         let tilt_key = tilt.as_ref().map(tilt_key).unwrap_or_default();
         let k = if animated(model) {
-            let key = (o.model, o.billboard, tilt_key.clone(), o.frame_seconds.map_or(0, f64::to_bits), o.crush_car);
+            let key = (o.model, o.billboard, tilt_key.clone(), o.frame_seconds.map_or(0, f64::to_bits), o.crush.filter(|c| c.cab).map(|c| c.car));
             *posed.entry(key).or_insert_with(|| {
                 let mut m = morph_scene(&mut p, r, model, look, 0);
                 if let Some(t) = &tilt {
@@ -1584,7 +1584,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
                         tilt_points(&mut f.0, &mut f.1, t);
                     }
                 }
-                let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush_car: o.crush_car.and_then(|c| usize::try_from(c).ok()) };
+                let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush: o.crush.filter(|c| c.cab).map(|c| omc_render::keyframed::CrushedCab { car: c.car, most: c.most, frame_seconds: model.frame_seconds }), live: None };
                 scene.objects.push(PlacedModel { mesh: m.mesh, placements: Vec::new(), facing: o.billboard, keyframes: Some(keyframes) });
                 placed.entry((o.model, o.billboard, tilt_key)).or_insert(scene.objects.len() - 1);
                 scene.objects.len() - 1

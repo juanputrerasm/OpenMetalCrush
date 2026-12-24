@@ -599,6 +599,7 @@ impl OptionsPanel {
         toggle(ui, &t.s("Lens flare"), &mut s.sun_flare, Some(&t.s("With Smooth textures: the sun's flare across the screen. Off keeps the sun and moon")));
         toggle(ui, &t.s("Tire tracks"), &mut s.tire_tracks, None);
         toggle(ui, &t.s("Water splashes"), &mut s.water_splash, None);
+        toggle(ui, &t.s("Realistic car crushing"), &mut s.realistic_crush, Some(&t.s("Cars made to be driven over, such as the two in Arizona, dent where the tires press them, and throw glass, bits, dust and steam. Off, the game's own flattening. A sight only: the trucks drive the same. From the next race")));
         // OMC's own (user 2026-12-08): the trucks take the ground's muck and the weather's water (omc-rules truck_grime).
         toggle(ui, &t.s("Wet and dirty trucks"), &mut s.truck_grime, Some(&t.s("The wheels and the body pick up mud, dust and snow off the ground they run on, and get wet in the rain and in water; rain slowly rinses them, deep water washes them and they dry out of the rain. Not in OpenMTM2. From the next race")));
         let mut dust = dust_level(s);
@@ -1495,6 +1496,7 @@ impl OptionsPanel {
                     s.evo_grass = grass > 0;
                 }
                 toggle(ui, &t.s("Evo particles"), &mut s.evo_particles, h("4x4 Evolution tracks: the game's tire debris, in the ground's colour, by surface (gravel, grass, sand, mud, snow) from spinning and sliding tires, and the leaves on Autumn. From the next race").as_deref());
+                toggle(ui, &t.s("Evo engine counters"), &mut s.evo_engine_counters, h("4x4 Evolution vehicles: the engine's oil pressure, water temperature, fuel and boost over the drive mode, shown with the dashboard gauges. The games work none of them out, so the figures are OpenMTM2's own and for show: they never change how the vehicle drives").as_deref());
                 toggle(ui, &t.s("Evo AI life"), &mut s.evo_life, h("4x4 Evolution tracks: the game's AI life, four flocks of birds that follow the computer drivers' line, circle, land and take off when a truck comes near, as the game's ailife setting. From the next race").as_deref());
                 toggle(ui, &t.s("Evo forest"), &mut s.evo_forest, h("4x4 Evolution tracks without a vegetation file (the first game's): a forest generated over every tile its .TEX marks for trees, as 4x4 Evolution 2 does, from the track's own tree models. From the next race").as_deref());
                 slider_u32(ui, &t.s("Evo forest model distance"), &mut s.evo_forest_model_ft, EVO_FOREST_MODEL_FT_MIN, EVO_FOREST_MODEL_FT_MAX, EVO_FOREST_MODEL_FT_STEP, &|v| t.a("<<1>> ft", &[&v.to_string()]), h("4x4 Evolution tracks: how near the trees of a forest chunk are drawn as 3D models; farther ones are flat pictures. Farther looks better and costs frames. 512 ft is the default").as_deref());

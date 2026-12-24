@@ -117,10 +117,18 @@ fn emit(group: &SmfGroup, frame: &SmfFrame, bounds: Option<(&mut [f64; 3], &mut 
 /// Decode a model (`decodeSmfModel`): the model and, mesh by mesh, its material's flags. `None` when OpenPhotex
 /// refuses the file (the JS throws, and its callers take that as no model).
 pub fn decode_smf_model(bytes: &[u8], name: &str) -> Option<(Model, Vec<SmfMeshInfo>)> {
+    decode_smf_model_kept(bytes, name, &|_| true)
+}
+
+/// `decodeSmfModel` with its `keep`: groups left out by name (a truck's parts that are not fitted), unless that would
+/// leave nothing.
+pub fn decode_smf_model_kept(bytes: &[u8], name: &str, keep: &dyn Fn(&str) -> bool) -> Option<(Model, Vec<SmfMeshInfo>)> {
     let smf = parse_smf(bytes, name).ok()?;
     let usable: Vec<&SmfGroup> = smf.groups.iter().filter(|g| g.indices.len() >= 3 && !g.frames.is_empty()).collect();
     let preferred: Vec<&SmfGroup> = usable.iter().copied().filter(|g| g.visible && !g.lod_group).collect();
-    let groups = if preferred.is_empty() { usable } else { preferred };
+    let listed = if preferred.is_empty() { usable } else { preferred };
+    let kept: Vec<&SmfGroup> = listed.iter().copied().filter(|g| keep(&g.name)).collect();
+    let groups = if kept.is_empty() { listed } else { kept };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut texture_names: Vec<String> = Vec::new();
     let mut meshes = Vec::new();

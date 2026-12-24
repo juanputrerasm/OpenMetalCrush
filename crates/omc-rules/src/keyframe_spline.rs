@@ -33,6 +33,15 @@ pub fn keyframe_weights(clock: f64, frame_count: usize, frame_seconds: f64) -> V
 /// The frame time used when a control file gives none, seconds (`DEFAULT_FRAME_SECONDS`).
 pub const DEFAULT_FRAME_SECONDS: f64 = 1.0;
 
+/// A top-crush cab's frames' weights when it is crushed by `share` of the `most` it can be (`car_crush::crush_most`). The
+/// game (0x54ec00) does not run the frames from intact to flat: it sets the cab's own frame clock to the part of its height
+/// it has lost, a second for the whole, and plays the model there. The stock wreck can lose 0.4375 of it, where its flat
+/// frame weighs 0.41: the roof comes level with the body's top, not inside it (`crushWeights`).
+pub fn crush_weights(share: f64, most: f64, frames: usize, frame_seconds: Option<f64>) -> Vec<f64> {
+    let clock = share.clamp(0.0, 1.0) * most * (65535.0 / 65536.0);
+    keyframe_weights(clock, frames, frame_seconds.filter(|s| *s > 0.0).unwrap_or(DEFAULT_FRAME_SECONDS))
+}
+
 #[cfg(test)]
 mod tests {
     // tests/keyframes.test.mjs

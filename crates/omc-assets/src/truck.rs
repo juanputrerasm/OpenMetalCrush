@@ -467,6 +467,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             cockpit: None,
             missing,
             driver_head: None,
+            evo_engine: None,
             destructible,
             flags,
             engine_sounds,

@@ -14,7 +14,7 @@
 //! has no lamps.
 
 use crate::art::{load_art_texture, ArtOptions};
-use crate::evo_models::{decode_smf_model, load_evo_model_textures, stem_upper, SmfMeshInfo};
+use crate::evo_models::{decode_smf_model_kept, load_evo_model_textures, stem_upper, SmfMeshInfo};
 use crate::model::decode_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
@@ -22,7 +22,7 @@ use crate::render_data::{lamp_texture_key, Bounds, Model, ModelMesh, Texture, Tr
 use crate::truck::{BuiltTruck, TireSize, TruckSim};
 use openphotex::cpr::cmd::{cmd_face_triangles, cmd_wing_packages, parse_cpr_cmd, CMD_NORMAL_SCALE, CMD_POSITION_SCALE, CMD_UV_SCALE};
 use openphotex::cpr::garage::cpr_default_setup;
-use openphotex::evo::parts::parse_evo_parts;
+use openphotex::evo::parts::{evo_fitted_groups, evo_group_drawn, parse_evo_parts};
 use openphotex::evo::trk::EVO_WHEEL_KEYS;
 use openphotex::pod::pod_path_title;
 use openphotex::truck::common::Vec3;
@@ -185,18 +185,23 @@ fn take_axle(body: &mut Model, info: &mut Vec<SmfMeshInfo>, is_axle: impl Fn(&st
 fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
     let bytes = view.read(&format!("TRUCK\\{file}")).ok().flatten()?;
     let Ok(TruckManifest::Evo(manifest)) = parse_truck_manifest(&bytes, Some(file)) else { return None };
-    let smf = |stem: &str| -> Option<(Model, Vec<SmfMeshInfo>)> {
+    let smf_kept = |stem: &str, keep: &dyn Fn(&str) -> bool| -> Option<(Model, Vec<SmfMeshInfo>)> {
         if stem.is_empty() {
             return None;
         }
         let data = view.read(&format!("MODELS\\{stem}.SMF")).ok().flatten()?;
-        decode_smf_model(&data, &format!("{stem}.SMF"))
+        decode_smf_model_kept(&data, &format!("{stem}.SMF"), keep)
     };
+    let smf = |stem: &str| smf_kept(stem, &|_| true);
     let base_spec = evo_spec_from_trk(&manifest);
+    // The body holds every part it could be sold with, a group each: only the game's own groups are drawn and those of
+    // the parts its TRK fits, which 4x4 Evolution 2's PARTS.POD names (foreign-truck-build.js; `0x5d43f0`, `0x5ea8e0`).
+    let mut part_groups = Vec::new();
     let (spec, lift_ft, tire_model_base) = if manifest.stock_parts.is_empty() {
         (base_spec, 0.0, None)
     } else {
         let parts = view.read("PARTS\\PARTS.TXT").ok().flatten().map(|b| parse_evo_parts(&b)).unwrap_or_default();
+        part_groups = evo_fitted_groups(&manifest.stock_parts, &parts);
         let r = apply_evo_parts(&base_spec, &manifest.stock_parts, &parts);
         (r.spec, r.lift_ft, r.tire_model_base)
     };
@@ -219,7 +224,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
                 decode_model(&data, &title, 1.0).and_then(some)
             })
     };
-    let (mut body, mut body_info) = smf(&stem_upper(manifest.truck_model_base_name.as_deref().unwrap_or("")))?;
+    let (mut body, mut body_info) = smf_kept(&stem_upper(manifest.truck_model_base_name.as_deref().unwrap_or("")), &|g| evo_group_drawn(g, &part_groups))?;
     if body.meshes.is_empty() {
         return None;
     }
@@ -288,6 +293,15 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         missing.push(format!("MODELS\\{tire_base}16L.SMF"));
     }
     missing.sort();
+    let aspiration = match manifest.specs.get("eng.aspiration") {
+        Some(openphotex::evo::trk::EvoTrkSpec::Number(n)) => *n,
+        _ => 0.0,
+    };
+    let evo_engine = omc_rules::evo_engine::Engine {
+        redline: spec.redline,
+        torque_table: spec.torque_table.clone(),
+        induction: omc_rules::evo_engine::induction_of(aspiration, &manifest.stock_parts),
+    };
     Some(BuiltTruck {
         sim: TruckSim { anchors: anchors.clone(), scrape_points: manifest.scrape_points.iter().map(xyz).collect(), tire: tire_ft, evo_spec: Some(spec), rest_hubs: None, game: Some(game.into()), parts: Vec::new() },
         render: TruckRender {
@@ -300,6 +314,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             missing,
             lights,
             driver_head: Some(evo_driver_head(&manifest)),
+            evo_engine: Some(evo_engine),
             ..Default::default()
         },
         textures,

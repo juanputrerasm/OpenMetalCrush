@@ -667,6 +667,9 @@ pub struct Settings {
     pub dust_effects: bool,
     pub tire_tracks: bool,
     pub water_splash: bool,
+    /// Top-crush cars dent where the tires press them and throw bits, dust and steam (`car_crush`, `crush_effects`;
+    /// OpenMTM2 `realisticCrush`); off, the game's two-frame model.
+    pub realistic_crush: bool,
     /// OMC only (user, 2026-12-08; not in OpenMTM2): the trucks pick up mud, dust and snow off the ground they run on and
     /// get wet in the rain and in water (`truck_grime`). On by default; off in the classic presets.
     pub truck_grime: bool,
@@ -749,6 +752,8 @@ pub struct Settings {
     pub backdrops: bool,
     pub sun_flare: bool,
     pub evo_particles: bool,
+    /// A 4x4 Evolution vehicle's oil, water, fuel and boost over its drive mode (`evo_engine`; the port's own figures).
+    pub evo_engine_counters: bool,
     pub evo_forest: bool,
     /// How near a 4x4 Evolution forest chunk's nearest edge must be for its trees to be drawn as models, feet; beyond
     /// it they are flat pictures (cards). 512 was the fixed distance (`FOREST_MODEL_FT`); user 2026-12-15.
@@ -943,6 +948,7 @@ impl Default for Settings {
             dust_effects: true,
             tire_tracks: true,
             water_splash: true,
+            realistic_crush: true,
             truck_grime: true,
             water_reflections: false,
             truck_reflections: false,
@@ -991,6 +997,7 @@ impl Default for Settings {
             backdrops: false,
             sun_flare: true,
             evo_particles: true,
+            evo_engine_counters: true,
             evo_forest: true,
             evo_forest_model_ft: EVO_FOREST_MODEL_FT,
             evo_life: true,

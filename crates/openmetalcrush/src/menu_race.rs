@@ -278,6 +278,8 @@ pub fn build_with(
     if !settings.cp4_shadow_shells {
         adapted.scene.shadow_shells.clear();
     }
+    // Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
+    let crushed = settings.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
@@ -346,9 +348,11 @@ pub fn build_with(
         sky_average: adapted.sky_average,
         ambience: adapted.ambience.clone(),
         filtered: look == Look::Enhanced,
+        crushed,
         terrain,
         ground,
         seats,
+        evo_engines: build.render.trucks.iter().map(|t| t.evo_engine.clone()).collect(),
         hood_eyes: build.render.trucks.iter().map(|t| t.driver_head.map(omc_rules::cameras::evo_hood_eye)).collect(),
         straights,
         checkpoints,

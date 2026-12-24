@@ -188,6 +188,11 @@ fn num(v: &Value, k: &str) -> Option<f64> {
     v.get(k).and_then(Value::as_f64)
 }
 
+/// A flat shard's matrix in the scene: where it is (game feet), how it is turned and its width and height.
+pub fn shard_matrix(pos: [f64; 3], angle: [f64; 3], size: [f64; 2]) -> [f32; 16] {
+    scene_matrix(pos, angle, Vec3::new(size[0] as f32, size[1] as f32, 1.0)).to_cols_array()
+}
+
 fn scene_matrix(pos: [f64; 3], angle: [f64; 3], scale: Vec3) -> Mat4 {
     // three.js `Object3D`: position (z mirrored), rotation Euler XYZ, scale.
     let q = Quat::from_euler(EulerRot::XYZ, angle[0] as f32, angle[1] as f32, angle[2] as f32);

@@ -67,6 +67,7 @@ pub struct TruckFrame {
     /// Evo physics: the transfer case, 0 2WD, 1 4WD High, 2 4WD Low (`snapshot` `transfer`; None under the others).
     pub transfer: Option<i32>,
     pub rpm: f64,
+    pub throttle: f64,
     /// Rear brake pressure (a brake lamp lights above `truck_lights::BRAKE_ON`).
     pub brake_rear: f64,
     /// The recovery helicopter, while one flies for this truck (omc-sim `heli_flight`).
@@ -355,6 +356,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 gears: p.current.gears,
                 transfer: p.current.transfer,
                 rpm: p.current.rpm,
+                throttle: p.current.throttle,
                 brake_rear: p.current.brake_rear,
                 previous_heli: p.previous.heli,
                 heli: p.current.heli,

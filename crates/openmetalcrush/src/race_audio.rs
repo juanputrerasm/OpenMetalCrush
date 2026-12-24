@@ -237,6 +237,19 @@ impl GameSound {
         }
     }
 
+    /// A top-crush car crushed, heard from where it is: in a film dry, as its trucks are; in the race with its echoes and
+    /// lower from under water, as an object struck is (`TruckEvent::Hit`).
+    pub fn crunch(&mut self, c: &omc_rules::crush_effects::Crunch, film: bool) {
+        let name = omc_rules::crush_effects::CRUNCH_SOUND;
+        if film {
+            self.audio.play(name, &PlayOptions::gain(c.gain).rate(c.rate).at(Some(c.pos)).tag(omc_audio::mixer::TAG_REPLAY));
+        } else if let Some(r) = self.race.as_ref() {
+            let (under, echo) = (r.source_under(c.pos), r.echo_of(c.pos));
+            let mix = omc_rules::sound_model::underwater_mix(under, r.listener_under);
+            self.audio.play(name, &PlayOptions::gain(c.gain * mix.gain).rate(c.rate * mix.rate).at(Some(c.pos)).echo(&echo).tag(TAG_RACE));
+        }
+    }
+
     /// The race's instant replay plays over it: the race's trucks are hushed until it closes.
     pub fn mute_race_trucks(&mut self, on: bool) {
         if let Some(r) = self.race.as_mut() {
@@ -401,6 +414,12 @@ impl AppAudio {
         }
     }
 
+    /// A top-crush car crushed (OpenMTM2 world-audio.js `crunch`), in the race or in a replay's `film`.
+    pub fn crunch(&mut self, c: &omc_rules::crush_effects::Crunch, film: bool) {
+        let Some(s) = self.sound.as_mut() else { return };
+        s.crunch(c, film);
+    }
+
     pub fn horn(&mut self, pos: [f64; 3]) {
         if let Some(s) = self.sound.as_mut() {
             s.horn(pos);
@@ -440,6 +459,9 @@ impl AppAudio {
         if let (Some(r), Some(s)) = (self.replay.as_mut(), self.sound.as_mut()) {
             let own = s.settings.truck_engine_sounds;
             r.hear(&mut s.audio, film, own);
+        }
+        for c in &film.crunches {
+            self.crunch(c, true);
         }
         if film.thunder {
             self.thunder();

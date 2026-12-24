@@ -38,6 +38,7 @@ mod race_effects;
 mod race_hud;
 mod race_looks;
 mod race_mode;
+mod crushed_cars;
 mod race_scene;
 mod race_net;
 mod race_settings;
@@ -98,10 +99,12 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         sky_average: omc_render::fog::sky_average(&[]),
         ambience: None,
         filtered: false,
+        crushed: None,
         terrain,
         ground: None,
         seats: Vec::new(),
         hood_eyes: Vec::new(),
+        evo_engines: Vec::new(),
         straights,
         checkpoints,
         weather,

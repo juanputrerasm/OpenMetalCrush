@@ -11,7 +11,7 @@
 //! once a pose instead of once a vertex drawn.
 
 use bytemuck::{Pod, Zeroable};
-use omc_rules::keyframe_spline::{keyframe_weights, DEFAULT_FRAME_SECONDS};
+use omc_rules::keyframe_spline::{crush_weights, keyframe_weights, DEFAULT_FRAME_SECONDS};
 
 /// A placed model's frames, as the scene hands them over: each frame's positions and normals in the scene mesh's
 /// vertex order (frame 0 the mesh's own), with what poses it.
@@ -22,7 +22,18 @@ pub struct Keyframes {
     /// `None` for the rest, which take the defaults below, not the model's control file (see `pose`).
     pub frame_seconds: Option<f64>,
     /// A top-crush car's cab (`crushCar`): it stands at its car's crush, not played in time.
-    pub crush_car: Option<usize>,
+    pub crush: Option<CrushedCab>,
+    /// A model whose vertices are given as it changes (Options, "Realistic car crushing"): its number for
+    /// `Keyframed::set_live`. Its two frames are the model as it was and as it now is.
+    pub live: Option<u32>,
+}
+
+/// A top-crush car's cab: its car, the most of its height it can lose, and its control file's time a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrushedCab {
+    pub car: usize,
+    pub most: f64,
+    pub frame_seconds: Option<f64>,
 }
 
 /// The time a frame of the morphing loop when the placement gives none (`mesh.userData.frameSeconds || 0.5`).
@@ -30,36 +41,27 @@ pub const LOOP_FRAME_SECONDS: f64 = 0.5;
 /// The frames CP4's keyframed shapes take from a model (`keyframedOnClock`: `Math.min(n, 16)`).
 pub const CLOCK_FRAMES: usize = 16;
 
-/// Where a top-crush cab stands among its `frames` (0 intact, the last flat) when crushed by `share` of the most it can
-/// be (`crushFrame`).
-pub fn crush_frame(share: f64, frames: usize) -> f64 {
-    share.clamp(0.0, 1.0) * (frames as f64 - 1.0)
-}
-
 /// Each frame's weight this frame (`updateTrackWorld`'s `parts.morphing` loop): frame 0 is the mesh, which takes what
 /// the morph targets leave of 1 (three.js's `morphTargetBaseInfluence`).
 ///
-/// - A top-crush cab: the two frames either side of its crush (`crushFrame`), `crush[car]` (0 before any).
+/// - A top-crush cab: the game's spline at its crush (`crush_weights`), `crush[car]` (0 before any).
 /// - With the session's race clock (`keyframedOnClock`, `clock` finite: the CommPatch4 physics with keyframed
 ///   collision): the game's spline through the first `CLOCK_FRAMES` frames at the placement's frame time or
 ///   `DEFAULT_FRAME_SECONDS`.
 /// - Otherwise the loop on the world's `time`: straight between a frame and the next at the placement's frame time or
 ///   `LOOP_FRAME_SECONDS`, the last running into frame 0.
 ///
-/// As OpenMTM2's race world draws them: the model's own frame time (its control file's) is not read in any of the
-/// three (docs/OPENMTM2_BUGS.md).
-pub fn pose(frame_count: usize, frame_seconds: Option<f64>, crush_car: Option<usize>, time: f64, clock: Option<f64>, crush: &[f64]) -> Vec<f64> {
+/// As OpenMTM2's race world draws them: the model's own frame time (its control file's) is read for a cab alone
+/// (docs/OPENMTM2_BUGS.md).
+pub fn pose(frame_count: usize, frame_seconds: Option<f64>, cab: Option<CrushedCab>, time: f64, clock: Option<f64>, crush: &[f64]) -> Vec<f64> {
     let n = frame_count;
     let mut w = vec![0.0; n];
     if n == 0 {
         return w;
     }
     let own = frame_seconds.filter(|s| *s > 0.0);
-    if let Some(car) = crush_car {
-        let at = crush_frame(crush.get(car).copied().unwrap_or(0.0), n);
-        for (k, x) in w.iter_mut().enumerate().skip(1) {
-            *x = (1.0 - (at - k as f64).abs()).max(0.0);
-        }
+    if let Some(cab) = cab {
+        w = crush_weights(crush.get(cab.car).copied().unwrap_or(0.0), cab.most, n, cab.frame_seconds);
     } else if let Some(clock) = clock.filter(|c| c.is_finite()) {
         let frames = n.min(CLOCK_FRAMES);
         let s = keyframe_weights(clock, frames, own.unwrap_or(DEFAULT_FRAME_SECONDS));
@@ -114,7 +116,10 @@ const WORKGROUP: u32 = 64;
 struct Group {
     frame_count: usize,
     frame_seconds: Option<f64>,
-    crush_car: Option<usize>,
+    crush: Option<CrushedCab>,
+    /// Its number for `set_live`, and whether it was given vertices since the last blend.
+    live: Option<u32>,
+    given: bool,
     vertices: u32,
     bind: wgpu::BindGroup,
     gpu: PoseGpu,
@@ -127,6 +132,7 @@ struct Group {
 pub struct Keyframed {
     groups: Vec<Group>,
     pipeline: wgpu::ComputePipeline,
+    frames: wgpu::Buffer,
     poses: wgpu::Buffer,
     time: f64,
     clock: Option<f64>,
@@ -180,7 +186,7 @@ impl Keyframed {
         if kept.is_empty() {
             return Ok(None);
         }
-        let frames = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("keyframed frames"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::STORAGE });
+        let frames = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("keyframed frames"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
         let poses = d.create_buffer(&wgpu::BufferDescriptor { label: Some("keyframed poses"), size: kept.len() as u64 * POSE_STRIDE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let entry = |binding: u32, ty: wgpu::BufferBindingType, dynamic: bool| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: dynamic, min_binding_size: None }, count: None };
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -214,7 +220,9 @@ impl Keyframed {
                 Group {
                     frame_count: k.frames.len(),
                     frame_seconds: k.frame_seconds,
-                    crush_car: k.crush_car,
+                    crush: k.crush,
+                    live: k.live,
+                    given: false,
                     vertices: m.vertices,
                     bind,
                     gpu: PoseGpu { mesh: [((start - offset) / 4) as u32, m.vertices, base, k.frames.len() as u32], frames: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] },
@@ -223,7 +231,7 @@ impl Keyframed {
             })
             .collect::<Vec<_>>();
         let bytes = (data.len() * 16) as u64 + groups.len() as u64 * POSE_STRIDE;
-        Ok(Some(Keyframed { groups, pipeline, poses, time: 0.0, clock: None, crush: Vec::new(), due: false, bytes }))
+        Ok(Some(Keyframed { groups, pipeline, frames, poses, time: 0.0, clock: None, crush: Vec::new(), due: false, bytes }))
     }
 
     /// The world's clock moves on by `dt` (`updateTrackWorld`: `animationTime += dt`); `clock` the session's race clock
@@ -238,14 +246,32 @@ impl Keyframed {
         }
     }
 
+    /// Live model `id`'s vertices as they now are (x, y, z each, in its mesh's order): drawn from the next frame on.
+    pub fn set_live(&mut self, q: &wgpu::Queue, id: u32, positions: &[f32], normals: &[f32]) {
+        let Some(g) = self.groups.iter_mut().find(|g| g.live == Some(id)) else { return };
+        let n = g.vertices as u64;
+        if positions.len() as u64 != n * 3 || normals.len() as u64 != n * 3 {
+            return;
+        }
+        // Its second frame: the positions after the first's, the normals after both frames' positions and the first's.
+        for (data, at) in [(positions, n), (normals, n * 3)] {
+            let v: Vec<[f32; 4]> = data.as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
+            q.write_buffer(&self.frames, (g.gpu.mesh[2] as u64 + at) * 16, bytemuck::cast_slice(&v));
+        }
+        g.given = true;
+    }
+
     /// The poses this frame: whether any changed (it then casts anew, as `invalidateIfMoved` redraws the shadows of
     /// the keyframed models while the clock runs).
     pub fn frame(&mut self, q: &wgpu::Queue) -> bool {
         let mut changed = false;
         for g in &mut self.groups {
-            let w = pose(g.frame_count, g.frame_seconds, g.crush_car, self.time, self.clock, &self.crush);
-            let now = four(&w);
-            if g.last != Some(now) {
+            let now = match (g.live, g.given, g.last) {
+                (Some(_), true, _) => ([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+                (Some(_), false, last) => last.unwrap_or(([0; 4], [1.0, 0.0, 0.0, 0.0])),
+                _ => four(&pose(g.frame_count, g.frame_seconds, g.crush, self.time, self.clock, &self.crush)),
+            };
+            if std::mem::take(&mut g.given) || g.last != Some(now) {
                 g.last = Some(now);
                 g.gpu.frames = now.0;
                 g.gpu.weights = now.1;
@@ -324,11 +350,14 @@ mod tests {
 
     #[test]
     fn a_crushed_cab_stands_at_its_crush() {
-        // 5 frames, crushed 60 %: 2.4 of the way, between frames 2 and 3.
-        let w = pose(5, None, Some(1), 9.0, Some(3.0), &[0.0, 0.6]);
-        assert!((w[2] - 0.6).abs() < 1e-12 && (w[3] - 0.4).abs() < 1e-12 && w[0].abs() < 1e-12);
+        // The stock wreck, two frames of a second, crushed as far as it goes: 0.4375 of its height, where the flat frame
+        // weighs 0.407 and the roof (1.66 ft over the cab's middle, 2.34 ft under it when flat) is level with the body.
+        let cab = |car| Some(CrushedCab { car, most: 0.4375, frame_seconds: Some(1.0) });
+        let w = pose(2, None, cab(1), 9.0, Some(3.0), &[0.0, 1.0]);
+        assert!((w[1] - 0.407).abs() < 1e-3 && (sum(&w) - 1.0).abs() < 1e-6);
+        assert!((1.664 * w[0] - 2.336 * w[1] - 0.03).abs() < 0.01);
         // No crush yet: intact.
-        let w = pose(5, None, Some(3), 9.0, None, &[0.5]);
+        let w = pose(2, None, cab(3), 9.0, None, &[0.5]);
         assert!((w[0] - 1.0).abs() < 1e-12);
     }
 

@@ -256,6 +256,9 @@ pub struct ReplayScene<'a> {
     pub fx_ground: crate::race_effects::GroundState,
     /// Options' Free mouse look (`replayFreeLook`), for the bar's box.
     pub free_look: bool,
+    /// The film's top-crush cars (`crushed_cars`), and the mode's dressing their bits are drawn with.
+    pub crushed: Option<&'a mut crate::crushed_cars::CrushedScene>,
+    pub still: omc_render::extensions::gpu::ExtensionFrame,
 }
 
 #[allow(dead_code)] // read by `ReplayAudio::hear`, which race_audio's mixer drives
@@ -271,6 +274,8 @@ pub struct FilmFrame {
     pub positions: Vec<[f64; 3]>,
     /// Lightning struck this frame while the film plays forward (replay.js `onLightning`): the thunder.
     pub thunder: bool,
+    /// The top-crush cars' crunches.
+    pub crunches: Vec<omc_rules::crush_effects::Crunch>,
 }
 
 /// The playback screen (replay.js `mount`).
@@ -287,6 +292,8 @@ pub struct ReplayView {
     rate: f64,
     playing: bool,
     film_clock: Option<f64>,
+    /// The film's clock when its top-crush cars were last drawn.
+    crush_clock: f64,
     draw_anchor: Option<[f64; 3]>,
     sound: ReplaySound,
     gates: ReplayGates,
@@ -377,6 +384,7 @@ impl ReplayView {
             rate: 1.0,
             playing: true,
             film_clock: None,
+            crush_clock: 0.0,
             draw_anchor: None,
             sound: ReplaySound::new(vec![2.75; n]),
             gates: ReplayGates::new(gates.to_vec()),
@@ -793,6 +801,36 @@ impl ReplayView {
             passed = self.gates.pass(&sim_positions).get(target).copied().flatten();
         }
 
+        // The top-crush cars under the film's trucks (replay.js `crushedCars`): back in the film they are whole again, but
+        // for what it says of them, and nothing flies unless it plays forward.
+        let mut crunches = Vec::new();
+        let mut crush_sparks = Vec::new();
+        if let Some(cars) = s.crushed {
+            if self.clock < self.crush_clock - 1e-3 {
+                cars.reset();
+            }
+            self.crush_clock = self.clock;
+            let trucks = crate::crushed_cars::trucks_of(poses.iter().map(Option::as_ref), &self.slot_models, s.trucks, s.seats);
+            let from = poses.get(target).copied().flatten().map(|p| p.pos);
+            let floor = |x: f64, z: f64, _y: f64| s.ground.map_or_else(|| s.terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0), |g| g.ground_at(x, z));
+            let out = cars.frame(
+                &mut *s.renderer,
+                &omc_rules::crush_effects::CrushFrame {
+                    dt: if jumped { 0.0 } else { film_dt },
+                    shares: state.crush.as_deref().unwrap_or(&[]),
+                    trucks: &trucks,
+                    near: &|p| omc_render::frame::nearest_copy(p, from.unwrap_or(p), w),
+                    floor_at: &floor,
+                },
+                omc_rules::weather::weather_look(s.weather).light,
+            );
+            (crunches, crush_sparks) = (out.sounds, out.sparks);
+            let mut frame = s.still;
+            frame.lit.extend_from_slice(&cars.extra.lit);
+            frame.sprites.extend_from_slice(&cars.extra.sprites);
+            s.renderer.upload_extension_scene(&frame);
+        }
+
         let trucks: Vec<TruckDraw> =
             poses.iter().enumerate().filter_map(|(i, p)| p.map(|pose| TruckDraw { model: self.slot_models.get(i).copied().unwrap_or(0), pose })).collect();
         self.flags.update(poses.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))).enumerate().map(|(at, (i, p))| (i, at, p)), &self.slot_models, s.trucks, &self.bodies, camera.position, None, film_dt);
@@ -896,6 +934,14 @@ impl ReplayView {
             if let Some(fx) = self.classic.as_mut() {
                 fx.frame(fx_dt, &trucks, s.flags, s.terrain, camera.position, 1.0);
             }
+            for c in &crush_sparks {
+                if let Some(fx) = self.effects.as_mut() {
+                    fx.touch(c.truck, c.pos, c.steps, c.force, c.speed, s.flags, true, s.terrain, &|_, _| None);
+                }
+                if let Some(fx) = self.classic.as_mut() {
+                    fx.touch(c.truck, c.pos, c.steps, c.force, c.speed, s.flags, true);
+                }
+            }
             // Where a hull point is down on the ground while the truck moves, it scrapes (game/replay-effects.js).
             if fx_dt > 0.0 {
                 self.hull_last.resize(n, Default::default());
@@ -978,7 +1024,7 @@ impl ReplayView {
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();
-        FilmFrame { sounds, passed, camera, dt: film_dt, forward, positions, thunder }
+        FilmFrame { sounds, passed, camera, dt: film_dt, forward, positions, thunder, crunches }
     }
 
     /// The view announced as the replay opens (replay.js's last step, `announceView()`).

@@ -1517,7 +1517,7 @@ fn cab_bound(cab: &SceneMesh) -> (Vec3, f32) {
 impl Renderer {
     /// Draws the 3D cockpit into its own map of the sun (`shadows::cab_fit`) and returns its light; None on a track
     /// without one. Every solid face casts from both sides: the roof's looks down, away from the sun.
-    pub(crate) fn draw_cab_shadow(&self, enc: &mut wgpu::CommandEncoder, t: &Track, to_sun: Vec3, (center, radius): (Vec3, f32), draws: &[(&Draw, u32)], stats: &mut FrameStats) -> Option<crate::shadows::CabFit> {
+    pub(super) fn draw_cab_shadow(&self, enc: &mut wgpu::CommandEncoder, t: &Track, to_sun: Vec3, (center, radius): (Vec3, f32), draws: &[(&Draw, u32)], stats: &mut FrameStats) -> Option<crate::shadows::CabFit> {
         use crate::shadows::{self, CasterUniform, CASTER_STRIDE, MODE_TRUCK, SLOT_CAB};
         let sh = &t.shadows;
         let layer = sh.cab_layer?;

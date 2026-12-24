@@ -173,6 +173,8 @@ pub struct HudState<'a> {
     /// The player's transfer case for the indicator over the gear strip (race.js `driveHud`): Some only for a 4x4
     /// Evolution vehicle under Evo physics, out of the free camera.
     pub drive: Option<i32>,
+    /// The player's Evolution vehicle's engine counters over that, with the gauges (race.js `engineHuds`).
+    pub engine: Option<&'a omc_rules::evo_engine::Figures>,
     pub steer: f64,
     /// The view: 0 is the cockpit.
     pub view: u32,
@@ -294,6 +296,7 @@ impl RaceHud {
             let gauges_on = overlay_gauges_visible(s.flying, s.cockpit3d, cockpit_view, s.cockpit_mode, has_2d, s.settings.dashboard);
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
+                engine_hud(&mut c, &art, s, text_scale);
             }
             drive_hud(&mut c, &art, s, text_scale);
             // The finder in every view while the cockpit art is loaded (race.js `cockpit.setFinder`, the `.race-finder`
@@ -361,6 +364,7 @@ impl RaceHud {
             instruments_on: false,
             gears: 0,
             drive: None,
+            engine: None,
             steer: 0.0,
             view: l.view,
             cockpit_mode: 0,
@@ -885,6 +889,11 @@ fn timing_board(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     panel.draw(c, font, &rows, x, y);
 }
 
+/// Each engine board's width in font pixels, and the gap between them in 640 x 480 ones (race.js `ENGINE_BOARD_W`,
+/// `ENGINE_BOARD_GAP`).
+const ENGINE_BOARD_W: f64 = 118.0;
+const ENGINE_BOARD_GAP: f64 = 12.0;
+
 /// 4x4 Evolution's transfer case, as race.js names it (`DRIVE_MODES`): 0 2WD, 1 4WD High, 2 4WD Low.
 pub(crate) const DRIVE_MODES: [&str; 3] = ["2WD", "4WD High", "4WD Low"];
 
@@ -902,6 +911,21 @@ fn drive_hud(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let (w, h) = c_size(c);
     let [pw, _] = panel.size(font, &rows);
     panel.draw(c, font, &rows, ((w - pw) / 2.0).round(), (436.0 * h / 480.0).round());
+}
+
+/// An Evolution vehicle's engine counters over its drive mode (race.js `engineHuds`): two boards of two rows side by
+/// side in the middle, their feet on the drive mode's top, so that no figure moves another.
+fn engine_hud(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
+    let (Some(f), Some(font)) = (s.engine, art.hud.as_deref()) else { return };
+    let row = |label: &str, value: &str| Row { label: (s.tr)(label), value: Some(value.into()), middle: None, label_color: None, value_pieces: None };
+    let boards = [[row("Oil", &f.oil), row("Fuel", &f.fuel)], [row("Water", &f.water), row("Boost", &f.boost)]];
+    let panel = Panel { width: ENGINE_BOARD_W, scale, row_height: None, fit: false, color: HUD_GREY };
+    let (w, h) = c_size(c);
+    let (middle, foot, gap) = ((w / 2.0).round(), (436.0 * h / 480.0).round(), (ENGINE_BOARD_GAP * h / 480.0 / 2.0).round());
+    for (i, rows) in boards.iter().enumerate() {
+        let [bw, bh] = panel.size(font, rows);
+        panel.draw(c, font, rows, if i == 0 { middle - gap - bw } else { middle + gap }, foot - bh);
+    }
 }
 
 /// The chase view's gauges (race-gauges.js `set`).
