@@ -167,10 +167,10 @@ struct DeckSlab {
 }
 
 impl CameraDecks {
-    pub fn new(grid: Option<omc_rules::ground_boxes::CoverTest>, boxes: &[openphotex_sim::mtm2::SimBox], width: f64) -> Self {
+    pub fn new(grid: Option<omc_rules::ground_boxes::CoverTest>, boxes: &[openphotex_sim::mtm2::SimBox], evo: &[openphotex_sim::mtm2::SimBox], width: f64) -> Self {
         // Thin, broad collision boxes can be bridge segments on older tracks.
         // Exclude loose props, walls, decorative boxes and mesh bounding boxes.
-        let slabs = boxes.iter().filter(|b| {
+        let slabs = boxes.iter().chain(evo).filter(|b| {
             b.mass == 0.0 && b.shape.is_none() && !matches!(b.box_type, 6..=9)
                 && b.half[0].min(b.half[2]) >= 6.0 && b.half[1] <= 4.0
                 && b.matrix[4] > 0.85 && b.vel == [0.0; 3]
@@ -200,5 +200,27 @@ impl CameraDecks {
             }
         }
         best.is_finite().then_some(best)
+    }
+}
+
+#[cfg(test)]
+mod deck_tests {
+    use super::CameraDecks;
+    use openphotex_sim::mtm2::create_box;
+
+    #[test]
+    fn evo_crossing_respects_both_road_levels_and_ignores_rails() {
+        let slab = |pos, size| create_box(&pos, &size, 0.0, &[0.0; 3]);
+        let scenery = [
+            slab([120.0, 98.0, 120.0], [42.0, 4.0, 200.0]),
+            slab([120.0, 62.0, 120.0], [240.0, 4.0, 42.0]),
+            slab([140.0, 102.0, 120.0], [2.0, 4.0, 200.0]),
+        ];
+        let decks = CameraDecks::new(None, &[], &scenery, 8192.0);
+        assert_eq!(decks.below(120.0, 120.0, 105.0, None), Some(100.0));
+        assert_eq!(decks.below(140.0, 120.0, 105.0, None), Some(100.0));
+        assert_eq!(decks.below(120.0, 120.0, 69.0, None), Some(64.0));
+        assert_eq!(decks.below(120.0, 120.0, 50.0, None), None);
+        assert_eq!(decks.below(120.0, 221.0, 105.0, None), None);
     }
 }

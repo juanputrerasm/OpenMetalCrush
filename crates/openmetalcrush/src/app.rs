@@ -415,7 +415,7 @@ impl App {
             evo: None,
             collision_boxes: Vec::new(),
             sight_boxes: Default::default(),
-            camera_decks: crate::race_ground::CameraDecks::new(race.sound.cover.clone(), &race.session.level_boxes, race.world_ft),
+            camera_decks: crate::race_ground::CameraDecks::new(race.sound.cover.clone(), &race.session.level_boxes, race.session.evo_static_scenery(), race.world_ft),
             ground: race.ground.clone(),
             seats: race.seats.clone(),
             hood_eyes: race.hood_eyes.clone(),
