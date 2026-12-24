@@ -514,11 +514,17 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         lighting: if m.emissive { Lighting::Unlit } else { lit },
         depth_bias: false,
         frames,
+        frame_seconds: m.frame_seconds,
         weather_shade: false,
         // Foliage (`foliage`): a leaf or a blade of grass lit from behind, in sixteenths.
         translucency: (m.translucency * 16.0).round().clamp(0.0, 16.0) as u8,
         ..Default::default()
     };
+    // A part drawn at an opacity (the helicopter's rotors) blends by it; its keyed texels, at none, are left out by that
+    // alone (`modelMaterial` `faint`).
+    if let (Some(o), None) = (m.opacity, &m.material) {
+        return Material { color: [plain.color[0], plain.color[1], plain.color[2], (o * 255.0).round() as u8], cutout: false, blended: true, ..plain };
+    }
     let use_pbr = p.pbr.is_some() && look != Look::Classic && !p.backdrop;
     let Some(rec) = &m.material else {
         if use_pbr && plain.lighting != Lighting::Unlit {
@@ -954,6 +960,14 @@ fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMe
         mat.depth_write = Some(false);
     }
     mesh
+}
+
+/// A gauge's face with the headlights on: its picture a little under full, out of the scene's light.
+fn light_gauge(mat: &mut Material) {
+    mat.lighting = Lighting::Unlit;
+    mat.color = [190, 190, 190, mat.color[3]];
+    mat.cp3 = None;
+    mat.pbr = None;
 }
 
 /// The headlight-on version of a 3D speedometer or tachometer needle. The needle is a separate model, so it
@@ -1534,13 +1548,16 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         scene.evo_life = Some(morph_scene(&mut p, r, model, look, omc_rules::evo_life::FLOCKS * omc_rules::evo_life::BIRDS));
     }
     // The recovery helicopter and the pterodactyl (render/heli-object.js), one of each a truck.
-    let airframe = r.heli.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
+    let heli = r.heli.and_then(|id| r.models.get(id));
+    // MTM2's HELI.BIN turns its own two rotors (a part of it runs through a texture cycle, `hasOwnRotors`).
+    let own_rotors = heli.is_some_and(|m| m.meshes.iter().any(|p| p.texture_frames.len() > 1));
+    let airframe = heli.map(|m| model_mesh(&mut p, r, m, look));
     let teryl = r.teryl.and_then(|id| r.models.get(id)).map(|m| (morph_scene(&mut p, r, m, look, r.trucks.len().max(1)), m.frame_seconds.unwrap_or(0.0)));
     // MTM2's blimp (race.js `createModelLibrary` of `build.blimp`); the race leaves it out where it has none.
     scene.blimp = r.blimp.and_then(|id| r.models.get(id)).map(|m| model_mesh(&mut p, r, m, look));
     if airframe.is_some() || teryl.is_some() {
         let (teryl, teryl_frame_seconds) = teryl.map_or((None, 0.0), |(t, s)| (Some(t), s));
-        scene.heli = Some(omc_render::heli::HeliScene { airframe, teryl, teryl_frame_seconds });
+        scene.heli = Some(omc_render::heli::HeliScene { airframe, own_rotors, teryl, teryl_frame_seconds });
     }
     // An animated model (`frameCount > 1`) is placed whether in the forest or not (`placeAnimatedObjects` walks every
     // object): its placements that share a pose (the same frame time and crush car) share one copy of its vertices,
@@ -1663,19 +1680,28 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
             for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
-                let name = model.meshes[i].texture_name.to_ascii_uppercase();
-                let stem = name.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("");
-                if matches!(stem, "CPD_SPEEDO" | "CPD_TACH") || auxiliary.get(k).copied().unwrap_or(false) {
-                    part.material.lighting = Lighting::Unlit;
-                    part.material.color = [190, 190, 190, part.material.color[3]];
-                    part.material.cp3 = None;
-                    part.material.pbr = None;
+                if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
+                    light_gauge(&mut part.material);
                 }
             }
         }
-        // Only the two instrument models have a lamp-on variant; the wheel and shifter are never changed.
-        let lit_needles = std::array::from_fn(|i| parts[i].as_ref().map(|(m, _)| lit_cockpit_needle(m)));
-        scene.cockpits.push(CockpitModel { cab, lit_cab, lit_needles, parts, gear_lamps, shift_light });
+        // The two needles shine; the wheel and the shifter only in the textures the layout's BACKLIT line names.
+        let mut lit_part = |model: &Option<omc_rules::cockpit3d::Part>| {
+            let backlit = l.backlit.as_deref().filter(|b| !b.is_empty())?;
+            let m = c.model(&model.as_ref()?.model)?;
+            let lit = |i: usize| omc_rules::cockpit3d::lit_gauge_texture(&m.meshes[i].texture_name, Some(backlit));
+            if !(0..m.meshes.len()).any(lit) {
+                return None;
+            }
+            let (mut mesh, order) = model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() });
+            for (part, _) in mesh.parts.iter_mut().zip(&order).filter(|(_, &i)| lit(i)) {
+                light_gauge(&mut part.material);
+            }
+            Some(mesh)
+        };
+        let [speedo, tach] = [&parts[0], &parts[1]].map(|n| n.as_ref().map(|(m, _)| lit_cockpit_needle(m)));
+        let lit_parts = [speedo, tach, lit_part(&l.wheel), lit_part(&l.shifter)];
+        scene.cockpits.push(CockpitModel { cab, lit_cab, lit_parts, parts, gear_lamps, shift_light });
     }
     // The drag tree's face (render/drag-tree-lamps.js): the layer every material drawn with TRLFACE.RAW samples, which
     // shines by itself; repainted as the tree runs.
@@ -2281,6 +2307,14 @@ mod tests {
         BinMaterial { id: 1, flags, reflectivity: 0.0, fresnel_bias: 0.0, fresnel_strength: 0.0, base_alpha: 0.5, spec_power: 32.0, emissive: 0.6, tint: [1.0, 0.0, 0.0], alpha_ref: 64, translucency: 0 }
     }
 
+    #[test]
+    fn a_part_at_an_opacity_blends_by_it() {
+        let mesh = ModelMesh { opacity: Some(64.0 / 255.0), cutout: true, double_sided: true, frame_seconds: 1.0 / 64.0, color: Some(0x00ff00), ..Default::default() };
+        let m = model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced);
+        assert_eq!((m.color[3], m.blended, m.cutout, m.double_sided, m.writes_depth()), (64, true, false, true, false));
+        assert_eq!(m.frame_seconds, 1.0 / 64.0);
+    }
+
     fn material_of(flags: u32) -> Material {
         let mesh = ModelMesh { material: Some(record(flags)), color: Some(0x00ff00), ..Default::default() };
         model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced)
@@ -2627,7 +2661,7 @@ mod collision_overlay_tests {
         let size_ft = Some([7.0, 3.0, 5.0]);
         let bounds = Some(Bounds { min: [-1.0; 3], max: [3.0, 5.0, 7.0] });
         let b = CollisionBox { size_ft, bounds, ..Default::default() };
-        let ramp = Ramp { position_ft: [0.0; 3], theta: 0.0, phi: 0.0, psi: 0.0, size_ft, mass: 0.0, bounds: None };
+        let ramp = Ramp { position_ft: [0.0; 3], theta: 0.0, phi: 0.0, psi: 0.0, size_ft, mass: 0.0, modern_ramp: None, bounds: None };
         let sim = TrackSim { boxes: vec![b], ramps: vec![ramp], ..Default::default() };
         let shapes = collision_boxes(&sim);
         let spans = shapes.iter().map(|b| [b.matrix[0], b.matrix[5], b.matrix[10]]).collect::<Vec<_>>();

@@ -225,6 +225,7 @@ mod tests {
 
     fn lamp_box(pos: [f64; 3], psi: f64, line: &str) -> SitBox {
         SitBox {
+            modern_ramp: None,
             position: pos,
             theta: 0.0,
             phi: 0.0,

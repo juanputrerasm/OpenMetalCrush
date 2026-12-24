@@ -59,6 +59,7 @@ use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, shape_tris, shape_usable, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
+use openphotex_sim::cp4::modern_ramp::{step_modern_ramps, ModernRampState};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
 use openphotex_sim::mtm2::truck::dynamics::probe_contacts;
@@ -1387,6 +1388,10 @@ pub struct Session {
     tide: Option<Tide>,
     tide_substeps: u32,
     tide_calls: u32,
+    /// CP4 beta 0.55's modern ramps (CP4_EXE_ANALYSIS.md 25.2): what each truck's ramps remember, empty on a level with
+    /// none, and the steps of the tick so far (they run once a physics tick).
+    modern_ramps: Vec<ModernRampState>,
+    modern_calls: u32,
     /// CP4 beta 0.54 hotfix 2's keyframed shapes (CP4_EXE_ANALYSIS.md 20.3): whether any model asked for one (the JS's
     /// `kfShapes.size`), the shapes built, the 16.16 clock they are posed at (0 at the start and a saved race's load, one
     /// tick more before each physics tick while the race runs), the steps of the tick so far, and the simulated time
@@ -2196,6 +2201,7 @@ impl Session {
             _ => None,
         };
         let tide_substeps = if cp4_model { substeps_n } else { 1 };
+        let modern_ramps = vec![ModernRampState::default(); if world.all_ramps.iter().any(|r| r.modern.is_some()) { trucks.len() } else { 0 }];
         let net_policy_cp4 = init.net.as_ref().and_then(|n| n.policy.as_deref()) == Some("cp4");
         if let Some(race) = race.as_mut() {
             // 4x4 Evolution 2's physics: a checkpoint counts driven through either way (EVO2_PHYSICS.md 12).
@@ -2462,6 +2468,8 @@ impl Session {
             tide,
             tide_substeps,
             tide_calls: 0,
+            modern_ramps,
+            modern_calls: 0,
             kf_any,
             kf_shapes: kf_list,
             surface_box_sources,
@@ -3732,6 +3740,9 @@ impl Session {
             t.previous.pos[2] += dz;
             t.wraps += 1;
         }
+        if !self.modern_ramps.is_empty() {
+            self.modern_ramp_step();
+        }
         if self.world.rules.crash_damage {
             for t in self.trucks.iter_mut() {
                 note_hull(t);
@@ -4767,6 +4778,27 @@ impl Session {
         // The bump stops' jolt, for a gamepad's rumble; only the MTM2 model reports it.
         t.snd.bottoming = max(t.snd.bottoming, t.state.bottoming);
         t.snd.splash = t.snd.splash || t.state.splash;
+    }
+
+    /// CP4 beta 0.55's modern ramps, once a physics tick after the contacts: with CP4's 10 ms substeps, once every
+    /// `tide_substeps` steps.
+    fn modern_ramp_step(&mut self) {
+        self.modern_calls += 1;
+        if self.modern_calls < self.tide_substeps {
+            return;
+        }
+        self.modern_calls = 0;
+        let w = &self.world;
+        let dt = w.step * self.tide_substeps as f64;
+        for (t, m) in self.trucks.iter_mut().zip(&mut self.modern_ramps) {
+            // A remote truck's flight is its owner's; a helicopter carries a lifted one. The Evo and CART models have
+            // their own state.
+            if t.remote || t.flight.is_some() || t.state.heli_timer > 0.0 || !matches!(t.model, TruckModel::Mtm2) {
+                *m = ModernRampState::default();
+                continue;
+            }
+            step_modern_ramps(m, &mut t.state, &t.params, &w.all_ramps, |x, z| w.ground.height(x, z), dt, w.world_ft);
+        }
     }
 
     /// Truck `i`'s post-step, on the ground its step had (on 4x4 Evolution's mesh ground, `post_step_below`).
@@ -6327,6 +6359,8 @@ impl Session {
             self.kf_calls = 0;
             self.pose_keyframed(0.0);
         }
+        self.modern_ramps.fill(ModernRampState::default());
+        self.modern_calls = 0;
         let Some(race) = self.race.as_mut() else { return false };
         if self.drag.is_some() {
             return false;

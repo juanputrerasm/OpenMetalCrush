@@ -69,6 +69,10 @@ pub struct ModelMesh {
     /// MRGL_TEXTURECYCLE: the frames the texture runs through (names, and their textures where loaded).
     pub texture_frames: Vec<String>,
     pub frame_textures: Vec<Option<TextureId>>,
+    /// How long each of them lasts, seconds; 0 where the record gives none.
+    pub frame_seconds: f32,
+    /// How much of the part is seen, where it is drawn at an opacity (MRGL_ZXFACETTMAP: the helicopter's rotors).
+    pub opacity: Option<f32>,
     /// 0xRRGGBB for a flat-coloured mesh.
     pub color: Option<u32>,
     /// Keyed transparency (alpha test).

@@ -1,6 +1,6 @@
 //! Monster Truck Madness 2's own network packets, as retail 2.00.42 sends them inside DirectPlay player messages
 //! (OpenMTM2 docs/MONSTER_EXE_ANALYSIS.md 14.2), and the Community Patch 3 and 4 layouts (docs/CP4_EXE_ANALYSIS.md 9).
-//! Ports OpenMTM2 `src/net/vendor/mtmnet/mtm2-packets.js`, generated from OpenMTM2 Server 0.4.4
+//! Ports OpenMTM2 `src/net/vendor/mtmnet/mtm2-packets.js`, generated from OpenMTM2 Server 0.4.5
 //! `protocol/mtm2-packets.js` (the same code; only the vendored copy's first line, the generated-from note, differs).
 //!
 //! Every packet starts with a 12-byte header: u8 type, 3 bytes of padding (sent as zero), u32 0, u32 the sender's DPID.
@@ -26,8 +26,10 @@ pub const MTM2_APPLICATION: &str = "{6CD1C6E0-96FB-11D1-A268-00A024F2C995}";
 pub const MTM2_NET_VERSION: u16 = 0x0201;
 /// Community Patch 3 (2.0.52.0), `CP3_NET_VERSION`. A version is `(build << 8) | revision`, a layout id.
 pub const CP3_NET_VERSION: u16 = 0x3400;
-/// CP4 2.0.52.4 (`CP4_NET_VERSION`), which adds packets 0x2a and 0x2b.
-pub const CP4_NET_VERSION: u16 = 0x3404;
+/// CP4 2.0.52.6 (`CP4_NET_VERSION`), beta 0.55 and its hotfixes: the same packets as 2.0.52.4.
+pub const CP4_NET_VERSION: u16 = 0x3406;
+/// CP4 2.0.52.4 (`CP4_054_NET_VERSION`), beta 0.54, which adds packets 0x2a and 0x2b; still read.
+pub const CP4_054_NET_VERSION: u16 = 0x3404;
 /// CP4 beta 0.52's layout id (`CP4_BETA_NET_VERSION`): 2.0.52.4's packets but 0x2a and 0x2b, read with CP4's profile.
 pub const CP4_BETA_NET_VERSION: u16 = 0x3402;
 /// The first Community Patch version (`CP_FIRST_VERSION`): build 52 (0x34), rev 0. From here up a version names a
@@ -215,7 +217,7 @@ impl fmt::Display for Profile {
 /// The profile for a version from a player's 0x03 (`profileForVersion`): CP3's or CP4's exactly, anything else retail's.
 pub fn profile_for_version(version: u16) -> Profile {
     match version {
-        CP4_NET_VERSION | CP4_BETA_NET_VERSION => Profile::Cp4,
+        CP4_NET_VERSION | CP4_054_NET_VERSION | CP4_BETA_NET_VERSION => Profile::Cp4,
         CP3_NET_VERSION => Profile::Cp3,
         _ => Profile::Retail,
     }
@@ -224,7 +226,7 @@ pub fn profile_for_version(version: u16) -> Profile {
 /// Whether a player's 0x03 version is one we have the layouts for (`knownVersion`): retail's (anything below
 /// [`CP_FIRST_VERSION`], which all share 2.00.42's packets), or CP3's or CP4's exactly.
 pub fn known_version(version: u16) -> bool {
-    version < CP_FIRST_VERSION || matches!(version, CP3_NET_VERSION | CP4_NET_VERSION | CP4_BETA_NET_VERSION)
+    version < CP_FIRST_VERSION || matches!(version, CP3_NET_VERSION | CP4_NET_VERSION | CP4_054_NET_VERSION | CP4_BETA_NET_VERSION)
 }
 
 /// The type of a packet kind by its name (`TYPES`), in any profile.

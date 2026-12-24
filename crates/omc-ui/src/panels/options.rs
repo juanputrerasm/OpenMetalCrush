@@ -1421,6 +1421,7 @@ impl OptionsPanel {
             }
             3 => {
                 toggle(ui, &t.s("3D cockpit"), &mut s.cockpit3d, h("Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race").as_deref());
+                toggle(ui, &t.s("Cockpit shadows"), &mut s.cockpit_shadows, h("Community Patch 4's cockpit shadows: in the 3D cockpit the roof and pillars throw the sun's shadow on the dash, and the cab goes dark under a bridge. Enhanced look only").as_deref());
                 choose(ui, "opt-cp4-coll", &t.s("CP4 collisions"), &mut s.cp4_collision, &[(Cp4Collision::Triangles, t.s("Triangles")), (Cp4Collision::Classic, t.s("Classic boxes"))], h("Under the CommPatch4 physics: props meet the trucks by their own shapes, as Community Patch 4 does, or by the boxes round them, as Monster Truck Madness 2 does. From the next race").as_deref());
                 toggle(
                     ui,

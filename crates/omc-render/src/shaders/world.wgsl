@@ -2,7 +2,7 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow_of}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_of, cab_sun}
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
 #endif
@@ -129,7 +129,7 @@ struct VertexIn {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     // Layer in the low 16 bits, the lamp (1 red, 2 green) in bits 16-17, cut-out in bit 18, lit in bit 19, smooth in
-    // bit 20, the texture cycle's frames in bits 21-25, the weather's shade over the classic ground in bit 26, CP4's
+    // bit 20, the texture cycle's number in bits 21-25, the weather's shade over the classic ground in bit 26, CP4's
     // foliage in sixteenths in bits 27-31.
     @location(3) flags: u32,
     @location(4) normal: vec3<f32>,
@@ -354,9 +354,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         discard;
     }
 #endif
-    // The texture cycle (track-scene.js `cycleTexture`, 15 frames a second): its frames in consecutive layers.
-    let frames = max((in.flags >> 21u) & 31u, 1u);
-    let layer = (in.flags & 0xffu) + u32(view.light.y) % frames;
+    // The texture cycle (track-scene.js `cycleTexture`): its frames in consecutive layers, the one it shows now.
+    let cycle = (in.flags >> 21u) & 31u;
+    let layer = (in.flags & 0xffu) + u32(view.cycles[cycle >> 2u][cycle & 3u]);
     // Subpixel differences of large world coordinates lose significant bits. For the cockpit use
     // the small eye-relative positions supplied by the vertex stage; their derivatives are world-oriented.
     let stable_cab = (in.inst_flags & 2u) != 0u && in.grime.y >= 1u && in.grime.y <= 5u && view.cab_enabled.x > 0.5;
@@ -553,6 +553,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & no_sun) == 0u {
             shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
+        }
+        // The 3D cockpit with cockpit shadows: the darker of the track's shadow and the cab's own, as Community Patch 4.
+        if (in.inst_flags & 2u) != 0u && view.cab_shadow.x != 0.0 && dot(n, view.sun.xyz) > 0.0 {
+            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_of(in.world, normalize(in.normal), in.depth, false));
         }
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;

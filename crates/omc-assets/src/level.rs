@@ -561,6 +561,7 @@ mod tests {
     fn sit_box(box_type: f64, moving: bool) -> SitBox {
         SitBox {
             position: [0.0; 3],
+            modern_ramp: None,
             theta: 0.0,
             phi: 0.0,
             psi: 0.0,

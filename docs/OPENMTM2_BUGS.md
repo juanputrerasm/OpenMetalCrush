@@ -348,6 +348,12 @@ keeps the art's places wherever the art has the control.
 - **Fixed in both games (2026-12-23):** any mass over 0 is dynamic, objects are drawn between steps, and the join is
   bridged under every computer driver. Tests here: `omc-assets` `light_objects.rs`, `evo_falling.rs`, `course_repair.rs`.
 
+### The race screen does not load, and the "cannot be loaded" report does not close (OpenMTM2 only)
+
+- **OpenMTM2:** `src/ui/screens/race.js` took `extensionTruckScale` from `race-loader.js`, which does not export it (it is
+  in `extensions/loader.js`), so no race could start; its load report's button called a `leave` that did not exist there.
+- **Fixed in OpenMTM2 (2026-12-23):** the import, and `leave` handed to the report. OMC never had either.
+
 ### A checkpoint passed one tick late counts as missed
 
 - **OpenMTM2:** `src/vendor/openphotex/sim/mtm2/race/race.js` (`testCheckpoint`: the detector, then the gate) as

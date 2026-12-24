@@ -212,6 +212,12 @@ Silent updates to v0.7.5, ported under the same version:
     `truck_parts`), so like those they are not on Time Attack's ghost and not in the rays' scene.
 - **A truck's own engine sounds (`.TR2`):** done, with the switch (`omc-audio` `truck`, `omc-rules` `sound_model`
   `EngineSounds`).
+- **CP4 beta 0.55 hotfix 3 (OpenMTM2's docs/CP4_EXE_ANALYSIS.md 25, not in a release yet):** done in both games: Modern
+  Ramps (`openphotex-sim` `cp4::modern_ramp`), Rumbles in tournaments (`omc-rules` `tournament`), cockpit shadows
+  (`omc-render` `shadows::cab_fit`), `BACKLIT`, the helicopter's own rotors and the network version 0x3406. Departures:
+  the cab's shadow map is also used with ray-traced sun shadows and in the headset, which OpenMTM2 has not.
+- **OMC features OpenMTM2 still lacks (2026-12-23):** hardware ray tracing (no browser has it), screen-space reflections,
+  temporal upscaling, the realistic sky, clouds and water, the PBR material layers, and Combine roof lights.
 
 ## OMC fixes to ported behaviour (2026-12-03)
 

@@ -3,8 +3,10 @@
 //! each per truck, hidden until a truck needs it, placed from the trucks' `heli` poses (omc-sim `heli_flight`) at the
 //! heading plus half a turn.
 //!
-//! HELI.BIN has the airframe only, so the port adds the rotors: a main rotor over the cabin and a tail rotor, turning
-//! fast, each with a faint disc for the blur. The airframe and the rotors are drawn with the trucks (their instances
+//! MTM2's HELI.BIN has its own two rotors, a front and a rear one: a see-through square each whose picture runs through
+//! ROTOR1 to ROTOR8 (MRGL_TEXTURECYCLE), drawn as the model has them. Only a helicopter with no such part (the free
+//! pack's) gets rotors from the port: a main one over the cabin and a tail rotor, turning fast, each with a faint disc
+//! for the blur. The airframe and the rotors are drawn with the trucks (their instances
 //! after the trucks'); the pterodactyl's wings by the morph drawer the AI life's birds use (evo_life.rs), its frames
 //! weighted by the game's spline (omc-rules `keyframe_spline`).
 
@@ -41,6 +43,8 @@ const DISC_SEGMENTS: u32 = 24;
 #[derive(Debug, Clone, Default)]
 pub struct HeliScene {
     pub airframe: Option<SceneMesh>,
+    /// The airframe's model has its rotors (`hasOwnRotors`): the port adds none.
+    pub own_rotors: bool,
     pub teryl: Option<crate::evo_life::EvoLifeScene>,
     /// TERYL.BIN's own frame time, seconds (`frameSeconds`).
     pub teryl_frame_seconds: f64,

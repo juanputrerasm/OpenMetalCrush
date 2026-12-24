@@ -13,7 +13,10 @@ use crate::render_data::{Bounds, Keyframe, Model, ModelMesh};
 use openphotex::model::bin::{mrglmat, parse_bin, BinKind, BinMaterial, BIN_UV_SCALE};
 use std::collections::HashMap;
 
-const CUTOUT_FACE_TYPES: [i32; 2] = [0x11, 0x33];
+const CUTOUT_FACE_TYPES: [i32; 3] = [0x11, 0x33, SEE_THROUGH_FACE_TYPE];
+/// MRGL_ZXFACETTMAP: drawn at the opacity in force; the engine culls by the stored normal, so one with none is seen from
+/// both sides (the helicopter's rotors; MONSTER_EXE_ANALYSIS.md 8.2b).
+const SEE_THROUGH_FACE_TYPE: i32 = 0x38;
 const FLAT_FACE_TYPE: i32 = 0x19;
 const SHINY_FACE_TYPE: i32 = 0x29;
 /// The crease beyond which faces do not share a smoothed normal (`SMOOTHING_CREASE_DEGREES`).
@@ -98,9 +101,14 @@ fn decode_model_with_precision(bytes: &[u8], name: &str, unit_scale: f64, full_p
             Some(f) if !flat && f.len() > 1 => Some(f.iter().map(|n| n.to_uppercase()).collect()),
             _ => None,
         };
+        // How long each frame lasts, the record's own (0 where it gives none).
+        let frame_seconds = frames.as_ref().and(face.texture_frame_seconds).unwrap_or(0.0) as f32;
         let shiny = !flat && face.opcode == SHINY_FACE_TYPE;
+        let see_through = !flat && face.opcode == SEE_THROUGH_FACE_TYPE;
+        let sheet = see_through && face.stored_normal == [0; 3];
+        let opacity = face.opacity.filter(|&o| see_through && o < 1.0).map(|o| o as f32);
         let key = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{frame_seconds}|{sheet}|{opacity:?}",
             if flat { format!("#{}", face.solid_color) } else if let Some(f) = &frames { f.join(",") } else { texture_name.clone() },
             if blended { "b" } else if cutout { "c" } else { "o" },
             face.material.map_or("-".into(), |m| m.to_string()),
@@ -115,13 +123,15 @@ fn decode_model_with_precision(bytes: &[u8], name: &str, unit_scale: f64, full_p
                     mesh: ModelMesh {
                         texture_name: if flat { String::new() } else { texture_name.clone() },
                         texture_frames: frames.clone().unwrap_or_default(),
+                        frame_seconds,
+                        opacity,
                         color: if flat { Some(face.solid_color as u32) } else { None },
                         cutout,
                         blended,
                         // A Community Patch 3 material's TWOSIDED draws both faces (track-scene.js `modelMaterial`:
                         // `side: flags & F.TWOSIDED ? DoubleSide : FrontSide`); a legacy face is one-sided. The flags are
                         // part of the group's key (the material's index), so the group shares them.
-                        double_sided: flags.is_some_and(|f| f & mrglmat::TWOSIDED != 0),
+                        double_sided: sheet || flags.is_some_and(|f| f & mrglmat::TWOSIDED != 0),
                         shiny,
                         emissive: material.as_ref().is_some_and(|m| m.flags & mrglmat::EMISSIVE != 0),
                         translucency: material.filter(|m| m.flags & mrglmat::LIT != 0).map_or(0.0, |m| (m.translucency as f32 / 65536.0).clamp(0.0, 1.0)),
@@ -441,6 +451,30 @@ mod tests {
         assert!(vertex_coord(753, scale, true) < vertex_coord(754, scale, true));
         assert!(vertex_coord(754, scale, true) < vertex_coord(755, scale, true));
         assert_eq!(vertex_coord(-755, scale, true), -vertex_coord(755, scale, true));
+    }
+
+    // OpenMTM2 tests/models.test.mjs, "a rotor's square".
+    #[test]
+    fn a_rotors_square_keeps_its_cycles_time_its_opacity_and_both_sides() {
+        let mut bytes: Vec<u8> = Vec::new();
+        let ints = |out: &mut Vec<u8>, v: &[i32]| v.iter().for_each(|w| out.extend(w.to_le_bytes()));
+        ints(&mut bytes, &[0x14, 65536, 2, 0, 4, 0, 0, 0, 2560, 0, 0, 2560, 0, 2560, 0, 0, 2560, 0x1d, 0, 2, 0, 0x400, 0, 0]);
+        for name in ["rotor1.raw", "rotor2.raw"] {
+            let mut field = [0u8; 32];
+            field[..name.len()].copy_from_slice(name.as_bytes());
+            bytes.extend(field);
+        }
+        ints(&mut bytes, &[0x3d, 0x4000]);
+        // One with a stored normal is culled by it, as the engine does.
+        for ny in [0, 65536] {
+            ints(&mut bytes, &[0x38, 4, 0, ny, 0, 0, 0, 0, 0, 1, 0xff0000, 0, 2, 0xff0000, 0xff0000, 3, 0, 0xff0000]);
+        }
+        ints(&mut bytes, &[0]);
+        let model = decode_model(&bytes, "HELI.BIN", 1.0).expect("a model");
+        assert_eq!(model.meshes.iter().map(|m| m.double_sided).collect::<Vec<_>>(), [true, false]);
+        let m = &model.meshes[0];
+        assert_eq!(m.texture_frames, ["ROTOR1.RAW", "ROTOR2.RAW"]);
+        assert_eq!((m.frame_seconds, m.opacity, m.cutout, m.blended), (1.0 / 64.0, Some(64.0 / 255.0), true, false));
     }
 
     #[test]

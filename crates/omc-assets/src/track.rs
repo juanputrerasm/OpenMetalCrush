@@ -1094,6 +1094,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 psi: b.psi,
                 size_ft: b.size_ft,
                 mass: b.mass,
+                modern_ramp: b.modern_ramp,
                 bounds: bounds_of.get(&name).copied().flatten(),
             })
         })
@@ -1743,6 +1744,7 @@ mod keepout_tests {
     fn sit_box(position_ft: Option<[f64; 3]>) -> SitBox {
         SitBox {
             position: [0.0; 3],
+            modern_ramp: None,
             theta: 0.0,
             phi: 0.0,
             psi: 0.0,
@@ -1812,7 +1814,7 @@ mod keepout_tests {
             ("BARN.BIN".to_string(), placed(4, false)),
             ("GONE.BIN".to_string(), placed(0, false)),
         ];
-        let ramps = vec![Ramp { position_ft: [1000.0, 12.0, 2000.0], theta: 0.0, phi: 0.0, psi: 0.0, size_ft: Some([60.0, 80.0, 10.0]), mass: 0.0, bounds: None }];
+        let ramps = vec![Ramp { position_ft: [1000.0, 12.0, 2000.0], theta: 0.0, phi: 0.0, psi: 0.0, size_ft: Some([60.0, 80.0, 10.0]), mass: 0.0, modern_ramp: None, bounds: None }];
         let keepouts = ground_keepouts(&objects, &boxes, &ramps, &mut |n| bounds(n), &|_, _| 12.0);
         assert_eq!(
             keepouts,

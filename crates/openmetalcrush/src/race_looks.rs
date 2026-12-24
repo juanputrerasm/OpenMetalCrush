@@ -225,6 +225,7 @@ pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
             cockpit: k,
             truck: cx.target,
             turns,
+            sun_shadows: cx.settings.cockpit_shadows,
             // The printed selector needs the selected row even if a separate lamp model is absent.
             // Custom layouts without a lamp have an empty draw for that row.
             gear_lamp: Some(lit),

@@ -811,7 +811,7 @@ impl Loader {
         let heli_parts = scene.heli.as_ref().map(|h| {
             let life = |dr: Draw| crate::evo_life::LifeDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
             let airframe = h.airframe.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-            let rotors = if airframe.is_empty() { (Vec::new(), Vec::new()) } else { (geo.add(&crate::heli::blade_mesh()), geo.add(&crate::heli::disc_mesh())) };
+            let rotors = if airframe.is_empty() || h.own_rotors { (Vec::new(), Vec::new()) } else { (geo.add(&crate::heli::blade_mesh()), geo.add(&crate::heli::disc_mesh())) };
             let teryl: Vec<crate::evo_life::LifeDraw> = h.teryl.as_ref().map(|t| geo.add(&t.mesh).into_iter().map(life).collect()).unwrap_or_default();
             (airframe, rotors, teryl)
         });
@@ -855,9 +855,10 @@ impl Loader {
             .cockpits
             .iter()
             .map(|c| LoadedCockpit {
+                bound: cab_bound(&c.cab),
                 cab: geo.add(&c.cab),
                 lit_cab: geo.add(&c.lit_cab),
-                lit_needles: std::array::from_fn(|i| c.lit_needles[i].as_ref().map(|m| geo.add(m))),
+                lit_parts: std::array::from_fn(|i| c.lit_parts[i].as_ref().map(|m| geo.add(m))),
                 parts: std::array::from_fn(|i| c.parts[i].as_ref().map(|(m, p)| (geo.add(m), Vec3::new(p[0] as f32, p[1] as f32, -p[2] as f32)))),
                 gear_lamps: std::array::from_fn(|i| geo.add(&c.gear_lamps[i])),
                 shift_light: geo.add(&c.shift_light),
@@ -972,11 +973,11 @@ impl Loader {
             }
             _ => None,
         };
-        let shadow_tex = |label: &str, size: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
-            *bytes += (size * size * 4) as u64 * CASCADES as u64;
+        let shadow_tex = |label: &str, size: u32, layers: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
+            *bytes += (size * size * 4) as u64 * layers as u64;
             d.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -988,12 +989,15 @@ impl Loader {
         // The cascades are drawn only where the sun's shadows are not traced (rt.rs).
         let shadows_on = scene.sun_shadows && !rt_shadows;
         let map_size = if shadows_on { MAP_SIZE } else { 1 };
+        // A 3D cockpit's own map: the layer after the cascades', or the only one where they are traced.
+        let cab_layer = (scene.sun_shadows && !scene.cockpits.is_empty()).then_some(if shadows_on { CASCADES } else { 0 });
         let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
-        let shadow_map = shadow_tex("sun shadow cascades", map_size, copy | wgpu::TextureUsages::RENDER_ATTACHMENT, &mut bytes);
-        let kept = shadow_tex("sun shadow kept copies", map_size, copy, &mut bytes);
+        let map_count = if shadows_on { CASCADES as u32 + cab_layer.is_some() as u32 } else { 1 };
+        let shadow_map = shadow_tex("sun shadow cascades", if cab_layer.is_some() { MAP_SIZE } else { map_size }, map_count, copy | wgpu::TextureUsages::RENDER_ATTACHMENT, &mut bytes);
+        let kept = shadow_tex("sun shadow kept copies", map_size, CASCADES as u32, copy, &mut bytes);
         let array_view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let (map_array, kept_array) = (array_view(&shadow_map), array_view(&kept));
-        let map_layers: Vec<wgpu::TextureView> = (0..CASCADES as u32)
+        let map_layers: Vec<wgpu::TextureView> = (0..map_count)
             .map(|i| {
                 shadow_map.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -1121,6 +1125,7 @@ impl Loader {
             enabled: shadows_on,
             map: shadow_map,
             map_layers,
+            cab_layer,
             kept,
             caster_buf,
             static_group: shadow_static_group,
@@ -1330,6 +1335,7 @@ impl Loader {
             heli,
             blimp,
             blimp_at: None,
+            cycles: std::mem::take(&mut geo.cycles),
             keyframed,
             collision: None,
             object_boxes,
@@ -1495,5 +1501,52 @@ impl Loader {
             }
             Err(e) => eprintln!("extension scene: {e}"),
         }
+    }
+}
+
+/// The middle of a cab's box and how far its corners are from it, feet.
+fn cab_bound(cab: &SceneMesh) -> (Vec3, f32) {
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for p in cab.positions.chunks_exact(3) {
+        lo = lo.min(Vec3::from_slice(p));
+        hi = hi.max(Vec3::from_slice(p));
+    }
+    if lo.x > hi.x { (Vec3::ZERO, 1.0) } else { ((lo + hi) / 2.0, (hi - lo).length() / 2.0) }
+}
+
+impl Renderer {
+    /// Draws the 3D cockpit into its own map of the sun (`shadows::cab_fit`) and returns its light; None on a track
+    /// without one. Every solid face casts from both sides: the roof's looks down, away from the sun.
+    pub(crate) fn draw_cab_shadow(&self, enc: &mut wgpu::CommandEncoder, t: &Track, to_sun: Vec3, (center, radius): (Vec3, f32), draws: &[(&Draw, u32)], stats: &mut FrameStats) -> Option<crate::shadows::CabFit> {
+        use crate::shadows::{self, CasterUniform, CASTER_STRIDE, MODE_TRUCK, SLOT_CAB};
+        let sh = &t.shadows;
+        let layer = sh.cab_layer?;
+        let fit = shadows::cab_fit(to_sun, center, radius);
+        let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [0.0, 1.0, 0.0, 0.0], mode: [0, layer as u32, MODE_TRUCK, 0], copies: [[0.0; 4]; 9] };
+        let at = SLOT_CAB as u64 * CASTER_STRIDE;
+        self.queue.write_buffer(&sh.caster_buf, at, bytemuck::bytes_of(&cu));
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cockpit shadows"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &sh.map_layers[layer],
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: self.timer.as_ref().and_then(|t| t.begin(crate::timing::SHADOWS)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_vertex_buffer(0, t.vertices.slice(..));
+        pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_pipeline(&self.pipelines.shadow_casters[1]);
+        pass.set_bind_group(0, &sh.truck_group, &[at as u32]);
+        for (dr, slot) in draws.iter().filter(|(dr, _)| !dr.key.blended && !dr.key.additive) {
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
+            stats.draw_calls += 1;
+            stats.triangles += (dr.index_count / 3) as u64;
+        }
+        Some(fit)
     }
 }

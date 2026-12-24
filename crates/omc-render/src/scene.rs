@@ -73,8 +73,10 @@ pub struct Material {
     pub lighting: Lighting,
     /// Drawn a little toward the eye (CPR's road over the ground it covers: `polygonOffsetUnits` -2).
     pub depth_bias: bool,
-    /// MRGL_TEXTURECYCLE: this many frames from `texture.layer` on, in consecutive layers, 15 a second.
+    /// MRGL_TEXTURECYCLE: this many frames from `texture.layer` on, in consecutive layers.
     pub frames: u8,
+    /// How long each of them lasts, seconds; 0 for a fifteenth.
+    pub frame_seconds: f32,
     /// The classic look's unlit ground and ground boxes: as bright as the weather's light lets it, lightning's too
     /// (weather-scene.js `applyLight`: their material's colour `min(1, k)`).
     pub weather_shade: bool,
@@ -264,6 +266,7 @@ impl Default for Material {
             lighting: Lighting::Unlit,
             depth_bias: false,
             frames: 1,
+            frame_seconds: 0.0,
             weather_shade: false,
             translucency: 0,
             alpha_ref: 0,
@@ -446,7 +449,8 @@ pub struct Beam {
 pub struct CockpitModel {
     pub cab: SceneMesh,
     pub lit_cab: SceneMesh,
-    pub lit_needles: [Option<SceneMesh>; 2],
+    /// The parts as drawn with the headlights on; `None` draws the part's own.
+    pub lit_parts: [Option<SceneMesh>; 4],
     pub parts: [Option<(SceneMesh, [f64; 3])>; 4],
     pub gear_lamps: [SceneMesh; 6],
     pub shift_light: SceneMesh,

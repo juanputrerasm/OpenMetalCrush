@@ -21,7 +21,7 @@ struct View {
     lamp_green: vec4<f32>,
     // The way to the sun (scene), and its strength in w.
     sun: vec4<f32>,
-    // x: the ambient light's strength; y: the texture cycles' frame (15 a second); z: the instances in a world copy; w: the
+    // x: the ambient light's strength; y: unused; z: the instances in a world copy; w: the
     // classic look's unlit ground's brightness by the weather's light.
     light: vec4<f32>,
     // The nine copies of the world (render/track-scene.js `WORLD_COPIES`): x, z offset in scene feet, w 1 when drawn.
@@ -33,6 +33,10 @@ struct View {
     shadow_normal_bias: vec4<f32>,
     shadow_depth_bias: vec4<f32>,
     shadow: vec4<f32>,
+    // The 3D cockpit's own map (shadows.rs `cab_fit`): its light's matrix; x 1 where the cab has one, y its normal
+    // offset (feet), z its depth bias, w its layer.
+    cab_shadow_matrix: mat4x4<f32>,
+    cab_shadow: vec4<f32>,
     // Natural light (render/light-rig.js, light.wgsl): the sun's colour times its strength, w 1 where the materials
     // apply the curve themselves; the hemisphere light's sky colour from above and ground colour from below.
     sun_light: vec4<f32>,
@@ -91,6 +95,8 @@ struct View {
     cab_relative: array<mat4x4<f32>, 5>,
     cab_clip: array<mat4x4<f32>, 5>,
     cab_enabled: vec4<f32>,
+    // Each texture cycle's frame now, four a vector, by its number in the vertices' flags (0: no cycle, always 0).
+    cycles: array<vec4<f32>, 8>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -200,6 +206,29 @@ fn cascade_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
         s = shadow_read(uv, i, z);
     }
     return mix(1.0, s, strength);
+}
+
+// How much of the sun reaches a point of the 3D cockpit past the cab itself (its own map, nine reads round the point),
+// `n` its face's normal: 1 without the map.
+fn cab_sun(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if view.cab_shadow.x == 0.0 {
+        return 1.0;
+    }
+    // Off the face on the driver's side of it, whichever way its normal points.
+    let off = select(n, -n, dot(n, view.eye.xyz - world) < 0.0);
+    let c = view.cab_shadow_matrix * vec4<f32>(world + off * view.cab_shadow.y, 1.0);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || c.z > 1.0 {
+        return 1.0;
+    }
+    let step = 1.5 / f32(textureDimensions(shadow_maps).x);
+    var s = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        for (var j = -1; j <= 1; j++) {
+            s += shadow_read(uv + vec2<f32>(f32(i), f32(j)) * step, u32(view.cab_shadow.w), c.z + view.cab_shadow.z);
+        }
+    }
+    return mix(1.0, s / 9.0, view.shadow.x);
 }
 
 #ifndef RT_SHADOWS

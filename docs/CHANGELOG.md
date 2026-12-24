@@ -8,6 +8,21 @@
   screen, and the first menu screen after it returns to a window. A race started while the menus were already full
   screen stays full screen.
 
+### Community Patch 4 beta 0.55 hotfix 3
+
+- **Modern Ramps:** a ramp with Traxx's Modern Ramp values launches trucks by them.
+- **Rumbles in tournaments:** a season may hold Summit Rumbles, 1 to 20 minutes each, scored by place.
+- **Cockpit shadows** (Options, Advanced, CP4; `cockpitShadows`, on by default): the 3D cockpit's roof and pillars throw the
+  sun's shadow on the dash, with ray-traced sun shadows too (`shadows.rs` `cab_fit`).
+- **`BACKLIT`:** a `.CPT` may name the cockpit textures that light with the headlights.
+- **Online with beta 0.55:** the game announces and accepts its network version, 0x3406. Before, each side refused the other.
+
+### Fixes
+
+- **The helicopter has its two rotors:** the game's own, one over each end, in place of the port's single one.
+- **Muddy trucks keep their sun shadow:** on some grounds the mud's colour was read as a flag that hides a truck's shadow
+  (`shadow.wgsl`, `MODE_TRUCK`). Ray-traced shadows were not affected.
+
 ### Destructible trucks
 
 - **Flags:** a `.TR2` truck may fly up to four flags that hang, stream out with the speed and swing with turns and jumps.

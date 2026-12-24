@@ -24,6 +24,8 @@ pub struct SimRamp {
     pub cos_psi: f64,
     /// Body-to-world rotation, row-major.
     pub matrix: [f64; 9],
+    /// Community Patch 4: a modern ramp's front, centre and rear values, percent (cp4/modern_ramp.rs); None on a plain one.
+    pub modern: Option<[f64; 3]>,
 }
 
 /// A ramp's SIT record (the TS `Omit<LevelBoxSource, "type">`; the session's init `ramps` entries, whose `bounds`
@@ -46,6 +48,9 @@ pub struct RampSource {
     pub mass: f64,
     #[serde(default)]
     pub priority: Option<f64>,
+    /// The record's `M` block (Community Patch 4).
+    #[serde(default)]
+    pub modern_ramp: Option<[f64; 3]>,
 }
 
 /// A ramp from its SIT record, sized by its model's bounds when it has one. None without a position.
@@ -72,6 +77,7 @@ pub fn create_ramp(src: &RampSource, bounds: Option<&ModelBounds>) -> Option<Sim
         sin_psi: src.psi.sin(),
         cos_psi: src.psi.cos(),
         matrix,
+        modern: src.modern_ramp,
     })
 }
 

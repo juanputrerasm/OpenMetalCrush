@@ -492,7 +492,6 @@ impl Renderer {
         let gloss = light_scene.as_ref().map(|ls| crate::light_rig::gloss_light(ls, &lit, f.light.weather));
         // Headset has no lens bloom pass, so materials always apply their own tone curve when Natural light is on.
         let curve = self.visuals.light as u32 as f32;
-        let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
         let gantry = match self.track.as_ref().filter(|t| draw_track && !t.gantry.is_empty()) {
             Some(t) => {
                 let drawn: Vec<[f32; 2]> = copies.iter().filter(|c| c[3] > 0.5).map(|c| [c[0], c[1]]).collect();
@@ -523,7 +522,7 @@ impl Renderer {
             lamp_red,
             lamp_green,
             sun: [sun[0], sun[1], sun[2], f.light.sun],
-            light: [f.light.ambient, cycle, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
+            light: [f.light.ambient, 0.0, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
             copies,
             shadow: ShadowUniform::default(),
             sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
@@ -561,6 +560,7 @@ impl Renderer {
             cab_relative: [[0.0; 16]; 5],
             cab_clip: [[0.0; 16]; 5],
             cab_enabled: [0.0; 4],
+            cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
@@ -632,6 +632,8 @@ impl Renderer {
         let mut cast_moved = keyframes_moved;
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+        // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
+        let mut cab_sphere: Option<(Vec3, f32)> = None;
 
         if draw_track {
             let frames = &mut self.shadow_frames;
@@ -791,6 +793,7 @@ impl Renderer {
                         inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
                         (slot, draws)
                     }
+                    cab_sphere = cd.sun_shadows.then(|| (body.transform_point3(lc.bound.0), lc.bound.1 * body.x_axis.truncate().length()));
                     let mut placed: Vec<(u32, &[Draw])> = vec![add(body, if cd.instruments_on { &lc.lit_cab } else { &lc.cab }, &mut inst)];
                     // The selected PRN123 row (1..6) in the cab's unused y word, as the window's (`Renderer::frame`).
                     inst[placed[0].0 as usize].info[1] = cd.gear_lamp.filter(|&k| k < 6).map_or(0, |k| k as u32 + 1);
@@ -798,7 +801,7 @@ impl Renderer {
                         if let Some((draws, pivot)) = part {
                             let (axis, angle) = cd.turns[k];
                             let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                            let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
+                            let draws = if cd.instruments_on { lc.lit_parts.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
                             placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
                         }
                     }
@@ -820,7 +823,7 @@ impl Renderer {
                         }
                         let root = crate::heli::root_matrix(h);
                         let mut parts = vec![(root, &lh.airframe)];
-                        for r in &crate::heli::ROTORS {
+                        for r in crate::heli::ROTORS.iter().filter(|_| !lh.blades.is_empty()) {
                             let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
                             parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
                         }
@@ -953,7 +956,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, 0, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -1062,6 +1065,12 @@ impl Renderer {
             }
         }
 
+        // The 3D cockpit's own map, with the cascades or the rays.
+        if let (Some(t), Some(sphere), true) = (self.track.as_ref(), cab_sphere, sun_up && !self.sun_shadows_held) {
+            if let Some(fit) = self.draw_cab_shadow(&mut encoder, t, Vec3::from(sun), sphere, &cockpit_draws, &mut stats) {
+                base_u.shadow.set_cab(&fit, t.shadows.cab_layer.unwrap_or(0));
+            }
+        }
         // Write both eye view uniforms into dedicated staging buffers before encoding.
         let eye_uniforms: [ViewUniform; 2] = std::array::from_fn(|i| {
             let (ep, ef, ev, eproj) = eye_mats[i];

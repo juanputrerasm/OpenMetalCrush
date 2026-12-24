@@ -625,6 +625,9 @@ pub struct Settings {
     pub chase_mirror: bool,
     pub chase_mirror_size: ChaseMirrorSize,
     pub cockpit3d: bool,
+    /// Community Patch 4 beta 0.55 hotfix 3's cockpit shadows (its `cockpitShadows`, on by default there too): the 3D
+    /// cab throws the sun's shadow on itself, and takes the track's.
+    pub cockpit_shadows: bool,
     pub mirror_on: bool,
     pub cockpit_look: bool,
     pub cp4_collision: Cp4Collision,
@@ -904,6 +907,7 @@ impl Default for Settings {
             chase_mirror: false,
             chase_mirror_size: ChaseMirrorSize::Original,
             cockpit3d: true,
+            cockpit_shadows: true,
             mirror_on: false,
             cockpit_look: false,
             cp4_collision: Cp4Collision::Triangles,

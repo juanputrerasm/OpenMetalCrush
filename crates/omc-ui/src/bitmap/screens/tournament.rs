@@ -18,10 +18,10 @@ use omc_rules::catalog::CatalogTrack;
 use omc_rules::hall_of_fame::{add_entry, tournament_key, HallEntry, TOURNAMENT_MODE};
 use omc_rules::menu_data::race_type_name;
 use omc_rules::race_setup::{cpu_names, ordinal};
-use omc_rules::tournament::{tournament_file_name, tournament_from_text, tournament_text, start_problem, start_tournament, FieldDriver, Tournament, TournamentEvent, DRAG_FIELDS, MAX_EVENTS, MAX_LAPS, MAX_TOURNAMENTS};
+use omc_rules::tournament::{event_has_length, TOURNAMENT_TYPES, tournament_file_name, tournament_from_text, tournament_text, start_problem, start_tournament, FieldDriver, Tournament, TournamentEvent, DRAG_FIELDS, MAX_EVENTS, MAX_LAPS, MAX_TOURNAMENTS};
 
 fn eligible(t: &CatalogTrack) -> bool {
-    !t.free_roam_only && !t.no_tournament && ["circuit", "rally", "drag"].contains(&t.race_type.as_str())
+    !t.free_roam_only && !t.no_tournament && TOURNAMENT_TYPES.contains(&t.race_type.as_str())
 }
 
 /// An event's problem in the table in force: a track not installed (`omc_rules::tournament`'s "<file> is not
@@ -39,7 +39,11 @@ fn problem_text(ctx: &MenuContext, p: &str) -> String {
 
 fn event_line(ctx: &MenuContext, e: &TournamentEvent) -> String {
     let kind = ctx.tr(race_type_name(e.race_type.as_deref().unwrap_or("unsupported")));
-    let laps = if e.race_type.as_deref() == Some("circuit") { format!(", {}", ctx.t(if e.laps == 1 { "<<1>> lap" } else { "<<1>> laps" }, &[&e.laps.to_string()])) } else { String::new() };
+    let laps = match e.race_type.as_deref() {
+        Some("circuit") => format!(", {}", ctx.t(if e.laps == 1 { "<<1>> lap" } else { "<<1>> laps" }, &[&e.laps.to_string()])),
+        Some("summit") => format!(", {}", ctx.t("<<1>> min", &[&e.laps.to_string()])),
+        _ => String::new(),
+    };
     let problem = e.problem.as_ref().map(|p| format!(" ({})", problem_text(ctx, p))).unwrap_or_default();
     format!("{}: {kind}{laps}{problem}", e.name)
 }
@@ -125,7 +129,7 @@ impl TournamentScreen {
         ctx.actions.push(MenuAction::StartRace(RaceRequest {
             track: track.file.clone(),
             mode: track.race_type.clone(),
-            laps: if event.race_type.as_deref() == Some("circuit") { event.laps } else { 1 },
+            laps: if event.race_type.as_deref().is_some_and(event_has_length) { event.laps } else { 1 },
             difficulty: t.difficulty,
             opponents: t.run.drivers[1..].iter().map(|d| d.truck.clone()).collect(),
             weather,
@@ -401,7 +405,7 @@ impl TournamentScreen {
                 if ed.events.len() >= MAX_EVENTS {
                     ctx.actions.push(MenuAction::Alert(ctx.tr("The maximum number of events has already been added to this tournament.")));
                 } else {
-                    let laps = if t.race_type == "circuit" { ed.laps.trim().parse::<u32>().ok().filter(|&l| l > 0).unwrap_or(t.default_laps).clamp(1, MAX_LAPS) } else { 0 };
+                    let laps = if event_has_length(&t.race_type) { ed.laps.trim().parse::<u32>().ok().filter(|&l| l > 0).unwrap_or(t.default_laps).clamp(1, MAX_LAPS) } else { 0 };
                     ed.events.push(TournamentEvent { file: t.file.clone(), laps, name: t.name.clone(), race_type: Some(t.race_type.clone()), problem: None });
                 }
             }

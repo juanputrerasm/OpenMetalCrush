@@ -68,12 +68,12 @@ pub mod mrgl {
 use mrgl as M;
 
 /// Facets with per-corner texture coordinates. MATFACET also takes the current material. `BIN_MAPPED_FACETS`.
-pub const BIN_MAPPED_FACETS: [i32; 8] =
-    [M::FACETTTMAP, M::ZFACETTMAP, M::ZPFACETTMAP, M::ZGFACETTMAP, M::UZFACETTTMAP, M::UZFACETTMAP, M::FACETTMAP, M::MATFACET];
+pub const BIN_MAPPED_FACETS: [i32; 9] =
+    [M::FACETTTMAP, M::ZFACETTMAP, M::ZPFACETTMAP, M::ZGFACETTMAP, M::UZFACETTTMAP, M::UZFACETTMAP, M::FACETTMAP, M::MATFACET, M::ZXFACETTMAP];
 /// Facets with vertex indices only. `BIN_UNMAPPED_FACETS`.
 pub const BIN_UNMAPPED_FACETS: [i32; 4] = [M::FACET, M::ZFACET, M::GFACET, M::TTFACET];
 /// Legacy transparent (colour-keyed) face types, for faces with no material. `BIN_TRANSPARENT_FACE_TYPES`.
-pub const BIN_TRANSPARENT_FACE_TYPES: [i32; 2] = [0x11, 0x33];
+pub const BIN_TRANSPARENT_FACE_TYPES: [i32; 3] = [0x11, 0x33, 0x38];
 /// The untextured face type that takes its colour from the preceding MRGL_COLOR. `BIN_SOLID_FACE_TYPE`.
 pub const BIN_SOLID_FACE_TYPE: i32 = 0x19;
 
@@ -199,6 +199,13 @@ pub struct BinFace {
     /// MRGL_TEXTURECYCLE: every frame's texture name in order (the first is `texture_name`); absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_frames: Option<Vec<String>>,
+    /// MRGL_TEXTURECYCLE: how long each frame is shown, seconds (the record's 16.16 word at +0x10); absent without a
+    /// cycle or when not above 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture_frame_seconds: Option<f64>,
+    /// MRGL_OPACITY in force, 0 to under 1, on the one mapped facet that is drawn by it (ZXFACETTMAP); absent when opaque.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
     /// The current MRGL_COLOR, 0xRRGGBB (COLORREF bytes), when the face was read.
     pub solid_color: i32,
     /// Index into `materials` (MATFACET only), or `None`.
@@ -357,6 +364,11 @@ fn walk(r: &mut Reader, model: &mut BinModel) -> Result<(), String> {
     let mut texture = String::new();
     let mut texture_opcode: Option<i32> = None;
     let mut texture_frames: Option<Vec<String>> = None;
+    let mut texture_frame_seconds: Option<f64> = None;
+    // The engine's 0 to 255 opacity (MTM2 MONSTER.EXE 0x64467c), kept from facet to facet.
+    let mut opacity = 0xff;
+    // Where each slot of the engine's vertex table is in `vertices`: itself, until a second vertex list writes over some.
+    let mut slots: Option<Vec<i32>> = None;
     let mut solid_color = 0;
     let mut material: Option<usize> = None;
     let mut material2: Option<usize> = None;
@@ -383,8 +395,37 @@ fn walk(r: &mut Reader, model: &mut BinModel) -> Result<(), String> {
         match token {
             // The real terminator.
             M::EOL => return Ok(()),
-            // A second vertex list; the first is part of the header.
-            M::VLIST | M::OUTLINE => {
+            // A second vertex list; the first is part of the header. The engine transforms it into its vertex table from
+            // the record's slot on (0x4ed910), over what was there, and the facets that follow draw the new points: MTM2's
+            // HELI.BIN draws each of its two rotors so. The points go at the end of `vertices`, and later faces index
+            // them there.
+            M::VLIST => {
+                if record_ints(token, r) <= 0 {
+                    stop!(format!("record type {token} runs past the end of the file"));
+                }
+                let slot = r.int()?;
+                let n = r.int()?;
+                let words: Vec<i32> = (0..n as i64 * 3).map(|_| r.int()).collect::<Result<_, _>>()?;
+                let base = (model.vertices.len() / 3) as i32;
+                if slot < 0 || slot as i64 + n as i64 > MAX_VERTICES as i64 || base as i64 + n as i64 > MAX_VERTICES as i64 {
+                    continue;
+                }
+                model.vertices.extend(words);
+                let table = slots.get_or_insert_with(|| (0..vertex_count).collect());
+                if table.len() < (slot + n) as usize {
+                    table.resize((slot + n) as usize, -1);
+                }
+                for i in 0..n {
+                    table[(slot + i) as usize] = base + i;
+                }
+            }
+            M::OPACITY => {
+                if r.remaining() < 4 {
+                    stop!(format!("record type {token} runs past the end of the file"));
+                }
+                opacity = (r.int()? >> 8).clamp(0, 0xff);
+            }
+            M::OUTLINE => {
                 let ints = record_ints(token, r);
                 if ints <= 0 {
                     stop!(format!("record type {token} runs past the end of the file"));
@@ -453,7 +494,11 @@ fn walk(r: &mut Reader, model: &mut BinModel) -> Result<(), String> {
                 }
                 r.skip(4);
                 let num = r.int()?;
-                r.skip(16);
+                // The frame shown and its clock are the engine's own (0 in the file); between them, the time one frame lasts.
+                r.skip(4);
+                let frame_time = r.int()?;
+                r.skip(8);
+                texture_frame_seconds = (frame_time > 0).then(|| frame_time as f64 / 65536.0);
                 if !(0..=1024).contains(&num) {
                     stop!("implausible MRGL_TEXTURECYCLE count");
                 }
@@ -529,9 +574,27 @@ fn walk(r: &mut Reader, model: &mut BinModel) -> Result<(), String> {
                         material: if is_mat { material } else { None },
                         material2: if is_mat { material2 } else { None },
                     };
-                    if let Some(mut face) = read_face(r, token, offset, mapped, state, vertex_count)? {
+                    let count = slots.as_ref().map_or(vertex_count, |s| s.len() as i32);
+                    let face = read_face(r, token, offset, mapped, state, count)?;
+                    // The see-through facets draw opaque and put the opacity back (0x4f2610, 0x4ef480).
+                    if token == M::UZFACETTTMAP || token == M::TTFACET {
+                        opacity = 0xff;
+                    }
+                    if let Some(mut face) = face {
+                        if let Some(table) = &slots {
+                            for i in &mut face.vertex_indices {
+                                *i = table[*i as usize];
+                            }
+                            if face.vertex_indices.iter().any(|&i| i < 0) {
+                                continue;
+                            }
+                        }
                         if let Some(frames) = texture_frames.as_ref().filter(|f| f.len() > 1) {
                             face.texture_frames = Some(frames.clone());
+                            face.texture_frame_seconds = texture_frame_seconds;
+                        }
+                        if token == M::ZXFACETTMAP && opacity < 0xff {
+                            face.opacity = Some(opacity as f64 / 255.0);
                         }
                         model.faces.push(face);
                     }
@@ -607,6 +670,8 @@ fn read_face(
         texture_name: state.texture_name.to_string(),
         texture_opcode: state.texture_opcode,
         texture_frames: None,
+        texture_frame_seconds: None,
+        opacity: None,
         solid_color: state.solid_color,
         material: state.material,
         material2: state.material2,

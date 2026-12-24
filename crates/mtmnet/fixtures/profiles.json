@@ -368,7 +368,7 @@
   },
   {
    "name": "cp4",
-   "version": 13316,
+   "version": 13318,
    "sizes": [
     [
      1,
@@ -636,6 +636,16 @@
    "known": false
   },
   {
+   "version": 13318,
+   "profile": "cp4",
+   "known": true
+  },
+  {
+   "version": 13319,
+   "profile": "retail",
+   "known": false
+  },
+  {
    "version": 13568,
    "profile": "retail",
    "known": false
@@ -699,7 +709,7 @@
   "application": "{6CD1C6E0-96FB-11D1-A268-00A024F2C995}",
   "mtm2": 513,
   "cp3": 13312,
-  "cp4": 13316,
+  "cp4": 13318,
   "cp4Beta": 13314,
   "cpFirst": 13312,
   "sync": 1937337955,

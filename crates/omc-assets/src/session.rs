@@ -226,7 +226,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         "paths": sim.paths, "script": sim.script,
         "ramps": sim.ramps.iter().map(|r| json!({
             "positionFt": r.position_ft, "theta": r.theta, "phi": r.phi, "psi": r.psi, "sizeFt": r.size_ft, "mass": r.mass,
-            "bounds": bounds(&r.bounds),
+            "modernRamp": r.modern_ramp, "bounds": bounds(&r.bounds),
         })).collect::<Vec<_>>(),
         "topCrush": sim.top_crush.iter().map(|t| {
             let mut v = t.car.clone();

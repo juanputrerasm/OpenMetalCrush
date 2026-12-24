@@ -246,8 +246,8 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
 ## Recovery flights, overlays and Skip hidden scenery
 
 - **The helicopters** (heli.rs): `TrackScene::heli` holds HELI.BIN's airframe and the pterodactyl (`EvoLifeScene`, its
-  frames from TERYL.BIN's keyframes). The airframe and the rotors (`blade_mesh`, `disc_mesh`, sized by each instance)
-  are added to the track's geometry and drawn with the trucks: `render` puts their instances after the trucks' and
+  frames from TERYL.BIN's keyframes). HELI.BIN brings its own two rotors, flat squares whose texture cycles;
+  only a model without them gets ours (`blade_mesh`, `disc_mesh`, sized by each instance). They are added to the track's geometry and drawn with the trucks: `render` puts their instances after the trucks' and
   their draws in `truck_draws`. The pterodactyl is a second `evo_life::EvoLife`, drawn after the birds. The app hands
   each truck's flight once a frame (`Renderer::update_helis`, from `TruckFrame::heli`).
 - **Lines over the ground** (the racing line, the debug view's course) are `TrackScene::lines`, recorded into copy 0's

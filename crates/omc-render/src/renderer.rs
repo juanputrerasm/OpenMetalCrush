@@ -497,6 +497,8 @@ pub struct CockpitDraw {
     pub turns: [([f32; 3], f32); 4],
     pub gear_lamp: Option<usize>,
     pub shift_light: bool,
+    /// Cockpit shadows (`Settings::cockpit_shadows`): the cab throws the sun's shadow on itself.
+    pub sun_shadows: bool,
 }
 
 /// The rear-view mirror's second view (race.js `renderMirror`, render/cockpit3d.js `drawMirror`): its camera, its
@@ -619,6 +621,8 @@ struct ViewUniform {
     cab_relative: [[f32; 16]; 5],
     cab_clip: [[f32; 16]; 5],
     cab_enabled: [f32; 4],
+    // Each texture cycle's frame now (view.wgsl `cycles`, `cycle_frames`).
+    cycles: [[f32; 4]; 8],
 }
 
 /// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
@@ -823,8 +827,10 @@ struct LoadedHeli {
 
 /// A loaded 3D cockpit: its cab's, moving parts' (with each pivot in the body's scene frame) and lamps' draws.
 struct LoadedCockpit {
+    /// The cab's middle in the body frame (scene axes) and its reach from there, feet.
+    bound: (Vec3, f32),
     lit_cab: Vec<Draw>,
-    lit_needles: [Option<Vec<Draw>>; 2],
+    lit_parts: [Option<Vec<Draw>>; 4],
     cab: Vec<Draw>,
     parts: [Option<(Vec<Draw>, Vec3)>; 4],
     gear_lamps: [Vec<Draw>; 6],
@@ -852,6 +858,8 @@ struct TrackShadows {
     enabled: bool,
     map: wgpu::Texture,
     map_layers: Vec<wgpu::TextureView>,
+    /// The map's layer for a 3D cockpit, where the track has one and the look the sun's shadows, traced or not.
+    cab_layer: Option<usize>,
     kept: wgpu::Texture,
     caster_buf: wgpu::Buffer,
     static_group: wgpu::BindGroup,
@@ -949,6 +957,8 @@ struct Track {
     /// MTM2's blimp: its draws (with the trucks) and where it is drawn this frame (`update_blimp`).
     blimp: Vec<Draw>,
     blimp_at: Option<Mat4>,
+    /// The texture cycles its parts run through (`Geometry::cycles`).
+    cycles: Vec<TextureCycle>,
     /// The keyframed placed models' poses (keyframed.rs).
     keyframed: Option<crate::keyframed::Keyframed>,
     /// GOLD's collision boxes (collision_overlay.rs), made when first asked for.
@@ -2538,8 +2548,6 @@ impl Renderer {
             _ => proj,
         };
         let mip_bias = if self.visuals.taau && f.layer.is_none() { omc_rules::aa::taau_mip_bias(self.visuals.render_scale as f64) as f32 } else { 0.0 };
-        // The texture cycles run at 15 frames a second (track-scene.js `TEXTURE_CYCLE_FPS`).
-        let cycle = ((f.time_s * 15.0).floor() as u64 % 720_720) as f32;
         // The start gantry with "Truck lamps" (start-lamps.js `update`): its glows, and in the dark its light.
         let gantry = match self.track.as_ref().filter(|t| !t.gantry.is_empty()) {
             Some(t) => {
@@ -2590,7 +2598,7 @@ impl Renderer {
             sun: [sun[0], sun[1], sun[2], f.light.sun],
             // w: the classic look's unlit ground's brightness (weather-scene.js `applyLight`: `min(1, k)`; in the weathers
             // that light the lamps the ground is lit instead, its lit twin under `POOLS`, `view.pools.y`).
-            light: [f.light.ambient, cycle, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
+            light: [f.light.ambient, 0.0, instance_count as f32, if omc_rules::weather::weather_look(f.light.weather).headlights { 1.0 } else { omc_rules::lightning::weather_light(f.light.weather, f.light.flash as f64).2 as f32 }],
             copies,
             shadow: ShadowUniform::default(),
             sun_light: [lit.sun_light[0], lit.sun_light[1], lit.sun_light[2], curve],
@@ -2633,6 +2641,7 @@ impl Renderer {
             cab_relative: [[0.0; 16]; 5],
             cab_clip: [[0.0; 16]; 5],
             cab_enabled: [0.0; 4],
+            cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2763,6 +2772,8 @@ impl Renderer {
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
+        // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
+        let mut cab_sphere: Option<(Vec3, f32)> = None;
         // Per-object motion draws for TAAU (empty when TAAU is off).
         let mut motion_draws: Vec<crate::motion::MotionDraw> = Vec::new();
         let mut dented_motion_draws: Vec<(usize, u32, u32, u32)> = Vec::new();
@@ -3007,6 +3018,7 @@ impl Renderer {
                 let (relative, rotation) = cockpit_camera_matrices(&f.trucks[cd.truck].pose, c);
                 let mut current_clips = [Mat4::IDENTITY; 5];
                 u.cab_enabled[0] = 1.0;
+                cab_sphere = cd.sun_shadows.then(|| (body.transform_point3(lc.bound.0), lc.bound.1 * body.x_axis.truncate().length()));
                 let mut place = |local: Mat4, part: usize, inst: &mut Vec<Instance>| {
                     let rel = relative * local.as_dmat4();
                     let mv = rotation * rel;
@@ -3025,7 +3037,7 @@ impl Renderer {
                     if let Some((draws, pivot)) = part {
                         let (axis, angle) = cd.turns[k];
                         let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                        let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
+                        let draws = if cd.instruments_on { lc.lit_parts.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
                         let local = Mat4::from_rotation_translation(turn, *pivot);
                         placed.push((place(local, k + 1, &mut inst), draws));
                     }
@@ -3070,7 +3082,7 @@ impl Renderer {
                         rt_parts.push((crate::rt::RtPart::Heli, root));
                     }
                     let mut parts = vec![(root, &lh.airframe)];
-                    for r in &crate::heli::ROTORS {
+                    for r in crate::heli::ROTORS.iter().filter(|_| !lh.blades.is_empty()) {
                         let (blades, disc) = crate::heli::rotor_matrices(root, r, lh.clock);
                         parts.extend([(blades, &lh.blades), (disc, &lh.disc)]);
                     }
@@ -3359,7 +3371,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, 0, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -3473,6 +3485,12 @@ impl Renderer {
                 }
                 stats.draw_calls += dented_casts.0;
                 stats.triangles += dented_casts.1;
+            }
+        }
+        // The 3D cockpit's own map, with the cascades or the rays.
+        if let (Some(t), Some(sphere), true) = (self.track.as_ref(), cab_sphere, sun_up && !self.sun_shadows_held) {
+            if let Some(fit) = self.draw_cab_shadow(&mut encoder, t, Vec3::from(sun), sphere, &cockpit_draws, &mut stats) {
+                u.shadow.set_cab(&fit, t.shadows.cab_layer.unwrap_or(0));
             }
         }
         // The rear-view mirror's picture (race.js `renderMirror`, render/cockpit3d.js `drawMirror`): the scene again from
@@ -4757,6 +4775,26 @@ struct Geometry {
     rare: std::collections::BTreeSet<PipeKey>,
     /// Deduplicated PBR materials uploaded to group 2 (`pbr_materials`).
     pbr_materials: Vec<PbrMatGpu>,
+    /// The texture cycles the parts run through, numbered from 1 in the vertices' flags.
+    cycles: Vec<TextureCycle>,
+}
+
+/// A texture cycle (MRGL_TEXTURECYCLE): how many frames, and how long each lasts, seconds.
+type TextureCycle = (u8, f32);
+
+/// How long a frame lasts where the record gives none (track-scene.js `TEXTURE_CYCLE_FRAME_S`).
+const TEXTURE_CYCLE_FRAME_S: f64 = 1.0 / 15.0;
+/// How many cycles a scene tells apart: the vertices' five bits, 0 for none.
+const TEXTURE_CYCLES: usize = 31;
+
+/// The frame each cycle shows at `time_s`, four a vector, the first (0: no cycle) always 0.
+pub(crate) fn cycle_frames(cycles: &[TextureCycle], time_s: f64) -> [[f32; 4]; 8] {
+    let mut out = [[0.0; 4]; 8];
+    for (i, &(frames, seconds)) in cycles.iter().take(TEXTURE_CYCLES).enumerate() {
+        let seconds = if seconds > 0.0 { seconds as f64 } else { TEXTURE_CYCLE_FRAME_S };
+        out[(i + 1) / 4][(i + 1) % 4] = ((time_s / seconds).floor() as u64 % frames.max(1) as u64) as f32;
+    }
+    out
 }
 
 impl Geometry {
@@ -4768,6 +4806,22 @@ impl Geometry {
         let idx = self.pbr_materials.len() as u32;
         self.pbr_materials.push(gpu);
         idx
+    }
+
+    /// The number of a material's texture cycle, 0 for none. Past `TEXTURE_CYCLES`, one with as many frames, else still.
+    fn register_cycle(&mut self, m: &Material) -> u32 {
+        if m.frames < 2 {
+            return 0;
+        }
+        let cycle = (m.frames, m.frame_seconds);
+        let at = self.cycles.iter().position(|c| *c == cycle).or_else(|| {
+            if self.cycles.len() < TEXTURE_CYCLES {
+                self.cycles.push(cycle);
+                return Some(self.cycles.len() - 1);
+            }
+            self.cycles.iter().position(|c| c.0 == m.frames)
+        });
+        at.map_or(0, |i| i as u32 + 1)
     }
 }
 
@@ -4792,7 +4846,7 @@ fn cp3_words(c: &crate::scene::Cp3) -> [u32; 2] {
 }
 
 /// A vertex of a part drawn with `mat`: its colour (the vertex colour times the material's), its layer, lamp, cut-out,
-/// lighting and texture cycle packed in `flags`.
+/// lighting packed in `flags` (its texture cycle's number is `Geometry::add`'s).
 pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], normal: Option<[f32; 3]>, vc: [u8; 4]) -> Vertex {
     let color = std::array::from_fn(|k| ((vc[k] as u32 * mat.color[k] as u32) / 255) as u8);
     // A layer is under 256 (track_scene.rs `MAX_LAYERS`): bits 8 to 15 hold the alpha test and the emissive light.
@@ -4808,13 +4862,12 @@ pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], norma
         Lighting::Flat => (1, 0),
         Lighting::Smooth => (1, normal.is_some() as u32),
     };
-    let frames = (mat.frames.max(1) as u32).min(31);
     Vertex {
         pos,
         uv,
         color,
         ext: mat.cp3.map(|c| cp3_words(&c)).unwrap_or([0; 2]),
-        flags: layer | ((mat.alpha_ref.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | (frames << 21) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
+        flags: layer | ((mat.alpha_ref.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
         normal: normal.unwrap_or([0.0, 1.0, 0.0]),
     }
 }
@@ -4828,12 +4881,15 @@ impl Geometry {
         // Each vertex takes its part's material (a vertex shared by two parts takes the last).
         let mut material = vec![Material::default(); n];
         let mut pbr_ids: Vec<Option<u32>> = vec![None; n];
+        let mut cycles = vec![0u32; n];
         for p in &m.parts {
             let pbr_id = p.material.pbr.as_ref().map(|pm| self.register_pbr(pm));
+            let cycle = self.register_cycle(&p.material);
             for &i in &m.indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
                 if let Some(slot) = material.get_mut(i as usize) {
                     *slot = p.material;
                     pbr_ids[i as usize] = pbr_id;
+                    cycles[i as usize] = cycle;
                 }
             }
         }
@@ -4842,6 +4898,7 @@ impl Geometry {
             let uv = if m.uvs.len() >= (i + 1) * 2 { [m.uvs[i * 2], m.uvs[i * 2 + 1]] } else { [0.0, 0.0] };
             let normal = (m.normals.len() >= (i + 1) * 3).then(|| [m.normals[i * 3], m.normals[i * 3 + 1], m.normals[i * 3 + 2]]);
             let mut v = material_vertex(mat, [m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]], uv, normal, vc);
+            v.flags |= cycles[i] << 21;
             if let Some(id) = pbr_ids[i] {
                 v.ext = [id, 0];
             }
@@ -6045,6 +6102,25 @@ mod present_mode_tests {
         assert_eq!(mirror_present_mode(&[Fifo, Immediate, Mailbox]), Mailbox);
         assert_eq!(mirror_present_mode(&[Fifo, Immediate]), Immediate);
         assert_eq!(mirror_present_mode(&[Fifo]), AutoNoVsync);
+    }
+
+    #[test]
+    fn each_texture_cycle_runs_at_its_own_time() {
+        let mut geo = Geometry::default();
+        let part = |frames, frame_seconds| Material { frames, frame_seconds, ..Default::default() };
+        let ids = [(1, 0.0), (8, 1.0 / 64.0), (3, 0.0), (8, 1.0 / 64.0)].map(|(n, s)| geo.register_cycle(&part(n, s)));
+        assert_eq!(ids, [0, 1, 2, 1]);
+        let at = cycle_frames(&geo.cycles, 0.5);
+        // 32 frames in, back at the first of 8; seven fifteenths in, the second of 3.
+        assert_eq!(at[0], [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(cycle_frames(&geo.cycles, 5.0 / 64.0 + 1e-6)[0], [0.0, 5.0, 1.0, 0.0]);
+        // Past the 31st, one with as many frames.
+        for k in 0..40 {
+            geo.register_cycle(&part(2, 1.0 + k as f32));
+        }
+        assert_eq!(geo.cycles.len(), TEXTURE_CYCLES);
+        assert_eq!(geo.register_cycle(&part(8, 9.0)), 1);
+        assert_eq!(geo.register_cycle(&part(5, 9.0)), 0);
     }
 
     #[test]

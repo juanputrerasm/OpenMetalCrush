@@ -59,7 +59,9 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
     if req.tournament {
         if let Some(t) = data.tournament.as_mut() {
             if t.run.current_event().is_some() {
-                let scored: Vec<i64> = if t.run.scoring == Some(1) { results.rows.iter().map(|r| series_place_points(r.place, 1, false) as i64).collect() } else { points.iter().map(|&p| p as i64).collect() };
+                // A Rumble scores by place whatever the scoring, never by its own points (CP4_EXE_ANALYSIS.md 25.3).
+                let championship = t.run.scoring == Some(1);
+                let scored: Vec<i64> = if championship || summit { results.rows.iter().map(|r| series_place_points(r.place, championship as u8, false) as i64).collect() } else { points.iter().map(|&p| p as i64).collect() };
                 let n = t.run.drivers.len();
                 let _ = t.run.record_event(&(0..n).map(|i| scored.get(i).copied().unwrap_or(0)).collect::<Vec<_>>());
                 data.dirty.run = true;
