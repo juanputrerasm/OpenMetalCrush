@@ -98,7 +98,7 @@ fn rtgi_kept(world: vec3<f32>, dist: f32, p: vec2<i32>, uv: vec2<f32>, facing: f
     let full = vec2<f32>(textureDimensions(scene_depth));
     let kept = vec2<i32>(textureDimensions(t0));
     let scale = full / vec2<f32>(kept);
-    let f = prev_uv * vec2<f32>(kept) - 0.5 / scale;
+    let f = prev_uv * vec2<f32>(kept) - 0.5 - 0.5 / scale;
     let base = vec2<i32>(floor(f));
     let w = f - floor(f);
     let px = 2.0 * scale.y / (abs(post.proj[1][1]) * full.y);
