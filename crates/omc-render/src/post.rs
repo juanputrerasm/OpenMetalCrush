@@ -208,6 +208,21 @@ impl Chain {
     }
 }
 
+/// How many pixels the scene has to one ray-traced GI sample: one per 2x2 at small pictures, coarser on
+/// high-resolution displays where tracing every 2x2 pixel would dominate the frame.
+fn rtgi_divisor(size: [u32; 2]) -> u32 {
+    let pixels = size[0] as u64 * size[1] as u64;
+    if pixels > 7_000_000 {
+        8
+    } else if pixels > 4_000_000 {
+        6
+    } else if pixels > 1_200_000 {
+        4
+    } else {
+        2
+    }
+}
+
 /// The scene picture's size for a window of `size` drawn at `scale` (`drawnPixelRatio`'s share).
 pub fn scene_size(size: [u32; 2], scale: f32) -> [u32; 2] {
     let s = if scale > 0.0 && scale < 1.0 { scale } else { 1.0 };
@@ -560,14 +575,19 @@ impl Post {
             .create_view(&Default::default());
         let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
+        // Ray-traced global illumination is the heaviest pass on high-resolution displays: cap its traced rays by
+        // tracing at a coarser fraction of the scene when the picture is large, and let the bilateral upscale
+        // reconstruct the full-resolution colour.
+        let gi_div = rtgi_divisor(size);
+        let gi_size = [size[0].div_ceil(gi_div), size[1].div_ceil(gi_div)];
         let ao_half: Vec<Picture> = match (c.gtao, c.rtao_kept()) {
             (false, _) => Vec::new(),
             (true, false) => vec![picture(d, "gtao half", half, RG16F, 1, true)],
             (true, true) => vec![picture(d, "rtao kept", half, HDR, 1, true), picture(d, "rtao kept", half, HDR, 1, true)],
         };
         let ao_out = (c.gtao && !c.ao_in_taa() && c.has_after_gtao()).then(|| picture(d, "gtao scene", size, format, 1, true));
-        let gi_hist = c.rtgi.then(|| [picture(d, "rtgi half", half, HDR, 1, true), picture(d, "rtgi half", half, HDR, 1, true)]);
-        let gi_depth = c.rtgi.then(|| [picture(d, "rtgi depth", half, RG16F, 1, true), picture(d, "rtgi depth", half, RG16F, 1, true)]);
+        let gi_hist = c.rtgi.then(|| [picture(d, "rtgi half", gi_size, HDR, 1, true), picture(d, "rtgi half", gi_size, HDR, 1, true)]);
+        let gi_depth = c.rtgi.then(|| [picture(d, "rtgi depth", gi_size, RG16F, 1, true), picture(d, "rtgi depth", gi_size, RG16F, 1, true)]);
         let gi_out = (c.rtgi && c.has_after_rtgi()).then(|| picture(d, "rtgi scene", size, format, 1, true));
         let pic = (c.scaled && !c.taau).then(|| picture(d, "picture", size, self.surface, 1, true));
         let needs_encoded = (c.lens && (c.spatial.is_some() || c.rcas)) || (!c.lens && c.taa && c.rcas);
@@ -949,6 +969,15 @@ mod tests {
         assert_eq!(big.samples, 4);
         assert_eq!(scene_size([1920, 1080], 0.66), [1267, 713]);
         assert_eq!(scene_size([1920, 1080], 1.0), [1920, 1080]);
+    }
+
+    #[test]
+    fn rtgi_ray_density_scales_down_on_large_pictures() {
+        assert_eq!(rtgi_divisor([1280, 720]), 2);
+        assert_eq!(rtgi_divisor([1920, 1080]), 4);
+        assert_eq!(rtgi_divisor([2560, 1600]), 6);
+        assert_eq!(rtgi_divisor([3024, 1964]), 6);
+        assert_eq!(rtgi_divisor([3840, 2160]), 8);
     }
 
     #[test]
