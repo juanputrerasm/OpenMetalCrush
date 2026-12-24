@@ -11,6 +11,7 @@ use crate::mtm2::math::{
     euler_to_matrix, hypot2, hypot3, matrix_to_euler, max, min, to_body, to_world, wrap_pi, wrap_two_pi,
 };
 use crate::mtm2::truck::contacts::{solve_hull_contacts, ContactResult};
+use crate::mtm2::truck::controls::MtmPhysicsOptions;
 use crate::mtm2::truck::drivetrain::{delivered_torque, gear_ratio, step_gearbox, GearboxContext, TorqueDriver};
 use crate::mtm2::truck::object_support::{object_surface_value, tire_on_object};
 use crate::mtm2::truck::params::Mtm2TruckParams;
@@ -21,6 +22,44 @@ use crate::mtm2::truck::water_drag::fluid_areas;
 use crate::mtm2::world::ground::{ground_weather_grip, Mtm2Ground};
 use crate::mtm2::world::surface::{cut_factor, surface_mu, surface_sink_ft, surface_type};
 use std::f64::consts::PI;
+
+/// With directional wheelspin off, the stock road-speed rotation is returned.
+fn directional_spin(
+    options: MtmPhysicsOptions,
+    direction: f64,
+    road_spin: f64,
+    driven_spin: f64,
+    previous_spin: f64,
+    dt: f64,
+    reversal_floor: f64,
+) -> f64 {
+    if !options.directional_wheelspin {
+        return road_spin;
+    }
+    let was_slipping = options.continuous_reversal_wheelspin
+        && (previous_spin - road_spin) * direction > 0.01;
+    if road_spin * direction >= 0.0 && !was_slipping {
+        return road_spin;
+    }
+    let mut spin = (road_spin * direction).max(driven_spin * direction);
+    if options.continuous_reversal_wheelspin {
+        if options.reversal_wheelspin_momentum {
+            spin = spin.max((previous_spin * direction).max(0.0) * (-2.0 * dt).exp());
+        }
+        if options.reversal_wheelspin_floor {
+            spin = spin.max(reversal_floor);
+        }
+    }
+    direction * spin
+}
+
+fn torque_input_rpm(options: MtmPhysicsOptions, powered_reversal: bool, rpm: f64) -> f64 {
+    if options.reverse_traction_assist && powered_reversal { rpm.min(4000.0) } else { rpm }
+}
+
+fn launch_torque_multiplier(options: MtmPhysicsOptions, launch: f64, throttle: f64) -> f64 {
+    if options.launch_torque_assist { 1.0 + 0.30 * launch * throttle } else { 1.0 }
+}
 
 /// What a truck step needs besides the truck.
 #[derive(Clone, Copy)]
@@ -235,7 +274,8 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
 
     for i in 0..4 {
         let front = i < 2;
-        let brake = if front { c.brake_front } else { c.brake_rear };
+        let locked = !front && c.handbrake && ctx.human;
+        let brake = if locked { 1.0 } else if front { c.brake_front } else { c.brake_rear };
         if !s.tires[i].on_ground {
             // In the air the engine winds towards the wheel's spin or the throttle (§5.2).
             let t = &mut s.tires[i];
@@ -276,7 +316,22 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         if s.rpm > ENGINE.max_rpm {
             s.rpm = ENGINE.max_rpm;
         }
-        let torque = delivered_torque(s.rpm, c.throttle, &driver);
+        // During a powered manual reversal, the wheels slip instead of
+        // coupling engine rpm to road speed. Apply available reverse traction
+        // immediately, without changing normal reverse driving or handbraking.
+        let reverse_slip = ctx.human && !p.auto_shift && !c.handbrake
+            && brake == 0.0 && c.throttle > 0.0 && ratio < 0.0 && f.v_fwd > 0.0;
+        let torque_rpm = torque_input_rpm(c.mtm_physics_options, reverse_slip, s.rpm);
+        // Human launch assist: fade smoothly to zero at 15 mph, without
+        // affecting powered reversals, braking, or AI trucks.
+        let launch = if (c.mtm_physics_options.launch_torque_assist || c.mtm_physics_options.launch_wheelspin)
+            && ctx.human && !c.handbrake && brake == 0.0
+            && ratio != 0.0 && ratio * f.v_fwd >= 0.0
+        {
+            (1.0 - speed / (1.5 * MPH_10)).clamp(0.0, 1.0)
+        } else { 0.0 };
+        let torque = delivered_torque(torque_rpm, c.throttle, &driver)
+            * launch_torque_multiplier(c.mtm_physics_options, launch, c.throttle);
         let split = if front { TRUCK.torque_split_front } else { TRUCK.torque_split_rear };
         let mut drive = p.transfer_ratio * ratio * (torque / r) * split * 0.5;
         // Static hold below 10 mph (§14.4).
@@ -288,20 +343,63 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
             dd = hold_rule(dd, slope, hold);
         }
         let lim = 0.8 * grip;
+        // Excess requested drive above the contact limit accelerates the
+        // rear wheel rather than adding fictitious body thrust.
+        let launch_excess = if c.mtm_physics_options.launch_wheelspin && !front && launch > 0.0 && c.throttle > 0.0 {
+            ((drive + dd) * ratio.signum() - lim).max(0.0)
+        } else { 0.0 };
         if drive + dd > lim {
             drive -= drive + dd - lim;
         }
         if drive + dd < -lim {
             drive -= drive + dd + lim;
         }
-        let ff = drive + dd;
+        // A locked rear wheel receives no engine drive; sliding friction opposes motion.
+        let ff = if locked { dd.clamp(-lim, lim) } else { drive + dd };
         ground_f[i] = [f.sd * ff, 0.0, f.cd * ff];
         let t = &mut s.tires[i];
-        t.spin = f.v_fwd / r;
+        // Manual direction changes: the driven wheels can spin against the
+        // truck's momentum. Keep the original traction-limited body force.
+        // The existing handbrake takes priority and is unchanged.
+        let previous_spin = t.spin;
+        t.spin = if locked {
+            0.0
+        } else if c.mtm_physics_options.directional_wheelspin && ctx.human && !p.auto_shift && !c.handbrake && brake == 0.0
+            && c.throttle > 0.0 && ratio != 0.0
+        {
+            let driven_spin = s.rpm * TWO_PI / (ratio * p.transfer_ratio * 60.0)
+                * c.throttle;
+            let road_spin = f.v_fwd / r;
+            let direction = ratio.signum();
+            // The floor is strongest against the selected direction, then fades to zero
+            // over the first 5 mph. It changes wheel rotation only, not contact forces.
+            let reversal_fade = (1.0 - (s.bvel[2] * direction).max(0.0)
+                / (0.5 * MPH_10)).clamp(0.0, 1.0);
+            let reversal_floor = 4000.0 * TWO_PI
+                / (ratio.abs() * p.transfer_ratio * 60.0)
+                * c.throttle * reversal_fade;
+            directional_spin(c.mtm_physics_options, direction, road_spin, driven_spin,
+                previous_spin, dt, reversal_floor)
+        } else {
+            f.v_fwd / r
+        };
+        if c.mtm_physics_options.launch_wheelspin && !front && launch > 0.0 && c.throttle > 0.0 && !locked {
+            let direction = ratio.signum();
+            let road_spin = f.v_fwd / r;
+            // Approximate wheel inertia and slip relaxation; cap overspeed
+            // for a short launch chirp rather than an unlimited burnout.
+            let previous_slip = ((previous_spin - road_spin) * direction).max(0.0);
+            let slip = (previous_slip + launch_excess * r / 80.0 * dt)
+                * (-5.0 * dt).exp();
+            let slip = slip.min(12.0 * launch * c.throttle);
+            t.spin = direction * (t.spin * direction).max(road_spin * direction + slip);
+        }
         t.angle = wrap_pi(t.angle + t.spin * dt);
         if ctx.difficulty != difficulty::ROOKIE {
             t.grip = max(0.0, t.grip * t.grip - ff * ff).sqrt();
         }
+        // Keep only 15% of the remaining lateral grip on the locked rear axle.
+        if locked { t.grip *= 0.15; }
     }
 
     total_grip = s.tires.iter().fold(0.0, |a, t| a + t.grip);
@@ -825,4 +923,57 @@ fn solve_axle(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, axle_idx: usize, carr
     s.tires[li] = lt;
     s.axles[axle_idx] = axle;
     pen
+}
+
+#[cfg(test)]
+mod physics_switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_powered_reversal_uses_stock_rpm_unless_explicitly_enabled() {
+        let saved = MtmPhysicsOptions::default();
+        assert_eq!(torque_input_rpm(saved.effective(false), true, 6500.0), 6500.0);
+        assert_eq!(torque_input_rpm(saved.effective(true), true, 6500.0), 4000.0);
+        assert_eq!(torque_input_rpm(saved.effective(true), false, 6500.0), 6500.0);
+        let off = MtmPhysicsOptions { reverse_traction_assist: false, ..saved };
+        assert_eq!(torque_input_rpm(off.effective(true), true, 6500.0), 6500.0);
+    }
+
+    #[test]
+    fn v1_and_v3_are_independent_stages_of_directional_spin() {
+        let mut options = MtmPhysicsOptions::disabled();
+        assert_eq!(directional_spin(options, -1.0, 8.0, -12.0, -16.0, 0.02, 20.0), 8.0);
+        options.directional_wheelspin = true;
+        assert_eq!(directional_spin(options, -1.0, 8.0, -12.0, -16.0, 0.02, 20.0), -12.0);
+        assert_eq!(directional_spin(options, -1.0, 0.0, -3.0, -16.0, 0.02, 20.0), 0.0);
+        options.continuous_reversal_wheelspin = true;
+        assert_eq!(directional_spin(options, -1.0, 0.0, -3.0, -16.0, 0.02, 20.0), -3.0);
+        assert_eq!(directional_spin(options, 1.0, -8.0, 12.0, 16.0, 0.02, 20.0), 12.0);
+    }
+
+    #[test]
+    fn v9_and_v91_each_affect_reversal_spin_independently() {
+        let mut options = MtmPhysicsOptions {
+            directional_wheelspin: true, continuous_reversal_wheelspin: true,
+            ..MtmPhysicsOptions::disabled()
+        };
+        options.reversal_wheelspin_momentum = true;
+        let momentum = directional_spin(options, 1.0, 0.0, 3.0, 16.0, 0.02, 20.0);
+        assert!((momentum - 16.0 * (-0.04_f64).exp()).abs() < 1e-10);
+        options.reversal_wheelspin_momentum = false;
+        options.reversal_wheelspin_floor = true;
+        assert_eq!(directional_spin(options, 1.0, 0.0, 3.0, 16.0, 0.02, 20.0), 20.0);
+        assert_eq!(directional_spin(options, 1.0, 10.0, 3.0, 16.0, 0.02, 0.0), 10.0);
+    }
+
+    #[test]
+    fn v8_torque_assist_does_not_depend_on_launch_wheelspin() {
+        let mut options = MtmPhysicsOptions::disabled();
+        options.launch_wheelspin = true;
+        assert_eq!(launch_torque_multiplier(options, 1.0, 1.0), 1.0);
+        options.launch_torque_assist = true;
+        options.launch_wheelspin = false;
+        assert!((launch_torque_multiplier(options, 1.0, 1.0) - 1.3).abs() < 1e-10);
+        assert_eq!(launch_torque_multiplier(options, 0.0, 1.0), 1.0);
+    }
 }

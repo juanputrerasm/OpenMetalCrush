@@ -543,6 +543,39 @@ impl OptionsPanel {
                 self.out.push(PanelAction::ToggleFullscreen);
             }
         });
+        Self::mtm_physics_section(ui, t, &mut self.draft);
+    }
+
+    fn mtm_physics_section(ui: &mut Ui, t: &Tr, s: &mut Settings) {
+        ui.add_space(10.0);
+        ui.separator();
+        control_heading(ui, &t.s("MTM Physics Enhancements"));
+        ui.add(egui::Label::new(t.s("Applies to the player from the next race with OpenMTM2, MTM2, CP4 or MTM1 physics. EVO and CART keep their own handling.")).wrap());
+        physics_choice(ui, t, "Enable MTM Handbrake", &mut s.mtm_handbrake, true,
+            "Locks the rear wheels, removes their engine drive and reduces remaining lateral grip to 15 percent while applied, allowing controlled slides. Independent of the master switch.");
+        ui.separator();
+        physics_choice(ui, t, "Enable MTM Physics Enhancements", &mut s.mtm_physics_enhancements, true,
+            "Off keeps standard traction and wheel rotation. Your choices below are saved. The handbrake has its own switch.");
+        let master = s.mtm_physics_enhancements;
+        ui.indent("mtm-physics-enhancement-options", |ui| {
+            let options = &mut s.mtm_physics_options;
+            physics_choice(ui, t, "Directional wheelspin", &mut options.directional_wheelspin, master,
+                "When using manual gears and pressing the accelerator, driven wheels can spin in the opposite direction to the moving truck during a forward/reverse shift. With this off, wheels rotate at their road speed during a reversal.");
+            physics_choice(ui, t, "Reverse traction assist", &mut options.reverse_traction_assist, master,
+                "When reverse is engaged while moving forward under power, use up to 4,000 RPM for the torque calculation so reverse traction responds immediately. Normal reverse driving and the handbrake are unchanged.");
+            let directional = master && options.directional_wheelspin;
+            physics_choice(ui, t, "Continuous reversal wheelspin", &mut options.continuous_reversal_wheelspin, directional,
+                "Keeps directional wheelspin going through zero truck speed instead of briefly stopping the wheels. Requires Directional wheelspin.");
+            physics_choice(ui, t, "Launch torque assist", &mut options.launch_torque_assist, master,
+                "Increases available engine torque by up to 30% at full throttle from a standstill, fading smoothly to normal at 15 mph (24 km/h). Tire grip still limits the actual force. Does not affect braking or AI trucks.");
+            physics_choice(ui, t, "Launch wheelspin", &mut options.launch_wheelspin, master,
+                "Lets the rear wheels briefly spin faster than road speed under hard acceleration at low speed when requested drive exceeds available grip. It can be used without Launch torque assist.");
+            let continuous = directional && options.continuous_reversal_wheelspin;
+            physics_choice(ui, t, "Reversal wheelspin momentum", &mut options.reversal_wheelspin_momentum, continuous,
+                "Retains wheel rotation momentum during a powered forward/reverse transition and lets it decay smoothly rather than snapping to idle speed. Requires Continuous reversal wheelspin.");
+            physics_choice(ui, t, "Sustained reversal wheelspin", &mut options.reversal_wheelspin_floor, continuous,
+                "Sustains wheelspin near standstill while power is applied, then gradually reduces the extra rotation over the first 5 mph (8 km/h) in the selected direction. Changes wheel rotation, not traction force. Requires Continuous reversal wheelspin.");
+        });
     }
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
@@ -2485,4 +2518,12 @@ mod tests {
         assert!(!panel.is_open());
         assert_eq!(panel.out[panel.out.len() - 2..], [PanelAction::Closed, PanelAction::Go(Screen::About)]);
     }
+}
+
+fn physics_choice(ui: &mut Ui, t: &Tr, label: &str, value: &mut bool, enabled: bool, description: &str) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.checkbox(value, t.s(label));
+        ui.add(egui::Label::new(t.s(description)).wrap());
+    });
+    ui.add_space(5.0);
 }

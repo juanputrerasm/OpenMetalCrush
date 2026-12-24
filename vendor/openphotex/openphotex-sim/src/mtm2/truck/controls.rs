@@ -41,12 +41,75 @@ pub struct KeyInput {
     pub shift_down: bool,
 }
 
+/// Opt-in MTM drivetrain options. Unconfigured controls always use disabled().
+/// Saved selections are preselected for the first opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MtmPhysicsOptions {
+    /// V1: driven wheels can rotate against the truck's direction of movement.
+    pub directional_wheelspin: bool,
+    /// V2: improve torque delivery in a powered forward-to-reverse transition.
+    pub reverse_traction_assist: bool,
+    /// V3: retain the basic directional wheelspin through zero road speed.
+    pub continuous_reversal_wheelspin: bool,
+    /// V8: increase available torque at low speed.
+    pub launch_torque_assist: bool,
+    /// V8: allow traction-limited rear-wheel spin when launching.
+    pub launch_wheelspin: bool,
+    /// V9: retain wheel momentum during a powered direction change.
+    pub reversal_wheelspin_momentum: bool,
+    /// V9.1: sustain wheelspin near standstill, fading over the first 5 mph.
+    pub reversal_wheelspin_floor: bool,
+}
+
+impl Default for MtmPhysicsOptions {
+    fn default() -> Self {
+        Self {
+            directional_wheelspin: true,
+            reverse_traction_assist: true,
+            continuous_reversal_wheelspin: true,
+            launch_torque_assist: true,
+            launch_wheelspin: true,
+            reversal_wheelspin_momentum: true,
+            reversal_wheelspin_floor: true,
+        }
+    }
+}
+
+impl MtmPhysicsOptions {
+    pub const fn disabled() -> Self {
+        Self {
+            directional_wheelspin: false,
+            reverse_traction_assist: false,
+            continuous_reversal_wheelspin: false,
+            launch_torque_assist: false,
+            launch_wheelspin: false,
+            reversal_wheelspin_momentum: false,
+            reversal_wheelspin_floor: false,
+        }
+    }
+
+    /// Resolve the master switch and dependencies without changing saved selections.
+    pub fn effective(mut self, master: bool) -> Self {
+        if !master {
+            return Self::disabled();
+        }
+        self.continuous_reversal_wheelspin &= self.directional_wheelspin;
+        self.reversal_wheelspin_momentum &= self.continuous_reversal_wheelspin;
+        self.reversal_wheelspin_floor &= self.continuous_reversal_wheelspin;
+        self
+    }
+}
+
 /// The controls; also the gearbox state of `drivetrain::step_gearbox` (the TS `GearboxState` is a subset of it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ControlState {
     pub throttle: f64,
     pub brake_front: f64,
     pub brake_rear: f64,
+    /// Optional MTM handbrake, independent of the service brake.
+    pub handbrake: bool,
+    pub mtm_physics_options: MtmPhysicsOptions,
     /// Front steering angle, rad (positive right).
     pub steer: f64,
     pub rear_steer: f64,
@@ -101,6 +164,9 @@ pub fn create_control_state(gear: i32) -> ControlState {
         throttle: 0.0,
         brake_front: 0.0,
         brake_rear: 0.0,
+        handbrake: false,
+        // Standalone simulation and unconfigured sessions retain stock behavior.
+        mtm_physics_options: MtmPhysicsOptions::disabled(),
         steer: 0.0,
         rear_steer: 0.0,
         gear,
@@ -279,4 +345,43 @@ pub fn apply_joystick(c: &mut ControlState, j: &JoystickInput, ctx: &ControlCont
 pub fn rear_steer(front: f64, drag_mode: bool) -> f64 {
     let rear = front * CONTROLS.rear_steer_factor;
     if drag_mode { rear * CONTROLS.rear_steer_drag_factor } else { rear }
+}
+
+#[cfg(test)]
+mod mtm_physics_options_tests {
+    use super::*;
+
+    #[test]
+    fn master_disables_every_optional_change_without_mutating_saved_choices() {
+        let saved = MtmPhysicsOptions::default();
+        assert_eq!(saved.effective(false), MtmPhysicsOptions::disabled());
+        assert_eq!(saved.effective(true), saved);
+    }
+
+    #[test]
+    fn reversal_dependencies_do_not_affect_independent_options() {
+        let saved = MtmPhysicsOptions { directional_wheelspin: false, ..Default::default() };
+        let effective = saved.effective(true);
+        assert!(!effective.continuous_reversal_wheelspin);
+        assert!(!effective.reversal_wheelspin_momentum);
+        assert!(!effective.reversal_wheelspin_floor);
+        assert!(effective.reverse_traction_assist);
+        assert!(effective.launch_torque_assist && effective.launch_wheelspin);
+        assert!(saved.continuous_reversal_wheelspin && saved.reversal_wheelspin_momentum);
+        let saved = MtmPhysicsOptions { continuous_reversal_wheelspin: false, ..Default::default() };
+        let effective = saved.effective(true);
+        assert!(effective.directional_wheelspin);
+        assert!(!effective.reversal_wheelspin_momentum && !effective.reversal_wheelspin_floor);
+    }
+
+    #[test]
+    fn old_and_partial_physics_settings_get_compatible_defaults() {
+        // serde's struct-level default supplies the unmentioned switches.
+        let a = MtmPhysicsOptions { launch_torque_assist: false, ..Default::default() };
+        assert!(!a.launch_torque_assist);
+        assert!(a.launch_wheelspin);
+        let b = MtmPhysicsOptions { reversal_wheelspin_momentum: false, ..Default::default() };
+        assert!(!b.effective(true).reversal_wheelspin_momentum);
+        assert!(b.effective(true).reversal_wheelspin_floor);
+    }
 }

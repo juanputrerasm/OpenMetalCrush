@@ -139,6 +139,12 @@ pub enum PhysicsModel {
 }
 
 impl PhysicsModel {
+    // Resolve once per race, after Auto and Track have selected the actual model.
+    fn mtm_options(self, handbrake: bool, enabled: bool, saved: MtmPhysicsOptions) -> (bool, MtmPhysicsOptions) {
+        let mtm = matches!(self, Self::Mtm2 | Self::Cp4);
+        (mtm && handbrake, saved.effective(mtm && enabled))
+    }
+
     /// The model a rules name asks for. Evo's and CPR's names are theirs (`E.isEvoRules`, `Cp.isCprRules`).
     pub fn of_rules(rules: Option<&str>) -> PhysicsModel {
         match rules {
@@ -1138,6 +1144,8 @@ pub struct World {
     pub world_ft: f64,
     pub rules: Mtm2Rules,
     pub physics: PhysicsModel,
+    mtm_handbrake: bool,
+    mtm_physics_options: MtmPhysicsOptions,
     /// 4x4 Evolution's rules under its physics (`rules` is their `base`).
     pub evo_rules: Option<EvoRules>,
     /// The CPR Skill Level's aids for the player (Options, Advanced; game/cpr-driver.js `cprAids`).
@@ -1707,6 +1715,9 @@ impl Session {
             .collect();
         let crash_damage = init.crash_damage != Some(false);
         let physics = PhysicsModel::of_rules(init.rules.as_deref());
+        let (mtm_handbrake, mtm_physics_options) = physics.mtm_options(
+            init.mtm_handbrake, init.mtm_physics_enhancements, init.mtm_physics_options,
+        );
         let ai_behaviour = match init.ai_behaviour.as_deref() {
             Some("mtm2") => AiBehaviour::Mtm2,
             Some("mtm1") => AiBehaviour::Mtm1,
@@ -2030,6 +2041,8 @@ impl Session {
             world_ft,
             rules,
             physics,
+            mtm_handbrake,
+            mtm_physics_options,
             evo_rules,
             cpr_player_aids: cpr_aids(init.cpr_skill.as_deref()),
             truck_scale: init.truck_scale.unwrap_or(1.0),
@@ -4066,13 +4079,14 @@ impl Session {
         if w.cp4_rules_055.low_speed_neutral && matches!(t.model, TruckModel::Mtm2) {
             crate::cp4_shift::refuse_fast_neutral(&mut t.state.controls, t.params.auto_shift, t.state.bvel[2]);
         }
-        // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
-        // under MTM physics the rear brakes locked.
+        let handbrake = self.keys.handbrake || joystick_handbrake;
+        t.state.controls.handbrake = w.mtm_handbrake && go && handbrake
+            && t.human && !t.remote && !t.autopilot && matches!(&t.model, TruckModel::Mtm2);
+        // Preserve Evolution's own handbrake and the stock MTM fallback for Evolution trucks.
         if t.evo_vehicle {
-            let handbrake = self.keys.handbrake || joystick_handbrake;
             match &mut t.model {
                 TruckModel::Evo(p) => p.state.handbrake = handbrake,
-                _ if handbrake => t.state.controls.brake_rear = 1.0,
+                _ if handbrake && !t.state.controls.handbrake => t.state.controls.brake_rear = 1.0,
                 _ => {}
             }
         }
@@ -4756,6 +4770,13 @@ impl Session {
                 }
             }
             TruckModel::Mtm2 => {
+                let local = t.human && !t.remote && !t.autopilot;
+                t.state.controls.mtm_physics_options = if local {
+                    w.mtm_physics_options
+                } else {
+                    MtmPhysicsOptions::disabled()
+                };
+                t.state.controls.handbrake &= local && w.mtm_handbrake;
                 step_truck(&mut t.state, &t.params, &ctx, dt);
             }
         }
@@ -7367,5 +7388,29 @@ mod heli_drop_tests {
         let mut beside = [2.0, 40.0, 20.0];
         raise_heli_drop(&mut beside, &deck, 8192.0);
         assert_eq!(beside[1], 40.0);
+    }
+}
+
+#[cfg(test)]
+mod mtm_option_tests {
+    use super::*;
+
+    #[test]
+    fn evo_and_cart_ignore_both_switches_even_with_all_options_selected() {
+        let saved = MtmPhysicsOptions::default();
+        for name in ["evo1", "evo2", "cpr"] {
+            let model = PhysicsModel::of_rules(Some(name));
+            assert_eq!(model.mtm_options(true, true, saved), (false, MtmPhysicsOptions::disabled()));
+        }
+    }
+
+    #[test]
+    fn mtm_switches_are_independent() {
+        let saved = MtmPhysicsOptions::default();
+        for model in [PhysicsModel::Mtm2, PhysicsModel::Cp4] {
+            assert_eq!(model.mtm_options(false, false, saved), (false, MtmPhysicsOptions::disabled()));
+            assert_eq!(model.mtm_options(true, false, saved), (true, MtmPhysicsOptions::disabled()));
+            assert_eq!(model.mtm_options(false, true, saved), (false, saved));
+        }
     }
 }

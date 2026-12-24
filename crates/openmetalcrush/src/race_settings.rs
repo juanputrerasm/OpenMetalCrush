@@ -91,6 +91,9 @@ impl PadSettings {
 /// truck drives itself; `player`: the player's grid slot.
 pub fn apply_to_init(init: &mut SessionInit, s: &Settings, demo: bool, player: Option<usize>) {
     init.auto_shift = Some(s.auto_shift);
+    init.mtm_handbrake = !demo && s.mtm_handbrake;
+    init.mtm_physics_enhancements = !demo && s.mtm_physics_enhancements;
+    init.mtm_physics_options = s.mtm_physics_options;
     init.shift_in_auto = s.shift_in_auto;
     init.checkpoint_heli = s.checkpoint_heli;
     init.heli_response = s.heli_response;
