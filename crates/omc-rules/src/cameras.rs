@@ -400,6 +400,9 @@ pub type SolidFn<'a> = &'a dyn Fn(f64, f64, f64) -> bool;
 /// The share of the line from the first point to the second at which something solid stands, or None.
 pub type BlockedFn<'a> = &'a dyn Fn([f64; 3], [f64; 3]) -> Option<f64>;
 
+/// Highest elevated surface at x,z below a local elevation limit.
+pub type DeckFn<'a> = &'a dyn Fn(f64, f64, f64) -> Option<f64>;
+
 /// What `ChaseCamera::update` takes beyond the truck and the ground.
 pub struct ChaseOptions<'a> {
     /// Swings the camera round the truck (radians): the View Left and Right keys, the replay's rotate.
@@ -422,9 +425,11 @@ pub struct ChaseOptions<'a> {
     /// to world): Community Patch 4 beta 0.54 hotfix 4's chase camera on a loop and its line of sight
     /// (CP4_EXE_ANALYSIS.md 21.3, 21.4; crate::surface_models).
     pub surfaces: Option<BlockedFn<'a>>,
+    pub deck: Option<DeckFn<'a>>,
     pub matrix: Option<[f64; 9]>,
     /// "Follow the slope": the camera keeps its angle to the truck up and down hills (needs `matrix`).
     pub follow_slope: bool,
+    pub advanced_follow_hill: bool,
     /// The truck's size against its own (Tiny trucks): seen from that share of the distance, aimed at that share of the
     /// height.
     pub truck_scale: f64,
@@ -443,8 +448,10 @@ impl Default for ChaseOptions<'_> {
             blocked: None,
             inertia_lens: false,
             surfaces: None,
+            deck: None,
             matrix: None,
             follow_slope: false,
+            advanced_follow_hill: false,
             truck_scale: 1.0,
         }
     }
@@ -463,6 +470,78 @@ pub struct ChaseCamera {
     loop_view: LoopView,
     /// "Follow the slope": the truck's slope as the camera has taken it up so far, radians.
     slope: Option<f64>,
+    preview: Option<(f64, f64)>,
+    previous_pos: Option<[f64; 3]>,
+}
+
+// Angles in radians, distances in feet. A short cross-track filter rejects narrow ruts.
+// Measure the change of grade separately so the camera rises as the crest approaches.
+fn hill_preview(pos: [f64; 3], prev: Option<[f64; 3]>, facing: f64, speed: f64, dt: f64,
+                height: &dyn Fn(f64, f64) -> f64, deck: Option<DeckFn<'_>>) -> (f64, f64) {
+    let (dx, dz) = facing.sin_cos();
+    let road = |x, z, ceiling| {
+        let ground = height(x, z);
+        match deck.and_then(|f| f(x, z, ceiling)) {
+            Some(y) if y > ground => (y, true),
+            _ => (ground, false),
+        }
+    };
+    let sample = |d: f64, ceiling: f64| {
+        let x = pos[0] + dx * d;
+        let z = pos[2] + dz * d;
+        let (center, elevated) = road(x, z, ceiling);
+        let side = |offset: f64| {
+            let (y, edge) = road(x + dz * offset, z - dx * offset, ceiling);
+            // A side probe can hang off a deck while the center is still on it.
+            if (elevated || edge) && (center - y).abs() > 4.0 { center } else { y }
+        };
+        (2.0 * center + side(3.0) + side(-3.0)) * 0.25
+    };
+    let reach = (42.0 + speed.abs() * 0.75).min(128.0);
+    let h = sample(0.0, pos[1]);
+    // Walk the current road level forward. A high crossing cannot pull a
+    // low road up, and a rising approach can reach a deck above the truck.
+    let advance = |start: f64, mut level: f64| {
+        let half = reach * 0.5;
+        let steps = (half / 8.0).ceil() as usize;
+        for i in 1..steps {
+            let d = start + half * i as f64 / steps as f64;
+            level = road(pos[0] + dx*d, pos[2] + dz*d, level + 5.0).0;
+        }
+        sample(start + half, level + 5.0)
+    };
+    let mid = advance(0.0, h);
+    let end = advance(reach * 0.5, mid);
+    if ![h, mid, end].iter().all(|x| x.is_finite()) {
+        return (0.0, 0.0);
+    }
+    let near = (mid - h).atan2(reach * 0.5);
+    let far = (end - mid).atan2(reach * 0.5);
+    let crest = (near - far - 0.07).clamp(0.0, 0.85);
+    let mut grade = 0.56 * near + 0.44 * far - 0.38 * crest;
+    // Well above ground, estimate touchdown from observed travel, independent of chassis pitch.
+    let air = smooth((pos[1] - h - 9.0) / 10.0);
+    if let Some(p) = prev.filter(|_| air > 0.0 && dt > 0.0001 && dt < 0.2) {
+        let [vx, vy, vz] = std::array::from_fn(|i| (pos[i] - p[i]) / dt);
+        let v = vx.hypot(vz);
+        if v > 5.0 && v < 300.0 && vy.abs() < 180.0 && vx * dx + vz * dz > v * 0.5 {
+            for i in 1..=20 {
+                let t = i as f64 * 0.1;
+                let previous_t = t - 0.1;
+                let ceiling = pos[1] + vy * previous_t - 16.1 * previous_t * previous_t;
+                let y = road(pos[0] + vx * t, pos[2] + vz * t, ceiling).0;
+                if pos[1] + vy * t - 16.1 * t * t <= y + 5.0 || i == 20 {
+                    if y.is_finite() {
+                        grade += air * ((y + 5.0 - pos[1]).atan2(v * t) - grade);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    grade = grade.clamp(-0.85, SLOPE_MOST);
+    grade *= smooth((grade.abs() - 0.025) / 0.065);
+    (grade, (grade * 0.32).clamp(-0.055, 0.14))
 }
 
 impl ChaseCamera {
@@ -483,6 +562,8 @@ impl ChaseCamera {
         if self.last_mode != Some(mode) {
             self.last_mode = Some(mode);
             self.settle = 2.0;
+            self.preview = None;
+            self.previous_pos = None;
             self.lifted = None;
             self.slope = None;
         }
@@ -505,6 +586,7 @@ impl ChaseCamera {
             Some(h) => h + turn_between(h, wanted) * (m.follow_rate.unwrap_or(4.0) * dt).min(1.0),
         };
         self.heading = Some(heading);
+        let origin = pos;
         let mut pos = pos;
         if m.aim_ft != 0.0 {
             pos[1] += m.aim_ft * o.truck_scale;
@@ -546,19 +628,40 @@ impl ChaseCamera {
         let facing = heading + look.yaw;
         // "Follow the slope": the camera keeps its angle to the truck, not to the horizon. Uphill it drops (below the
         // horizon as far as the slope), downhill it rises; eased, so bumps and landings do not shake it.
-        let slope = match (o.follow_slope, o.matrix.as_ref()) {
-            (true, Some(matrix)) => {
-                let want = truck_slope(matrix, yaw, facing);
-                let s = match self.slope {
-                    None => want,
-                    Some(s) => s + (want - s) * (SLOPE_FOLLOW_PER_S * dt).min(1.0),
-                };
-                self.slope = Some(s);
-                s
-            }
-            _ => {
-                self.slope = None;
-                0.0
+        // Sample the rendered terrain before resolving clearance and line of sight.
+        // Keep the original orbit for front, side and aerial views. Fade out during manual turns.
+        let advanced = o.advanced_follow_hill && matches!(mode, 1 | 2 | 8 | 10..=12 | 14 | 15 | 17..=19);
+        let mut aim = 0.0;
+        let slope = if advanced {
+            let blend = smooth(((facing - yaw).cos() - 0.25) / 0.65);
+            let (grade, bias) = hill_preview(origin, self.previous_pos, facing, o.speed_ft, dt, height, o.deck);
+            self.previous_pos = Some(origin);
+            let (old, old_bias) = self.preview.unwrap_or((grade, bias));
+            let rate = if grade < old { 7.0 } else { 4.5 };
+            let k = 1.0 - (-dt.max(0.0) * rate / 0.75).exp();
+            let eased = old + (grade - old) * k;
+            let framing = old_bias + (bias - old_bias) * k;
+            self.preview = Some((eased, framing));
+            self.slope = None;
+            aim = framing * blend;
+            eased * blend
+        } else {
+            self.previous_pos = None;
+            self.preview = None;
+            match (o.follow_slope, o.matrix.as_ref()) {
+                (true, Some(matrix)) => {
+                    let want = truck_slope(matrix, yaw, facing);
+                    let s = match self.slope {
+                        None => want,
+                        Some(s) => s + (want - s) * (SLOPE_FOLLOW_PER_S * dt).min(1.0),
+                    };
+                    self.slope = Some(s);
+                    s
+                }
+                _ => {
+                    self.slope = None;
+                    0.0
+                }
             }
         };
         let pitch = (player_pitch - slope).clamp(angle(CAMERA_PITCH_MIN) - slope.max(0.0), angle(CAMERA_PITCH_MAX));
@@ -643,7 +746,12 @@ impl ChaseCamera {
             (None, _) => self.loop_view.reset(),
             _ => {}
         }
-        Some(CameraPlace { position, target: pos, zoom })
+        // Keep the truck close to centre even with a short, obstructed camera arm.
+        let mut target = pos;
+        if aim != 0.0 {
+            target[1] += (position[0] - pos[0]).hypot(position[2] - pos[2]) * aim.tan();
+        }
+        Some(CameraPlace { position, target, zoom })
     }
 }
 
@@ -798,6 +906,62 @@ mod tests {
     }
     fn plain() -> ChaseOptions<'static> {
         ChaseOptions::default()
+    }
+
+    #[test]
+    fn preview_anticipates_both_breaks_while_truck_is_level() {
+        let p = [0.0, 5.0, 0.0];
+        let o = ChaseOptions { advanced_follow_hill: true, clear_ft: 6.0, speed_ft: 60.0, ..plain() };
+        let base = place(2, p, 0.0, &flat, &o);
+        let rise = |_: f64, z: f64| (z - 12.0).max(0.0) * 0.5;
+        let up = ChaseCamera::new().update(2, p, 0.0, &rise, 0.016, &o).unwrap();
+        assert!(up.position[1] < base[1] && up.target[1] > p[1]);
+        let down = place(2, p, 0.0, &|x,z| -rise(x,z), &o);
+        assert!(down[1] > base[1] + 6.0);
+        // The line to the road 60 feet ahead clears the lip at z=12.
+        let lip = |a: [f64;3]| a[1] + (-24.0-a[1])*(12.0-a[2])/(60.0-a[2]);
+        assert!(lip(base) < 0.0 && lip(down) > 0.0);
+    }
+
+    #[test]
+    fn preview_follows_bridge_level_and_preserves_the_exit() {
+        let deck = |x: f64, z: f64, ceiling: f64| {
+            (x.abs() <= 10.0 && z <= 100.0 && ceiling >= 30.0).then_some(30.0)
+        };
+        let preview = |x, y, z| hill_preview([x, y, z], Some([x, y, z - 1.0]),
+            0.0, 60.0, 1.0 / 60.0, &flat, Some(&deck)).0;
+        assert_eq!(preview(0.0, 35.0, 0.0), 0.0);
+        assert_eq!(preview(9.0, 35.0, 0.0), 0.0);
+        assert_eq!(preview(0.0, 5.0, 0.0), 0.0);
+        assert!(preview(0.0, 35.0, 45.0) < -0.1);
+    }
+
+    #[test]
+    fn preview_reach_and_view_selection() {
+        let h = |_: f64, z: f64| -(z - 55.0).max(0.0);
+        let p = [0.0, 5.0, 0.0];
+        let mut o = ChaseOptions { advanced_follow_hill: true, ..plain() };
+        let base = place(1, p, 0.0, &h, &o);
+        assert_eq!(base, place(1, p, 0.0, &h, &plain()));
+        o.speed_ft = 90.0;
+        assert!(place(1, p, 0.0, &h, &o)[1] > base[1] + 2.0);
+        for mode in [5,6,7,9,13,16] {
+            assert_eq!(place(mode,p,0.0,&h,&o), place(mode,p,0.0,&h,&plain()));
+        }
+    }
+
+    #[test]
+    fn preview_air_uses_velocity_and_ignores_body_pitch() {
+        let flight = |pitch| {
+            let mut cam = ChaseCamera::new();
+            let o = ChaseOptions { matrix: Some(pitched(pitch)), advanced_follow_hill: true, follow_slope: true, ..plain() };
+            for i in 0..10 {
+                cam.update(2, [0.0, 30.0, i as f64], 0.0, &flat, 1.0/60.0, &o);
+            }
+            cam.preview.unwrap().0
+        };
+        assert!(flight(30.0) < -0.1);
+        assert_eq!(flight(30.0), flight(-30.0));
     }
 
     /// A truck pitched nose up by `deg` degrees, heading +z (row-major, body to world).

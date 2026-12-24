@@ -213,6 +213,7 @@ pub struct App {
     collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
     /// The fixed objects that hide a truck's name tag (`name_sight`), this race's.
     sight_boxes: crate::name_sight::SightBoxes,
+    camera_decks: crate::race_ground::CameraDecks,
     /// The ground's weather (render/ground-surface.js `set`, `update`): how much of the snow is down, which lifts what
     /// follows the ground (`race_ground` `surface_at`).
     ground_clock: omc_render::ground::GroundClock,
@@ -414,6 +415,7 @@ impl App {
             evo: None,
             collision_boxes: Vec::new(),
             sight_boxes: Default::default(),
+            camera_decks: crate::race_ground::CameraDecks::new(race.sound.cover.clone(), &race.session.level_boxes, race.world_ft),
             ground: race.ground.clone(),
             seats: race.seats.clone(),
             hood_eyes: race.hood_eyes.clone(),
@@ -2032,7 +2034,9 @@ impl App {
             }
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
             let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
-            let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
+            let decks = &self.camera_decks;
+            let deck = |x, z, ceiling| decks.below(x, z, ceiling, surfaces);
+            let world = CameraWorld { deck: Some(&deck), height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
             // The 2D cockpit's art over the view (the dashboard drawn: no 3D cockpit for the truck), where the mouse
             // does not look round (user 2026-12-17).
             let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
@@ -3647,6 +3651,7 @@ impl App {
             renderer: &mut run.renderer,
             terrain: self.terrain.as_ref(),
             ground: self.ground.as_deref(),
+            camera_decks: &self.camera_decks,
             seats: &self.seats,
             straights: &self.straights,
             surfaces: self.surface_models.as_deref(),

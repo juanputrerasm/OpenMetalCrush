@@ -602,6 +602,7 @@ pub struct Settings {
     /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. On by default and in the OpenMTM2 preset,
     /// off in the classic ones (user 2026-12-07).
     pub camera_follow_slope: bool,
+    pub advanced_follow_hill: bool,
     pub drag_roster: Vec<DragEntry>,
     pub drag_roster_size: u32,
     pub ai_names: Vec<String>,
@@ -892,6 +893,7 @@ impl Default for Settings {
             short_views: vec![0, 1, 2],
             camera_clearance: true,
             camera_follow_slope: true,
+            advanced_follow_hill: false,
             drag_roster: Vec::new(),
             drag_roster_size: 8,
             ai_names: Vec::new(),
@@ -1239,7 +1241,35 @@ pub enum CameraWheelAction {
     Fov(f64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HillFollowing {
+    Off,
+    Classic,
+    Advanced,
+}
+
 impl Settings {
+    pub fn hill_following(&self) -> HillFollowing {
+        // Prioritize Advanced when loading files with both flags set.
+        if self.advanced_follow_hill {
+            HillFollowing::Advanced
+        } else if self.camera_follow_slope {
+            HillFollowing::Classic
+        } else {
+            HillFollowing::Off
+        }
+    }
+
+    pub fn set_hill_following(&mut self, mode: HillFollowing) {
+        self.camera_follow_slope = mode == HillFollowing::Classic;
+        self.advanced_follow_hill = mode == HillFollowing::Advanced;
+    }
+
+    fn resolve_hill_settings(mut self) -> Self {
+        self.set_hill_following(self.hill_following());
+        self
+    }
+
     /// The wheel is independent of mouse rotation; positive deltas zoom out.
     pub fn camera_wheel_delta(&self, delta: f64) -> Option<f64> {
         if !self.mouse_wheel_zoom || !delta.is_finite() || delta == 0.0 {
@@ -1288,7 +1318,7 @@ impl Settings {
     /// Typed settings from a migrated map. A value that does not read as its setting takes the default.
     fn from_map(map: Map<String, Value>) -> Settings {
         if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(map.clone())) {
-            return s;
+            return s.resolve_hill_settings();
         }
         let good: Map<String, Value> = map
             .into_iter()
@@ -1297,7 +1327,7 @@ impl Settings {
                 serde_json::from_value::<Settings>(Value::Object(probe)).is_ok()
             })
             .collect();
-        serde_json::from_value(Value::Object(good)).unwrap_or_default()
+        serde_json::from_value::<Settings>(Value::Object(good)).unwrap_or_default().resolve_hill_settings()
     }
 
     /// The settings stored as text (`loadSettings`): anything unreadable is the defaults.
@@ -1382,6 +1412,7 @@ pub fn apply_mtm1_classic(s: &mut Settings) {
     s.look = Look::Enhanced;
     s.hd_weather = false;
     s.camera_clearance = true;
+    s.advanced_follow_hill = false;
     s.camera_follow_slope = false;
     s.camera_system = "mtm1".into();
     s.ai_behaviour = AiBehaviour::Mtm1;
@@ -1434,6 +1465,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.backdrops = true;
     s.graphics = GraphicsChoice::Off;
     s.camera_clearance = true;
+    s.advanced_follow_hill = false;
     s.camera_follow_slope = false;
     s.camera_system = "mtm2".into();
     s.ai_behaviour = AiBehaviour::Mtm2;
@@ -1473,6 +1505,7 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.hd_weather = true;
     s.reflections = true;
     s.camera_clearance = true;
+    s.advanced_follow_hill = false;
     s.camera_follow_slope = true;
     s.ground_box_grain = false;
     s.camera_system = "omtm2".into();
@@ -1539,6 +1572,35 @@ pub fn setup_graphics_of(s: &Settings) -> SetupGraphics {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hill_modes_are_exclusive_and_survive_reload() {
+        let mut s = Settings::default();
+        assert_eq!(s.hill_following(), HillFollowing::Classic);
+        for mode in [HillFollowing::Advanced, HillFollowing::Classic, HillFollowing::Off] {
+            s.set_hill_following(mode);
+            assert_eq!(s.camera_follow_slope, mode == HillFollowing::Classic);
+            assert_eq!(s.advanced_follow_hill, mode == HillFollowing::Advanced);
+            assert_eq!(read_options_file(&options_file(&s, "")).unwrap().hill_following(), mode);
+            assert_eq!(Settings::from_json(&serde_json::to_string(&s).unwrap()).hill_following(), mode);
+        }
+    }
+
+    #[test]
+    fn old_dual_hill_settings_keep_advanced_only() {
+        let old = Settings { camera_follow_slope: true, advanced_follow_hill: true, ..Default::default() };
+        for s in [Settings::from_json(&serde_json::to_string(&old).unwrap()),
+                  read_options_file(&options_file(&old, "")).unwrap()] {
+            assert!(s.advanced_follow_hill && !s.camera_follow_slope);
+        }
+    }
+
+    #[test]
+    fn advanced_follow_hill_is_opt_in_and_saved() {
+        assert!(!load(json!({})).advanced_follow_hill);
+        let s = Settings { advanced_follow_hill: true, ..Default::default() };
+        assert!(load(serde_json::to_value(s).unwrap()).advanced_follow_hill);
+    }
 
     fn load(v: Value) -> Settings {
         Settings::migrate(v)
