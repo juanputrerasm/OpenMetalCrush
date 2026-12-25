@@ -599,9 +599,11 @@ pub struct Settings {
     pub short_views: Vec<u32>,
     pub camera_clearance: bool,
     /// "Follow the slope" (OMC's own, user 2026-12-07): the chase camera keeps its angle to the truck up and down
-    /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. On by default and in the OpenMTM2 preset,
-    /// off in the classic ones (user 2026-12-07).
+    /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. Hill Following's Classic
+    /// (`hill_following`), the default until 2026-12-25.
     pub camera_follow_slope: bool,
+    /// Hill Following's Advanced: the chase camera reads the road ahead. On by default and in the OpenMTM2 preset, off in
+    /// the classic ones (user 2026-12-25).
     pub advanced_follow_hill: bool,
     pub drag_roster: Vec<DragEntry>,
     pub drag_roster_size: u32,
@@ -892,8 +894,8 @@ impl Default for Settings {
             short_view_cycle: false,
             short_views: vec![0, 1, 2],
             camera_clearance: true,
-            camera_follow_slope: true,
-            advanced_follow_hill: false,
+            camera_follow_slope: false,
+            advanced_follow_hill: true,
             drag_roster: Vec::new(),
             drag_roster_size: 8,
             ai_names: Vec::new(),
@@ -1081,6 +1083,10 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     // Version 10 keeps the chase camera clear of the ground by default.
     if !at_least(stored, 10.0) {
         stored.remove("cameraClearance");
+    }
+    // "Follow the slope" turned off before Hill Following had an Advanced stays off; left on, it takes the new default.
+    if !stored.contains_key("advancedFollowHill") && stored.get("cameraFollowSlope") == Some(&Value::Bool(false)) {
+        stored.insert("advancedFollowHill".into(), false.into());
     }
     // Version 11 moved optional mode settings into the extension namespace.
     if !at_least(stored, 11.0) {
@@ -1505,8 +1511,8 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.hd_weather = true;
     s.reflections = true;
     s.camera_clearance = true;
-    s.advanced_follow_hill = false;
-    s.camera_follow_slope = true;
+    s.advanced_follow_hill = true;
+    s.camera_follow_slope = false;
     s.ground_box_grain = false;
     s.camera_system = "omtm2".into();
     s.ai_behaviour = AiBehaviour::Omtm2;
@@ -1576,7 +1582,7 @@ mod tests {
     #[test]
     fn hill_modes_are_exclusive_and_survive_reload() {
         let mut s = Settings::default();
-        assert_eq!(s.hill_following(), HillFollowing::Classic);
+        assert_eq!(s.hill_following(), HillFollowing::Advanced);
         for mode in [HillFollowing::Advanced, HillFollowing::Classic, HillFollowing::Off] {
             s.set_hill_following(mode);
             assert_eq!(s.camera_follow_slope, mode == HillFollowing::Classic);
@@ -1596,10 +1602,17 @@ mod tests {
     }
 
     #[test]
-    fn advanced_follow_hill_is_opt_in_and_saved() {
-        assert!(!load(json!({})).advanced_follow_hill);
-        let s = Settings { advanced_follow_hill: true, ..Default::default() };
-        assert!(load(serde_json::to_value(s).unwrap()).advanced_follow_hill);
+    fn advanced_hill_following_is_the_default_and_an_old_off_stays_off() {
+        assert_eq!(load(json!({})).hill_following(), HillFollowing::Advanced);
+        assert_eq!(load(json!({ "cameraFollowSlope": true })).hill_following(), HillFollowing::Advanced);
+        assert_eq!(load(json!({ "cameraFollowSlope": false })).hill_following(), HillFollowing::Off);
+        // A choice made since is kept.
+        assert_eq!(load(json!({ "cameraFollowSlope": true, "advancedFollowHill": false })).hill_following(), HillFollowing::Classic);
+        let mut s = Settings::default();
+        apply_mtm2_classic(&mut s);
+        assert_eq!(s.hill_following(), HillFollowing::Off);
+        apply_open_mtm2(&mut s);
+        assert_eq!(s.hill_following(), HillFollowing::Advanced);
     }
 
     fn load(v: Value) -> Settings {
