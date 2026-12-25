@@ -227,6 +227,7 @@ pub struct ReplayScene<'a> {
     pub terrain: Option<&'a Mtm2Terrain>,
     /// The drawn ground with Smooth terrain (`race_ground`) and each truck model's wheels to seat on it.
     pub ground: Option<&'a crate::race_ground::RaceGround>,
+    pub camera_decks: &'a crate::race_ground::CameraDecks,
     pub seats: &'a [crate::race_ground::Seat],
     pub straights: &'a [Straight],
     /// The race's surface models, when the replay was made here and kept them (replay.js `surfaceSight`; a .rpl file
@@ -740,7 +741,9 @@ impl ReplayView {
             // The views follow the drawn ground and the snow lying on it (replay.js `ground = scenery.surfaceAt`).
             let drawn_height = |x: f64, z: f64| s.ground.map_or_else(|| height(x, z), |g| g.surface_at(x, z, s.ground_down));
             let sight = s.surfaces.map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let deck = |x, z, ceiling| s.camera_decks.below(x, z, ceiling, s.surfaces);
             let world = CameraWorld {
+                deck: Some(&deck),
                 height: &drawn_height,
                 straights: s.straights,
                 centroid: course_centroid(s.straights),

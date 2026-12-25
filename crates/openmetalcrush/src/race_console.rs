@@ -452,6 +452,7 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
                         s.short_views = d0.short_views;
                         s.camera_clearance = d0.camera_clearance;
                         s.camera_follow_slope = d0.camera_follow_slope;
+                        s.advanced_follow_hill = d0.advanced_follow_hill;
                         s.chase_fov = d0.chase_fov;
                         s.camera_tilt_swap = d0.camera_tilt_swap;
                         s.inertia_lens = d0.inertia_lens;

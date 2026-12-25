@@ -29,6 +29,7 @@ pub fn rig_settings(s: &Settings, camera_system: Option<&str>) -> RigSettings {
         short_view_cycle: s.short_view_cycle.then(|| s.short_views.clone()),
         camera_clearance: s.camera_clearance,
         follow_slope: s.camera_follow_slope,
+        advanced_follow_hill: s.advanced_follow_hill,
         momentary_cockpit_look_back: s.momentary_cockpit_look_back,
         momentary_external_look_back: s.momentary_external_look_back,
         chase_fov: Some(s.chase_fov),

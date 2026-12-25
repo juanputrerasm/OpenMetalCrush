@@ -1,7 +1,6 @@
 //! The ground boxes' cover test, ported from OpenMTM2 `src/game/ground-boxes.js` (`createCoverTest`, with
 //! `groundBoxGrids`' step and base): whether a point is under a ground box, for the echo under cover
-//! (game/sound-model.js `echoTaps`) and the rain on the roof. The decks and the camera's box test of that file are not
-//! ported here.
+//! (game/sound-model.js `echoTaps`) and the rain on the roof. The Advanced camera also reads the upper layer for bridge decks.
 
 /// A level's ground-box layers as the cover test reads them.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +43,14 @@ impl CoverTest {
         (c(z) * self.cells as i64 + c(x)) as usize
     }
 
+    /// Ignore overhead decks when the truck is driving under a crossing.
+    pub fn deck_below(&self, x: f64, z: f64, ceiling: f64) -> Option<f64> {
+        let i = self.cell(x, z);
+        let (&lo, &hi) = (self.ra0.get(i)?, self.ra1.get(i)?);
+        let top = self.base_ft + hi as f64 * self.step_ft;
+        (hi > lo && top <= ceiling).then_some(top)
+    }
+
     /// Whether the point (game feet) is under a ground box.
     pub fn covered(&self, x: f64, y: f64, z: f64) -> bool {
         let i = self.cell(x, z);
@@ -70,6 +77,9 @@ mod tests {
         ra0[0] = 5;
         let c = CoverTest::new(Some(&ra0), Some(&ra1), None, 256).unwrap();
         // The cell at the origin: its underside at 5 x 2 ft.
+        assert_eq!(c.deck_below(4.0, 4.0, 20.0), Some(20.0));
+        assert_eq!(c.deck_below(4.0, 4.0, 9.0), None);
+        assert_eq!(c.deck_below(40.0, 4.0, 25.0), None);
         assert!(c.covered(4.0, 9.0, 4.0));
         assert!(!c.covered(4.0, 11.0, 4.0));
         assert!(!c.covered(40.0, 0.0, 4.0));

@@ -1688,6 +1688,11 @@ fn cell_key(cx: i64, cz: i64) -> i64 {
 }
 
 impl Session {
+    /// EVO stores its static bridge slabs with walls, separately from level boxes.
+    pub fn evo_static_scenery(&self) -> &[SimBox] {
+        if self.evo_world { &self.world.walls } else { &[] }
+    }
+
     /// A session from its init payload (`createSession`).
     pub fn new(init: SessionInit) -> Result<Session, SessionError> {
         // The extension mode's runtime (game/extensions/session-loader.js `createExtensionSession`); every ported mode
