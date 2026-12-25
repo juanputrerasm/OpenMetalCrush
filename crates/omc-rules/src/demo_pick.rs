@@ -19,7 +19,7 @@ pub fn pick_demo_race<'a>(
     player_truck: Option<&str>, avoid: Option<&str>, random: &mut dyn FnMut() -> f64,
 ) -> Option<DemoRace<'a>> {
     let races: Vec<&CatalogTrack> = tracks.iter().filter(|t| DEMO_RACE_TYPES.contains(&t.race_type.as_str()) && !t.hidden && !t.free_roam_only).collect();
-    let fresh: Vec<&CatalogTrack> = if races.len() > 1 { races.iter().copied().filter(|t| Some(t.file.as_str()) != avoid).collect() } else { races };
+    let fresh: Vec<&CatalogTrack> = if races.len() > 1 { races.iter().copied().filter(|t| Some(t.key()) != avoid).collect() } else { races };
     let shown: Vec<&CatalogTruck> = trucks.iter().filter(|t| !t.hidden).collect();
     let player = shown.iter().find(|t| Some(t.file.as_str()) == player_truck).or(shown.first())?;
     if fresh.is_empty() {

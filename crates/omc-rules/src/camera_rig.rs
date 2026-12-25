@@ -33,6 +33,7 @@ pub struct RigSettings {
     pub look: LookOptions,
     /// "Follow the slope" (OMC's own): the chase views keep their angle to the truck up and down hills.
     pub follow_slope: bool,
+    pub advanced_follow_hill: bool,
     pub momentary_cockpit_look_back: bool,
     pub momentary_external_look_back: bool,
 }
@@ -49,6 +50,7 @@ impl Default for RigSettings {
             inertia_lens: false,
             look: LookOptions::default(),
             follow_slope: false,
+            advanced_follow_hill: false,
             momentary_cockpit_look_back: true,
             momentary_external_look_back: true,
         }
@@ -94,6 +96,7 @@ pub struct CameraView {
 /// The world the cameras stand in: the ground, the course's straights and its centre.
 pub struct CameraWorld<'a> {
     pub height: &'a dyn Fn(f64, f64) -> f64,
+    pub deck: Option<crate::cameras::DeckFn<'a>>,
     pub straights: &'a [Straight],
     pub centroid: Option<[f64; 3]>,
     /// The race's surface models' `segment_hit` (omc-assets `surface_models`; race.js and replay.js `surfaceSight`):
@@ -547,8 +550,10 @@ impl CameraRig {
                     blocked: None,
                     inertia_lens: self.settings.inertia_lens,
                     surfaces: world.surfaces,
+                    deck: world.deck,
                     matrix: Some(p.matrix),
                     follow_slope: self.settings.follow_slope,
+                    advanced_follow_hill: self.settings.advanced_follow_hill,
                     truck_scale: self.truck_scale,
                 };
                 match self.chase.update(mode, p.pos, p.yaw, world.height, dt, &o) {
@@ -633,7 +638,7 @@ mod tests {
     #[test]
     fn each_views_turn_round_the_truck_is_kept() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let mut rig = CameraRig::new(RigSettings::default(), Some(14));
         rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         for _ in 0..30 {
@@ -654,7 +659,7 @@ mod tests {
     #[test]
     fn the_mouse_looks_round_the_cockpit_and_the_hood() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         for view in [0, HOOD_MODE.id] {
             let mut rig = CameraRig::new(RigSettings::default(), Some(14));
             rig.view = view;
@@ -675,7 +680,7 @@ mod tests {
     #[test]
     fn each_views_tilt_and_zoom_are_kept() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let mut rig = CameraRig::new(RigSettings::default(), Some(14));
         rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert!(rig.take_kept().is_none(), "nothing changed");
@@ -699,7 +704,7 @@ mod tests {
     #[test]
     fn camera_zoom_works_with_buttons_and_wheel_and_recenters() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let mut rig = CameraRig::new(RigSettings::default(), Some(14));
         rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         for _ in 0..10 {
@@ -735,7 +740,7 @@ mod tests {
         use crate::camera_look::{normal_zoom_text, ZoomReadout};
         use crate::input::{keyboard::KeyboardInput, pad_bindings::{merge_pad_bindings, pad, pad_held}};
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         for (code, button, action, closer) in [
             ("NumpadMultiply", pad::RIGHT, "zoomIn", true),
             ("NumpadDivide", pad::LEFT, "zoomOut", false),
@@ -768,7 +773,7 @@ mod tests {
     #[test]
     fn look_back_on_a_chase_view_is_held_not_kept() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         // The race's keys (`race_direction_controls`), Look Back held by default (#25's momentary option).
         let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         for view in [1u32, 2] {
@@ -796,7 +801,7 @@ mod tests {
     #[test]
     fn momentary_external_look_back_preserves_mouse_and_stick_pan() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         for hold in [false, true] {
             let mut settings = RigSettings { camera_system: "mtm2".into(), ..Default::default() };
@@ -828,7 +833,7 @@ mod tests {
     fn the_cockpit_looks_along_the_body_and_turns_the_head() {
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(0));
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let v = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert_eq!(v.position, [100.0, 14.0, 101.0]);
         assert_eq!(v.forward, [0.0, 0.0, 1.0]);
@@ -854,7 +859,7 @@ mod tests {
     fn the_chase_view_looks_at_the_truck_and_tilts_with_the_keys() {
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let v = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert!(v.position[2] < 100.0 && v.forward[2] > 0.0);
         let up = rig.frame(&truck(), ViewKeys { camera_up: true, ..Default::default() }, 0.0, 0.5, &world);
@@ -866,7 +871,7 @@ mod tests {
     #[test]
     fn keyboard_and_analog_vertical_camera_input_work_independently() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
         rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         rig.frame(&truck(), ViewKeys { camera_up: true, ..Default::default() }, 0.0, 0.1, &world);
@@ -883,7 +888,7 @@ mod tests {
     #[test]
     fn gameplay_look_back_modes_are_independent() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         let held = ViewKeys { look_back: true, ..idle };
         let front_held = ViewKeys { look_forward: true, ..idle };
@@ -929,7 +934,7 @@ mod tests {
     #[test]
     fn hood_uses_the_external_look_back_preference() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         let held = ViewKeys { look_back: true, ..idle };
         for momentary in [true, false] {
@@ -947,7 +952,7 @@ mod tests {
     #[test]
     fn momentary_external_view_releases_on_forward_or_camera_change() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         let held = ViewKeys { look_back: true, ..idle };
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
@@ -968,7 +973,7 @@ mod tests {
     #[test]
     fn external_direction_shortcuts_latch_and_keep_the_camera_height() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(5));
         rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         rig.frame(&truck(), ViewKeys { camera_up: true, ..Default::default() }, 0.0, 0.1, &world);
@@ -999,7 +1004,7 @@ mod tests {
     #[test]
     fn inertia_widens_the_lens_of_z_modes_inertia_view_only() {
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let fov_at = |view: u32, lens: bool, speed: f64| {
             let mut rig = CameraRig::new(RigSettings { z_mode_cameras: true, inertia_lens: lens, camera_system: if view == 15 { "evo".into() } else { "mtm2".into() }, ..Default::default() }, Some(view));
             let mut v = rig.frame(&WatchedTruck { speed, ..truck() }, ViewKeys::default(), 0.0, 0.016, &world);
@@ -1025,7 +1030,7 @@ mod tests {
         assert_eq!(&rig.view_list()[..3], &[0, 20, 1]);
         assert_eq!(rig.view_name(), "Hood");
         let flat = |_: f64, _: f64| 0.0;
-        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let world = CameraWorld { deck: None, height: &flat, straights: &[], centroid: None, surfaces: None };
         let p = WatchedTruck { pos: [10.0, 0.0, 20.0], matrix: IDENTITY, yaw: 0.0, course: 0, speed: 0.0 };
         let v = rig.frame(&p, ViewKeys::default(), 0.0, 0.016, &world);
         assert!((v.position[0] - 10.0).abs() < 1e-9 && (v.position[1] - (3.14032 + 0.667)).abs() < 1e-9 && (v.position[2] - (20.0 - 0.12071 + 2.9)).abs() < 1e-9, "{:?}", v.position);

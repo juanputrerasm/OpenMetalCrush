@@ -72,7 +72,7 @@ pub fn load(bytes: &[u8], catalog: &omc_rules::catalog::Catalog) -> Result<(omc_
     let trucks: Vec<omc_rules::catalog::CatalogTruck> = catalog.trucks.iter().filter(|t| !t.hidden).cloned().collect();
     let race = omc_rules::saved_race::read_saved_game(bytes, &catalog.tracks, &trucks)?;
     let req = omc_ui::bitmap::context::RaceRequest {
-        track: race.track.file.clone(),
+        track: race.track.key().to_string(),
         mode: race.track.race_type.clone(),
         laps: race.laps,
         difficulty: 1,

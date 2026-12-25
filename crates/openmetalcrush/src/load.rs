@@ -122,13 +122,15 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
     let pbr_active = settings.pbr_materials;
-    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
+    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, scope: None, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
     track_race(&vfs, o, times)
 }
 
 /// A track raced (or a replay played) without the menus' entrants: the SIT's grid, the player's truck in slot 0.
 pub struct TrackRace<'a> {
     pub sit: &'a str,
+    /// The track's lookup family (the catalogue's `scope`), for one of another game than MTM.
+    pub scope: Option<&'a str>,
     pub weather: i32,
     pub truck: Option<&'a str>,
     pub replay: Option<openphotex::mtm::replay::MtmReplay>,
@@ -200,6 +202,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         eprintln!("materials: {} packs, {in_pods} of them from the mounted PODs", packs.packs.len());
     }
     let sit = t.sit.to_string();
+    let home = omc_assets::track::scoped_view(vfs, t.scope);
     let weather = t.weather;
     let replay_file = t.replay;
     let replay_surfaces = t.surface_boxes.clone();
@@ -211,7 +214,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     truck_files.extend(replay_file.iter().flat_map(|r| r.vehicles.iter().map(|v| v.truck.clone())));
     let race_type = t.mode.clone().unwrap_or_else(|| "circuit".into());
     let race_line_mode = race_type.clone();
-    let mut build = build_track(vfs, &sit, &BuildOptions { truck_files, weather, tile_overlap: t.tile_overlap, race_type: race_type.clone(), visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
+    let mut build = build_track(&home, &sit, &BuildOptions { truck_files, weather, tile_overlap: t.tile_overlap, race_type: race_type.clone(), visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
     // Community Patch 4's 3D cockpits (worker/cockpit3d.js), shown where the Options want them.
     omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
     if !build.problems.is_empty() {
@@ -402,6 +405,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     sound.install = t.install.clone();
     let mut replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
     replay.file = replay_file.map(|r| crate::replay::ReplayFile {
+        track: None,
         slot_models: replay_slot_models.unwrap_or_default(),
         names: r.vehicles.iter().map(|v| v.driver.clone()).collect(),
         replay: r,
@@ -416,7 +420,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
-        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some(&sit)).with_system_font(t.system_font),
+        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some((&home, &sit))).with_system_font(t.system_font),
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,

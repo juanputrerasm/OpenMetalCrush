@@ -31,6 +31,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         heli_response: settings.heli_response,
         game_mode: None,
         sit: &track.path,
+        scope: track.scope.as_deref(),
         weather,
         truck: None,
         replay: None,
@@ -137,10 +138,10 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk) {
             let Some(track) = d.catalog.as_ref().and_then(|c| crate::race_console::find_track(c, rest)).cloned() else {
                 return Ok(Some(format!("No track named {}.", rest.trim().to_uppercase())));
             };
-            d.requests.push(DeskRequest::FlyBy(track.file.clone(), None, None));
+            d.requests.push(DeskRequest::FlyBy(track.key().to_string(), None, None));
             Ok(Some(format!("Loading {}.", track.name)))
         })
-        .with_complete(move |_, _| dm.borrow().catalog.as_ref().map(|c| c.tracks.iter().map(|t| t.file.rsplit_once('.').map(|(s, _)| s).unwrap_or(&t.file).to_lowercase()).collect()).unwrap_or_default()),
+        .with_complete(move |_, _| dm.borrow().catalog.as_ref().map(|c| c.tracks.iter().map(|t| t.key().rsplit_once('.').map(|(s, _)| s).unwrap_or(t.key()).to_lowercase()).collect()).unwrap_or_default()),
     );
     let d = desk.clone();
     let names = weather_names();

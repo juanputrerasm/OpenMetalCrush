@@ -1606,7 +1606,16 @@ impl OptionsPanel {
         }
         let s = &mut self.draft;
         toggle(ui, &t.s("Camera clearance"), &mut s.camera_clearance, Some(&t.s("The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game")));
-        toggle(ui, &t.s("Follow the slope"), &mut s.camera_follow_slope, Some(&t.s("The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2")));
+        let mut hill = s.hill_following();
+        let modes = [
+            (HillFollowing::Off, t.s("Off")),
+            (HillFollowing::Classic, t.s("Classic")),
+            (HillFollowing::Advanced, t.s("Advanced")),
+        ];
+        if choose(ui, "opt-hill-following", &t.s("Hill Following"), &mut hill, &modes,
+            Some(&t.s("Off keeps the camera level. Classic follows the truck's pitch (Follow the slope). Advanced reads the terrain ahead to anticipate climbs and crests in rear chase and inertia views (Advanced Follow Hill)."))) {
+            s.set_hill_following(hill);
+        }
         toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Enable the Inertia view and Z-mode track-loading shortcut in any race without GOLD. FOV zoom is independently configurable under Keys and works without this option.")));
         toggle(ui, &t.s("Reverse camera tilt"), &mut s.camera_tilt_swap, Some(&t.s("Keypad plus raises the chase camera and keypad minus lowers it; the game's keys do the opposite. A gamepad's right stick tilts it either way")));
         // The main mouse look switch now lives in Keys > Mouse (same saved freeLook setting).

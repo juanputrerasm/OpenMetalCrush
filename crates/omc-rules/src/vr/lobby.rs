@@ -69,7 +69,7 @@ impl LobbyState {
             return None;
         }
         let track_index = saved_track
-            .and_then(|f| raceable.iter().position(|t| t.file.eq_ignore_ascii_case(f)))
+            .and_then(|f| raceable.iter().position(|t| t.key().eq_ignore_ascii_case(f)))
             .unwrap_or(0);
         let truck_index = saved_truck
             .and_then(|f| crate::truck_files::listed_truck(trucks, f))

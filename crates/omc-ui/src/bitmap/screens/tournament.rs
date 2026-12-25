@@ -116,18 +116,18 @@ impl TournamentScreen {
         let Some(t) = ctx.data.tournament.clone() else { return Ok(false) };
         let Some(event) = t.run.current_event().cloned() else { return Ok(false) };
         let stem = |f: &str| f.to_uppercase().trim_end_matches(".SIT").trim_end_matches(".SI2").trim_end_matches(".SI3").to_string();
-        let track = ctx.catalog.tracks.iter().find(|x| x.file.eq_ignore_ascii_case(&event.file)).or_else(|| ctx.catalog.tracks.iter().find(|x| stem(&x.file) == stem(&event.file)));
+        let track = ctx.catalog.track(&event.file).or_else(|| ctx.catalog.tracks.iter().find(|x| stem(&x.file) == stem(&event.file)));
         let Some(track) = track.cloned() else { return Err(ctx.t("<<1>> is not installed.", &[&event.file])) };
         let me = &t.run.drivers[0];
         // A series round's own weather (0 random: the tournament's); its laps for a drag round's bracket passes.
         let weather = event.weather.filter(|&w| w > 0.0).map(|w| w as u32).or_else(|| t.weather.as_u64().map(|w| w as u32));
         if event.race_type.as_deref() == Some("drag") {
-            let strip = omc_rules::drag_event::Strip { file: track.file.clone(), name: track.name.clone() };
+            let strip = omc_rules::drag_event::Strip { file: track.key().to_string(), name: track.name.clone() };
             super::drag_event::begin_for_tournament(ctx, strip, weather, event.laps.max(1))?;
             return Ok(true);
         }
         ctx.actions.push(MenuAction::StartRace(RaceRequest {
-            track: track.file.clone(),
+            track: track.key().to_string(),
             mode: track.race_type.clone(),
             laps: if event.race_type.as_deref().is_some_and(event_has_length) { event.laps } else { 1 },
             difficulty: t.difficulty,
@@ -406,7 +406,7 @@ impl TournamentScreen {
                     ctx.actions.push(MenuAction::Alert(ctx.tr("The maximum number of events has already been added to this tournament.")));
                 } else {
                     let laps = if event_has_length(&t.race_type) { ed.laps.trim().parse::<u32>().ok().filter(|&l| l > 0).unwrap_or(t.default_laps).clamp(1, MAX_LAPS) } else { 0 };
-                    ed.events.push(TournamentEvent { file: t.file.clone(), laps, name: t.name.clone(), race_type: Some(t.race_type.clone()), problem: None });
+                    ed.events.push(TournamentEvent { file: t.key().to_string(), laps, name: t.name.clone(), race_type: Some(t.race_type.clone()), problem: None });
                 }
             }
         }

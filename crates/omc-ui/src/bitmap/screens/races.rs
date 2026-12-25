@@ -68,7 +68,7 @@ impl Races {
     pub fn new(ctx: &mut MenuContext) -> Races {
         let tracks = ctx.tracks_shown();
         let last = ctx.data.extra_str("lastTrack");
-        let track = tracks.iter().find(|t| Some(&t.file) == last.as_ref()).or(tracks.first()).map(|t| (*t).clone());
+        let track = tracks.iter().find(|t| Some(t.key()) == last.as_deref()).or(tracks.first()).map(|t| (*t).clone());
         let s = &ctx.data.settings;
         let mut game_mode = if modes(ctx).iter().any(|m| m.0 == s.game_mode) { s.game_mode.clone() } else { "default".into() };
         // Free Roam used to be its own box: a save with it ticked opens in the Free Roam mode now.
@@ -103,7 +103,7 @@ impl Races {
         // A track-locking extension takes its own track; the one chosen before comes back with another mode.
         let track = match (track, ext::extension_by_id(&r.game_mode).filter(|e| e.track_locked)) {
             (Some(t), Some(e)) => {
-                r.track_before_extension = Some(t.file.clone());
+                r.track_before_extension = Some(t.key().to_string());
                 let shown: Vec<CatalogTrack> = tracks.iter().map(|t| (*t).clone()).collect();
                 ext::track_for_extension(Some(e), &shown, &t).cloned()
             }
@@ -113,7 +113,7 @@ impl Races {
             if t.free_roam_only && r.game_mode == "default" {
                 r.game_mode = "freeroam".into();
             }
-            r.track = t.file.clone();
+            r.track = t.key().to_string();
             r.laps = r.length_for(ctx, &t).to_string();
             r.remember(ctx);
         }
@@ -191,7 +191,7 @@ impl Races {
         };
         *ctx.race_config = Some(RaceConfig {
             mode: t.race_type.clone(),
-            track: t.file.clone(),
+            track: t.key().to_string(),
             laps,
             difficulty: ctx.data.settings.difficulty,
             game_mode: self.game_mode.clone(),
@@ -220,7 +220,7 @@ impl Races {
         }
         // A locked track is not the player's choice: the previous choice stays remembered.
         if !self.extension().is_some_and(|e| e.track_locked) {
-            ctx.data.set_extra("lastTrack", Value::String(t.file.clone()));
+            ctx.data.set_extra("lastTrack", Value::String(t.key().to_string()));
         }
         ctx.data.set_extra("spectator", Value::Bool(self.spectator));
         if ctx.data.settings.extra.remove("freeRoam").is_some() {
@@ -228,15 +228,15 @@ impl Races {
         }
     }
 
-    fn choose_track(&mut self, ctx: &mut MenuContext, file: &str) {
+    fn choose_track(&mut self, ctx: &mut MenuContext, key: &str) {
         // A track-locking extension ignores track choices while it is active.
-        if self.extension().is_some_and(|e| e.track_locked) && file != self.track {
+        if self.extension().is_some_and(|e| e.track_locked) && key != self.track {
             return;
         }
-        if file != self.track {
+        if key != self.track {
             ctx.sounds.push(("TRACK", 0.7));
         }
-        self.track = file.to_string();
+        self.track = key.to_string();
         if let Some(t) = self.track(ctx).cloned() {
             if t.free_roam_only && self.game_mode == "default" {
                 self.game_mode = "freeroam".into();
@@ -259,7 +259,7 @@ impl Races {
         let coming = ext::extension_by_id(&next);
         if let Some(e) = coming.filter(|e| e.track_locked) {
             if !previous.is_some_and(|p| p.track_locked) {
-                self.track_before_extension = Some(track.file.clone());
+                self.track_before_extension = Some(track.key().to_string());
             }
             let Some(t) = ext::track_for_extension(Some(e), &shown, &track).cloned() else { return };
             track = t;
@@ -277,7 +277,7 @@ impl Races {
             next = "freeroam".into();
         }
         self.game_mode = next;
-        self.track = track.file.clone();
+        self.track = track.key().to_string();
         self.laps = self.length_for(ctx, &track).to_string();
         self.remember(ctx);
     }
@@ -361,7 +361,7 @@ impl Screen for Races {
         // A party mode is a filter too: only the tracks it can be played on are listed; a locked one alone.
         let extension = self.extension();
         let locked = extension.is_some_and(|e| e.track_locked);
-        let playable_here: Vec<CatalogTrack> = ctx.tracks_shown().into_iter().filter(|t| if locked { t.file == track.file } else { extension.is_none_or(|e| (e.accepts_track)(t)) }).cloned().collect();
+        let playable_here: Vec<CatalogTrack> = ctx.tracks_shown().into_iter().filter(|t| if locked { t.key() == track.key() } else { extension.is_none_or(|e| (e.accepts_track)(t)) }).cloned().collect();
         let mut types: Vec<String> = Vec::new();
         for t in &playable_here {
             let l = type_label(ctx, t);
@@ -401,7 +401,7 @@ impl Screen for Races {
             ui.text_in(FontKind::TableHead, [list_r[0] + name_w, list_r[1] + 22.0, list_r[2] - name_w, 14.0], &ctx.tr("Track Type").to_uppercase(), colors::GOLD, Align::Centre);
         }
         let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t)]).collect();
-        let at = tracks.iter().position(|t| t.file == self.track);
+        let at = tracks.iter().position(|t| t.key() == self.track);
         // Reveal on entry, selection and filtering, leaving the wheel free between changes.
         let selection = at.map(|k| (self.track.clone(), k, tracks.len()));
         let reveal = self.last_selection != selection;
@@ -420,11 +420,11 @@ impl Screen for Races {
             ui.list_rows(FontKind::Px(10), "races.tracks", rows_r, &rows, &[(list_r[2] * 0.56).round() - 3.0], at, true, reveal, None)
         };
         if let Some(k) = ev.clicked {
-            let f = tracks[k].file.clone();
+            let f = tracks[k].key().to_string();
             self.choose_track(ctx, &f);
         }
         if let Some(k) = ev.activated {
-            let f = tracks[k].file.clone();
+            let f = tracks[k].key().to_string();
             self.choose_track(ctx, &f);
             if let Some(t) = self.track(ctx).cloned() {
                 if self.playable(&t) {

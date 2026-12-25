@@ -65,8 +65,8 @@ pub fn image_of(font: &Font) -> SpriteImage {
 
 impl HudArt {
     /// `race_type`: "summit" takes the Summit Rumble's loading screen.
-    /// `sit` is the track's .SIT path, whose level palette the cockpit art is darkened in (`race_colours`).
-    pub fn load(vfs: &PodSet, weather: i32, race_type: &str, sit: Option<&str>) -> HudArt {
+    /// `sit` is the track's .SIT path, in the view its game has, whose level palette the cockpit art is darkened in (`race_colours`).
+    pub fn load(vfs: &PodSet, weather: i32, race_type: &str, sit: Option<(&PodSet, &str)>) -> HudArt {
         let font = |stem: &str, id: u64| {
             omc_assets::ui_art::bitmap_font(vfs, stem)
                 .map(|f| Arc::new(Font::new(id, f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask)))
@@ -243,14 +243,14 @@ fn race_colours(vfs: &PodSet, sit_path: &str) -> Option<RaceColours> {
 /// the level's palette at the weather's level, and shown in the level's palette; a track with no MTM2 level palette
 /// takes `ART\\VGA.ACT`, `FOG\\VGA.MAP` and `FOG\\VGA.LTE`. OMC had kept only the last: each bitmap's own indices
 /// through `VGA.LTE`, which garbled every bitmap with its own palette in every weather but Clear (user, 2026-12-18).
-fn cockpit(vfs: &PodSet, weather: i32, sit: Option<&str>) -> Option<CockpitArt> {
+fn cockpit(vfs: &PodSet, weather: i32, sit: Option<(&PodSet, &str)>) -> Option<CockpitArt> {
     let layout = read(vfs, "DATA\\POWERBIG.480").and_then(|b| parse_cockpit_layout(&b));
     // The shifter and mirror frame have no .ACT of their own; they are drawn in the game's METALCR2 palette.
     let metal = read(vfs, "ART\\METALCR2.ACT");
     let fallback = metal.as_deref().and_then(decode_act_palette);
     let level = omc_rules::hud::cockpit::cockpit_shade_level(weather);
     let shaded_set: Option<(RaceColours, Vec<u8>)> = level.and_then(|l| {
-        let race = sit.and_then(|p| race_colours(vfs, p));
+        let race = sit.and_then(|(home, p)| race_colours(home, p));
         let shade = match &race {
             Some(r) => Some(omc_rules::hud::cockpit::race_shade_row(&r.act, l, r.bright.as_deref())),
             None => read(vfs, "FOG\\VGA.LTE").and_then(|lte| omc_rules::hud::cockpit::shade_row(&lte, l).map(|r| r.to_vec())),

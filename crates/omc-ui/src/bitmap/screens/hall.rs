@@ -13,7 +13,7 @@ use omc_rules::race_setup::{format_race_time, ordinal};
 use omc_rules::winners::DIFFICULTIES;
 
 pub struct Hall {
-    /// `(file, name, mode)` of each board.
+    /// `(track key, name, mode)` of each board.
     boards: Vec<(String, String, String)>,
     track: usize,
     selected: usize,
@@ -22,9 +22,9 @@ pub struct Hall {
 }
 
 impl Hall {
-    /// `open_track`: the board to open (a track file, or none for the last track used); `selected`: the row to highlight.
+    /// `open_track`: the board to open (a track key, or none for the last track used); `selected`: the row to highlight.
     pub fn new(ctx: &mut MenuContext, open_track: Option<&str>, selected: Option<usize>) -> Hall {
-        let mut boards: Vec<(String, String, String)> = ctx.catalog.tracks.iter().map(|t| (t.file.clone(), t.name.clone(), t.race_type.clone())).collect();
+        let mut boards: Vec<(String, String, String)> = ctx.catalog.tracks.iter().map(|t| (t.key().to_string(), t.name.clone(), t.race_type.clone())).collect();
         let tournament = ctx.tr("tournament");
         boards.extend(tournament_boards(&ctx.data.hall).into_iter().map(|(k, n)| (k, format!("{n} ({tournament})"), TOURNAMENT_MODE.to_string())));
         let last = ctx.data.extra_str("lastTrack");

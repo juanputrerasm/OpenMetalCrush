@@ -782,9 +782,11 @@ impl Net {
             return;
         }
         let st = g.session.state();
-        let track = env.catalog.tracks.iter().find(|t| t.file == config.track);
+        let track = env.catalog.track(&config.track);
         if let Some(t) = track {
-            if st.game.track.as_ref().is_none_or(|(sit, _)| sit.to_uppercase() != t.file.to_uppercase()) {
+            // The others are sent the file and the title: of two tracks of one file, the title says which.
+            let now = st.game.track.as_ref().and_then(|(sit, name)| omc_rules::catalog::track_by_title(&env.catalog.tracks, sit, name));
+            if now.is_none_or(|n| n.key() != t.key()) {
                 let _ = g.session.set_track(&t.file, &t.name);
             }
         }
@@ -829,8 +831,7 @@ impl Net {
         }
         // Community Patch 4 2.0.52.4's Original Physics (packet 0x2a): the host's "CP4 collisions: Classic boxes".
         g.session.set_original_physics(env.settings.cp4_collision.as_str() == "classic");
-        let sit = st.game.track.as_ref().map(|(s, _)| s.to_uppercase()).unwrap_or_default();
-        let mask = env.catalog.tracks.iter().find(|t| t.file.to_uppercase() == sit).and_then(|t| t.weather_mask);
+        let mask = st.game.track.as_ref().and_then(|(sit, name)| omc_rules::catalog::track_by_title(&env.catalog.tracks, sit, name)).and_then(|t| t.weather_mask);
         let allowed = omc_rules::weather::allowed_weathers(mask);
         let w = allowed[((( env.random)() * allowed.len() as f64).floor() as usize).min(allowed.len() - 1)];
         let rooms = g.rooms;
@@ -851,8 +852,7 @@ impl Net {
     /// `startNetRace`: the race the host started, as the race screen's params with the network's entrants and seating.
     fn start_net_race(&mut self, e: omc_net::game::GameStart, env: &Env) {
         let Some(g) = self.game.as_mut() else { return };
-        let sit = e.sit.to_uppercase();
-        let Some(track) = env.catalog.tracks.iter().find(|t| t.file.to_uppercase() == sit) else {
+        let Some(track) = omc_rules::catalog::track_by_title(&env.catalog.tracks, &e.sit, e.track_name.as_deref().unwrap_or("")) else {
             let name = e.track_name.clone().unwrap_or(e.sit.clone());
             self.out.push(NetOut::Alert((env.t)("You do not have this track: <<1>>.", &[name])));
             g.session.race_leave();
@@ -904,7 +904,7 @@ impl Net {
             rooms,
         };
         let req = RaceRequest {
-            track: track.file.clone(),
+            track: track.key().to_string(),
             mode: track.race_type.clone(),
             laps: e.laps.max(1) as u32,
             difficulty,

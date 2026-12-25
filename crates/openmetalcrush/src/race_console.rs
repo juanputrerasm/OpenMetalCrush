@@ -239,9 +239,9 @@ pub fn find_track<'a>(catalog: &'a Catalog, name: &str) -> Option<&'a omc_rules:
     let n = name.trim().to_uppercase();
     let wanted = sit_stem(&n);
     let t = &catalog.tracks;
-    t.iter()
-        .find(|x| x.file.to_uppercase() == n)
-        .or_else(|| t.iter().find(|x| sit_stem(&x.file) == wanted))
+    catalog
+        .track(&n)
+        .or_else(|| t.iter().find(|x| sit_stem(&x.key().to_uppercase()) == wanted))
         .or_else(|| t.iter().find(|x| x.name.to_uppercase() == wanted))
         .or_else(|| t.iter().find(|x| x.name.to_uppercase().contains(&wanted)))
 }
@@ -249,7 +249,7 @@ pub fn find_track<'a>(catalog: &'a Catalog, name: &str) -> Option<&'a omc_rules:
 /// Another track's request with the same trucks and settings (`loadTrackByName`).
 pub fn request_for_track(req: &RaceRequest, track: &omc_rules::catalog::CatalogTrack) -> RaceRequest {
     RaceRequest {
-        track: track.file.clone(),
+        track: track.key().to_string(),
         mode: track.race_type.clone(),
         laps: track.default_laps.max(1),
         free_roam: req.free_roam || track.free_roam_only,
@@ -452,6 +452,7 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
                         s.short_views = d0.short_views;
                         s.camera_clearance = d0.camera_clearance;
                         s.camera_follow_slope = d0.camera_follow_slope;
+                        s.advanced_follow_hill = d0.advanced_follow_hill;
                         s.chase_fov = d0.chase_fov;
                         s.camera_tilt_swap = d0.camera_tilt_swap;
                         s.inertia_lens = d0.inertia_lens;
@@ -649,7 +650,7 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
             load_track_by_name(&mut d, rest).map(Some)
         })
         .with_complete(move |_, _| {
-            dm.borrow().catalog.as_ref().map(|c| c.tracks.iter().map(|t| sit_stem(&t.file).to_lowercase()).collect()).unwrap_or_default()
+            dm.borrow().catalog.as_ref().map(|c| c.tracks.iter().map(|t| sit_stem(t.key()).to_lowercase()).collect()).unwrap_or_default()
         }),
     );
     let d = desk.clone();

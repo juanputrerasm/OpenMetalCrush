@@ -267,7 +267,7 @@ impl Menus {
         if watching {
             if let Some((first, rest)) = field.split_first() {
                 let req = RaceRequest {
-                    track: track.file.clone(),
+                    track: track.key().to_string(),
                     mode: cfg.mode.clone(),
                     laps: cfg.laps,
                     difficulty: cfg.difficulty,
@@ -291,7 +291,7 @@ impl Menus {
         // An extension's laps are its declared length (or its `fixedLaps`: Time Attack's run until End Race), and it never
         // runs as free roam.
         ctx.actions.push(MenuAction::StartRace(RaceRequest {
-            track: track.file.clone(),
+            track: track.key().to_string(),
             mode: cfg.mode.clone(),
             laps: extension.and_then(|e| e.fixed_laps).unwrap_or(cfg.laps),
             difficulty: cfg.difficulty,
@@ -317,9 +317,9 @@ impl Menus {
         let last = ctx.data.profiles.current_driver().last_truck.clone();
         let pick = pick_demo_race(&ctx.catalog.tracks, &ctx.catalog.trucks, Some(s.default_opponents as usize), own.as_deref(), last.as_deref(), self.last_demo.as_deref(), ctx.random);
         let Some(p) = pick else { return };
-        self.last_demo = Some(p.track.file.clone());
+        self.last_demo = Some(p.track.key().to_string());
         ctx.actions.push(MenuAction::StartRace(RaceRequest {
-            track: p.track.file.clone(),
+            track: p.track.key().to_string(),
             mode: p.track.race_type.clone(),
             laps: s.race_length(&p.track.race_type, p.track.default_laps),
             difficulty: 1,

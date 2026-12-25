@@ -17,6 +17,8 @@ fixes are done.
   the chase views from the horizon, as MTM2 does.
 - **What players see:** up a hill the chase camera looks down on the truck's roof, down a hill at its rear bumper; only
   on the flat it has the angle they want (a forum request, 2026-12-06: "similar to Wreckfest").
+- **OMC (2026-12-25):** now "Hill Following" with Off, Classic (this) and Advanced (`hill_preview`, reads the road ahead;
+  PR #47), Advanced by default. In OpenMTM2 too since the same day (`game/cameras.js` `hillPreview`).
 - **OMC (2026-12-07):** Options, Cameras, "Follow the slope", on by default and in the OpenMTM2 preset, off in the
   MTM1 and MTM2 classic presets (`settings.camera_follow_slope`, `cameraFollowSlope`). `cameras.rs` `truck_slope`: the truck body's slope along the way the camera looks (its forward
   and right axes, so a camera turned to the side follows the side slope), 0 under 2 degrees (bumps), held to 35, and 0

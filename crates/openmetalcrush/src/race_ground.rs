@@ -152,3 +152,75 @@ pub fn seated(pose: &TruckPose, ground: &RaceGround, seat: &Seat, ice_level_ft: 
     let moved = conform_pose(&given, ground, &seat.hubs, seat.radius, ice_level_ft);
     TruckPose { pos: moved.pos, axles: moved.axles.map(|a| (a.articulation, a.travel)), ..*pose }
 }
+
+/// Read-only bridge candidates for the Advanced camera. No physics state is changed.
+pub struct CameraDecks {
+    grid: Option<omc_rules::ground_boxes::CoverTest>,
+    slabs: Vec<DeckSlab>,
+    width: f64,
+}
+
+struct DeckSlab {
+    center: [f64; 3],
+    half: [f64; 3],
+    m: [f64; 9],
+}
+
+impl CameraDecks {
+    pub fn new(grid: Option<omc_rules::ground_boxes::CoverTest>, boxes: &[openphotex_sim::mtm2::SimBox], evo: &[openphotex_sim::mtm2::SimBox], width: f64) -> Self {
+        // Thin, broad collision boxes can be bridge segments on older tracks.
+        // Exclude loose props, walls, decorative boxes and mesh bounding boxes.
+        let slabs = boxes.iter().chain(evo).filter(|b| {
+            b.mass == 0.0 && b.shape.is_none() && !matches!(b.box_type, 6..=9)
+                && b.half[0].min(b.half[2]) >= 6.0 && b.half[1] <= 4.0
+                && b.matrix[4] > 0.85 && b.vel == [0.0; 3]
+        }).map(|b| DeckSlab { center: b.pos, half: b.half, m: b.matrix }).collect();
+        Self { grid, slabs, width }
+    }
+
+    pub fn below(&self, x: f64, z: f64, ceiling: f64, mesh: Option<&omc_sim::mesh_ground::MeshGround>) -> Option<f64> {
+        let mut best = self.grid.as_ref().and_then(|g| g.deck_below(x, z, ceiling)).unwrap_or(f64::NEG_INFINITY);
+        if let Some(m) = mesh {
+            if let Some(y) = m.surface_below(x, ceiling, z, 256.0, None, |_, _| f64::NEG_INFINITY) {
+                best = best.max(y);
+            }
+        }
+        let wrap = |v: f64| if self.width > 0.0 { v - (v / self.width).round() * self.width } else { v };
+        for b in &self.slabs {
+            let dx = wrap(x - b.center[0]);
+            let dz = wrap(z - b.center[2]);
+            let m = b.m;
+            // Intersect a vertical line with the oriented top face in local coordinates.
+            let dy = (b.half[1] - m[1]*dx - m[7]*dz) / m[4];
+            let top = b.center[1] + dy;
+            if top > best && top <= ceiling
+                && (m[0]*dx + m[3]*dy + m[6]*dz).abs() <= b.half[0]
+                && (m[2]*dx + m[5]*dy + m[8]*dz).abs() <= b.half[2] {
+                best = top;
+            }
+        }
+        best.is_finite().then_some(best)
+    }
+}
+
+#[cfg(test)]
+mod deck_tests {
+    use super::CameraDecks;
+    use openphotex_sim::mtm2::create_box;
+
+    #[test]
+    fn evo_crossing_respects_both_road_levels_and_ignores_rails() {
+        let slab = |pos, size| create_box(&pos, &size, 0.0, &[0.0; 3]);
+        let scenery = [
+            slab([120.0, 98.0, 120.0], [42.0, 4.0, 200.0]),
+            slab([120.0, 62.0, 120.0], [240.0, 4.0, 42.0]),
+            slab([140.0, 102.0, 120.0], [2.0, 4.0, 200.0]),
+        ];
+        let decks = CameraDecks::new(None, &[], &scenery, 8192.0);
+        assert_eq!(decks.below(120.0, 120.0, 105.0, None), Some(100.0));
+        assert_eq!(decks.below(140.0, 120.0, 105.0, None), Some(100.0));
+        assert_eq!(decks.below(120.0, 120.0, 69.0, None), Some(64.0));
+        assert_eq!(decks.below(120.0, 120.0, 50.0, None), None);
+        assert_eq!(decks.below(120.0, 221.0, 105.0, None), None);
+    }
+}

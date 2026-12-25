@@ -168,7 +168,7 @@ pub fn begin(ctx: &mut MenuContext, track: &CatalogTrack, size: usize, roster: V
     let cfg = ctx.race_config.clone();
     let names = ctx.data.settings.ai_names.clone();
     let o = StartWeekend {
-        strip: Strip { file: track.file.clone(), name: track.name.clone() },
+        strip: Strip { file: track.key().to_string(), name: track.name.clone() },
         trucks: &trucks,
         player_truck: &player_truck,
         player_name: &player_name,

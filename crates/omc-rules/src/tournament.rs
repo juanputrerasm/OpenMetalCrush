@@ -94,8 +94,7 @@ pub fn tournament_from_trn(trn: &MtmTrn, tracks: &[CatalogTrack], source: Option
         .iter()
         .take(MAX_EVENTS)
         .map(|e| {
-            let up = e.file.to_uppercase();
-            let track = tracks.iter().find(|t| t.file.to_uppercase() == up).or_else(|| tracks.iter().find(|t| stem_of(&t.file) == stem_of(&e.file)));
+            let track = crate::catalog::track_by_key(tracks, &e.file).or_else(|| tracks.iter().find(|t| stem_of(&t.file) == stem_of(&e.file)));
             let laps = match track {
                 Some(t) if event_has_length(&t.race_type) => {
                     let want = if e.laps > 0.0 { e.laps as u32 } else { t.default_laps.max(1) };
