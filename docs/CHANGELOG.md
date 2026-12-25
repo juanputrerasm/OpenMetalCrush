@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Saved races
+
+- **Load race starts the track it was saved on.** Races on MTM1, CART Precision Racing and 4x4 Evolution tracks all loaded
+  as Farm Road 29. Files saved before this load rightly too, and one whose track is not installed says so
+  (`saved_race.rs` `saved_track`).
+
 ### Cameras
 
 - **Chase cameras no longer drop inside low cars** (rally cars made for 4x4 Evolution, Tiny trucks): the line from the

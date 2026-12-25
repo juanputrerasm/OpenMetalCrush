@@ -219,31 +219,57 @@ pub fn saved_game_bytes(race: &SaveRace) -> Result<Vec<u8>, String> {
     })
 }
 
+/// The track of `tracks` a saved game was saved on. The SIT it holds says which, for every game's tracks: by the track's
+/// name and level, else the name, else the level where one track alone has it. Of several alike, Monster Truck Madness
+/// 2's go first, then the one of the SIT's race type and track length, then the one at the game's own index. That index
+/// counts Monster Truck Madness 2's tracks only (0 for any other), so by itself it settles nothing but a SIT that names
+/// neither: another track is never started in place of one that is not installed. `savedTrack`.
+fn saved_track<'a>(
+    game: &Mtm2SavedGame, name: Option<&str>, level: &str, type_code: Option<f64>, length: Option<f64>, tracks: &'a [CatalogTrack],
+) -> Option<&'a CatalogTrack> {
+    // A `.SI3` track is named by CP4's `@si3` line.
+    if let Some(si3) = game.si3.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(t) = tracks.iter().find(|t| is_mtm2(t) && bare(&t.file) == bare(si3)) {
+            return Some(t);
+        }
+    }
+    let i = game.race_index;
+    let indexed = if i >= 0.0 && i.fract() == 0.0 { counted(tracks).nth(i as usize) } else { None };
+    let name = name.unwrap_or("").trim().to_uppercase();
+    let level = bare(level);
+    if name.is_empty() && level.is_empty() {
+        return indexed;
+    }
+    let named = |t: &CatalogTrack| !name.is_empty() && t.name.trim().to_uppercase() == name;
+    let on_level = |t: &CatalogTrack| !level.is_empty() && bare(&t.level) == level;
+    let pick = |test: &dyn Fn(&CatalogTrack) -> bool| tracks.iter().filter(|t| test(t)).collect::<Vec<_>>();
+    let mut alike = pick(&|t| named(t) && on_level(t));
+    if alike.is_empty() {
+        alike = pick(&named);
+    }
+    if alike.is_empty() {
+        alike = pick(&on_level);
+        if alike.len() != 1 {
+            return None;
+        }
+    }
+    let narrow = |alike: &mut Vec<&'a CatalogTrack>, test: &dyn Fn(&CatalogTrack) -> bool| {
+        if alike.iter().any(|t| test(t)) {
+            alike.retain(|t| test(t));
+        }
+    };
+    narrow(&mut alike, &is_mtm2);
+    narrow(&mut alike, &|t| Some(t.type_code) == type_code && t.track_length == length);
+    indexed.filter(|x| alike.iter().any(|t| std::ptr::eq(*t, *x))).or(alike.first().copied())
+}
+
 /// A saved game read for the port, in the race's order (the player first, then each opponent once, as the race's
 /// entrants are made). `Err` with a message the player can read when the file is not a saved game, or names a track
 /// or truck the install does not have. `readSavedGame`.
 pub fn read_saved_game(bytes: &[u8], tracks: &[CatalogTrack], trucks: &[CatalogTruck]) -> Result<LoadedRace, String> {
     let game = parse_mtm2_saved_game(bytes)?;
     let sit = parse_mtm_sit_text(&game.sit, "", WORLD_FT);
-    // The SIT's level line and track name settle the track; the game's index is only a fallback (catalogs differ).
-    let own: Vec<&CatalogTrack> = tracks.iter().filter(|t| is_mtm2(t)).collect();
-    let up = |s: &str| s.to_uppercase();
-    let track_name = sit.track_name.as_deref().filter(|n| !n.is_empty()).map(up);
-    let lvl = up(&sit.lvl_name);
-    // A `.SI3` track is named by CP4's `@si3` line.
-    let named = game
-        .si3
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|si3| own.iter().find(|t| up(&t.file) == up(si3)))
-        .or_else(|| track_name.as_ref().and_then(|n| own.iter().find(|t| up(&t.name) == *n && up(&t.level) == lvl)))
-        .or_else(|| track_name.as_ref().and_then(|n| own.iter().find(|t| up(&t.name) == *n)))
-        .or_else(|| if lvl.is_empty() { None } else { own.iter().find(|t| up(&t.level) == lvl) })
-        .copied()
-        .or_else(|| {
-            let i = game.race_index;
-            if i >= 0.0 && i.fract() == 0.0 { counted(tracks).nth(i as usize) } else { None }
-        });
+    let named = saved_track(&game, sit.track_name.as_deref(), &sit.lvl_name, sit.track_type_code, sit.track_length, tracks);
     let Some(named) = named else { return Err("The saved race's track is not installed.".into()) };
     let file_of = |name: &str| listed_truck(trucks, &bare(name)).map(|t| t.file.as_str());
     let Some(player) = file_of(&game.player_truck) else {
@@ -497,5 +523,36 @@ mod tests {
         .unwrap();
         let err = read_saved_game(&bytes, &tracks[..3], &trucks).unwrap_err();
         assert!(err.contains("track is not installed"), "{err}");
+    }
+
+    #[test]
+    fn another_games_track_loads_as_itself_and_one_not_installed_never_as_another() {
+        let (trucks, saved, entrants) = (trucks(), saved(), entrants());
+        let others = [
+            track("WORLD\\CIRC1.SIT", "CIRC1.SIT", "Arizona", "MTM1", "DEMO.LVL"),
+            track("WORLD\\CALI.SIT", "CALI.SIT", "California Speedway", "CPR", "CALI.LVL"),
+            track("WORLD\\CASTLE.SIT", "CASTLE.SIT", "Castle Rock", "EVO2", "CASTLE.LVL"),
+            // Two races on one level, and a second track of a stock one's name.
+            track("WORLD\\CITY1.SIT", "CITY1.SIT", "City: North", "MTM2", "CITY.LVL"),
+            track("WORLD\\CITY2.SIT", "CITY2.SIT", "City: South", "MTM2", "CITY.LVL"),
+            track("WORLD\\TPARK.SI2", "TPARK.SI2", "Farm Road 29", "MTM2", "TPARK.LVL"),
+        ];
+        // Farm Road 29 first, as in the game's own list: what every one of these was once started as.
+        let mut all = tracks();
+        all.rotate_right(1);
+        all.extend(others.clone());
+        let save = |t: &CatalogTrack, name: &str| {
+            let sit = level_sit().replacen("TPARK.LVL", &t.level, 1).replacen("Farm Road 29", name, 1);
+            saved_game_bytes(&SaveRace { track: t, tracks: &all, laps: 3, weather: 0, entrants: &entrants, setup: None, saved: &saved, damage: &[], sit_text: &sit }).unwrap()
+        };
+        for t in std::iter::once(&all[0]).chain(&others) {
+            let bytes = save(t, &t.name);
+            assert_eq!(read_saved_game(&bytes, &all, &trucks).unwrap().track, *t);
+            if t.level != "TPARK.LVL" {
+                let without: Vec<CatalogTrack> = all.iter().filter(|x| x.level != t.level).cloned().collect();
+                assert!(read_saved_game(&bytes, &without, &trucks).unwrap_err().contains("track is not installed"), "{}", t.file);
+            }
+        }
+        assert!(read_saved_game(&save(&others[4], "City: East"), &all, &trucks).is_err(), "a race on a level two others share");
     }
 }
