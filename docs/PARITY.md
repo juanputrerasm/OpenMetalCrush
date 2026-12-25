@@ -278,6 +278,8 @@ Silent updates to v0.7.5, ported under the same version:
   the TRK's stock parts through PARTS.TXT (`foreign_truck::evo_truck`, `evo_models::decode_smf_model_kept`, OpenPhotex
   `evo_group_drawn`; OpenMTM2 docs/EVO2_EXE_ANALYSIS.md 6.8). The four counters are `omc-rules` `evo_engine` (game/evo-engine.js),
   drawn by `race_hud::engine_hud`. Tests: `evo_engine`, `omc-assets/tests/evo_part_groups.rs`.
+- **Low cars' chase camera (cameras.js `CAMERA_LINE_FT`):** `cameras.rs` has the same line, starting at least 5 ft over the
+  ground, with the same test in both. The dust's shadow read fixed in OpenMTM2 at the same time is WebGL's alone.
 - **Each view's tilt and wheel zoom kept (race.js `keptTilt`, `createCameraLook`'s `saved` and `onZoom`):** a
   player's report: the wheel's zoom started afresh every race. OMC never read or wrote `settings.cameraTilt` and
   `settings.cameraZoom`. Now the rig takes them at the start (`CameraRig::keep`) and gives back what the keys and the

@@ -345,6 +345,11 @@ pub const CAMERA_CLEAR_FT: f64 = 6.0;
 pub const CAMERA_SETTLE_PER_S: f64 = 2.0;
 /// The steepest the clearance tilts the camera, game angle units (67.5 degrees).
 pub const CAMERA_CLEAR_MAX_PITCH: f64 = 0x3000 as f64;
+/// How high over the ground the line from the truck to a chase camera starts, feet, at the least (the port's own). The
+/// game walks that line out from the truck's origin and stops where it meets the ground, which suits its own trucks,
+/// whose origins ride 6 to 7 ft up. A low car's rides inches up (the hubs of a rally car made for 4x4 Evolution are over
+/// its origin), so any rise met the line at once and left the camera inside the car. Those start from here instead.
+pub const CAMERA_LINE_FT: f64 = 5.0;
 
 /// "Follow the slope" (OMC's own, a Wreckfest-like chase camera; user 2026-12-07): how fast the camera takes up the
 /// truck's slope (a share a second), the slope below which it stays level (radians, 2 degrees: bumps), the most it
@@ -606,10 +611,20 @@ impl ChaseCamera {
         self.last_pitch = Some(player_pitch);
         // Then the largest of 32 steps along the ray that is still over the ground (the game's rule). A ground box
         // counts once the line has been out of every box.
+        // A low truck's line starts `CAMERA_LINE_FT` over the ground, and comes down to the camera's own place at its far end.
+        let lift = (height(pos[0], pos[2]) + CAMERA_LINE_FT - pos[1]).max(0.0);
+        let along = |s: f64| {
+            let mut c = at(s, tilt);
+            if lift > 0.0 && dist > 0.0 {
+                c[1] += lift * (1.0 - s / dist);
+            }
+            c
+        };
+        let from = along(0.0);
         let mut t = dist;
-        let mut clear_of_boxes = !o.solid.is_some_and(|s| s(pos[0], pos[1], pos[2]));
+        let mut clear_of_boxes = !o.solid.is_some_and(|s| s(from[0], from[1], from[2]));
         for i in 1..=32 {
-            let c = at((dist * i as f64) / 32.0, tilt);
+            let c = along((dist * i as f64) / 32.0);
             if c[1] < height(c[0], c[2]) {
                 t = (dist * (i - 1) as f64) / 32.0;
                 break;
@@ -623,11 +638,11 @@ impl ChaseCamera {
             }
         }
         if let (Some(blocked), true) = (o.blocked, t > 0.0) {
-            if let Some(f) = blocked(pos, at(t, tilt)) {
+            if let Some(f) = blocked(from, along(t)) {
                 t = (f * t - VIEW_MARGIN_FT).max(0.0);
             }
         }
-        let mut position = at(t, tilt);
+        let mut position = along(t);
         // CP4 beta 0.54 hotfix 4 (21.4): over a surface model and tipped past the vertical, the view swings into the
         // truck's own frame, so it follows round a loop; then (21.3) the line from just over the truck is kept clear.
         match (o.surfaces, &o.matrix) {
@@ -1076,6 +1091,28 @@ mod tests {
         let clear = place(1, [0.0, 5.0, 0.0], 0.0, &pit, &ChaseOptions { clear_ft: CAMERA_CLEAR_FT, ..plain() });
         assert_eq!(clear, game);
         assert!(clear[2] < 0.0);
+    }
+
+    #[test]
+    fn a_low_car_keeps_its_chase_camera_over_rough_ground() {
+        // A foot of bumps, and a car whose origin rides from half a foot over the ground to half a foot under it.
+        let rough = |x: f64, z: f64| (x * 0.9).sin() * 0.5 + (z * 0.7).sin() * 0.5;
+        for mode in [1, 2, 5, 6, 7, 8, 9, 11, 12, 14, 19] {
+            let far = camera_mode(mode).unwrap().dist / 256.0;
+            for i in 0..200 {
+                let (x, z) = (i as f64 * 1.7, i as f64 * 2.3);
+                for over in [0.5, 0.0, -0.5] {
+                    let pos = [x, rough(x, z) + over, z];
+                    let c = place(mode, pos, 0.0, &rough, &ChaseOptions { clear_ft: CAMERA_CLEAR_FT, ..plain() });
+                    let d = (0..3).map(|k| (c[k] - pos[k]).powi(2)).sum::<f64>().sqrt();
+                    assert!(d > far * 0.9, "view {mode} at {x}: {d} ft from the car");
+                }
+            }
+        }
+        // The game's own trucks ride over the line's start: on a hill they are placed as they were.
+        let hill = |_: f64, z: f64| if z < -10.0 { 40.0 } else { 0.0 };
+        let c = place(1, [0.0, 6.8, 0.0], 0.0, &hill, &plain());
+        assert!(c[2] >= -10.0 && c[1] > 6.8);
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Cameras
+
+- **Chase cameras no longer drop inside low cars** (rally cars made for 4x4 Evolution, Tiny trucks): the line from the
+  truck to the camera starts at least 5 ft over the ground (`cameras.rs` `CAMERA_LINE_FT`, the port's own). The game's
+  trucks are placed as before.
+
 ### Display
 
 - **Automatic full screen** (Options, Display; `autoFullscreen`, off by default): entering a race puts a windowed game full
