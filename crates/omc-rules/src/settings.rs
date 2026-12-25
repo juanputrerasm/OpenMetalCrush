@@ -13,6 +13,7 @@
 //! does in OpenMTM2.
 
 use crate::aa::AaChoice;
+use openphotex_sim::mtm2::MtmPhysicsOptions;
 use crate::extension_settings::{extension_setting_defaults, migrate_extension_settings};
 use crate::graphics::{write_flags, GraphicsChoice, GRAPHICS_PRESETS};
 use crate::mounts::Mounts;
@@ -529,6 +530,9 @@ pub struct Settings {
     pub loose_wheels: bool,
     pub loose_wheels_repair_s: u32,
     pub auto_shift: bool,
+    pub mtm_handbrake: bool,
+    pub mtm_physics_enhancements: bool,
+    pub mtm_physics_options: MtmPhysicsOptions,
     pub steering_response: u32,
     pub steer_model: SteerModel,
     pub steer_range: u32,
@@ -836,6 +840,9 @@ impl Default for Settings {
             loose_wheels: false,
             loose_wheels_repair_s: 8,
             auto_shift: true,
+            mtm_handbrake: false,
+            mtm_physics_enhancements: false,
+            mtm_physics_options: MtmPhysicsOptions::default(),
             steering_response: 10,
             steer_model: SteerModel::Original,
             steer_range: 90,
@@ -1365,6 +1372,8 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
 
 /// The "MTM1 Classic preset" (Options, Advanced; `applyMtm1Classic`).
 pub fn apply_mtm1_classic(s: &mut Settings) {
+    s.mtm_handbrake = false;
+    s.mtm_physics_enhancements = false;
     s.mtm1_earth_sky = true;
     s.terrain_overlap = false;
     s.mtm1_trucks_apart = true;
@@ -1416,6 +1425,8 @@ pub fn no_cp4_rules(s: &mut Settings) {
 
 /// The "MTM2 Classic preset" (`applyMtm2Classic`): the 1998 game's own picture, cameras and drivers.
 pub fn apply_mtm2_classic(s: &mut Settings) {
+    s.mtm_handbrake = false;
+    s.mtm_physics_enhancements = false;
     no_mtm1(s);
     s.physics = Physics::Mtm2;
     s.heli_response = HeliResponse::Classic;
@@ -1450,6 +1461,8 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
 
 /// The "OpenMTM2 preset" (Options, Advanced, and Setup's Enhanced graphics; `applyOpenMtm2`): the port's own picture.
 pub fn apply_open_mtm2(s: &mut Settings) {
+    s.mtm_handbrake = false;
+    s.mtm_physics_enhancements = false;
     s.heli_response = HeliResponse::Fast;
     no_mtm1(s);
     s.mtm1_trucks_apart = true;
@@ -2144,5 +2157,28 @@ mod tests {
         assert_eq!(tile_overlap_of(&Settings::default()), None);
         assert_eq!(tile_overlap_of(&Settings { terrain_overlap: false, ..Default::default() }), Some(false));
         assert_eq!(tile_overlap_of(&Settings { mtm1_no_overlap: false, ..Default::default() }), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod mtm_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn new_and_legacy_settings_require_opt_in() {
+        for s in [Settings::default(), Settings::migrate(serde_json::json!({"autoShift": false}))] {
+            assert!(!s.mtm_handbrake && !s.mtm_physics_enhancements);
+            assert_eq!(s.mtm_physics_options.effective(s.mtm_physics_enhancements), MtmPhysicsOptions::disabled());
+        }
+    }
+
+    #[test]
+    fn saved_choices_survive_disabling_the_master_switch() {
+        let mut s = Settings::default();
+        s.mtm_handbrake = true;
+        s.mtm_physics_options.launch_torque_assist = false;
+        let loaded = Settings::migrate(serde_json::to_value(&s).unwrap());
+        assert!(loaded.mtm_handbrake && !loaded.mtm_physics_enhancements);
+        assert_eq!(loaded.mtm_physics_options, s.mtm_physics_options);
     }
 }

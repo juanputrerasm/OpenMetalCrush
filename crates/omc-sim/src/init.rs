@@ -9,7 +9,7 @@ use crate::evo_paths::EvoPath;
 use openphotex_sim::cpr::CprSetupInput;
 use openphotex_sim::evo::{EvoGarage, EvoVehicleSpec};
 use openphotex_sim::mtm2::{
-    LevelBoxSource, ModelBounds, Mtm2Checkpoint, Mtm2TruckSetup, RampSource, SitStraightInput, TopCrushSource, TruckSpecInput,
+    LevelBoxSource, ModelBounds, Mtm2Checkpoint, Mtm2TruckSetup, MtmPhysicsOptions, RampSource, SitStraightInput, TopCrushSource, TruckSpecInput,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -608,6 +608,12 @@ pub struct SessionInit {
     pub difficulty: Option<i32>,
     #[serde(default)]
     pub auto_shift: Option<bool>,
+    #[serde(default)]
+    pub mtm_handbrake: bool,
+    #[serde(default)]
+    pub mtm_physics_enhancements: bool,
+    #[serde(default)]
+    pub mtm_physics_options: MtmPhysicsOptions,
     #[serde(default)]
     pub shift_in_auto: bool,
     #[serde(default)]
