@@ -148,6 +148,12 @@ impl Clock {
     }
 }
 
+/// The mounts as a track of `scope` (the catalogue's `scope`) sees them: two games may each have a file of its name.
+/// asset-worker.js `scoped`.
+pub fn scoped_view(vfs: &PodSet, scope: Option<&str>) -> PodSet {
+    scope.map_or_else(|| vfs.clone(), |s| vfs.scoped(s))
+}
+
 /// The view with the archive that holds `sit_path` first, for a track of another game than MTM (`trackHome`).
 pub fn track_home(vfs: &PodSet, sit_path: &str) -> PodSet {
     match vfs.find(sit_path) {

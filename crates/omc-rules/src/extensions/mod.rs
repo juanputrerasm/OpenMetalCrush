@@ -371,6 +371,7 @@ mod tests {
     pub(crate) fn track(file: &str, race_type: &str, game: &str, free_roam_only: bool) -> CatalogTrack {
         CatalogTrack {
             file: file.into(),
+            own_key: None,
             race_type: race_type.into(),
             game: game.into(),
             free_roam_only,

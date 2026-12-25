@@ -1021,7 +1021,7 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
+                Some(r) => self.start_replay(r.replay, r.track, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
                 None => self.alert_tag("There is no replay to show.", &[]),
             },
             MenuAction::Alert(m) => self.alert(&m),
@@ -1090,7 +1090,7 @@ impl Game {
                 if let Some(t) = self.catalog.track(&test.track) {
                     self.race_config = Some(omc_ui::bitmap::context::RaceConfig {
                         mode: t.race_type.clone(),
-                        track: t.file.clone(),
+                        track: t.key().to_string(),
                         laps: t.default_laps.max(1),
                         difficulty: 1,
                         game_mode: if test.mode.is_empty() { "default".into() } else { test.mode.clone() },
@@ -1249,7 +1249,7 @@ impl Game {
             },
             // Options, Instant Replay: a saved replay played on its track.
             PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None, None, 1.0),
+                Ok(r) => self.start_replay(r, None, None, None, None, 1.0),
                 Err(e) => self.alert(&e),
             },
             PanelAction::ToggleVr => {
@@ -1873,9 +1873,9 @@ impl Game {
                     r.unload_track();
                 }
                 self.preview.forget();
-                self.side.fly_by = Some(t.file.clone());
+                self.side.fly_by = Some(t.key().to_string());
                 let request = RaceRequest {
-                    track: t.file.clone(),
+                    track: t.key().to_string(),
                     mode: t.race_type.clone(),
                     laps: 1,
                     difficulty: 1,
@@ -1901,12 +1901,15 @@ impl Game {
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
     fn start_replay(
-        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, track: Option<String>, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
     ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes, truck_scale) {
+        // The race's own track, else the one a saved replay names, which is its file alone.
+        let tracks = &self.catalog.tracks;
+        let track = track.and_then(|k| omc_rules::catalog::track_by_key(tracks, &k)).or_else(|| omc_rules::catalog::replay_track(tracks, &replay.level)).cloned();
+        match crate::replay_race::build(&vfs, &settings, replay, track.as_ref(), names, extension, surface_boxes, truck_scale) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();

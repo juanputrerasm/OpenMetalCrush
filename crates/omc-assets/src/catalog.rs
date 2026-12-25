@@ -107,6 +107,7 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
     tracks.extend(cpr_tracks(vfs, &mut problems));
     tracks.extend(evo_tracks(vfs, &mut problems));
     tracks.extend(tv_levels(vfs, &mut problems));
+    omc_rules::catalog::key_tracks(&mut tracks);
 
     let mut trucks = Vec::new();
     // Of a `.TR2` (a destructible truck, OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md) and a `.TRK` of one name, only the `.TR2`

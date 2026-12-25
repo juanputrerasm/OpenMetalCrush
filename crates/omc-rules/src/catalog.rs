@@ -13,8 +13,11 @@ pub struct CatalogTrack {
     pub path: String,
     /// The archive it is in.
     pub pod: String,
-    /// The SIT's file name, `TPARK.SIT` (the key the menus keep).
+    /// The SIT's file name, `TPARK.SIT`.
     pub file: String,
+    /// `<GAME>:<file>` on a track whose file name an earlier track of another game has (`key_tracks`); read by `key()`.
+    #[serde(default)]
+    pub own_key: Option<String>,
     pub name: String,
     pub locale: String,
     pub author: Option<String>,
@@ -70,6 +73,47 @@ pub struct CatalogTruck {
     pub twin: bool,
 }
 
+impl CatalogTrack {
+    /// What the menus, settings, records and races know the track by: its file name, or `<GAME>:<file>` where an earlier
+    /// track has that name (Evolution 2's `CASTLE.SIT` beside Monster Truck Madness 1's). `trackKey`.
+    pub fn key(&self) -> &str {
+        self.own_key.as_deref().unwrap_or(&self.file)
+    }
+}
+
+/// Gives each track whose file name an earlier one has a key of its own. The first keeps the plain name, so settings,
+/// records and tournaments made before stay with it. `keyTracks`.
+pub fn key_tracks(tracks: &mut [CatalogTrack]) {
+    let mut taken = std::collections::HashSet::new();
+    for t in tracks.iter_mut() {
+        t.own_key = (!taken.insert(t.file.to_uppercase())).then(|| format!("{}:{}", t.game, t.file));
+    }
+}
+
+/// The track of a key. One kept as `<GAME>:<file>` is still found when the track it shared its name with is no longer
+/// mounted. `trackByKey`.
+pub fn track_by_key<'a>(tracks: &'a [CatalogTrack], key: &str) -> Option<&'a CatalogTrack> {
+    tracks.iter().find(|t| t.key().eq_ignore_ascii_case(key)).or_else(|| {
+        let (game, file) = key.split_once(':')?;
+        tracks.iter().find(|t| t.game.eq_ignore_ascii_case(game) && t.file.eq_ignore_ascii_case(file))
+    })
+}
+
+/// The track a network game names, which sends its file and title: of several of one file, the one of that title, else
+/// the first. `trackByTitle`.
+pub fn track_by_title<'a>(tracks: &'a [CatalogTrack], file: &str, title: &str) -> Option<&'a CatalogTrack> {
+    let mut same = tracks.iter().filter(|t| t.file.eq_ignore_ascii_case(file));
+    same.clone().find(|t| t.name == title).or_else(|| same.next())
+}
+
+/// The track a replay's `level` names, its file alone: the one at its `WORLD\` path, else the first of that file (a
+/// Terminal Velocity, Fury3 or Hellbender level is under `LEVELS\`). `replayTrack` (game/replay.js).
+pub fn replay_track<'a>(tracks: &'a [CatalogTrack], level: &str) -> Option<&'a CatalogTrack> {
+    let path = crate::replay::level_path(level);
+    let file = path.trim_start_matches("WORLD\\");
+    tracks.iter().find(|t| t.path.eq_ignore_ascii_case(&path)).or_else(|| tracks.iter().find(|t| t.file.eq_ignore_ascii_case(file)))
+}
+
 impl CatalogTruck {
     /// One of Monster Truck Madness's own (no other game's vehicle): `!t.game || t.game === "MTM"`.
     pub fn is_mtm(&self) -> bool {
@@ -108,8 +152,9 @@ impl Catalog {
         }
     }
 
-    pub fn track(&self, file: &str) -> Option<&CatalogTrack> {
-        self.tracks.iter().find(|t| t.file == file)
+    /// The track of this key (`CatalogTrack::key`).
+    pub fn track(&self, key: &str) -> Option<&CatalogTrack> {
+        track_by_key(&self.tracks, key)
     }
 
     /// The truck of this file, else the other one of its `.TRK` and `.TR2` pair (truck_files.rs).
@@ -220,6 +265,30 @@ mod tests {
         assert_eq!(default_laps("rally", None), 1);
         assert_eq!(race_type_of(4.0), "summit");
         assert_eq!(race_type_of(9.0), "unsupported");
+    }
+
+    #[test]
+    fn tracks_of_one_file_name_are_told_apart() {
+        let t = |file: &str, game: &str, name: &str| CatalogTrack { file: file.into(), game: game.into(), name: name.into(), ..Default::default() };
+        let mut tracks = vec![t("CASTLE.SIT", "MTM1", "Highlands Rally"), t("ASPEN.SIT", "EVO1", "Aspen"), t("Castle.sit", "EVO2", "Castle Rock"), t("ASPEN.SIT", "EVO2", "Aspen")];
+        key_tracks(&mut tracks);
+        let c = Catalog { tracks, ..Default::default() };
+        assert_eq!(c.tracks.iter().map(|t| t.key()).collect::<Vec<_>>(), ["CASTLE.SIT", "ASPEN.SIT", "EVO2:Castle.sit", "EVO2:ASPEN.SIT"]);
+        // Each key finds its own track, and a plain name kept before finds the one it always did.
+        for t in &c.tracks {
+            assert_eq!(c.track(t.key()), Some(t));
+        }
+        assert_eq!(c.track("CASTLE.SIT").unwrap().game, "MTM1");
+        // A kept key outlives the track it shared its name with; another game's track never stands in for it.
+        let mut alone = vec![t("CASTLE.SIT", "EVO2", "Castle Rock")];
+        key_tracks(&mut alone);
+        assert_eq!(alone[0].key(), "CASTLE.SIT");
+        assert_eq!(track_by_key(&alone, "EVO2:CASTLE.SIT").unwrap().name, "Castle Rock");
+        assert_eq!(track_by_key(&alone, "EVO1:CASTLE.SIT"), None);
+        // The network's file and title.
+        assert_eq!(track_by_title(&c.tracks, "castle.sit", "Castle Rock").unwrap().game, "EVO2");
+        assert_eq!(track_by_title(&c.tracks, "CASTLE.SIT", "").unwrap().game, "MTM1");
+        assert_eq!(track_by_title(&c.tracks, "NONE.SIT", "Castle Rock"), None);
     }
 
     #[test]

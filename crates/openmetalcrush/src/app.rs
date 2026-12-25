@@ -575,6 +575,7 @@ impl App {
         let replay = crate::replay::take_replay(&r.sim, None).filter(|r| !r.records.is_empty())?;
         Some(crate::replay::ReplayFile {
             replay,
+            track: self.request().map(|r| r.track.clone()),
             slot_models: self.slot_models.clone(),
             names: self.names.clone(),
             extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
@@ -4142,7 +4143,7 @@ impl App {
         d.physics_setting = self.shell.settings.physics.as_str().to_string();
         if let (Some(m), Some(r)) = (self.menu_race.as_ref(), self.menu_flow.as_ref().and_then(|f| f.request.as_ref())) {
             if let Some(t) = m.catalog.track(&r.track) {
-                d.track_file = t.file.clone();
+                d.track_file = t.key().to_string();
                 d.game = if t.game.is_empty() { "MTM2".into() } else { t.game.clone() };
                 d.track_type = t.type_label.clone().unwrap_or_else(|| t.race_type.clone());
                 d.weather_mask = t.weather_mask;

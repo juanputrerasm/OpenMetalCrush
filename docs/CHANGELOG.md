@@ -8,8 +8,22 @@
   as Farm Road 29. Files saved before this load rightly too, and one whose track is not installed says so
   (`saved_race.rs` `saved_track`).
 
+### Tracks
+
+- **Tracks of two games with one file name are told apart** (4x4 Evolution 2's Castle Rock and Monster Truck Madness 1's
+  Highlands Rally are both `CASTLE.SIT`): races, fly-by, tournaments, the last track, the Hall of Fame, ghosts, Save race
+  and the replay after a race all take the one picked, not the first of that name. The later one is kept as
+  `EVO2:CASTLE.SIT`; every other track keeps its plain name, so nothing saved is lost (`catalog.rs` `CatalogTrack::key`).
+  Online, the title sent with the file says which. A saved `.RPL` names the file alone, so it still opens the first.
+- Other games' tracks are read through their own game's archives first, as in OpenMTM2 (`track.rs` `scoped_view`).
+
 ### Cameras
 
+- **Hill Following** (Options, Advanced, Cameras; PR #47 by och-dx) replaces the "Follow the slope" checkbox: Off, Classic
+  (what the checkbox did) or Advanced, which reads the road 42 to 128 ft ahead so the camera eases over a crest before the
+  truck does, knows bridge decks, and works out where a jump lands. **Advanced is the default** and the OpenMTM2 preset's;
+  the classic presets stay Off. Settings with the checkbox off stay Off, and the rest move to Advanced
+  (`cameras.rs` `hill_preview`).
 - **Chase cameras no longer drop inside low cars** (rally cars made for 4x4 Evolution, Tiny trucks): the line from the
   truck to the camera starts at least 5 ft over the ground (`cameras.rs` `CAMERA_LINE_FT`, the port's own). The game's
   trucks are placed as before.

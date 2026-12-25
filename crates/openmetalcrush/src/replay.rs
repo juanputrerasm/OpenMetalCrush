@@ -59,6 +59,8 @@ pub struct RaceReplay {
 #[derive(Debug, Clone)]
 pub struct ReplayFile {
     pub replay: MtmReplay,
+    /// The track of the race it was made in (`CatalogTrack::key`); a .rpl file names the track's file alone.
+    pub track: Option<String>,
     pub slot_models: Vec<usize>,
     pub names: Vec<String>,
     /// What the race's extension mode drew (race.js `Object.assign(replay, { extension: extensionDress })`), drawn again

@@ -37,7 +37,7 @@ fn seconds(v: Option<f64>) -> String {
 fn pass_mode(ctx: &MenuContext, strip: &str) -> Option<(String, String)> {
     let t = ctx.catalog.track(strip)?;
     let mode = if t.race_rules.as_deref() == Some("parallel") { t.race_type.clone() } else { "drag".to_string() };
-    Some((t.file.clone(), mode))
+    Some((t.key().to_string(), mode))
 }
 
 /// `runPass`: the weekend's next pass on the race screen. `lane` is the player's in qualifying.

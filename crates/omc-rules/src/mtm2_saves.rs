@@ -105,7 +105,7 @@ pub fn merge_high_scores(hall: &mut Hall, boards: &[MtmHighScoreTrack], catalog:
             let entry = HallEntry {
                 name: if name.is_empty() { "?".into() } else { name },
                 truck: find_truck(&catalog.trucks, &e.truck).map(|t| t.file.clone()).unwrap_or_else(|| e.truck.clone()),
-                track: track.file.clone(),
+                track: track.key().to_string(),
                 track_name: track.name.clone(),
                 mode: mode.into(),
                 difficulty: e.skill.clamp(0.0, 2.0) as i32,
@@ -128,7 +128,7 @@ pub fn merge_high_scores(hall: &mut Hall, boards: &[MtmHighScoreTrack], catalog:
 pub fn high_scores_from_hall(hall: &Hall, catalog: &Catalog) -> Vec<MtmHighScoreTrack> {
     let mut boards: Vec<MtmHighScoreTrack> = Vec::new();
     for e in hall.entries.iter().filter(|e| e.mode != "tournament") {
-        let name = find_track(&catalog.tracks, &e.track).map(|t| t.name.clone()).unwrap_or_else(|| if e.track_name.is_empty() { e.track.clone() } else { e.track_name.clone() });
+        let name = catalog.track(&e.track).or_else(|| find_track(&catalog.tracks, &e.track)).map(|t| t.name.clone()).unwrap_or_else(|| if e.track_name.is_empty() { e.track.clone() } else { e.track_name.clone() });
         let entry = MtmHighScore {
             date: game_date(&e.date),
             driver: e.name.clone(),

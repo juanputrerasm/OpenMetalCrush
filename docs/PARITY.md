@@ -91,6 +91,7 @@ Silent updates to v0.7.5, ported under the same version:
 
 - **936524d, no CP4 capacity limits:** done.
   - Every track is listed (no 2,048 cap in `catalog.rs`).
+  - Tracks of two games with one file name each have a key (`catalog.rs` `key_tracks`; OpenMTM2 `shared/track-files.js`).
   - A track past CP4's counts keeps every object, checkpoint, top-crush car, mover, ramp, placed truck, backdrop, AI
     course and segment (`level::cp4_limit_warnings`), and is no longer refused past 100 checkpoints.
   - Vegetation keeps every species, tree and clump (`level::with_veg_checks`); broken ground-cover tile entries are
