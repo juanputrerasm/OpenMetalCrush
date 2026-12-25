@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.2_b2
 
 ### Saved races
 
