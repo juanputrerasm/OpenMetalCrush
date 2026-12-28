@@ -666,6 +666,29 @@ fn model_mesh_ordered_ctx(p: &mut Packer<'_>, r: &RenderData, model: &Model, loo
     let mut order = Vec::new();
     let ctx = PbrCtx { model: ctx.model.or(Some(&model.name)), ..ctx };
     let mut meshes: Vec<(Material, &ModelMesh, usize)> = model.meshes.iter().enumerate().map(|(i, m)| (model_material_ctx(p, r, m, look, ctx), m, i)).collect();
+    // The latest baked cab marks entire atlases as shiny, including padded side bars,
+    // hoses, wheel hub and trim. Use a satin finish for metal and suppress the mirror coat.
+    if ctx.scope == MaterialScope::TruckCockpit &&
+        matches!(model.name.as_str(), "_DEFAULT_CP.BIN" | "_DEFAULT_CPW.BIN" | "_DEFAULT_CPS.BIN") {
+        for (mat,m,_) in &mut meshes {
+            let stem = omc_assets::art::art_stem(&m.texture_name);
+            if !matches!(stem.as_str(), "_DEFAULT0"|"_DEFAULT1"|"_DEFAULT2"|"_DEFAULT3"|"_DEFAULT4"|"_DEFAULT5"|"_DEFAULTW"|"_DEFAULTS") { continue; }
+            if let Some(cp) = &mut mat.cp3 {
+                cp.specular = omc_render::Specular::None;
+                cp.reflectivity = 0.0;
+                cp.fresnel = None;
+            }
+            if let Some(pbr) = &mut mat.pbr {
+                pbr.orm_layer = None;
+                pbr.roughness = 0.74;
+                pbr.wet_roughness = 0.74;
+                pbr.metallic = 0.18;
+                pbr.clearcoat = 0.0;
+                pbr.env_boost = 0.12;
+                pbr.cp3_shine_mask = false;
+            }
+        }
+    }
     // Each TEXSOLID part's glass, a part of its own over the same triangles (`createModelLibrary`).
     meshes.extend(model.meshes.iter().enumerate().filter_map(|(i, m)| texsolid_glass(p, m, look).map(|g| (g, m, i))));
     // Each blended part's solid texels again, a solid part of its own (`createModelLibrary`, `blended_solid`).
@@ -695,6 +718,121 @@ fn model_mesh_ordered_ctx(p: &mut Packer<'_>, r: &RenderData, model: &Model, loo
         out.parts.push(MeshPart { first_index: first, index_count: n as u32, material });
     }
     (out, order)
+}
+
+// Both December exports bake the auxiliary needles into the shiny cab atlas.
+// Match each needle and hub in cab-local feet. Keep the faces and bezels separate.
+fn auxiliary_needle(x: f32, y: f32, z: f32) -> bool {
+    const HUBS: [[f32; 3]; 6] = [
+        [3.274, 1.813, -4.825], [3.884, 1.852, -4.578],
+        [4.070, 1.563, -4.085], [3.508, 0.812, -4.632],
+        [3.946, 0.887, -4.283], [3.498, 0.273, -4.235],
+    ];
+    HUBS.iter().any(|&[a,b,c]| (x-a).abs() <= 0.047 &&
+        (-0.08..=0.225).contains(&(y-b)) && (z-c).abs() <= 0.06)
+}
+
+fn fabric(mat: &mut Material, roughness: f32) {
+    if let Some(cp) = &mut mat.cp3 {
+        cp.specular = omc_render::Specular::None;
+        cp.reflectivity = 0.0;
+        cp.fresnel = None;
+    }
+    if let Some(pbr) = &mut mat.pbr {
+        pbr.orm_layer = None;
+        pbr.wet_roughness = roughness;
+        pbr.roughness = roughness;
+        pbr.metallic = 0.0;
+        pbr.clearcoat = 0.0;
+        pbr.f0_dielectric = 0.012;
+        pbr.env_boost = 0.0;
+        pbr.cp3_shine_mask = false;
+    }
+}
+
+// Partition only the index ranges. Vertex data, UVs and original depths stay intact.
+fn atlas_details(mesh: &mut SceneMesh, order: &mut Vec<usize>, model: &Model) -> Vec<bool> {
+    let wheel = model.name.eq_ignore_ascii_case("_DEFAULT_CPW.BIN");
+    let cab = model.name.eq_ignore_ascii_case("_DEFAULT_CP.BIN");
+    let mut needles = Vec::new();
+    for (mut part, i) in std::mem::take(&mut mesh.parts).into_iter().zip(std::mem::take(order)) {
+        let stem = omc_assets::art::art_stem(&model.meshes[i].texture_name);
+        let grip = wheel && stem == "_DEFAULTW";
+        let gauge = cab && stem == "_DEFAULT1";
+        if gauge && part.material.texture.is_some() && !part.material.cutout {
+            let start = part.first_index as usize;
+            let layout = printed_atlas(mesh, &mesh.indices[start..start + part.index_count as usize]);
+            part.material.selector_layout = layout;
+            part.material.gear_selector = layout != 0;
+        }
+        if cab && stem == "_DEFAULT4" { fabric(&mut part.material, 0.95); }
+        if grip || gauge {
+            let start = part.first_index as usize;
+            let end = start + part.index_count as usize;
+            let mut selected = Vec::new();
+            let mut dst = start;
+            for src in (start..end).step_by(3) {
+                let tri = &mesh.indices[src..src+3];
+                if tri.iter().all(|&v| {
+                    let k = v as usize * 3;
+                    let (x,y,z) = (mesh.positions[k],mesh.positions[k+1],mesh.positions[k+2]);
+                    if grip {
+                        let uv = v as usize * 2;
+                        x*x + y*y > 1.64*1.64 && mesh.uvs[uv+1] > 0.65 && mesh.uvs[uv] < 0.922
+                    } else { auxiliary_needle(x,y,z) }
+                }) {
+                    selected.extend_from_slice(tri);
+                } else {
+                    mesh.indices.copy_within(src..src+3, dst);
+                    dst += 3;
+                }
+            }
+            mesh.indices[dst..end].copy_from_slice(&selected);
+            if dst > start {
+                mesh.parts.push(MeshPart { index_count: (dst-start) as u32, ..part });
+                order.push(i);
+                needles.push(false);
+            }
+            if selected.is_empty() { continue; }
+            // The separated needle geometry shares the atlas but never the selector.
+            part.material.gear_selector = false;
+            part.material.selector_layout = 0;
+            part.first_index = dst as u32;
+            part.index_count = selected.len() as u32;
+            if grip { fabric(&mut part.material, 0.92); }
+        }
+        mesh.parts.push(part);
+        order.push(i);
+        needles.push(gauge);
+    }
+    needles
+}
+
+// Both December cabs have the same plate vertices but different printed atlas coordinates.
+// Identify the two face triangles by both position and UV. Leave replacement cabs alone.
+fn printed_atlas(mesh: &SceneMesh, indices: &[u32]) -> u8 {
+    let mut layout = 0;
+    let mut count = 0;
+    for tri in indices.chunks_exact(3) {
+        let mut lo = 1.0f32;
+        let mut hi = 0.0f32;
+        if !tri.iter().all(|&v| {
+            let k = v as usize;
+            let pos = &mesh.positions[k*3..k*3+3];
+            let u = mesh.uvs[k*2];
+            lo = lo.min(u);
+            hi = hi.max(u);
+            (2.30..2.77).contains(&pos[0]) && (0.45..0.96).contains(&pos[1])
+                && (-4.63..-4.21).contains(&pos[2]) && (0.70..0.76).contains(&mesh.uvs[k*2+1])
+        }) { continue; }
+        let id = if (0.684..0.688).contains(&lo) && (0.749..0.754).contains(&hi) { 1 }
+            else if (0.698..0.703).contains(&lo) && (0.765..0.770).contains(&hi) { 2 }
+            else { continue };
+        if layout != 0 && layout != id { return 0; }
+        layout = id;
+        count += 1;
+    }
+    if count == 2 { layout } else { 0 }
 }
 
 /// Recognise the stock printed selector rather than assuming every custom cockpit uses the same UV layout.
@@ -1646,7 +1784,8 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let l = &c.layout;
         let mesh = |p: &mut Packer<'_>, name: Option<&str>, lit: bool| -> SceneMesh {
             let Some(m) = name.and_then(|n| c.model(n)) else { return SceneMesh::default() };
-            let mut out = model_mesh_ctx(p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() });
+            let (mut out, mut order) = model_mesh_ordered_ctx(p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() });
+            if m.name.eq_ignore_ascii_case("_DEFAULT_CPW.BIN") { atlas_details(&mut out, &mut order, m); }
             if lit {
                 for part in &mut out.parts {
                     part.material.lighting = Lighting::Unlit;
@@ -1669,18 +1808,27 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
             separate_default_cab_surfaces(&mut cab, &order, &auxiliary, model);
         }
+        let needles = l.cab.as_deref().and_then(|n| c.model(n))
+            .filter(|m| m.meshes.iter().any(|x| omc_assets::art::art_stem(&x.texture_name) == "_DEFAULTD"))
+            .map(|m| atlas_details(&mut cab, &mut order, m)).unwrap_or_default();
+        let has_printed_selector = has_printed_selector || cab.parts.iter().any(|p| p.material.gear_selector);
         // No separate lamp geometry on the original plate. Other cockpit layouts retain their previous lamps.
         let gear_lamps = std::array::from_fn(|i| {
             if has_printed_selector { return SceneMesh::default(); }
             let Some(model) = l.gear_lamps[i].as_ref().and_then(|g| g.model.as_deref()).and_then(|n| c.model(n)) else { return SceneMesh::default(); };
             let (lamp, order) = model_mesh_ordered_ctx(&mut p, r, model, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&model.name), ..Default::default() });
-            colored_gear_lamp(lamp, &order, i as i32 + 1)
+            let gear = i as i32 + 1;
+            colored_gear_lamp(lamp, &order, gear)
         });
         // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
             for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
-                if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
+                if needles.get(k) == Some(&true) {
+                    light_gauge(&mut part.material);
+                    part.material.color = [255; 4];
+                    part.material.weather_shade = false;
+                } else if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
                     light_gauge(&mut part.material);
                 }
             }
@@ -2681,5 +2829,41 @@ mod collision_overlay_tests {
                 assert!((span - 2.0 * shape.half[axis] as f32).abs() < 1e-5, "{size:?} axis {axis} span {span}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn december_cockpit_assets() {
+    use omc_assets::{cockpit3d::{build_cockpit3d,add_cockpit},palette::PaletteResolver,pod_set::PodSet,install::mount_file};
+    let Some(dir) = std::env::var_os("OMC_COCKPIT_TEST") else { return };
+    for file in ["cockpit.pod","cockpit_hipol.pod"] {
+        use openphotex::pod::{parse_pod, write_pod1, Pod1Entry};
+        use omc_assets::pod_set::{Mount,BytesSource};
+        let bytes = write_pod1("fixture", &[Pod1Entry { name: "TRUCK\\BIGFOOT.TRK", data: b"COCKPIT\r\n_DEFAULT_CP.CPT\r\n", palette_name: None }]).unwrap();
+        let truck = Mount { name:"fixture".into(), archive:parse_pod(&bytes).unwrap(), family:None,game:None,source:Box::new(BytesSource(bytes)) };
+        let vfs = PodSet::new(vec![truck,mount_file(&std::path::PathBuf::from(&dir).join(file),file).unwrap()]);
+        let pal = PaletteResolver::new(&vfs, "MTM2", None);
+        let mut r = RenderData::default();
+        let built = build_cockpit3d(&vfs, "BIGFOOT.TRK", &pal).unwrap();
+        add_cockpit(&mut r,built);
+        let c=&r.cockpits[0];
+        let mut p=Packer::default();
+        let m=c.model("_DEFAULT_CP.BIN").unwrap();
+        let (mut cab,mut order)=model_mesh_ordered(&mut p,&r,m,Look::Enhanced);
+        let old=cab.indices.len();
+        let flags=atlas_details(&mut cab,&mut order,m);
+        let count: u32=cab.parts.iter().zip(&flags).filter(|x| *x.1).map(|x| x.0.index_count/3).sum();
+        println!("{file} {count} needle triangles");
+        assert_eq!(count, if file == "cockpit.pod" { 202 } else { 324 });
+        assert_eq!(cab.parts.iter().map(|x|x.index_count as usize).sum::<usize>(),old);
+        let selectors: Vec<_> = cab.parts.iter().filter(|p| p.material.gear_selector).collect();
+        assert_eq!(selectors.len(),1);
+        assert_eq!(selectors[0].material.selector_layout, if file == "cockpit.pod" {1} else {2});
+        let w=c.model("_DEFAULT_CPW.BIN").unwrap();
+        let (mut wheel,mut order)=model_mesh_ordered(&mut p,&r,w,Look::Enhanced);
+        atlas_details(&mut wheel,&mut order,w);
+        assert_eq!(wheel.parts.len(),2);
+        assert!((wheel.parts[1].index_count/3).abs_diff(if file == "cockpit.pod" {1728} else {5460}) <= 2);
     }
 }

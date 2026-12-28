@@ -4860,6 +4860,8 @@ pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], norma
     // A layer is under 256 (track_scene.rs `MAX_LAYERS`): bits 8 to 15 hold the alpha test and the emissive light.
     let layer = mat.texture.map(|t| t.layer).unwrap_or(0) & 0xff;
     // The fourth value in the lamp bits identifies the stock cockpit selector, not a start lamp.
+    // An opaque printed plate has no alpha test. Use its four spare bits for the atlas layout.
+    let alpha_or_layout = if mat.gear_selector && !mat.cutout { mat.selector_layout } else { mat.alpha_ref };
     let lamp = if mat.gear_selector { 3 } else { match mat.lamp {
         None => 0,
         Some(StartLamp::Red) => 1,
@@ -4875,7 +4877,7 @@ pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], norma
         uv,
         color,
         ext: mat.cp3.map(|c| cp3_words(&c)).unwrap_or([0; 2]),
-        flags: layer | ((mat.alpha_ref.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
+        flags: layer | ((alpha_or_layout.min(15) as u32) << 8) | ((mat.emissive.min(15) as u32) << 12) | (lamp << 16) | ((mat.cutout as u32) << 18) | (lit << 19) | (smooth << 20) | ((mat.weather_shade as u32) << 26) | ((mat.translucency.min(16) as u32) << 27),
         normal: normal.unwrap_or([0.0, 1.0, 0.0]),
     }
 }

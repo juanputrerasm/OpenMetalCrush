@@ -68,6 +68,8 @@ pub struct Material {
     pub lamp: Option<StartLamp>,
     /// The stock 3D cockpit selector: recolour only the selected letter and circle in its original texture.
     pub gear_selector: bool,
+    /// Printed opaque gear plate. 0 is the legacy plate, 1 standard, 2 high-poly.
+    pub selector_layout: u8,
     /// Alpha blended over what is behind, after the solid world, not writing depth (glass, lenses).
     pub blended: bool,
     pub lighting: Lighting,
@@ -262,6 +264,7 @@ impl Default for Material {
             double_sided: false,
             lamp: None,
             gear_selector: false,
+            selector_layout: 0,
             blended: false,
             lighting: Lighting::Unlit,
             depth_bias: false,

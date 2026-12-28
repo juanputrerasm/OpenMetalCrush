@@ -707,12 +707,26 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // the lever slot, fasteners, grey plate and the other five rows are untouched.
     if lamp == 3u && (in.inst_flags & 2u) != 0u && in.grime.x >= 1u && in.grime.x <= 6u {
         let gear = in.grime.x;
-        let p = in.uv * 512.0;
-        let row_top = 35.0 + f32(gear - 1u) * 73.8;
-        if p.x >= 65.0 && p.x < 260.0 && p.y >= row_top && p.y < row_top + 73.8 {
-            // sRGB texture sampling is linear. The grey background is about 140/255 sRGB (0.262 linear),
-            // the ink/rim is nearly black. Recover its coverage, including the original antialiased edges.
-            let coverage = clamp((0.250 - texel.r) / 0.235, 0.0, 1.0);
+        var coverage = 0.0;
+        if cut_k == 1u || cut_k == 2u {
+            // The December plate runs sideways in the atlas. P has a wider gap to R.
+            let standard = array<f32, 6>(1519.0,1490.0,1474.5,1459.0,1443.0,1428.0);
+            let hipoly = array<f32, 6>(1551.0,1522.0,1506.0,1490.0,1474.0,1458.5);
+            let center = select(vec2<f32>(standard[gear-1u],1516.8),
+                                vec2<f32>(hipoly[gear-1u],1503.0), cut_k == 2u);
+            let offset = in.uv * 2048.0 - center;
+            // Only the pale ink. Keep the backing, screws and neighbouring print shaded.
+            if dot(offset,offset) < 57.0 {
+                coverage = clamp((texel.r - 0.048) / 0.53, 0.0, 1.0);
+            }
+        } else {
+            let p = in.uv * 512.0;
+            let row_top = 35.0 + f32(gear - 1u) * 73.8;
+            if p.x >= 65.0 && p.x < 260.0 && p.y >= row_top && p.y < row_top + 73.8 {
+                coverage = clamp((0.250 - texel.r) / 0.235, 0.0, 1.0);
+            }
+        }
+        if coverage > 0.0 {
             // Same palette as omc_rules::hud::gauges::gear_color, converted to linear RGB.
             var gear_rgb = vec3<f32>(1.0);
             if gear == 2u {
