@@ -161,6 +161,79 @@ fn color32(c: [u8; 4]) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 
+/// A segment clipped to `rect` (Liang-Barsky), in the same coordinates as `a`, `b`.
+fn clip_segment(mut a: egui::Pos2, mut b: egui::Pos2, rect: egui::Rect) -> Option<(egui::Pos2, egui::Pos2)> {
+    let d = b - a;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    for (p, q) in [
+        (-d.x, a.x - rect.min.x),
+        (d.x, rect.max.x - a.x),
+        (-d.y, a.y - rect.min.y),
+        (d.y, rect.max.y - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    a += d * t0;
+    b = a + d * (t1 - t0);
+    Some((a, b))
+}
+
+/// A path clipped to `rect` and subdivided into polylines so a per-vertex fade is sampled along the visible part.
+fn fade_lines(pts: &[egui::Pos2], rect: egui::Rect, step: f32) -> Vec<Vec<egui::Pos2>> {
+    let mut out: Vec<Vec<egui::Pos2>> = Vec::new();
+    let mut cur: Vec<egui::Pos2> = Vec::new();
+    for w in pts.windows(2) {
+        match clip_segment(w[0], w[1], rect) {
+            Some((a, b)) => {
+                if cur.last().is_none_or(|last| (*last - a).length() > 0.01) {
+                    if cur.len() > 1 {
+                        out.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    cur.push(a);
+                }
+                let steps = (((b - a).length() / step).ceil() as usize).max(1);
+                for i in 1..=steps {
+                    let q = a + (b - a) * (i as f32 / steps as f32);
+                    if cur.last().is_none_or(|last| (*last - q).length() > 0.001) {
+                        cur.push(q);
+                    }
+                }
+            }
+            None => {
+                if cur.len() > 1 {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+            }
+        }
+    }
+    if cur.len() > 1 {
+        out.push(cur);
+    }
+    out
+}
+
 /// The canvases' layer: quads of one image in a row go in one mesh.
 fn paint_shapes(painter: &egui::Painter, textures: &Textures, shapes: &[HudShape], ppp: f32) {
     let p = |v: [f32; 2]| egui::pos2(v[0] / ppp, v[1] / ppp);
@@ -187,11 +260,28 @@ fn paint_shapes(painter: &egui::Painter, textures: &Textures, shapes: &[HudShape
             if points.len() > 1 {
                 let pts: Vec<egui::Pos2> = points.iter().map(|&v| p(v)).collect();
                 let c = color32(*color);
-                let stroke = match *fade {
-                    None => egui::epaint::PathStroke::new(width / ppp, c),
-                    Some(f) => egui::epaint::PathStroke::new_uv(width / ppp, move |_, at| c.gamma_multiply(f.at([at.x * ppp, at.y * ppp]))),
-                };
-                painter.add(egui::Shape::line(pts, stroke));
+                match *fade {
+                    None => {
+                        painter.add(egui::Shape::line(pts, egui::epaint::PathStroke::new(width / ppp, c)));
+                    }
+                    Some(f) => {
+                        // The fade is a per-pixel mask in the canvases ("destination-in" gradients), not just a
+                        // per-vertex colour: a long straight can cross the whole strip with both its endpoints
+                        // outside the fade box, and its vertices would all be transparent. Clip each segment to the
+                        // fade box and subdivide it there so the ramp is sampled along the drawn part.
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(f.rect[0] / ppp, f.rect[1] / ppp),
+                            egui::vec2(f.rect[2] / ppp, f.rect[3] / ppp),
+                        );
+                        let step = 3.0f32;
+                        for poly in fade_lines(&pts, rect, step) {
+                            let stroke = egui::epaint::PathStroke::new_uv(width / ppp, move |_, at| {
+                                c.gamma_multiply(f.at([at.x * ppp, at.y * ppp]))
+                            });
+                            painter.add(egui::Shape::line(poly, stroke));
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -355,5 +445,22 @@ impl HudPass {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'static>, prims: &[egui::ClippedPrimitive], screen: &egui_wgpu::ScreenDescriptor) {
         self.renderer.render(pass, prims, screen);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_faded_path_clips_and_subdivides_a_segment_crossing_the_fade_box() {
+        let rect = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(20.0, 20.0));
+        let lines = fade_lines(&[egui::pos2(0.0, 15.0), egui::pos2(30.0, 15.0)], rect, 2.0);
+        assert_eq!(lines.len(), 1, "one continuous visible piece");
+        assert!((lines[0][0] - egui::pos2(10.0, 15.0)).length() < 1e-4);
+        assert!((*lines[0].last().unwrap() - egui::pos2(20.0, 15.0)).length() < 1e-4);
+        assert!(lines[0].len() >= 6, "subdivided across the box: {}", lines[0].len());
+        assert!(lines[0].iter().all(|p| rect.contains(*p)));
+        assert!(fade_lines(&[egui::pos2(0.0, 0.0), egui::pos2(5.0, 5.0)], rect, 2.0).is_empty());
     }
 }

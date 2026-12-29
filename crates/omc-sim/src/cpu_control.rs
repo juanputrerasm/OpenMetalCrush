@@ -7,7 +7,7 @@
 //! The steering added is taken back before the next autopilot step.
 
 use crate::cpu_pace::wrap_pi;
-use crate::obstacle_avoid::{avoid_obstacles, Circle};
+use crate::obstacle_avoid::{avoid_obstacles, Avoid, Circle, AVOID};
 use openphotex_sim::mtm2::{gear, hypot2, js_sign, max, min, ControlState, Mtm2TruckState};
 
 /// Steering lock, radians.
@@ -53,10 +53,58 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
 pub struct CpuControl {
     pub bias: f64,
     pub turn: Option<f64>,
+    pub slip_ok: f64,
+    pub slip_full: f64,
+    pub slip_gain: f64,
+    pub slip_ease: f64,
+    pub yaw_damp: f64,
+    pub min_speed: f64,
+    pub min_wheels: usize,
+    pub wrong_way: f64,
+    pub wrong_speed: f64,
+    pub turned: f64,
+    pub turn_s: f64,
+    pub oversteer: f64,
+    pub avoid: Avoid,
 }
 
 pub fn create_cpu_control() -> CpuControl {
-    CpuControl::default()
+    let t = &CPU_CONTROL;
+    CpuControl {
+        slip_ok: t.slip_ok,
+        slip_full: t.slip_full,
+        slip_gain: t.slip_gain,
+        slip_ease: t.slip_ease,
+        yaw_damp: t.yaw_damp,
+        min_speed: t.min_speed,
+        min_wheels: t.min_wheels,
+        wrong_way: t.wrong_way,
+        wrong_speed: t.wrong_speed,
+        turned: t.turned,
+        turn_s: t.turn_s,
+        oversteer: t.oversteer,
+        avoid: AVOID,
+        ..Default::default()
+    }
+}
+
+/// `create_cpu_control` with ai-lab tuning over the figures.
+pub fn create_cpu_control_tuned(t: Option<&crate::cpu_pace::AiTuning>) -> CpuControl {
+    let mut m = create_cpu_control();
+    let Some(t) = t else { return m };
+    if let Some(v) = t.slip_ok { m.slip_ok = v; }
+    if let Some(v) = t.slip_full { m.slip_full = v; }
+    if let Some(v) = t.slip_gain { m.slip_gain = v; }
+    if let Some(v) = t.slip_ease { m.slip_ease = v; }
+    if let Some(v) = t.yaw_damp { m.yaw_damp = v; }
+    if let Some(v) = t.oversteer { m.oversteer = v; }
+    if let Some(v) = t.avoid_steer { m.avoid.steer = v; }
+    if let Some(v) = t.avoid_look_s { m.avoid.look_s = v; }
+    if let Some(v) = t.avoid_margin_ft { m.avoid.margin_ft = v; }
+    if let Some(v) = t.avoid_close_share { m.avoid.close_share = v; }
+    if let Some(v) = t.avoid_ease { m.avoid.ease = v; }
+    if let Some(v) = t.avoid_half_width_ft { m.avoid.half_width_ft = v; }
+    m
 }
 
 /// Take back the steering added last step, before the autopilot runs.
@@ -70,7 +118,7 @@ pub fn cpu_control_before(m: &mut CpuControl, c: &mut ControlState) {
 /// One step after the autopilot. `aim` a point down the course or None, `curvature` the signed curvature of the
 /// truck's course segment. Returns true while it backs round.
 pub fn cpu_control_step(m: &mut CpuControl, state: &mut Mtm2TruckState, dt: f64, aim: Option<&[f64; 3]>, curvature: f64) -> bool {
-    let t = &CPU_CONTROL;
+    let t = *m;
     let (vx, vz) = (state.bvel[0], state.bvel[2]);
     let speed = hypot2(vx, vz);
     // Facing the wrong way, slow: back round.
@@ -139,7 +187,7 @@ pub fn cpu_avoid_step(m: &mut CpuControl, state: &mut Mtm2TruckState, obstacles:
     if m.turn.is_some() || obstacles.is_empty() {
         return;
     }
-    let (steer, ease) = avoid_obstacles(state, obstacles, aim);
+    let (steer, ease) = avoid_obstacles(state, obstacles, aim, &m.avoid);
     if steer == 0.0 || steer.is_nan() {
         return;
     }

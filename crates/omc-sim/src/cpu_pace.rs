@@ -20,6 +20,41 @@ pub fn wrap_pi(a: f64) -> f64 {
     (if a < 0.0 { a + PI * 2.0 } else { a }) - PI
 }
 
+/// Tuning for the computer drivers (ai-lab): none of it is read by the game's own races.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiTuning {
+    /// Global multiplier on the starting pace of every segment.
+    pub pace_scale: Option<f64>,
+    /// Initial factor per course segment (overrides `pace_scale`).
+    pub segment_pace: Option<Vec<f64>>,
+    pub pace_floor: Option<f64>,
+    pub pace_drop: Option<f64>,
+    pub pace_gain: Option<f64>,
+    /// Whether a slide, spin or miss lowers and clean driving raises the segment factors.
+    pub pace_learn: Option<bool>,
+    /// `game/cpu-control.js` figures.
+    pub slip_ok: Option<f64>,
+    pub slip_full: Option<f64>,
+    pub slip_gain: Option<f64>,
+    pub slip_ease: Option<f64>,
+    pub yaw_damp: Option<f64>,
+    pub oversteer: Option<f64>,
+    /// Obstacle avoidance figures.
+    pub avoid_steer: Option<f64>,
+    pub avoid_look_s: Option<f64>,
+    pub avoid_margin_ft: Option<f64>,
+    pub avoid_close_share: Option<f64>,
+    pub avoid_ease: Option<f64>,
+    pub avoid_half_width_ft: Option<f64>,
+    /// Whether computer racers get the recovery, control and pace layers (false: plain course autopilot).
+    pub extra_drivers: Option<bool>,
+    /// Fine toggles for the three layers (default true; `extra_drivers: false` turns all off).
+    pub use_control: Option<bool>,
+    pub use_recovery: Option<bool>,
+    pub use_pace: Option<bool>,
+}
+
 /// A truck's memory: a factor per segment, the segment it is in, and whether that segment has gone wrong.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CpuPace {
@@ -27,10 +62,43 @@ pub struct CpuPace {
     pub segment: Option<usize>,
     pub bad: bool,
     pub missed: bool,
+    pub drop: f64,
+    pub floor: f64,
+    pub gain: f64,
+    pub learn: bool,
 }
 
 pub fn create_cpu_pace(segments: usize) -> CpuPace {
-    CpuPace { factors: vec![1.0; segments], segment: None, bad: false, missed: false }
+    CpuPace {
+        factors: vec![1.0; segments],
+        segment: None,
+        bad: false,
+        missed: false,
+        drop: PACE_DROP,
+        floor: PACE_FLOOR,
+        gain: PACE_GAIN,
+        learn: true,
+    }
+}
+
+/// `create_cpu_pace` with the ai-lab tuning: starting factors, drop, floor, gain, and whether learning runs.
+pub fn create_cpu_pace_tuned(segments: usize, t: Option<&AiTuning>) -> CpuPace {
+    let mut m = create_cpu_pace(segments);
+    let Some(t) = t else { return m };
+    let scale = t.pace_scale.unwrap_or(1.0);
+    if let Some(profile) = &t.segment_pace {
+        m.factors = vec![scale; segments];
+        for (i, f) in profile.iter().take(segments).enumerate() {
+            m.factors[i] = *f;
+        }
+    } else if scale != 1.0 {
+        m.factors = vec![scale; segments];
+    }
+    if let Some(v) = t.pace_floor { m.floor = v; }
+    if let Some(v) = t.pace_drop { m.drop = v; }
+    if let Some(v) = t.pace_gain { m.gain = v; }
+    if let Some(v) = t.pace_learn { m.learn = v; }
+    m
 }
 
 /// What a step saw: the truck's segment, whether a slide or spin began, whether the race holds it as having missed.
@@ -50,11 +118,14 @@ pub fn cpu_pace_observe(m: &mut CpuPace, o: PaceObservation) -> bool {
     }
     let miss = o.missed && !m.missed;
     m.missed = o.missed;
+    if !m.learn {
+        return false;
+    }
     if Some(o.segment) != m.segment {
         // Leaving a segment cleanly: a little of its pace comes back.
         if let Some(s) = m.segment {
             if s < n && !m.bad {
-                m.factors[s] = min(1.0, m.factors[s] + PACE_GAIN);
+                m.factors[s] = min(1.0, m.factors[s] + m.gain);
             }
         }
         m.segment = Some(o.segment);
@@ -64,7 +135,8 @@ pub fn cpu_pace_observe(m: &mut CpuPace, o: PaceObservation) -> bool {
         return false;
     }
     m.bad = true;
-    let lower = |f: &mut f64| *f = max(PACE_FLOOR, *f * PACE_DROP);
+    let (drop, floor) = (m.drop, m.floor);
+    let lower = |f: &mut f64| *f = min(*f, max(floor, *f * drop));
     lower(&mut m.factors[o.segment]);
     if o.spin || miss {
         lower(&mut m.factors[(o.segment + n - 1) % n]);

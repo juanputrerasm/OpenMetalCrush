@@ -35,6 +35,41 @@ pub const SETTINGS_VERSION: u32 = 17;
 /// The format name an exported options file carries (`OPTIONS_FILE_FORMAT`).
 pub const OPTIONS_FILE_FORMAT: &str = "openmtm2-options";
 
+/// One named, embedded neural-autopilot snapshot offered by Options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NnAutopilotVersion {
+    /// Stable setting value (`nn8`, ...); the newest is also selected by `<Latest>`.
+    pub id: &'static str,
+    /// Chronological number; newer versions have larger numbers and are listed first.
+    pub number: u32,
+    /// Technical snapshot name.
+    pub name: &'static str,
+    /// One-word menu name shown in the dropdown so the gist is clear.
+    pub nickname: &'static str,
+    /// One-line note shown in the option hint.
+    pub note: &'static str,
+}
+
+/// The available embedded NN snapshots, newest first. Keep this in sync with the embedded policy
+/// files in `crates/openmetalcrush/assets/nn_versions/` (`nn_autopilot.rs`).
+pub const NN_AUTOPILOT_VERSIONS: &[NnAutopilotVersion] = &[
+    NnAutopilotVersion { id: "nn8", number: 8, name: "Traffic Selector v2", nickname: "Brawler", note: "Fastest snapshot with the learned traffic selector; best overall pace, beats stock head-to-head." },
+    NnAutopilotVersion { id: "nn7", number: 7, name: "Weather Traffic v1", nickname: "Workhorse", note: "All-weather companion: learned traffic speed branch + weather speed selector." },
+    NnAutopilotVersion { id: "nn6", number: 6, name: "Setup+Pace+Line", nickname: "Line Tuner", note: "Learned setup, pace and racing-line heads with 325-input attention network." },
+    NnAutopilotVersion { id: "nn5", number: 5, name: "Pace106 Setup", nickname: "Early Pace", note: "Early attention policy with learned setup and pace heads." },
+    NnAutopilotVersion { id: "nn4", number: 4, name: "Setup Fast", nickname: "Fast Setup", note: "Attention policy with fast setup selector." },
+    NnAutopilotVersion { id: "nn3", number: 3, name: "Robust2", nickname: "Cruiser", note: "Steady reliability snapshot: finishes rough and unknown tracks most often." },
+    NnAutopilotVersion { id: "nn2", number: 2, name: "Attn78", nickname: "Attn Debut", note: "First 78-track attention checkpoint." },
+    NnAutopilotVersion { id: "nn1", number: 1, name: "First Attention", nickname: "Early Attention", note: "Earliest attention-pooling checkpoint." },
+];
+/// The three named snapshots exposed in Options, newest first (NN8 is the best single snapshot; Hash it Up is the default selection).
+pub const NN_AUTOPILOT_MENU: &[&str] = &["nn8", "nn7", "nn3"];
+/// The hash-it-up mode: assign the three menu snapshots per truck by a hash of the truck model name.
+pub const NN_AUTOPILOT_HASH: &str = "hash";
+/// Best alias for the newest registered snapshot (shown as `<Best>` and kept for old `<Latest>` settings).
+pub const NN_AUTOPILOT_LATEST: &str = "latest";
+pub const NN_AUTOPILOT_OFF: &str = "off";
+
 crate::choice_enum! {
     /// Smooth textures (Options, Display): `look`.
     pub enum Look { Enhanced = "enhanced", Classic = "classic" }
@@ -235,12 +270,16 @@ pub const CP4_NORMAL_STRENGTH_MAX: f64 = 300.0;
 pub const CP4_NORMAL_STRENGTH_STEP: f64 = 5.0;
 
 /// What the track build needs of Community Patch 4's hotfix options (`cp4NormalsOf`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Cp4Normals {
     pub terrain_always: bool,
     pub terrain_strength: f64,
     pub water_always: bool,
     pub water_strength: f64,
+    /// OMC neural-network autopilot selection, carried to `load::TrackRace` with the build's settings.
+    pub nn_autopilot: String,
+    /// Use the neural-network nickname as each computer driver's name in `load::TrackRace`.
+    pub nn_autopilot_names: bool,
 }
 
 pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
@@ -250,6 +289,8 @@ pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
         terrain_strength: percent(s.cp4_terrain_normal_strength),
         water_always: s.cp4_water_normal_always,
         water_strength: percent(s.cp4_water_normal_strength),
+        nn_autopilot: s.nn_autopilot.clone(),
+        nn_autopilot_names: s.nn_autopilot_names,
     }
 }
 
@@ -547,6 +588,12 @@ pub struct Settings {
     /// Key code overrides by action (`input::bindings`).
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
+    /// OMC neural-network autopilot selection: a menu id (`nn8`, `nn7`, `nn3`), `"hash"` (mix those three per
+    /// truck by truck-model-name hash; the default), `"off"`, or a legacy alias/version id.
+    pub nn_autopilot: String,
+    /// OMC only: when a neural-network driver is active, name computer trucks after that NN's nickname
+    /// (Cruiser, Workhorse, Brawler). Off by default.
+    pub nn_autopilot_names: bool,
     pub checkpoint_heli: bool,
     pub heli_response: HeliResponse,
     /// The Camera key's views: an id of `cameras::CAMERA_SYSTEMS`.
@@ -854,6 +901,8 @@ impl Default for Settings {
             pad_axis_bindings: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
+            nn_autopilot: NN_AUTOPILOT_HASH.into(),
+            nn_autopilot_names: false,
             checkpoint_heli: false,
             heli_response: HeliResponse::Fast,
             camera_system: "omtm2".into(),

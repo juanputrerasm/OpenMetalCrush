@@ -303,7 +303,7 @@ impl RaceHud {
             // canvas over the race view whatever the camera), hidden by Options, a Summit Rumble, free roam or the mode.
             if let Some(cp) = art.cockpit.as_deref() {
                 let from = c.hud.shapes.len();
-                finder(&mut c, cp, &art, s, &self.race.gates, scale);
+                finder(&mut c, cp, &art, s, &self.race.gates, self.race.world_ft, scale);
                 // Over the FPS counter, as OpenMTM2's ring shows over it.
                 let ring = c.hud.shapes.split_off(from);
                 c.hud.over.extend(ring);
@@ -486,7 +486,7 @@ impl RaceHud {
                 let road = cm::course_loop(&self.race.course, world);
                 if road.len() > 2 {
                     let offsets = cm::edge_offsets(&road, cm::MAP_HALF_WIDTH_FT, self.race.open, world);
-                    let runs = cm::wrap_runs(&road, !self.race.open, me.pos[0], me.pos[2], world);
+                    let runs = cm::wrap_lifted_runs(&road, !self.race.open, me.pos[0], me.pos[2], world);
                     for sign in [1.0, -1.0] {
                         for run in &runs {
                             let pts: Vec<[f64; 2]> = run.iter().map(|p| px(p.x + sign * offsets[p.i][0], p.z + sign * offsets[p.i][1], false)).collect();
@@ -652,7 +652,7 @@ impl RaceHud {
                 };
                 let path = cm::smooth_course_path(&cm::course_segments(&self.race.course, world), !self.race.open, world);
                 if path.len() > 1 {
-                    let runs: Vec<Vec<[f64; 2]>> = cm::wrap_runs(&path, false, me.pos[0], me.pos[2], world).iter().map(|r| r.iter().map(|p| [p.x, p.z]).collect()).collect();
+                    let runs: Vec<Vec<[f64; 2]>> = cm::wrap_lifted_runs(&path, false, me.pos[0], me.pos[2], world).iter().map(|r| r.iter().map(|p| [p.x, p.z]).collect()).collect();
                     for run in &runs {
                         stroke(c, run, 5.5 * u * line_k, BLACK, 0.45);
                     }
@@ -1074,7 +1074,7 @@ fn stretch(shape: &mut omc_render::HudShape, sx: f32, sy: f32) {
 }
 
 /// The finder (cockpit.js `setFinder`, race.js): the ring, the arrow and dot green when lined up, the number.
-fn finder(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState, gates: &[Option<MapGate>], scale: f64) {
+fn finder(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState, gates: &[Option<MapGate>], world_ft: f64, scale: f64) {
     let Some(r) = s.race else { return };
     // Not for the free camera, which chases no checkpoint (user 2026-12-18).
     if !s.settings.finder || r.summit.is_some() || s.flying {
@@ -1096,7 +1096,7 @@ fn finder(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState, gates: &[
         (None, Some(Some(gate))) => gate.pos,
         _ => return,
     };
-    let angle = finder_angle(me.pos, me.heading, gate_pos);
+    let angle = finder_angle(me.pos, me.heading, gate_pos, world_ft);
     let (w, h) = c_size(c);
     let left = (w - 36.0 * scale).round() - 30.0 * scale;
     let top = (37.0 * h / 480.0).round() - 30.0 * scale;

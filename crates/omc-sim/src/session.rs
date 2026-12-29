@@ -20,11 +20,12 @@
 use crate::box_pairs::{for_each_box_pair, BoxPairScratch, PairBox};
 use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
-use crate::course_repair::{bridge_broken_joins, repair_course};
-use crate::course_route::{joined_segment, obstacle_ahead, off_course, pick_route, CLOSE_FT, STOPPED_FT_S};
-use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control, CpuControl};
+use crate::course_repair::{advance_repair_autopilot_segment, bridge_broken_joins, repair_course};
+use crate::course_torus::{align_course, build_lifted_course, closing_shift, lift_straights, segment_near};
+use crate::course_route::{obstacle_ahead, CLOSE_FT, STOPPED_FT_S};
+use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control_tuned, CpuControl};
 use crate::cpu_pace::{
-    cpu_pace_factor, cpu_pace_observe, create_cpu_pace, is_sliding, is_spun, segment_curvature, segment_heading, CpuPace,
+    cpu_pace_factor, cpu_pace_observe, create_cpu_pace_tuned, is_sliding, is_spun, segment_curvature, segment_heading, CpuPace,
     PaceObservation,
 };
 use crate::cpx_rules::{cpx_mode, cpx_timeout_s, CpxRules};
@@ -40,6 +41,7 @@ use crate::heli_flight::{
 };
 use crate::init::{SessionInit, TruckInit};
 use crate::mesh_ground::{create_mesh_ground, mesh_obstacles, MeshGround};
+use crate::neural_driver::{NeuralPolicy, NEURAL_STEER_LIMIT};
 use crate::obstacle_avoid::{box_obstacles, ground_box_walls, Circle, GroundBoxLayers, AVOID};
 use crate::racer_recovery::{
     create_racer_recovery, racer_recovering, racer_recovery_before, racer_recovery_step, MissedGate, RacerRecovery,
@@ -267,6 +269,7 @@ fn nearest_straight(course: &[CourseSegment], pos: &[f64; 3], heading: f64) -> u
     }
     best
 }
+
 
 /// Where the course goes from a segment: the end of a straight, the exit of an arc.
 fn segment_aim(seg: Option<&CourseSegment>) -> Option<[f64; 3]> {
@@ -517,6 +520,38 @@ pub struct Touch {
     pub steps: u32,
     /// Bodywork met, not only tires.
     pub hull: bool,
+}
+
+/// One truck-against-truck contact episode recorded for ai-lab collision analysis. A bump is a light contact
+/// (low peak closing speed); a hit is a hard one. `a` and `b` are truck indices, `end_time - start_time` the episode
+/// duration in simulation seconds, and `impulse` the summed contact-force magnitude over its steps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TruckContactEvent {
+    pub a: usize,
+    pub b: usize,
+    pub start_time: f64,
+    pub end_time: f64,
+    pub steps: u32,
+    pub peak_closing_ft_s: f64,
+    pub peak_force: f64,
+    pub impulse: f64,
+    pub hull: bool,
+    pub wheels: bool,
+    pub pos: [f64; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ActiveTruckContact {
+    start_time: f64,
+    last_time: f64,
+    last_step: u64,
+    steps: u32,
+    peak_closing_ft_s: f64,
+    peak_force: f64,
+    impulse: f64,
+    hull: bool,
+    wheels: bool,
+    pos: [f64; 3],
 }
 
 /// A level object a truck touched (its sound), the hardest of the reply.
@@ -1166,6 +1201,8 @@ pub struct World {
     course_ground: Option<CourseGround>,
     pub course: Vec<CourseSegment>,
     pub routes: Vec<Vec<CourseSegment>>,
+    /// Whether the simple torus lift moved any straight of the course or a route.
+    pub course_lifted: bool,
     mirrored: Vec<CourseSegment>,
     cpx_courses: Vec<Option<Vec<CourseSegment>>>,
     frame_dt: Option<f64>,
@@ -1346,12 +1383,163 @@ impl World {
     }
 }
 
+#[inline(always)]
+fn wrap_delta_fast(d: f64, wf: f64) -> f64 {
+    let half = wf * 0.5;
+    let x = d + half;
+    let w = if x >= 0.0 && x < wf {
+        x
+    } else if x < 0.0 && x > -wf {
+        x + wf
+    } else if x >= wf && x < 2.0 * wf {
+        x - wf
+    } else {
+        x % wf
+    };
+    let w = if w < 0.0 { w + wf } else { w };
+    w - half
+}
+
+#[derive(Clone, Copy, Default)]
+struct NeuralTokenStatic {
+    dist: f64,
+    heading: f64,
+    speed_n: f64,
+    curv_n: f64,
+    width_n: f64,
+    h: f64,
+    is_arc: f64,
+    bank_n: f64,
+}
+
+struct NeuralStaticSegment {
+    total: f64,
+    tokens: [NeuralTokenStatic; 64],
+    sig20: [f64; 20],
+}
+
+fn neural_static_segment(course: &[CourseSegment], w: &World, wf: f64, start_seg: usize) -> NeuralStaticSegment {
+    const COURSE_SAMPLES: usize = 64;
+    let ncourse = course.len();
+    let span = |seg: &CourseSegment| -> f64 {
+        match seg {
+            CourseSegment::Straight(st) => {
+                let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3)
+            }
+            CourseSegment::Arc(a) => (a.radius * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle).abs()).max(1e-3),
+        }
+    };
+    let wrap_coord = |v: f64| -> f64 { v.rem_euclid(wf) };
+    let c = |v: f64, lim: f64| -> f64 { v.clamp(-lim, lim) };
+    let mut rel_lens = Vec::with_capacity(ncourse);
+    let mut total = 0.0;
+    for k in 0..ncourse {
+        let idx = (start_seg + k) % ncourse;
+        let len = span(&course[idx]);
+        rel_lens.push((idx, total, len));
+        total += len;
+    }
+    let mut tokens = [NeuralTokenStatic::default(); COURSE_SAMPLES];
+    let mut cursor = 0usize;
+    for k in 0..COURSE_SAMPLES {
+        let dist = total * (k as f64 / COURSE_SAMPLES as f64);
+        while cursor + 1 < rel_lens.len() && rel_lens[cursor].1 + rel_lens[cursor].2 <= dist { cursor += 1; }
+        let (idx, cum, len) = rel_lens[cursor];
+        let u = ((dist - cum) / len).clamp(0.0, 1.0);
+        let seg = &course[idx];
+        let (wx, wz, heading, speed, curv, width, bank, is_arc) = match seg {
+            CourseSegment::Straight(st) => {
+                let (dx, _dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                (st.start[0] + dx * u, st.start[2] + dz * u, dx.atan2(dz), st.speed, 0.0, st.track_width, 0.0, 0.0)
+            }
+            CourseSegment::Arc(a) => {
+                let ang = a.entry_angle + crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) * u;
+                let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                let heading = ang + sign * std::f64::consts::FRAC_PI_2;
+                (a.centre[0] + ang.sin() * a.radius, a.centre[2] + ang.cos() * a.radius, heading, a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0)
+            }
+        };
+        let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
+        tokens[k] = NeuralTokenStatic {
+            dist: c(dist / total.max(1e-3), 1.0),
+            heading,
+            speed_n: c(speed / 150.0, 2.0),
+            curv_n: c(curv * 50.0, 2.5),
+            width_n: c(width / 32.0, 2.0),
+            h,
+            is_arc,
+            bank_n: c(bank / 1.5, 1.5),
+        };
+    }
+    let (mut sw, mut ssp, mut ssp2, mut scub, mut swd, mut sb, mut sb2, mut sh, mut sh2) = (0.0f64,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0);
+    let (mut mxsp, mut mnsp, mut mxcu, mut mnwd, mut mxwd, mut mxb) = (f64::NEG_INFINITY,f64::INFINITY,0.0f64,1e9f64,-1e9f64,0.0f64);
+    let mut total_curve_len = 0.0;
+    for seg in course.iter() {
+        let len = span(seg);
+        let wt = len / total.max(1e-6);
+        let (speed, curv, width, bank, _is_arc, hx, hz) = match seg {
+            CourseSegment::Straight(st) => (st.speed, 0.0, st.track_width, 0.0, 0.0, (st.start[0]+st.end[0])*0.5, (st.start[2]+st.end[2])*0.5),
+            CourseSegment::Arc(a) => {
+                let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                let mid = a.entry_angle + 0.5 * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+                (a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0, a.centre[0] + mid.sin()*a.radius, a.centre[2] + mid.cos()*a.radius)
+            }
+        };
+        let spn = (speed / 150.0).clamp(-2.0, 2.0);
+        let cun = (curv * 50.0).clamp(-2.5, 2.5);
+        let wn = width / 32.0;
+        let bn = (bank / 1.5).clamp(-1.5, 1.5);
+        let hh = w.ap_height(wrap_coord(hx), wrap_coord(hz)) / 40.0;
+        sw += wt; ssp += spn * wt; ssp2 += spn * spn * wt; mxsp = mxsp.max(spn); mnsp = mnsp.min(spn);
+        scub += cun * wt; mxcu = mxcu.max(cun.abs());
+        swd += wn * wt; mnwd = mnwd.min(wn); mxwd = mxwd.max(wn);
+        sb += bn * wt; sb2 += bn * bn * wt; mxb = mxb.max(bn.abs());
+        sh += hh * wt; sh2 += hh * hh * wt;
+        total_curve_len += curv.abs() * len;
+    }
+    let mean_sp = ssp / sw.max(1e-9);
+    let std_sp = (ssp2 / sw.max(1e-9) - mean_sp * mean_sp).max(0.0).sqrt();
+    let mean_cu = scub / sw.max(1e-9);
+    let mean_w = swd / sw.max(1e-9);
+    let mean_h = sh / sw.max(1e-9);
+    let std_h = (sh2 / sw.max(1e-9) - mean_h * mean_h).max(0.0).sqrt();
+    let mean_b = sb / sw.max(1e-9);
+    let std_b = (sb2 / sw.max(1e-9) - mean_b * mean_b).max(0.0).sqrt();
+    let arc_w = course.iter().zip(course.iter().map(|s| span(s))).filter(|(sg,_)| matches!(sg, CourseSegment::Arc(_))).map(|(_,l)| l).sum::<f64>() / total.max(1e-6);
+    let sig20 = [
+        c(total / 10000.0, 5.0), c(ncourse as f64 / 120.0, 3.0),
+        c(mean_sp, 2.0), c(std_sp, 2.0), c(mxsp, 2.0), c(mnsp, 2.0),
+        c(mean_cu, 2.5), c(mxcu, 2.5), c(total_curve_len / 20.0, 3.0),
+        c(mean_w, 2.0), c(mnwd, 2.0), c(mxwd, 2.0),
+        0.0, c(std_h, 2.0), 0.0, 0.0,
+        c(arc_w, 1.0), c(mean_b, 1.5), c(std_b, 1.5), c(mxb, 1.5),
+    ];
+    NeuralStaticSegment { total, tokens, sig20 }
+}
 /// One race session.
 pub struct Session {
     pub world: World,
     pub trucks: Vec<Truck>,
     pub race: Option<Race>,
     pub drag: Option<Drag>,
+    /// ai-lab neural-network driver for all computer trucks, when set.
+    ai_neural: Option<NeuralPolicy>,
+    ai_neural_mask: Vec<bool>,
+    /// Optional per-truck neural policies for mixed-policy races (overrides `ai_neural` when non-empty).
+    ai_neural_trucks: Vec<Option<NeuralPolicy>>,
+    /// Truck-truck contact episode telemetry (off by default; ai-lab turns it on).
+    contact_record: bool,
+    contact_active: HashMap<usize, ActiveTruckContact>,
+    contact_events: Vec<TruckContactEvent>,
+    ai_neural_teacher: bool,
+    teacher_controls: Vec<Option<[f64; 2]>>,
+    /// Exact neural feature vector used by the policy in the last step of each truck (for policy-teacher labels).
+    neural_last_features: Vec<Option<Vec<f64>>>,
+    /// Store `neural_last_features` only for training collection, not ordinary racing/evaluation.
+    neural_record_features: bool,
+    /// Static per-start-segment course token/signature cache (non-lifted courses).
+    neural_static: std::cell::RefCell<Vec<Option<Arc<NeuralStaticSegment>>>>,
     pub level_boxes: Vec<SimBox>,
     box_meta: Vec<BoxMeta>,
     /// Moving objects: their boxes and SIT velocities (MTM2_PHYSICS.md 14.18).
@@ -1717,6 +1905,10 @@ impl Session {
             .collect();
         let crash_damage = init.crash_damage != Some(false);
         let physics = PhysicsModel::of_rules(init.rules.as_deref());
+        let ai_neural = init.ai_neural.clone();
+        let ai_neural_mask = init.ai_neural_mask.clone().unwrap_or_default();
+        let ai_neural_trucks = init.ai_neural_trucks.clone().unwrap_or_default();
+        let ai_neural_teacher = init.ai_neural_teacher;
         let ai_behaviour = match init.ai_behaviour.as_deref() {
             Some("mtm2") => AiBehaviour::Mtm2,
             Some("mtm1") => AiBehaviour::Mtm1,
@@ -1925,7 +2117,12 @@ impl Session {
             let src = LevelBoxSource { box_type, ..b0.src.clone() };
             let solid = if b0.src.mass > 0.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
             let Some(mut b) = create_level_box(&src, solid.as_ref()) else { continue };
-            let mut meta = BoxMeta { sit_index: b0.sit_index, has_model: b0.model_name.is_some(), draw_offset: b0.draw_offset, ..BoxMeta::default() };
+            let mut meta = BoxMeta {
+                sit_index: b0.sit_index,
+                has_model: b0.model_name.as_deref().is_some_and(|m| !m.is_empty()),
+                draw_offset: b0.draw_offset,
+                ..BoxMeta::default()
+            };
             // CP4's offCentreCollision (10.6): a model whose vertical centre is further from its origin than its height
             // has its box moved onto it.
             let mut shift_y = 0.0;
@@ -2063,6 +2260,7 @@ impl Session {
             course_ground,
             course: Vec::new(),
             routes: Vec::new(),
+            course_lifted: false,
             mirrored: Vec::new(),
             cpx_courses: Vec::new(),
             frame_dt: None,
@@ -2091,18 +2289,32 @@ impl Session {
         // 12, 14.22). A course the game cannot build is no course. Under the OMTM2 drivers the joins the game's arc
         // rule cannot drive are rebuilt (game/course-repair.js).
         let options = CourseBuildOptions { sonic_track, grip_k: Some(if sonic_track && difficulty == difficulty::PROFESSIONAL { 2.0 } else { 1.75 }) };
+        let lifted_flag = std::cell::Cell::new(false);
+        let straights_changed = |raw: &[SitStraightInput], lifted: &[SitStraightInput]| {
+            raw.iter().zip(lifted).any(|(a, b)| a.start_ft[0] != b.start_ft[0] || a.start_ft[2] != b.start_ft[2] || a.end_ft[0] != b.end_ft[0] || a.end_ft[2] != b.end_ft[2])
+        };
         let race_built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            let built = bridge_broken_joins(build_course(straights, &h, &options), &h, &options).0;
+            let wf = world.world_ft;
+            let lifted = lift_straights(straights, wf);
+            let [csx, csz] = closing_shift(&lifted, wf);
+            let changed = straights_changed(straights, &lifted) || (csx != 0.0 || csz != 0.0);
+            if changed { lifted_flag.set(true); }
+            let h = |x: f64, z: f64| if changed { world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf)) } else { world.ap_height(x, z) };
+            let built = bridge_broken_joins(build_lifted_course(&lifted, &h, &options, wf), &h, &options).0;
             if world.ai_behaviour == AiBehaviour::Omtm2 { repair_course(built, &h, &options).0 } else { built }
         };
         let built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            build_course(straights, &h, &options)
+            let wf = world.world_ft;
+            let lifted = lift_straights(straights, wf);
+            let [csx, csz] = closing_shift(&lifted, wf);
+            let changed = straights_changed(straights, &lifted) || (csx != 0.0 || csz != 0.0);
+            let h = |x: f64, z: f64| if changed { world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf)) } else { world.ap_height(x, z) };
+            build_lifted_course(&lifted, &h, &options, wf)
         };
         world.course = usable_course(race_built(&world, init.course.as_deref().unwrap_or(&[])));
         // The SIT's other courses (game/course-route.js).
         world.routes = init.route_courses.iter().map(|c| usable_course(race_built(&world, c))).filter(|c| !c.is_empty()).collect();
+        world.course_lifted = lifted_flag.get();
         // The computer trucks steer by the game's frame time: `opponentFps` is the frame rate they drive as if the
         // game ran at; CP4 runs the autopilot once a tick with the whole tick as its frame time (10.2).
         if let Some(fps) = init.opponent_fps {
@@ -2117,7 +2329,6 @@ impl Session {
         let cpu_ai_speed = ai_speed::ai_speed_factor(init.ai_speed);
         let course_len = world.course.len();
         let summit_race = race_mode.as_deref() == Some("summit");
-
         let mut trucks = Vec::with_capacity(init.trucks.len());
         for (i, spec) in init.trucks.iter().enumerate() {
             trucks.push(create_truck(&world, &init, spec, i, course_len, summit_race, cpu_ai_speed)?);
@@ -2377,17 +2588,29 @@ impl Session {
             }
         }
         // Computer racers' own recovery (game/racer-recovery.js), control (game/cpu-control.js) and pace
-        // (game/cpu-pace.js): the OMTM2 drivers only.
+        // (game/cpu-pace.js): the OMTM2 drivers only. ai-lab may turn the extra layers off.
+        let tuning = init.ai_tuning.as_ref();
+        let extra_drivers = tuning.and_then(|t| t.extra_drivers).unwrap_or(true);
+        let use_control = extra_drivers && tuning.and_then(|t| t.use_control).unwrap_or(true);
+        let any_neural = init.ai_neural.is_some() || init.ai_neural_trucks.as_ref().is_some_and(|v| v.iter().any(|p| p.is_some()));
+        let use_recovery = if any_neural { true } else { extra_drivers && tuning.and_then(|t| t.use_recovery).unwrap_or(true) };
+        let use_pace = extra_drivers && tuning.and_then(|t| t.use_pace).unwrap_or(true);
         if let Some(race) = &race {
             if race.summit.is_none() && drag.is_none() && !world.course.is_empty() && ai_behaviour == AiBehaviour::Omtm2 {
                 for (i, t) in trucks.iter_mut().enumerate() {
                     if !t.autopilot || t.remote || t.cpr_driver.is_some() || out_of_race[i] {
                         continue;
                     }
-                    t.racer_recovery = Some(create_racer_recovery(true, true));
-                    t.cpu_control = Some(create_cpu_control());
-                    t.cpu_pace = Some(create_cpu_pace(world.course.len()));
-                    t.pace = Some(1.0);
+                    if use_recovery {
+                        t.racer_recovery = Some(create_racer_recovery(true, true));
+                    }
+                    if use_control {
+                        t.cpu_control = Some(create_cpu_control_tuned(tuning));
+                    }
+                    if use_pace {
+                        t.cpu_pace = Some(create_cpu_pace_tuned(world.course.len(), tuning));
+                        t.pace = Some(1.0);
+                    }
                 }
             }
         }
@@ -2434,6 +2657,7 @@ impl Session {
         };
         let cp4_net = remote_policy == RemotePolicy::Cp4;
         let n = trucks.len();
+        let trucks_n = trucks.len();
         let list_count = world.list_cells.count();
         let boxes_n = level_boxes.len();
         let box_before = level_boxes.iter().map(|b| (b.pos, b.matrix)).collect();
@@ -2443,6 +2667,17 @@ impl Session {
             trucks,
             race,
             drag,
+            ai_neural,
+            ai_neural_mask,
+            ai_neural_trucks,
+            contact_record: false,
+            contact_active: HashMap::new(),
+            contact_events: Vec::new(),
+            ai_neural_teacher,
+            teacher_controls: vec![None; trucks_n],
+            neural_last_features: vec![None; trucks_n],
+            neural_record_features: false,
+            neural_static: std::cell::RefCell::new(Vec::new()),
             level_boxes,
             box_meta,
             evo_world: init.evo_world,
@@ -2978,14 +3213,22 @@ fn recovery_of(env: &Env<'_>, t: &mut Truck, i: Option<usize>) {
     let i = i.unwrap_or(t.state.ap.segment);
     let n = own.len();
     let rev = env.reversed;
-    t.recovery.segment = oriented_segment(own, i, rev);
+    let wf = env.world.world_ft;
+    let lifted = env.world.course_lifted;
+    t.recovery.segment = oriented_segment(own, i, rev).map(|s| if lifted { segment_near(&s, &t.state.pos, wf) } else { s });
     let prev = if rev { (i + 1) % n } else { (i + n - 1) % n };
-    t.recovery.previous = oriented_segment(own, prev, rev);
+    t.recovery.previous = oriented_segment(own, prev, rev).map(|s| if lifted { segment_near(&s, &t.state.pos, wf) } else { s });
     // CP4 beta 0.55: a righted computer truck faces the course 100 ft on from its nearest point; asked only near rest.
     if t.recovery.cpu_self_right && !t.recovery.player {
         let v = t.state.bvel;
         t.recovery.face_target = if hypot3(v[0], v[1], v[2]) < 1.0 {
-            course_look_ahead(&oriented_course(own, rev), &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            let oriented = oriented_course(own, rev);
+            if lifted {
+                let aligned = align_course(&oriented, i, &t.state.pos, wf);
+                course_look_ahead(&aligned, &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            } else {
+                course_look_ahead(&oriented, &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            }
         } else {
             None
         };
@@ -3049,7 +3292,14 @@ fn watch_headway(env: &Env<'_>, t: &mut Truck, patience: f64) {
 /// Where a computer truck is going: its segment's end, on the course it is taking to its own or its own (`aimOf`).
 fn aim_of(env: &Env<'_>, t: &mut Truck) -> Option<[f64; 3]> {
     match t.route {
-        Some(r) => segment_aim(env.world.routes[r.course].get(r.segment)),
+        Some(r) => {
+            if env.world.course_lifted {
+                let aligned = align_course(&env.world.routes[r.course], r.segment, &t.state.pos, env.world.world_ft);
+                segment_aim(aligned.get(r.segment))
+            } else {
+                segment_aim(env.world.routes[r.course].get(r.segment))
+            }
+        }
         None => {
             recovery_of(env, t, None);
             segment_aim(t.recovery.segment.as_ref())
@@ -3116,6 +3366,10 @@ fn obstacles_for(env: &Env<'_>, t: &Truck, still: bool, out: &mut Vec<Circle>, s
         if env.meta[i].ghost || !box_is_immovable_for(b.mass, t.params.mass_slug) {
             continue;
         }
+        // A box the computer trucks never collide with (model-less under MTM2's listing) is not an obstacle to avoid.
+        if w.mtm2_listing && !w.solid_for_all && !listed_by_computer_truck(b.box_type, env.meta[i].has_model, w.network_drivers) {
+            continue;
+        }
         // A mesh is driven on: its walls and drops are looked for below, not its box.
         if env.meta[i].mesh {
             continue;
@@ -3152,10 +3406,12 @@ fn obstacles_for(env: &Env<'_>, t: &Truck, still: bool, out: &mut Vec<Circle>, s
         let (heading, look) = travel();
         let own = env.course_of(t);
         let rev = env.reversed;
+        let aligned_own = if w.course_lifted { Some(align_course(own, s.ap.segment, &s.pos, w.world_ft)) } else { None };
+        let own_src: &[CourseSegment] = aligned_own.as_deref().unwrap_or(own);
         // At most nine segments: the window, or the whole course when it is that short.
         let mut window: [Option<CourseSegment>; 9] = [None; 9];
-        for (slot, k) in window.iter_mut().zip(course_window(own.len(), Some(s.ap.segment), 2, 6)) {
-            *slot = oriented_segment(own, k, rev);
+        for (slot, k) in window.iter_mut().zip(course_window(own_src.len(), Some(s.ap.segment), 2, 6)) {
+            *slot = oriented_segment(own_src, k, rev);
         }
         // On the course's own way: within its width (an arc's as the straights') and some room of a segment's line.
         let on_course = |x: f64, z: f64| {
@@ -3203,6 +3459,24 @@ fn keep_control(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) {
 /// segment; the truck's own segment, which the race rules keep, is left as it was (`driveRoute`).
 fn drive_route(env: &Env<'_>, t: &mut Truck) {
     let r = t.route.expect("a route");
+    let wf = env.world.world_ft;
+    if env.world.course_lifted {
+        let h = |x: f64, z: f64| env.world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+        let aligned = align_course(&env.world.routes[r.course], r.segment, &t.state.pos, wf);
+        let ctx = AutopilotContext {
+            ai_speed: t.ai_speed,
+            reversed: r.reversed,
+            ..base_ap_context(env.world, &aligned, &h)
+        };
+        let (keep, passed) = (t.state.ap.segment, t.state.ap.segments_passed);
+        t.state.ap.segment = r.segment;
+        advance_repair_autopilot_segment(&mut t.state, &ctx, None);
+        apply_autopilot(&mut t.state, &t.params, &ctx);
+        t.route = Some(Route { segment: t.state.ap.segment, ..r });
+        t.state.ap.segment = keep;
+        t.state.ap.segments_passed = passed;
+        return;
+    }
     let h = |x: f64, z: f64| env.world.ap_height(x, z);
     let ctx = AutopilotContext {
         ai_speed: t.ai_speed,
@@ -3242,13 +3516,15 @@ fn base_ap_context<'a>(world: &'a World, course: &'a [CourseSegment], height: &'
 fn route_step(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) -> bool {
     let w = env.world;
     if t.route.is_some() {
-        let Some(at) = joined_segment(&w.course, &t.state.pos) else { return true };
+        let at = if w.course_lifted { crate::course_route::joined_segment_wrapped(&w.course, &t.state.pos, w.world_ft) } else { crate::course_route::joined_segment(&w.course, &t.state.pos) };
+        let Some(at) = at else { return true };
         t.route = None;
         t.state.ap.segment = at;
         recovery_of(env, t, None);
         return false;
     }
-    if !off_course(w.course.get(t.state.ap.segment), &t.state.pos) {
+    let off = if w.course_lifted { crate::course_route::off_course_wrapped(w.course.get(t.state.ap.segment), &t.state.pos, w.world_ft) } else { crate::course_route::off_course(w.course.get(t.state.ap.segment), &t.state.pos) };
+    if !off {
         return false;
     }
     // A look four times a second.
@@ -3273,7 +3549,8 @@ fn route_step(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) -> bool {
     obstacles_for(env, t, true, &mut circles, sc);
     let at = obstacle_ahead(&t.state.pos, heading, Some(&height), &circles);
     let Some(at) = at else { return false };
-    if let Some((route, segment)) = pick_route(&w.routes, &t.state.pos) {
+    let picked = if w.course_lifted { crate::course_route::pick_route_wrapped(&w.routes, &t.state.pos, w.world_ft) } else { crate::course_route::pick_route(&w.routes, &t.state.pos) };
+    if let Some((route, segment)) = picked {
         t.route = Some(Route { course: route, segment, reversed: env.reversed });
         t.headway = None;
         return true;
@@ -3298,7 +3575,8 @@ fn fell_off_course(env: &Env<'_>, t: &mut Truck) -> bool {
     let s = &t.state;
     let mut best: Option<(f64, f64, f64)> = None;
     for k in course_window(own.len(), Some(s.ap.segment), 2, 3) {
-        let Some(CourseSegment::Straight(seg)) = oriented_segment(own, k, env.reversed) else { continue };
+        let seg = oriented_segment(own, k, env.reversed).map(|x| if w.course_lifted { segment_near(&x, &s.pos, w.world_ft) } else { x });
+        let Some(CourseSegment::Straight(seg)) = seg else { continue };
         let (dx, dz) = (seg.end[0] - seg.start[0], seg.end[2] - seg.start[2]);
         let l2 = dx * dx + dz * dz;
         if !(l2 > 1e-9) {
@@ -3346,7 +3624,8 @@ fn learn_pace(env: &Env<'_>, t: &mut Truck, missed: bool) {
     let sliding = is_sliding(s);
     // A spin counts with the wheels down: a truck thrown round in the air is not driving too fast.
     let down = s.tires.iter().filter(|w| w.on_ground).count();
-    let spun = down >= 3 && is_spun(s, segment_heading(oriented_segment(&env.world.course, segment, env.reversed).as_ref(), &s.pos));
+    let near_seg = oriented_segment(&env.world.course, segment, env.reversed).map(|x| if env.world.course_lifted { segment_near(&x, &s.pos, env.world.world_ft) } else { x });
+    let spun = down >= 3 && is_spun(s, segment_heading(near_seg.as_ref(), &s.pos));
     // Only what happens while the truck drives the course teaches it.
     let driving = !racer_recovering(t.racer_recovery.as_ref()) && !t.cpu_control.is_some_and(|c| c.turn.is_some());
     let m = t.cpu_pace.as_mut().expect("checked");
@@ -3361,7 +3640,7 @@ fn learn_pace(env: &Env<'_>, t: &mut Truck, missed: bool) {
 /// A computer racer's own recovery after the course autopilot (game/racer-recovery.js): while it handles the truck
 /// the course's stuck timer is off and it alone calls the helicopter (`recoverRacer`). `missed` the gate the race
 /// holds the truck as having missed; `others` the other trucks' positions (not in the air).
-fn recover_racer(env: &Env<'_>, t: &mut Truck, missed: Option<MissedGate>, others: &[[f64; 3]], threats: Option<&[Threat]>, sc: &mut ObstacleScratch) {
+fn recover_racer(env: &Env<'_>, t: &mut Truck, missed: Option<MissedGate>, others: &[[f64; 3]], threats: Option<&[Threat]>, sc: &mut ObstacleScratch, keep_course_control: bool) {
     if t.state.heli_timer > 0.0 {
         return;
     }
@@ -3385,7 +3664,7 @@ fn recover_racer(env: &Env<'_>, t: &mut Truck, missed: Option<MissedGate>, other
     if own && t.state.heli_timer < 0.0 {
         t.state.heli_timer = 0.0;
     }
-    if verdict == Verdict::Course {
+    if verdict == Verdict::Course && keep_course_control {
         keep_control(env, t, sc);
     }
     // The helicopter on the way back to a missed gate sets the truck down on the segment it missed it from.
@@ -3410,6 +3689,171 @@ struct DriverScratch {
     obstacles: ObstacleScratch,
 }
 
+#[derive(Clone, Copy)]
+struct AheadPoint {
+    x: f64,
+    z: f64,
+    heading: f64,
+    speed: f64,
+    curv: f64,
+    is_arc: f64,
+    speed_limit: f64,
+}
+
+fn course_seg_span(seg: &CourseSegment) -> f64 {
+    match seg {
+        CourseSegment::Straight(st) => {
+            let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+            (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3)
+        }
+        CourseSegment::Arc(a) => (a.radius * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle).abs()).max(1e-3),
+    }
+}
+
+fn course_seg_u(seg: &CourseSegment, px: f64, pz: f64) -> f64 {
+    match seg {
+        CourseSegment::Straight(st) => {
+            let (dx, dz) = (st.end[0] - st.start[0], st.end[2] - st.start[2]);
+            let l2 = dx * dx + dz * dz;
+            if l2 < 1e-9 { 0.0 } else { (((px - st.start[0]) * dx + (pz - st.start[2]) * dz) / l2).clamp(0.0, 1.0) }
+        }
+        CourseSegment::Arc(a) => {
+            let span = crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+            if span.abs() < 1e-9 { 0.0 } else {
+                let th = (px - a.centre[0]).atan2(pz - a.centre[2]);
+                (crate::cpu_pace::wrap_pi(th - a.entry_angle) / span).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
+fn sample_course_ahead(course: &[CourseSegment], start_seg: usize, start_u: f64, ahead: f64, line_off: f64) -> Option<AheadPoint> {
+    let n = course.len();
+    if n == 0 { return None; }
+    let mut idx = start_seg % n;
+    let mut u = start_u.clamp(0.0, 1.0);
+    let mut rem = ahead.max(0.0);
+    for _ in 0..(n + 2) {
+        let seg = &course[idx];
+        let span = course_seg_span(seg);
+        let seg_rem = (1.0 - u) * span;
+        if rem <= seg_rem + 1e-9 {
+            let uu = (u + rem / span).clamp(0.0, 1.0);
+            return Some(match seg {
+                CourseSegment::Straight(st) => {
+                    let (dx, dz) = (st.end[0] - st.start[0], st.end[2] - st.start[2]);
+                    let x = st.start[0] + dx * uu;
+                    let z = st.start[2] + dz * uu;
+                    let limit = if st.ctype == 1 && st.speed_limit >= 10.0 { st.speed_limit } else { f64::INFINITY };
+                    AheadPoint { x, z, heading: dx.atan2(dz), speed: st.speed, curv: 0.0, is_arc: 0.0, speed_limit: limit }
+                }
+                CourseSegment::Arc(a) => {
+                    let span_a = crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+                    let sign = if span_a >= 0.0 { 1.0 } else { -1.0 };
+                    let ang = a.entry_angle + span_a * uu;
+                    let rr = (a.radius - line_off).max(5.0);
+                    AheadPoint {
+                        x: a.centre[0] + ang.sin() * rr,
+                        z: a.centre[2] + ang.cos() * rr,
+                        heading: ang + sign * std::f64::consts::FRAC_PI_2,
+                        speed: a.speed,
+                        curv: sign / a.radius.max(1e-3),
+                        is_arc: 1.0,
+                        speed_limit: f64::INFINITY,
+                    }
+                }
+            });
+        }
+        rem -= seg_rem;
+        idx = (idx + 1) % n;
+        u = 0.0;
+        if idx == start_seg % n && rem > 1e-6 {
+            // Wrapped past a full lap; keep sampling cyclically but avoid infinite tiny segments.
+        }
+    }
+    // Fallback: current point.
+    let seg = &course[start_seg % n];
+    sample_course_ahead(course, start_seg % n, 0.5, 0.0, line_off).filter(|_| !matches!(seg, CourseSegment::Arc(_)))
+}
+
+/// Local course lookahead hints: pure-pursuit steering toward the course ahead and a braking-aware speed target
+/// that scans the upcoming curvature (including sharp joins between straights).
+fn course_geometry_hints(course: &[CourseSegment], s: &Mtm2TruckState, w: &World, wf: f64, ground_h: f64, line_off: f64) -> (f64, f64, [f64; 8]) {
+    let n = course.len();
+    if n == 0 { return (0.0, 0.0, [0.0; 8]); }
+    let seg0 = s.ap.segment % n;
+    let u0 = course_seg_u(&course[seg0], s.pos[0], s.pos[2]);
+    let (px, pz, py, psi) = (s.pos[0], s.pos[2], s.pos[1], s.euler[2]);
+    let now = hypot2(s.bvel[0], s.bvel[2]);
+    let fdt = 1.0 / 30.0;
+    let c = |v: f64, lim: f64| -> f64 { v.clamp(-lim, lim) };
+    let wrap = crate::cpu_pace::wrap_pi;
+    // Steering: pure pursuit toward the course a distance ahead.
+    let ld = (25.0 + now * 0.40).clamp(25.0, 90.0);
+    let sp = sample_course_ahead(course, seg0, u0, ld, line_off);
+    let (steer_norm, err, dx_look, dz_look) = if let Some(tp) = sp {
+        let dx = w.wrap_delta(tp.x - px);
+        let dz = w.wrap_delta(tp.z - pz);
+        let err = wrap(dx.atan2(dz) - psi);
+        let cmd = (22.0 * fdt * err).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        (cmd / NEURAL_STEER_LIMIT, err, dx, dz)
+    } else {
+        (0.0, 0.0, 1.0, 0.0)
+    };
+    // Speed: scan upcoming curvature and limits, with braking distance.
+    let mu = (s.tires[0].mu + s.tires[1].mu + s.tires[2].mu + s.tires[3].mu) * 0.25;
+    let k_grip = if w.sonic_track && w.difficulty == 2 { 2.0 } else { 1.75 };
+    let g = 32.174;
+    let vmax = 130.0f64;
+    let a_brake = 0.70 * g * mu.max(0.5);
+    let ds = 8.0f64;
+    let steps = 46usize;
+    let mut target = vmax;
+    let mut min_v_lim = vmax;
+    let mut curv_now = 0.0;
+    let mut curv_ld = 0.0;
+    let mut look_heading = 0.0;
+    if let Some(tp) = sp { look_heading = tp.heading; }
+    let _ = (px, py, ground_h, wf);
+    for k in 0..=steps {
+        let d = k as f64 * ds;
+        let Some(s_at) = sample_course_ahead(course, seg0, u0, d, 0.0) else { break };
+        let h0 = sample_course_ahead(course, seg0, u0, (d - 8.0).max(0.0), 0.0).map(|q| q.heading).unwrap_or(s_at.heading);
+        let h1 = sample_course_ahead(course, seg0, u0, d + 8.0, 0.0).map(|q| q.heading).unwrap_or(s_at.heading);
+        let c_eff = wrap(h1 - h0) / 16.0;
+        if k == 0 { curv_now = s_at.curv; }
+        if (d - ld).abs() < ds * 0.5 { curv_ld = c_eff; }
+        let mut v_lim = vmax;
+        if s_at.is_arc > 0.5 {
+            v_lim = v_lim.min(s_at.speed * (mu / k_grip).max(0.05).sqrt());
+        }
+        if s_at.speed_limit.is_finite() {
+            v_lim = v_lim.min(s_at.speed_limit);
+        }
+        if c_eff.abs() > 1e-4 {
+            let r = 1.0 / c_eff.abs();
+            let v_curve = (0.725 * r * g * mu).max(0.0).sqrt();
+            v_lim = v_lim.min(v_curve);
+        }
+        min_v_lim = min_v_lim.min(v_lim);
+        let allowed = (v_lim * v_lim + 2.0 * a_brake * d).sqrt();
+        target = target.min(allowed);
+    }
+    if target < 17.0 { target = 17.0; }
+    let diag = [
+        c(err / 0.7, 3.0),
+        err.sin(),
+        err.cos(),
+        c((target - now) / 60.0, 3.0),
+        c(target / now.max(10.0), 3.0),
+        c(curv_now * 50.0, 2.5),
+        c(curv_ld * 50.0, 2.5),
+        c(target / 150.0, 1.5),
+    ];
+    let _ = (look_heading, dx_look, dz_look, min_v_lim);
+    (steer_norm, (target / 150.0).clamp(0.0, 1.25), diag)
+}
+
 impl Session {
     /// The autopilot context truck `i` drives by (`apOf`), and whether it sees the other trucks (traffic).
     fn ap_parts(&self, i: usize) -> (CourseRef, bool, bool, Option<f64>, bool) {
@@ -3429,13 +3873,27 @@ impl Session {
     fn apply_autopilot_of(&mut self, i: usize) {
         let (course, drag_mode, traffic, ai_speed, reversed) = self.ap_parts(i);
         let world = &self.world;
-        let h = |x: f64, z: f64| world.ap_height(x, z);
-        let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
-        if traffic {
-            apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+        let wf = world.world_ft;
+        if world.course_lifted {
+            let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let t0 = &self.trucks[i];
+            let aligned = align_course(world.course_of(course), t0.state.ap.segment, &t0.state.pos, wf);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, &aligned, &h) };
+            if traffic {
+                apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+            } else {
+                let t = &mut self.trucks[i];
+                apply_autopilot(&mut t.state, &t.params, &ctx);
+            }
         } else {
-            let t = &mut self.trucks[i];
-            apply_autopilot(&mut t.state, &t.params, &ctx);
+            let h = |x: f64, z: f64| world.ap_height(x, z);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
+            if traffic {
+                apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+            } else {
+                let t = &mut self.trucks[i];
+                apply_autopilot(&mut t.state, &t.params, &ctx);
+            }
         }
     }
 
@@ -3443,9 +3901,18 @@ impl Session {
     fn advance_segment_of(&mut self, i: usize) {
         let (course, drag_mode, _, ai_speed, reversed) = self.ap_parts(i);
         let world = &self.world;
-        let h = |x: f64, z: f64| world.ap_height(x, z);
-        let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
-        advance_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        let wf = world.world_ft;
+        if world.course_lifted {
+            let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let t0 = &self.trucks[i];
+            let aligned = align_course(world.course_of(course), t0.state.ap.segment, &t0.state.pos, wf);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, &aligned, &h) };
+            advance_repair_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        } else {
+            let h = |x: f64, z: f64| world.ap_height(x, z);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
+            advance_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        }
     }
 
     /// One fixed step with the held keys (the player's truck) (`step`).
@@ -3843,6 +4310,54 @@ pub fn keep_box_sane(b: &mut SimBox, safe: &mut BoxSafe) -> bool {
 }
 
 impl Session {
+    /// `race_tick` with each truck's current course segments aligned to the world copy nearest the truck.
+    fn race_tick_lifted(&mut self, dt: f64) {
+        let world = &self.world;
+        let wf = world.world_ft;
+        let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+        let rev = self.reversed;
+        let race = self.race.as_mut().expect("a race");
+        if race_started(race) {
+            let ap_base = oriented_course(&world.course, rev).into_owned();
+            let race_base = oriented_course(&race.course, rev).into_owned();
+            for i in 0..race.trucks.len() {
+                let t = &mut self.trucks[i];
+                let (s, p) = (&mut t.state, &t.params);
+                if race.summit.is_none() {
+                    test_checkpoint(race, i, s, p, dt, None);
+                }
+                let cur = s.ap.segment;
+                let aligned_oriented = align_course(&ap_base, cur, &s.pos, wf);
+                off_course_repick(s, p, &aligned_oriented, race.difficulty, rev);
+                let cur = s.ap.segment;
+                let aligned_race = align_course(&race_base, cur, &s.pos, wf);
+                if let Some(seg) = aligned_race.get(cur) {
+                    let eta = segment_eta(s, p, seg, &h);
+                    s.ap.eta += (eta - s.ap.eta) * dt * 0.75;
+                }
+                let aligned_ctx = align_course(&world.course, cur, &s.pos, wf);
+                let place = race.trucks[i].place;
+                let any_player = race.trucks.iter().any(|o| o.player);
+                let player_first = race.trucks.iter().any(|o| o.player && o.place == 1);
+                let base = base_ap_context(world, &aligned_ctx, &h);
+                let ctx = AutopilotContext {
+                    place: Some(place as f64),
+                    rubber_band: !race.trucks[i].player && !player_first && any_player,
+                    reversed: rev,
+                    ..base
+                };
+                advance_repair_autopilot_segment(s, &ctx, Some(p));
+                let cur = s.ap.segment;
+                let aligned_progress = align_course(&race_base, cur, &s.pos, wf);
+                let progress = segment_progress(s, p, &aligned_progress, race.difficulty);
+                s.ap.progress = progress;
+                race.trucks[i].progress = progress;
+            }
+            race_order(race, &self.trucks);
+        }
+        race.clock += dt;
+    }
+
     /// The race tick and the rules around it (the `if (race)` block of `step`).
     fn race_step(&mut self) {
         let dt = self.world.step;
@@ -3858,7 +4373,9 @@ impl Session {
                 recovery_of(&env, t, None);
             }
         }
-        {
+        if self.world.course_lifted && self.drag.is_none() && self.race.as_ref().is_some_and(|r| race_started(r) && r.summit.is_none()) {
+            self.race_tick_lifted(dt);
+        } else {
             let world = &self.world;
             let h = |x: f64, z: f64| world.ap_height(x, z);
             let course: &[CourseSegment] = if self.drag.is_some() { &[] } else { &world.course };
@@ -3920,11 +4437,18 @@ impl Session {
 
     /// One computer truck's driving this step (the `else if (t.autopilot)` branch of `step`).
     fn drive_computer(&mut self, i: usize, go: bool, sc: &mut DriverScratch) {
+        if let Some(slot) = self.teacher_controls.get_mut(i) { *slot = None; }
+        if let Some(slot) = self.neural_last_features.get_mut(i) { *slot = None; }
         if self.race.is_none() || self.drag.is_some() {
             self.advance_segment_of(i);
         }
         let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
         recovery_of(&env, &mut self.trucks[i], None);
+        let lookahead_teacher = std::env::var_os("NN_LOOKAHEAD_TEACHER").is_some();
+        if lookahead_teacher && !self.neural_for(i) {
+            self.apply_lookahead_driver(i, go);
+            return;
+        }
         // An extension mode drives its trucks; one that answers false leaves the truck to the course's autopilot (Race
         // & Rumble's racers).
         if go && self.extension.is_some() && self.with_extension(|e, s| e.drive(s, i)) == Some(true) {
@@ -3982,25 +4506,31 @@ impl Session {
             return;
         }
         if go && self.trucks[i].racer_recovery.is_some() {
+            let neural = self.neural_for(i);
+            let collect_teacher = neural && self.ai_neural_teacher;
             {
                 let t = &mut self.trucks[i];
                 let mut r = t.racer_recovery.take().expect("checked");
                 racer_recovery_before(&mut r, &mut t.state.controls);
                 t.racer_recovery = Some(r);
-                if let Some(m) = t.cpu_control.as_mut() {
-                    cpu_control_before(m, &mut t.state.controls);
+                if !neural || collect_teacher {
+                    if let Some(m) = t.cpu_control.as_mut() {
+                        cpu_control_before(m, &mut t.state.controls);
+                    }
                 }
             }
-            let missed = self.race.as_ref().is_some_and(|r| self.miss_stands(i) && !r.trucks[i].finished);
             {
+                let missed = self.race.as_ref().is_some_and(|r| self.miss_stands(i) && !r.trucks[i].finished);
                 let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+                // Pace observation updates the effective pace, which the neural policy sees as a feature.
                 learn_pace(&env, &mut self.trucks[i], missed);
-            }
-            if self.trucks[i].route.is_some() {
-                let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
-                drive_route(&env, &mut self.trucks[i]);
-            } else {
-                self.apply_autopilot_of(i);
+                if !neural || collect_teacher {
+                    if self.trucks[i].route.is_some() {
+                        drive_route(&env, &mut self.trucks[i]);
+                    } else {
+                        self.apply_autopilot_of(i);
+                    }
+                }
             }
             let stands = self.miss_stands(i);
             let missed_gate = self.race.as_ref().and_then(|r| {
@@ -4017,16 +4547,51 @@ impl Session {
                     self.scratch_positions.push(o.state.pos);
                 }
             }
-            // The blockers this racer minds (an extension's `threats`, Race & Rumble's).
             let threats = self.extension.as_ref().and_then(|e| e.threats(self, i));
+            if collect_teacher {
+                // Standard OMC driver labels this student state, then the neural policy takes over the controls.
+                let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+                recover_racer(&env, &mut self.trucks[i], missed_gate, &self.scratch_positions, threats.as_deref(), &mut sc.obstacles, true);
+                let c = &self.trucks[i].state.controls;
+                let target_speed = self.trucks[i].state.ap.target / 150.0;
+                // Only label states where the course autopilot is driving; recovery-overridden states would
+                // poison the clone with controls the neural path does not own.
+                if !racer_recovering(self.trucks[i].racer_recovery.as_ref()) {
+                    self.teacher_controls[i] = Some([
+                        (c.steer / NEURAL_STEER_LIMIT).clamp(-1.5, 1.5),
+                        target_speed.clamp(0.0, 1.25),
+                    ]);
+                }
+                if lookahead_teacher {
+                    let (sh, vh) = self.lookahead_teacher_controls(i);
+                    self.teacher_controls[i] = Some([sh.clamp(-1.5, 1.5), vh.clamp(0.0, 1.25)]);
+                }
+                self.apply_neural_driver(i, sc);
+                return;
+            }
+            if neural {
+                self.apply_neural_driver(i, sc);
+            }
             let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
-            recover_racer(&env, &mut self.trucks[i], missed_gate, &self.scratch_positions, threats.as_deref(), &mut sc.obstacles);
+            // The neural driver has no traffic-pushing behaviour; hide other trucks from the recovery planner so it
+            // does not try to shove or turn around them and call the helicopter because of a nearby racer.
+            let (others, threats): (&[[f64; 3]], Option<&[Threat]>) = if neural { (&[], None) } else { (&self.scratch_positions, threats.as_deref()) };
+            recover_racer(&env, &mut self.trucks[i], missed_gate, others, threats, &mut sc.obstacles, !neural);
             return;
         }
         if go {
+            if self.neural_for(i) {
+                self.apply_neural_driver(i, sc);
+                return;
+            }
             let t = &mut self.trucks[i];
             if let Some(m) = t.cpu_control.as_mut() {
                 cpu_control_before(m, &mut t.state.controls);
+            }
+            if self.trucks[i].cpu_pace.is_some() {
+                let missed = self.race.as_ref().is_some_and(|r| self.miss_stands(i) && !r.trucks[i].finished);
+                let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+                learn_pace(&env, &mut self.trucks[i], missed);
             }
             self.apply_autopilot_of(i);
             let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
@@ -4047,6 +4612,755 @@ impl Session {
             return;
         }
         self.trucks[i].state.controls.throttle = 0.0;
+    }
+
+    /// Neural-driver feature vector. Fair observable/map information only: ego state, the whole course
+    /// ahead resampled uniformly by arc length, the next two checkpoints, a dense egocentric terrain +
+    /// ground-box height grid, an obstacle/box clearance grid, wheel grip/contact and the nearest trucks.
+    /// The last two entries are nominal geometry hints used only as the residual baseline by the policy.
+    pub fn neural_features(&self, i: usize) -> Vec<f64> {
+        self.neural_features_with_line(i, None)
+    }
+
+    /// Feature vector computed with the neutral (zero-offset) line for teacher/student distillation.
+    pub fn neural_features_neutral(&self, i: usize) -> Vec<f64> {
+        self.neural_features_with_line(i, Some(0.0))
+    }
+
+    /// Feature vector with an explicit line offset for teacher labels on the same state.
+    pub fn neural_features_with_line_offset(&self, i: usize, line_offset: f64) -> Vec<f64> {
+        self.neural_features_with_line(i, Some(line_offset))
+    }
+
+    fn neural_features_with_line(&self, i: usize, line_override: Option<f64>) -> Vec<f64> {
+        const COURSE_SAMPLES: usize = 64;
+        const COURSE_CHANNELS: usize = 9;
+        const GRID_FWD: [f64; 7] = [20.0, 50.0, 100.0, 170.0, 260.0, 380.0, 520.0];
+        const GRID_LAT: [f64; 7] = [-160.0, -80.0, -30.0, 0.0, 30.0, 80.0, 160.0];
+        let mut f = Vec::with_capacity(1024);
+        let Some(t) = self.trucks.get(i) else { return f };
+        let s = &t.state;
+        let w = &self.world;
+        let wf = w.world_ft;
+        let (px, py, pz) = (s.pos[0], s.pos[1], s.pos[2]);
+        let psi = s.euler[2];
+        let (sh, ch) = psi.sin_cos();
+        let local = |dx: f64, dz: f64| -> (f64, f64) { (dx * sh + dz * ch, dx * ch - dz * sh) };
+        let c = |v: f64, lim: f64| -> f64 { v.clamp(-lim, lim) };
+        let clamped = |v: f64, scale: f64, lim: f64| -> f64 { (v / scale).clamp(-lim, lim) };
+        let wrap_coord = |v: f64| -> f64 { v.rem_euclid(wf) };
+        let wrap_d = |d: f64| -> f64 { wrap_delta_fast(d, wf) };
+        // Ego: 20 values.
+        let ground_h = w.ap_height(wrap_coord(px), wrap_coord(pz));
+        let wheels = s.tires.iter().filter(|t| t.on_ground).count() as f64;
+        let mph = hypot2(s.bvel[0], s.bvel[2]) / 100.0;
+        // Per-lap progress: keep each lap in the 0..1 range the neural policy was trained on instead of
+        // feeding lap-index-dependent values on multi-lap races.
+        let progress = self.race.as_ref().map_or(0.0, |r| {
+            let rt = &r.trucks[i];
+            let n_cp = r.checkpoints.len().max(1);
+            ((rt.passed % n_cp) as f64 / n_cp as f64).clamp(0.0, 1.0)
+        });
+        let clock = self.race.as_ref().map_or(0.0, |r| r.clock);
+        f.extend_from_slice(&[
+            c(s.bvel[2] / 100.0, 3.0),
+            c(s.bvel[0] / 60.0, 3.0),
+            c(s.bvel[1] / 40.0, 3.0),
+            c(s.rates[2] / 4.0, 3.0),
+            c(s.euler[0] / 1.5, 2.0),
+            c(s.euler[1] / 1.5, 2.0),
+            sh,
+            ch,
+            wheels / 4.0,
+            if s.heli_timer > 0.0 { 1.0 } else { 0.0 },
+            c(s.controls.steer / NEURAL_STEER_LIMIT, 2.0),
+            c(s.controls.rear_steer / NEURAL_STEER_LIMIT, 2.0),
+            0.0,
+            0.0,
+            c(s.rpm / 8000.0, 2.0),
+            c(mph, 2.0),
+            c((py - ground_h) / 20.0, 3.0),
+            c(clock / 600.0, 2.0),
+            progress,
+            if t.in_flight() { 1.0 } else { 0.0 },
+            // Course/state context observable from the map and truck: segment position, lifted flag, body slip
+            // angle and roll rate. No tuned pace/profile data enters the neural inputs.
+            c(s.ap.segment as f64 / (self.world.course.len().max(1) as f64), 2.0),
+            if w.course_lifted { 1.0 } else { 0.0 },
+            c(s.bvel[0].atan2(s.bvel[2].abs().max(1.0)) / 1.5, 2.0),
+            c(s.rates[0] / 4.0, 3.0),
+        ]);
+        // Course copy aligned near the truck when the world is lifted.
+        let aligned;
+        let course: &[CourseSegment] = if w.course_lifted {
+            aligned = align_course(&w.course, s.ap.segment, &s.pos, wf);
+            &aligned
+        } else {
+            &w.course
+        };
+        let ncourse = course.len();
+        let mut steer_hint = 0.0f64;
+        let mut speed_hint = 0.0f64;
+        // Current-line diagnostics: 8 values (current segment geometry and pure-geometry hints).
+        if ncourse > 0 {
+            let seg = &course[s.ap.segment % ncourse];
+            let now = hypot2(s.bvel[0], s.bvel[2]);
+            let mu_avg = s.tires.iter().map(|t| t.mu).sum::<f64>() / 4.0;
+            let k_grip = if w.sonic_track && w.difficulty == 2 { 2.0 } else { 1.75 };
+            let k_slope = if w.sonic_track && w.difficulty == 2 { 1.0 } else { 0.45 };
+            let pace: f64 = 1.0;
+            let g_: f64 = 1.0;
+            let fdt = 1.0 / 30.0;
+            let (sp, ep): ([f64; 3], [f64; 3]) = match seg {
+                CourseSegment::Straight(st) => (st.start, st.end),
+                CourseSegment::Arc(a) => {
+                    let iv = crate::extensions::loose_wheels_core::to_world(&s.matrix, &s.bvel);
+                    let l = [px + iv[0] * fdt * 2.0 - a.centre[0], py + iv[1] * fdt * 2.0 - a.centre[1], pz + iv[2] * fdt * 2.0 - a.centre[2]];
+                    let ll = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+                    let mut u = if ll == 0.0 { [0.0, 1.0, 0.0] } else { [l[0] / ll, l[1] / ll, l[2] / ll] };
+                    let theta = if u[0] != 0.0 && u[2] != 0.0 { u[0].atan2(u[2]) } else { u[0].atan2(u[2]) };
+                    let span = crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+                    let f = crate::cpu_pace::wrap_pi(theta - a.entry_angle) / span;
+                    if f < 0.0 || f > 1.0 {
+                        let ang = if f <= 1.0 { a.entry_angle } else { a.exit_angle };
+                        u[0] = ang.sin();
+                        u[2] = ang.cos();
+                    }
+                    let tg: [f64; 3] = if span > 0.0 { [u[2], 0.0, -u[0]] } else { [-u[2], 0.0, u[0]] };
+                    let arc_off = line_override.unwrap_or_else(|| self.neural_policy_for(i).or(self.ai_neural.as_ref()).map_or(0.0, |p| p.line_fixed.unwrap_or(p.hint_arc_offset)));
+                    let rr = if arc_off == 0.0 { a.radius } else { (a.radius - arc_off).max(10.0) };
+                    let pp = [a.centre[0] + rr * u[0], a.centre[1] + rr * u[1], a.centre[2] + rr * u[2]];
+                    ([pp[0] - tg[0] * 100.0, pp[1] - tg[1] * 100.0, pp[2] - tg[2] * 100.0],
+                     [pp[0] + tg[0] * 100.0, pp[1] + tg[1] * 100.0, pp[2] + tg[2] * 100.0])
+                }
+            };
+            let hs = (ep[0] - sp[0]).atan2(ep[2] - sp[2]);
+            let (dx, dz, dy) = (ep[0] - px, ep[2] - pz, ep[1] - ground_h);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            let b = crate::cpu_pace::wrap_pi(dx.atan2(dz) - hs);
+            let e = b.sin() * d;
+            let mut corr = if d > 50.0 { (0.02 * e).clamp(-1.0, 1.0).asin() } else { b };
+            let cl = if matches!(seg, CourseSegment::Arc(_)) { 0.5 } else { 0.125 };
+            corr = corr.clamp(-cl, cl);
+            let target_hint = match seg {
+                CourseSegment::Arc(a) => {
+                    let (rx, rz) = (px - a.centre[0], pz - a.centre[2]);
+                    let th = rx.atan2(rz);
+                    let h_out = w.ap_height(wrap_coord(a.centre[0] + th.sin() * (a.radius + 5.0)), wrap_coord(a.centre[2] + th.cos() * (a.radius + 5.0)));
+                    let h_in = w.ap_height(wrap_coord(a.centre[0] + th.sin() * (a.radius - 5.0)), wrap_coord(a.centre[2] + th.cos() * (a.radius - 5.0)));
+                    let b_here = ((h_out - h_in) * 0.1).atan();
+                    let mut ratio = (b_here.sin() + b_here.cos() * k_grip) / (a.bank.sin() + a.bank.cos() * k_grip);
+                    let wide = hypot2(rx, rz) - a.radius;
+                    if wide > 0.0 {
+                        let k2 = if w.sonic_track { 0.75 } else { 0.725 };
+                        ratio *= ((k2 * wide + a.radius) / a.radius).max(0.0).sqrt().min(1.2);
+                    }
+                    a.speed * g_.max(0.0).sqrt() * (mu_avg / k_grip).max(0.0).sqrt() * ratio.max(0.1).sqrt()
+                }
+                CourseSegment::Straight(st) => {
+                    let h_e = w.ap_height(wrap_coord(ep[0]), wrap_coord(ep[2]));
+                    let (wx, wy, wz) = (ep[0] - px, h_e - py + 6.0, ep[2] - pz);
+                    let wl = (wx * wx + wy * wy + wz * wz).sqrt();
+                    let wy_u = if wl == 0.0 { 1.0 } else { wy / wl };
+                    let decel = 32.174 * wy_u + mu_avg * (1.0 - wy_u * wy_u).max(0.0).sqrt() * k_slope * 32.174;
+                    let v0 = st.speed * g_.max(0.0).sqrt();
+                    (v0 * v0 + decel * d * 2.0).max(0.0).sqrt() * (mu_avg / k_grip).max(0.0).sqrt()
+                }
+            };
+            let mut target_hint = target_hint.max(17.0);
+            if let CourseSegment::Straight(st) = seg {
+                if st.ctype == 1 && st.speed_limit >= 10.0 && st.speed_limit < target_hint { target_hint = st.speed_limit; }
+            }
+            target_hint *= pace;
+            speed_hint = (target_hint / 150.0).clamp(0.0, 1.25);
+            let err = crate::cpu_pace::wrap_pi(hs - psi + corr);
+            let mut sh = 22.0 * fdt * err;
+            if e.abs() > 32.0 && !matches!(seg, CourseSegment::Arc(_)) {
+                sh *= (e.abs() * 0.03125).min(1.5);
+            }
+            if d < 30.0 { sh *= d / 30.0; }
+            if !matches!(seg, CourseSegment::Arc(_)) {
+                sh *= (20.0 / s.bvel[2]).abs().sqrt().min(1.0);
+            }
+            let sh = sh.clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+            let old_steer = s.controls.steer;
+            let blend = (6.66 * w.step).min(1.0);
+            let hinted = old_steer + (sh - old_steer) * blend;
+            steer_hint = (hinted / NEURAL_STEER_LIMIT).clamp(-1.5, 1.5);
+            let rel = crate::cpu_pace::wrap_pi(hs - psi);
+            f.extend_from_slice(&[
+                c(e / 30.0, 3.0),
+                rel.sin(),
+                rel.cos(),
+                c((target_hint - now) / 60.0, 3.0),
+                c(target_hint / now.max(10.0), 3.0),
+                c(corr, 1.5),
+                c(d / 200.0, 3.0),
+                c(target_hint / 150.0, 1.5),
+            ]);
+        } else {
+            f.extend_from_slice(&[0.0; 8]);
+        }
+        // Whole course ahead: resample the entire lap uniformly by arc length into 64 tokens x 9 channels.
+        let mut signature: Vec<f64> = Vec::with_capacity(32);
+        let mut course_total = 0.0f64;
+        if ncourse > 0 && !w.course_lifted {
+            let start_seg = s.ap.segment % ncourse;
+            let sc = {
+                let mut cache = self.neural_static.borrow_mut();
+                if cache.len() != ncourse { cache.clear(); cache.resize_with(ncourse, || None); }
+                if cache[start_seg].is_none() {
+                    cache[start_seg] = Some(Arc::new(neural_static_segment(&course, w, wf, start_seg)));
+                }
+                cache[start_seg].clone().unwrap()
+            };
+            course_total = sc.total;
+            for tok in sc.tokens.iter() {
+                let relh = crate::cpu_pace::wrap_pi(tok.heading - psi);
+                f.extend_from_slice(&[
+                    tok.dist,
+                    relh.sin(),
+                    relh.cos(),
+                    tok.speed_n,
+                    tok.curv_n,
+                    tok.width_n,
+                    c((tok.h - ground_h) / 40.0, 2.0),
+                    tok.is_arc,
+                    tok.bank_n,
+                ]);
+            }
+            signature.extend_from_slice(&sc.sig20);
+        } else if ncourse > 0 {
+            let span = |seg: &CourseSegment| -> f64 {
+                match seg {
+                    CourseSegment::Straight(st) => {
+                        let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                        (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3)
+                    }
+                    CourseSegment::Arc(a) => (a.radius * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle).abs()).max(1e-3),
+                }
+            };
+            let mut rel_lens = Vec::with_capacity(ncourse);
+            let mut total = 0.0;
+            for k in 0..ncourse {
+                let idx = (s.ap.segment + k) % ncourse;
+                let len = span(&course[idx]);
+                rel_lens.push((idx, total, len));
+                total += len;
+            }
+            course_total = total;
+            let mut cursor = 0usize;
+            let (mut sum_sp, mut sum_sp2, mut max_sp, mut min_sp) = (0.0f64, 0.0f64, f64::NEG_INFINITY, f64::INFINITY);
+            let (mut sum_cu, mut max_abs_cu) = (0.0f64, 0.0f64);
+            let (mut sum_w, mut min_w, mut max_w) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+            let (mut sum_h, mut sum_h2, mut min_h, mut max_h) = (0.0f64, 0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+            let (mut sum_b, mut max_abs_b, mut sum_b2) = (0.0f64, 0.0f64, 0.0f64);
+            let mut arc_frac = 0.0;
+            let mut total_turn = 0.0;
+            for k in 0..COURSE_SAMPLES {
+                let dist = total * (k as f64 / COURSE_SAMPLES as f64);
+                while cursor + 1 < rel_lens.len() && rel_lens[cursor].1 + rel_lens[cursor].2 <= dist { cursor += 1; }
+                let (idx, cum, len) = rel_lens[cursor];
+                let u = ((dist - cum) / len).clamp(0.0, 1.0);
+                let seg = &course[idx];
+                let (wx, wz, heading, speed, curv, width, bank, is_arc) = match seg {
+                    CourseSegment::Straight(st) => {
+                        let (dx, _dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                        (st.start[0] + dx * u, st.start[2] + dz * u, dx.atan2(dz), st.speed, 0.0, st.track_width, 0.0, 0.0)
+                    }
+                    CourseSegment::Arc(a) => {
+                        let ang = a.entry_angle + crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) * u;
+                        let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                        let heading = ang + sign * std::f64::consts::FRAC_PI_2;
+                        (a.centre[0] + ang.sin() * a.radius, a.centre[2] + ang.cos() * a.radius, heading, a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0)
+                    }
+                };
+                let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
+                let relh = crate::cpu_pace::wrap_pi(heading - psi);
+                // Circular-invariant map signature accumulators over the whole lap.
+                let spn = (speed / 150.0).clamp(-2.0, 2.0);
+                sum_sp += spn; sum_sp2 += spn * spn; max_sp = max_sp.max(spn); min_sp = min_sp.min(spn);
+                let cun = (curv * 50.0).clamp(-2.5, 2.5);
+                sum_cu += cun; max_abs_cu = max_abs_cu.max(cun.abs());
+                let wn = width / 32.0;
+                sum_w += wn; min_w = min_w.min(wn); max_w = max_w.max(wn);
+                let hn = ((h - ground_h) / 40.0).clamp(-2.0, 2.0);
+                sum_h += hn; sum_h2 += hn * hn; min_h = min_h.min(hn); max_h = max_h.max(hn);
+                let bn = (bank / 1.5).clamp(-1.5, 1.5);
+                sum_b += bn; sum_b2 += bn * bn; max_abs_b = max_abs_b.max(bn.abs());
+                arc_frac += is_arc;
+                total_turn += curv.abs() * len;
+                f.extend_from_slice(&[
+                    c(dist / total.max(1e-3), 1.0),
+                    relh.sin(),
+                    relh.cos(),
+                    c(speed / 150.0, 2.0),
+                    c(curv * 50.0, 2.5),
+                    c(width / 32.0, 2.0),
+                    c((h - ground_h) / 40.0, 2.0),
+                    is_arc,
+                    c(bank / 1.5, 1.5),
+                ]);
+            }
+            let _ = (sum_sp, sum_sp2, max_sp, min_sp, sum_cu, max_abs_cu, sum_w, min_w, max_w, sum_h, sum_h2, min_h, max_h, sum_b, max_abs_b, sum_b2, arc_frac, total_turn);
+            // Weighted whole-lap map statistics. Computed from the actual segment list, independent of
+            // which segment the truck is currently on, so the learned gate is stable through the lap.
+            let (mut sw, mut ssp, mut ssp2, mut scub, mut swd, mut sb, mut sb2, mut sh, mut sh2) = (0.0f64,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0);
+            let (mut mxsp, mut mnsp, mut mxcu, mut mnwd, mut mxwd, mut mxb) = (f64::NEG_INFINITY,f64::INFINITY,0.0f64,1e9f64,-1e9f64,0.0f64);
+            let mut total_curve_len = 0.0;
+            for seg in course.iter() {
+                let len = span(seg);
+                let wt = len / total.max(1e-6);
+                let (speed, curv, width, bank, _is_arc, hx, hz) = match seg {
+                    CourseSegment::Straight(st) => (st.speed, 0.0, st.track_width, 0.0, 0.0, (st.start[0]+st.end[0])*0.5, (st.start[2]+st.end[2])*0.5),
+                    CourseSegment::Arc(a) => {
+                        let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                        let mid = a.entry_angle + 0.5 * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+                        (a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0, a.centre[0] + mid.sin()*a.radius, a.centre[2] + mid.cos()*a.radius)
+                    }
+                };
+                let spn = (speed / 150.0).clamp(-2.0, 2.0);
+                let cun = (curv * 50.0).clamp(-2.5, 2.5);
+                let wn = width / 32.0;
+                let bn = (bank / 1.5).clamp(-1.5, 1.5);
+                let hh = w.ap_height(wrap_coord(hx), wrap_coord(hz)) / 40.0;
+                sw += wt; ssp += spn * wt; ssp2 += spn * spn * wt; mxsp = mxsp.max(spn); mnsp = mnsp.min(spn);
+                scub += cun * wt; mxcu = mxcu.max(cun.abs());
+                swd += wn * wt; mnwd = mnwd.min(wn); mxwd = mxwd.max(wn);
+                sb += bn * wt; sb2 += bn * bn * wt; mxb = mxb.max(bn.abs());
+                sh += hh * wt; sh2 += hh * hh * wt;
+                total_curve_len += curv.abs() * len;
+            }
+            let mean_sp = ssp / sw.max(1e-9);
+            let std_sp = (ssp2 / sw.max(1e-9) - mean_sp * mean_sp).max(0.0).sqrt();
+            let mean_cu = scub / sw.max(1e-9);
+            let mean_w = swd / sw.max(1e-9);
+            let mean_h = sh / sw.max(1e-9);
+            let std_h = (sh2 / sw.max(1e-9) - mean_h * mean_h).max(0.0).sqrt();
+            let mean_b = sb / sw.max(1e-9);
+            let std_b = (sb2 / sw.max(1e-9) - mean_b * mean_b).max(0.0).sqrt();
+            let arc_w = course.iter().zip(course.iter().map(|s| span(s))).filter(|(sg,_)| matches!(sg, CourseSegment::Arc(_))).map(|(_,l)| l).sum::<f64>() / total.max(1e-6);
+            signature.extend_from_slice(&[
+                c(total / 10000.0, 5.0), c(ncourse as f64 / 120.0, 3.0),
+                c(mean_sp, 2.0), c(std_sp, 2.0), c(mxsp, 2.0), c(mnsp, 2.0),
+                c(mean_cu, 2.5), c(mxcu, 2.5), c(total_curve_len / 20.0, 3.0),
+                c(mean_w, 2.0), c(mnwd, 2.0), c(mxwd, 2.0),
+                0.0, c(std_h, 2.0), 0.0, 0.0,
+                c(arc_w, 1.0), c(mean_b, 1.5), c(std_b, 1.5), c(mxb, 1.5),
+            ]);
+        } else {
+            f.extend_from_slice(&vec![0.0; COURSE_SAMPLES * COURSE_CHANNELS]);
+            signature.extend_from_slice(&[0.0; 20]);
+        }
+        // Next two checkpoints: 2 x 8 = 16 values.
+        let mut cp_written = 0usize;
+        if let Some(race) = &self.race {
+            let n_cp = race.checkpoints.len();
+            if n_cp > 0 {
+                let rt = &race.trucks[i];
+                let cur = rt.checkpoint.min(n_cp - 1);
+                for k in 0..2usize {
+                    let cp = &race.checkpoints[(cur + k) % n_cp];
+                    let dx = wrap_d(cp.gate.pos[0] - px);
+                    let dz = wrap_d(cp.gate.pos[2] - pz);
+                    let (lf, lr) = local(dx, dz);
+                    let dist = hypot2(dx, dz);
+                    let rel_psi = crate::cpu_pace::wrap_pi(cp.psi - psi);
+                    let seg_gap = ((cur + k) as f64 / n_cp as f64).clamp(0.0, 1.0);
+                    f.extend_from_slice(&[
+                        clamped(lf, 300.0, 3.0),
+                        clamped(lr, 300.0, 3.0),
+                        c(dist / 500.0, 2.0),
+                        c(cp.gate.half[0] / 100.0, 2.0),
+                        rel_psi.sin(),
+                        rel_psi.cos(),
+                        seg_gap,
+                        c(cp.gate.pos[1].abs() / 500.0, 2.0),
+                    ]);
+                    cp_written += 1;
+                }
+            }
+        }
+        while cp_written < 2 {
+            f.extend_from_slice(&[0.0; 8]);
+            cp_written += 1;
+        }
+        // Dense egocentric terrain and ground-box grid: 7 x 7 cells, 2 channels each.
+        let (mut th_sum, mut th_sum2, mut th_min, mut th_max) = (0.0f64, 0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+        for &df in &GRID_FWD {
+            for &dr in &GRID_LAT {
+                let wx = wrap_coord(px + sh * df + ch * dr);
+                let wz = wrap_coord(pz + ch * df - sh * dr);
+                let h = w.ap_height(wx, wz);
+                let hn = ((h - py) / 40.0).clamp(-2.0, 2.0);
+                th_sum += hn; th_sum2 += hn * hn; th_min = th_min.min(hn); th_max = th_max.max(hn);
+                f.push(c((h - py) / 40.0, 2.0));
+                let top = w.ground_box_top(wx, wz).map_or(h, |v| v.max(h));
+                f.push(c((top - h) / 20.0, 2.0));
+            }
+        }
+        // Obstacle and box clearance grid over the same 7 x 7 map cells.
+        let env = Env { world: w, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+        let mut sc = ObstacleScratch::default();
+        obstacle_candidates(&env, px, pz, 600.0, &mut sc.candidates);
+        let mut circles: Vec<Circle> = Vec::new();
+        let mut circle_buf: Vec<Circle> = Vec::new();
+        for &bi in &sc.candidates {
+            if self.box_meta[bi].ghost || self.box_meta[bi].mesh { continue; }
+            let b = &self.level_boxes[bi];
+            let dx = wrap_d(b.pos[0] - px);
+            let dz = wrap_d(b.pos[2] - pz);
+            if dx.abs() > 600.0 + b.radius || dz.abs() > 600.0 + b.radius { continue; }
+            circle_buf.clear();
+            crate::obstacle_avoid::box_obstacles(b, &mut circle_buf, [px + dx - b.pos[0], pz + dz - b.pos[2]]);
+            circles.extend_from_slice(&circle_buf);
+        }
+        let (mut ob_sum, mut ob_min, mut ob_near) = (0.0f64, 2.0f64, 0.0f64);
+        for &df in &GRID_FWD {
+            for &dr in &GRID_LAT {
+                let wx = px + sh * df + ch * dr;
+                let wz = pz + ch * df - sh * dr;
+                let mut best = 2.0f64;
+                for cir in &circles {
+                    let dx = wrap_d(cir.pos[0] - wx);
+                    let dz = wrap_d(cir.pos[2] - wz);
+                    let lim = cir.radius + 200.0;
+                    if dx * dx + dz * dz > lim * lim * (1.0 + 1e-12) + 1e-9 { continue; }
+                    let d = hypot2(dx, dz) - cir.radius;
+                    best = best.min((d.max(0.0) / 100.0).min(2.0));
+                }
+                ob_sum += best; ob_min = ob_min.min(best); if best < 0.5 { ob_near += 1.0; }
+                f.push(best);
+            }
+        }
+        // Tire grip (mu) per wheel: 4 values.
+        for tire in &s.tires {
+            f.push(c(tire.mu / 1.75, 2.0));
+        }
+        // Three nearest other trucks: 3 x 5 = 15 values. A policy trained without traffic leaves these zero so
+        // nearby trucks cannot feed out-of-distribution values into its control MLP.
+        let cfg_policy = self.neural_policy_for(i).or(self.ai_neural.as_ref());
+        let use_traffic_features = cfg_policy.is_some_and(|p| p.traffic_features);
+        let mut others: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
+        if use_traffic_features {
+            for (j, o) in self.trucks.iter().enumerate() {
+                if j == i { continue; }
+                let dx = wrap_d(o.state.pos[0] - px);
+                let dz = wrap_d(o.state.pos[2] - pz);
+                let (lf, lr) = local(dx, dz);
+                let dist = hypot2(lf, lr);
+                let rel_f = o.state.bvel[2] - s.bvel[2];
+                let rel_r = o.state.bvel[0] - s.bvel[0];
+                others.push((dist, lf, lr, rel_f, rel_r));
+            }
+            others.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        if use_traffic_features {
+            for k in 0..3usize {
+                if let Some((dist, lf, lr, rel_f, rel_r)) = others.get(k).copied() {
+                    if dist <= 110.0 {
+                        f.extend_from_slice(&[
+                            clamped(lf, 110.0, 3.0),
+                            clamped(lr, 110.0, 3.0),
+                            c(rel_f / 50.0, 3.0),
+                            c(rel_r / 50.0, 3.0),
+                            c(dist / 110.0, 2.0),
+                        ]);
+                    } else {
+                        f.extend_from_slice(&[0.0; 5]);
+                    }
+                } else {
+                    f.extend_from_slice(&[0.0; 5]);
+                }
+            }
+        } else {
+            f.extend_from_slice(&[0.0; 15]);
+        }
+        // Per-wheel ground contact: 4 values.
+        for tire in &s.tires {
+            f.push(if tire.on_ground { 1.0 } else { 0.0 });
+        }
+        // Nominal geometry hints for the residual baseline stay at fixed indices 794,795.
+        f.push(steer_hint.clamp(-1.5, 1.5));
+        f.push(speed_hint.clamp(0.0, 1.25));
+        // 64 neutral map-observation features for learned off-line/corner-cutting driving (no line or action hints):
+        // - 8 bearings relative to the truck x 3 ranges x (obstacle clearance, terrain height delta): 48 values.
+        // - 2 upcoming checkpoints x 4 fractions along the straight gate corridor x (clearance, height delta): 16.
+        // These are initially zero-weighted in the current policy and are inputs for retraining to discover legal cuts.
+        let compute_drivability = cfg_policy.is_none_or(|p| p.drivability_features)
+            || std::env::var_os("NN_DRIVABILITY_FEATURES").is_some();
+        let driv_start = f.len();
+        if !compute_drivability {
+            f.extend_from_slice(&[0.0; 64]);
+        } else {
+            let obs_clearance = |wx: f64, wz: f64| -> f64 {
+                let mut best = 2.0f64;
+                for cir in &circles {
+                    let dx = wrap_d(cir.pos[0] - wx);
+                    let dz = wrap_d(cir.pos[2] - wz);
+                    let d = hypot2(dx, dz) - cir.radius;
+                    best = best.min((d.max(0.0) / 100.0).min(2.0));
+                }
+                best
+            };
+            let terrain_delta = |wx: f64, wz: f64| -> f64 {
+                let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
+                c((h - ground_h) / 30.0, 2.0)
+            };
+            const SCAN_DEG: [f64; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+            const SCAN_RANGE_FT: [f64; 3] = [40.0, 100.0, 200.0];
+            for &deg in &SCAN_DEG {
+                let ang = psi + deg.to_radians();
+                let (sa, ca) = ang.sin_cos();
+                for &rng in &SCAN_RANGE_FT {
+                    let wx = px + sa * rng;
+                    let wz = pz + ca * rng;
+                    f.push(obs_clearance(wx, wz));
+                    f.push(terrain_delta(wx, wz));
+                }
+            }
+            let mut corridor_written = 0usize;
+            if let Some(race) = &self.race {
+                let n_cp = race.checkpoints.len();
+                if n_cp > 0 {
+                    let rt = &race.trucks[i];
+                    let cur = rt.checkpoint.min(n_cp - 1);
+                    for k in 0..2usize {
+                        let cp = &race.checkpoints[(cur + k) % n_cp];
+                        let dx = wrap_d(cp.gate.pos[0] - px);
+                        let dz = wrap_d(cp.gate.pos[2] - pz);
+                        for &frac in &[0.2f64, 0.4, 0.6, 0.8] {
+                            let wx = px + dx * frac;
+                            let wz = pz + dz * frac;
+                            f.push(obs_clearance(wx, wz));
+                            f.push(terrain_delta(wx, wz));
+                        }
+                        corridor_written += 1;
+                    }
+                }
+            }
+            while corridor_written < 2 {
+                f.extend_from_slice(&[0.0; 8]);
+                corridor_written += 1;
+            }
+        }
+        let compute_weather = cfg_policy.is_some_and(|p| p.weather_features)
+            || std::env::var_os("NN_WEATHER_FEATURES").is_some();
+        if compute_weather {
+            // Weather-context inputs (all zero in clear/other uncoupled weathers so those
+            // trajectories stay bit-exact): rain/snow interactions with grip and local state.
+            let wthr = w.ground.weather();
+            let mu_avg = s.tires.iter().map(|t| t.mu).sum::<f64>() / 4.0;
+            let mu_n = c(mu_avg / 1.75, 2.0);
+            let now_n = c(hypot2(s.bvel[0], s.bvel[2]) / 100.0, 3.0);
+            let rain = if wthr == 4 { 1.0 } else { 0.0 };
+            let snow = if wthr == 5 { 1.0 } else { 0.0 };
+            let signals = [
+                1.0, mu_n, speed_hint, steer_hint, now_n,
+                c(f.get(29).copied().unwrap_or(0.0), 1.5),
+                c(f.get(31).copied().unwrap_or(0.0), 1.5),
+                c(f.get(30).copied().unwrap_or(0.0), 1.5),
+            ];
+            for (j, sig) in signals.iter().enumerate() {
+                f[driv_start + j] = rain * *sig;
+                f[driv_start + 8 + j] = snow * *sig;
+            }
+        }
+        // Append the rest of the circular-invariant map signature after the expert input slice.
+        let th_mean = th_sum / 49.0;
+        let th_std = (th_sum2 / 49.0 - th_mean * th_mean).max(0.0).sqrt();
+        let cp_n = self.race.as_ref().map_or(0, |r| r.checkpoints.len());
+        let cp_half = self.race.as_ref().and_then(|r| r.checkpoints.first()).map_or(0.0, |cp| cp.gate.half[0] / 100.0);
+        signature.extend_from_slice(&[
+            c(course_total / 10000.0, 5.0),
+            c(ncourse as f64 / 120.0, 3.0),
+            c(cp_n as f64 / 20.0, 2.0),
+            c(cp_half, 2.0),
+            c(th_mean, 2.0), c(th_std, 2.0), c(th_min, 2.0), c(th_max, 2.0),
+            c(ob_sum / 49.0, 2.0), c(ob_min, 2.0), c(ob_near / 49.0, 2.0),
+            // Policies are trained on single-truck map signatures; keep this slot fixed so multi-truck races do
+            // not feed an out-of-distribution truck-count value into the control network.
+            0.125,
+        ]);
+        while signature.len() < 32 { signature.push(0.0); }
+        signature.truncate(32);
+        f.extend_from_slice(&signature);
+        f
+    }
+
+    /// Refresh truck `i`'s static obstacles before extracting neural features during data collection.
+    pub fn refresh_neural_obstacles(&mut self, i: usize) {
+        let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+        let mut sc = ObstacleScratch { candidates: Vec::new(), walls: Vec::new(), seen: Vec::new(), near: Vec::new() };
+        let mut obs = std::mem::take(&mut self.trucks[i].obstacles);
+        obstacles_for(&env, &self.trucks[i], false, &mut obs, &mut sc);
+        self.trucks[i].obstacles = obs;
+    }
+
+    /// Enable/disable keeping a copy of each truck's last neural feature vector (training only).
+    pub fn set_record_neural_features(&mut self, on: bool) {
+        self.neural_record_features = on;
+    }
+
+    /// Exact feature vector passed to the neural policy for truck `i` this step.
+    pub fn last_neural_features(&self, i: usize) -> Option<&[f64]> {
+        self.neural_last_features.get(i).and_then(|v| v.as_deref())
+    }
+
+    /// Whether a DAgger teacher label was produced for truck `i` this step.
+    pub fn neural_teacher_labeled(&self, i: usize) -> bool {
+        self.teacher_controls.get(i).is_some_and(|v| v.is_some())
+    }
+
+    /// Training label for truck `i`: steering and target speed from the standard driver (or current controls in a
+    /// plain teacher run).
+    pub fn neural_training_target(&self, i: usize) -> [f64; 2] {
+        if let Some(Some(y)) = self.teacher_controls.get(i) {
+            return *y;
+        }
+        let t = &self.trucks[i];
+        let target_speed = if t.state.ap.target > 0.0 { t.state.ap.target / 150.0 } else { 0.0 };
+        [
+            (t.state.controls.steer / NEURAL_STEER_LIMIT).clamp(-1.5, 1.5),
+            target_speed.clamp(0.0, 1.25),
+        ]
+    }
+
+    /// The neural policy assigned to truck `i`, or None for a stock/tuned computer truck.
+    fn neural_policy_for(&self, i: usize) -> Option<&NeuralPolicy> {
+        if let Some(p) = self.ai_neural_trucks.get(i).and_then(|p| p.as_ref()) {
+            return Some(p);
+        }
+        if self.ai_neural_mask.get(i).copied().unwrap_or(true) {
+            self.ai_neural.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Whether truck `i` uses the neural driver (mask entry, default on, when a policy is set).
+    fn neural_for(&self, i: usize) -> bool {
+        self.neural_policy_for(i).is_some()
+    }
+
+    /// Current simulation clock in seconds (used to line up ai-lab incident telemetry with contacts).
+    pub fn sim_time(&self) -> f64 { self.time }
+
+    /// Record truck-truck contact episodes (`TruckContactEvent`) for ai-lab collision metrics.
+    pub fn set_record_truck_contacts(&mut self, on: bool) {
+        self.contact_record = on;
+        if !on {
+            self.contact_active.clear();
+        }
+    }
+
+    /// Drain recorded truck-truck contact episodes, closing any still active.
+    pub fn take_truck_contacts(&mut self) -> Vec<TruckContactEvent> {
+        if !self.contact_active.is_empty() {
+            let active = &mut self.contact_active;
+            let events = &mut self.contact_events;
+            for (key, ep) in active.drain() {
+                events.push(TruckContactEvent {
+                    a: key / 4096,
+                    b: key % 4096,
+                    start_time: ep.start_time,
+                    end_time: ep.last_time,
+                    steps: ep.steps,
+                    peak_closing_ft_s: ep.peak_closing_ft_s,
+                    peak_force: ep.peak_force,
+                    impulse: ep.impulse,
+                    hull: ep.hull,
+                    wheels: ep.wheels,
+                    pos: ep.pos,
+                });
+            }
+        }
+        std::mem::take(&mut self.contact_events)
+    }
+
+    /// Geometry hints for truck `i`: (steer normalized to NEURAL_STEER_LIMIT, target speed / 150).
+    pub fn lookahead_teacher_controls(&self, i: usize) -> (f64, f64) {
+        let w = &self.world;
+        if w.course.is_empty() { return (0.0, 0.0); }
+        let t = &self.trucks[i];
+        let s = &t.state;
+        let wf = w.world_ft;
+        let h = |x: f64, z: f64| w.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+        let ground_h = h(s.pos[0], s.pos[2]);
+        let aligned;
+        let course: &[CourseSegment] = if w.course_lifted {
+            aligned = align_course(&w.course, s.ap.segment, &s.pos, wf);
+            &aligned
+        } else {
+            &w.course
+        };
+        let line_off = self.neural_policy_for(i).or(self.ai_neural.as_ref()).map_or(0.0, |p| p.line_fixed.unwrap_or(p.hint_arc_offset));
+        let (sh, sp, _) = course_geometry_hints(course, s, w, wf, ground_h, line_off);
+        (sh, sp)
+    }
+
+    fn apply_lookahead_driver(&mut self, i: usize, go: bool) {
+        if !go { return; }
+        let (sh, vh) = self.lookahead_teacher_controls(i);
+        let w = &self.world;
+        let dt = w.step;
+        let target = vh * 150.0;
+        let t = &mut self.trucks[i];
+        let s = &mut t.state;
+        let steer_cmd = (sh * NEURAL_STEER_LIMIT - 0.0124 * s.rates[2]).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        let blend = (6.66 * dt).min(1.0);
+        let ws = tire_forward_speed(s, &t.params);
+        let u = 0.05 * (target - ws);
+        let c = &mut s.controls;
+        c.steer += (steer_cmd - c.steer) * blend;
+        c.steer = c.steer.clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        c.rear_steer = -c.steer * 0.33;
+        if u >= 0.0 {
+            c.throttle = u.min(1.0);
+            c.brake_front = 0.0;
+            c.brake_rear = 0.0;
+        } else {
+            let brake = (-u).min(1.0);
+            c.throttle = 0.0;
+            c.brake_front = brake;
+            c.brake_rear = brake;
+        }
+        s.ap.target = target;
+    }
+
+    /// Apply the neural policy to truck `i`'s controls (obstacles refreshed first).
+    fn apply_neural_driver(&mut self, i: usize, sc: &mut DriverScratch) {
+        let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+        let mut obs = std::mem::take(&mut self.trucks[i].obstacles);
+        obstacles_for(&env, &self.trucks[i], false, &mut obs, &mut sc.obstacles);
+        self.trucks[i].obstacles = obs;
+        let feats = self.neural_features(i);
+        if self.neural_record_features {
+            if let Some(slot) = self.neural_last_features.get_mut(i) { *slot = Some(feats.clone()); }
+        }
+        let Some(policy) = self.neural_policy_for(i) else { return };
+        let (steer_raw, target_speed) = policy.controls_for(&feats);
+        let (steer_slew, yaw_damp, speed_gain) = policy.active_actuator(&feats);
+        let dt = self.world.step;
+        let steer_cmd = (steer_raw - yaw_damp * self.trucks[i].state.rates[2]).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        let blend = if steer_slew > 0.0 { (steer_slew * dt).min(1.0) } else { 1.0 };
+        let t = &mut self.trucks[i];
+        let wheel_speed = tire_forward_speed(&t.state, &t.params);
+        let u = speed_gain * (target_speed - wheel_speed);
+        let c = &mut t.state.controls;
+        c.steer += (steer_cmd - c.steer) * blend;
+        c.steer = c.steer.clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        c.rear_steer = -c.steer * 0.33;
+        if u >= 0.0 {
+            c.throttle = u.min(1.0);
+            c.brake_front = 0.0;
+            c.brake_rear = 0.0;
+        } else {
+            let brake = (-u).min(1.0);
+            c.throttle = 0.0;
+            c.brake_front = brake;
+            c.brake_rear = brake;
+        }
     }
 
     /// The player's controls this step (the `else if (i === 0)` branch of `step`).
@@ -4115,8 +5429,27 @@ impl Session {
             let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: None };
             recovery_of(&env, &mut self.trucks[0], None);
             let world = &self.world;
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, &world.course, &h) };
+            let wf = world.world_ft;
+            let ctx_course: &[CourseSegment];
+            let aligned_storage;
+            let h_aligned = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let h_plain = |x: f64, z: f64| world.ap_height(x, z);
+            if world.course_lifted {
+                aligned_storage = align_course(&world.course, self.trucks[0].state.ap.segment, &self.trucks[0].state.pos, wf);
+                ctx_course = &aligned_storage;
+                let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, ctx_course, &h_aligned) };
+                if self.trucks.len() > 1 {
+                    apply_autopilot_traffic(&mut self.trucks, 0, &ctx);
+                } else {
+                    let t = &mut self.trucks[0];
+                    apply_autopilot(&mut t.state, &t.params, &ctx);
+                }
+                let c = &mut self.trucks[0].state.controls;
+                c.steer = steer;
+                c.rear_steer = rear;
+                return;
+            }
+            let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, &world.course, &h_plain) };
             if self.trucks.len() > 1 {
                 apply_autopilot_traffic(&mut self.trucks, 0, &ctx);
             } else {
@@ -4449,8 +5782,14 @@ impl Session {
             .or_else(|| if racing && w.cp4_rules_055.heli_segment_start && i == 0 { self.segment_start_spot(i) } else { None })
             .or_else(|| {
                 let driven = oriented_course(&w.course, self.reversed);
-                nearest_course_spot(&driven, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
-                    .map(|s| (s.pos, s.heading))
+                if w.course_lifted {
+                    let aligned = align_course(&driven, if racing { t.state.ap.segment } else { 0 }, &here, w.world_ft);
+                    nearest_course_spot(&aligned, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                        .map(|s| (s.pos, s.heading))
+                } else {
+                    nearest_course_spot(&driven, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                        .map(|s| (s.pos, s.heading))
+                }
             })
             .unwrap_or(([here[0], w.course_ground(here[0], here[2], here[1]), here[2]], t.state.euler[2]));
         // The rescue sets the truck down 200 ft back along the course behind its nearest point, so it never drops it
@@ -4542,11 +5881,14 @@ impl Session {
         let n = own.len();
         let k = t.state.ap.segment % n;
         let prev = if self.reversed { (k + 1) % n } else { (k + n - 1) % n };
-        let (at, heading) = match oriented_segment(own, k, self.reversed)? {
+        let wf = self.world.world_ft;
+        let near = |s: CourseSegment| if self.world.course_lifted { segment_near(&s, &t.state.pos, wf) } else { s };
+        let cur = near(oriented_segment(own, k, self.reversed)?);
+        let (at, heading) = match cur {
             CourseSegment::Straight(st) => (st.start, (st.end[0] - st.start[0]).atan2(st.end[2] - st.start[2])),
             CourseSegment::Arc(a) => {
                 let at = [a.centre[0] + a.entry_angle.sin() * a.radius, a.centre[1], a.centre[2] + a.entry_angle.cos() * a.radius];
-                let heading = match oriented_segment(own, prev, self.reversed) {
+                let heading = match oriented_segment(own, prev, self.reversed).map(near) {
                     Some(CourseSegment::Straight(pv)) => (pv.end[0] - pv.start[0]).atan2(pv.end[2] - pv.start[2]),
                     _ => t.state.euler[2],
                 };
@@ -5036,7 +6378,7 @@ impl Session {
     fn brings_in(&self, k: usize, i: usize) -> bool {
         let (b, t, w) = (&self.level_boxes[k], &self.trucks[i], &self.world);
         self.near_listing(t.state.pos[0], t.state.pos[2], t.radius, b.pos[0], b.pos[2], b.radius)
-            && (i == 0 || !w.mtm2_listing || w.solid_for_all || listed_by_computer_truck(b.box_type, self.box_meta[k].has_model, w.network_drivers))
+            && ((i == 0 && !t.autopilot) || !w.mtm2_listing || w.solid_for_all || listed_by_computer_truck(b.box_type, self.box_meta[k].has_model, w.network_drivers))
     }
 
     /// This frame's boxes: those within r + R + 10 ft on x and z of a truck or of a box already listed, and those
@@ -5413,6 +6755,34 @@ impl Session {
                     for k in 0..3 {
                         where_[k] = (a.state.pos[k] + b.state.pos[k]) / 2.0;
                     }
+                    if self.contact_record {
+                        let key = i * 4096 + j;
+                        let now = self.time;
+                        let step = self.pair_step;
+                        let entry = self.contact_active.entry(key).or_insert(ActiveTruckContact {
+                            start_time: now,
+                            last_time: now,
+                            last_step: step,
+                            steps: 0,
+                            peak_closing_ft_s: closing,
+                            peak_force: 0.0,
+                            impulse: 0.0,
+                            hull: false,
+                            wheels: false,
+                            pos: where_,
+                        });
+                        entry.last_time = now;
+                        entry.last_step = step;
+                        entry.steps = entry.steps.saturating_add(1);
+                        if closing > entry.peak_closing_ft_s { entry.peak_closing_ft_s = closing; }
+                        if force > entry.peak_force {
+                            entry.peak_force = force;
+                            entry.pos = where_;
+                        }
+                        entry.impulse += force * dt;
+                        entry.hull |= met.hull;
+                        entry.wheels |= met.wheels;
+                    }
                     // `hull`: bodywork met, not only tires (which throw no sparks).
                     for t in [&mut *a, &mut *b] {
                         let hull = met.hull || t.touch.is_some_and(|x| x.hull);
@@ -5592,6 +6962,32 @@ impl Session {
         // (worker/box-pairs.js): only the pairs that can meet, in the full loops' order.
         self.box_pairs_step(&grounds);
         self.scratch_grounds = grounds;
+        if self.contact_record && !self.contact_active.is_empty() {
+            let gap_steps = (CRASH_APART_S / dt).ceil().max(1.0) as u64;
+            let step_now = self.pair_step;
+            let active = &mut self.contact_active;
+            let events = &mut self.contact_events;
+            active.retain(|&key, ep| {
+                if step_now.saturating_sub(ep.last_step) > gap_steps {
+                    events.push(TruckContactEvent {
+                        a: key / 4096,
+                        b: key % 4096,
+                        start_time: ep.start_time,
+                        end_time: ep.last_time,
+                        steps: ep.steps,
+                        peak_closing_ft_s: ep.peak_closing_ft_s,
+                        peak_force: ep.peak_force,
+                        impulse: ep.impulse,
+                        hull: ep.hull,
+                        wheels: ep.wheels,
+                        pos: ep.pos,
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
 
     fn box_pairs_step(&mut self, grounds: &[(usize, Near)]) {
@@ -7177,6 +8573,27 @@ impl Session {
         let figures = t.cpr_figures?;
         let ctx = CprDriveContext { car: &figures, dt, mu: cpr::cpr_mu, others: &others, player, dry_run: player };
         t.cpr_driver.as_mut()?.step(&mut t.state, draft, &ctx)
+    }
+}
+
+#[cfg(test)]
+mod neural_perf_tests {
+    use super::*;
+
+    #[test]
+    fn fast_wrap_delta_matches_original_bits() {
+        let mut s = 0x1234_5678_9abc_def1u64;
+        for &wf in &[8192.0f64, 4096.0, 512.0, 1234.5] {
+            for k in 0..20000 {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                let u = (s >> 11) as f64 / (1u64 << 53) as f64;
+                let d = (u * 4.0 - 2.0) * wf + (k as f64) * 0.001;
+                assert_eq!(wrap_delta_fast(d, wf).to_bits(), wrap_delta(d, wf).to_bits(), "wf={wf} d={d}");
+            }
+            for &d in &[-wf / 2.0, 0.0, -0.0, wf / 2.0, wf, -wf, 2.0 * wf] {
+                assert_eq!(wrap_delta_fast(d, wf).to_bits(), wrap_delta(d, wf).to_bits(), "boundary wf={wf} d={d}");
+            }
+        }
     }
 }
 

@@ -185,6 +185,7 @@ pub struct TrackRace<'a> {
     pub pbr: Option<omc_assets::materials::MaterialPackSet>,
     /// Optional `--dump-materials <path>`: writes a clean-room starter pack manifest for the loaded track.
     pub dump_materials: Option<(PathBuf, omc_assets::materials::MaterialPackSet)>,
+
 }
 
 /// `race`'s build once the archives are mounted (also a replay from the menus, `replay_race`).
@@ -295,6 +296,14 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     // The player drives (the init's reference races give every truck to the computer drivers); `--autopilot` hands it
     // back once the session runs, as GOLD's autopilot does.
     init.trucks[0].autopilot = false;
+    // OMC neural autopilot (Options or `--nn-policy`/`--nn-trucks`): never on a replay or a fly-by.
+    if t.effects && replay_file.is_none() && crate::nn_autopilot::enabled(&t.normals.nn_autopilot) {
+        let truck_names: Vec<String> = slot_models
+            .iter()
+            .map(|&m| build.render.trucks.get(m).map(|t| t.file.clone()).unwrap_or_default())
+            .collect();
+        crate::nn_autopilot::apply_to_init(&mut init, Some(0), &t.normals.nn_autopilot, &truck_names);
+    }
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
@@ -379,12 +388,22 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         adapted.looks.drag_beams = adapted.scene.drag_beams.is_some();
     }
     times.lap("scene", &mut clock);
+    let hash_names = t.effects && replay_file.is_none() && t.normals.nn_autopilot_names && t.normals.nn_autopilot == omc_rules::settings::NN_AUTOPILOT_HASH;
     let names = slot_models
         .iter()
         .enumerate()
         .map(|(i, &m)| {
+            let file = build.render.trucks.get(m).map(|t| t.file.clone()).unwrap_or_default();
             let n = build.render.trucks.get(m).map(|t| t.name.clone()).unwrap_or_default();
-            if i == 0 { format!("You ({n})") } else if n.is_empty() { format!("Truck {}", i + 1) } else { n }
+            if i == 0 {
+                format!("You ({n})")
+            } else if hash_names {
+                crate::nn_autopilot::hash_ai_name(&file).to_string()
+            } else if n.is_empty() {
+                format!("Truck {}", i + 1)
+            } else {
+                n
+            }
         })
         .collect();
     let world_ft = session.world.world_ft;

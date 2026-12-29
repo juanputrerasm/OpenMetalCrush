@@ -10,6 +10,7 @@ members = [
   "crates/omc-net",
   "crates/mtmnet",
   "crates/openmetalcrush",
+  "crates/ai-lab",
 ]
 # The vendored OpenPhotex crates build as outside packages, as they did from ../OpenPhotex: optimised in dev and test
 # builds (`profile.dev.package."*"`), which the traces were recorded with.

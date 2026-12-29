@@ -284,3 +284,10 @@
 - **No sun shadow on camera-facing cards** (OpenMTM2 0.8.0, render/sun-shadows.js): types 8 and 9, CPR's trees and
   4x4 Evolution's far cards take no sun shadow, which their own shadow, cast held square to the sun, would lay down the
   card's middle.
+
+### Neural autopilot
+
+- **Computer trucks drive as** now uses one combined Options selector, in order: **`<Best>`**, **`<Hash it up>`**, **`Same as Physics`**, **`MTM1`**, **`MTM2`**, **`EVO`**, **`OMTM2 - Stock`**, **`OMTM2 - NN3 Cruiser (Polite)`**, **`OMTM2 - NN7 Workhorse (Reliable)`**, **`OMTM2 - NN8 Brawler (Best)`**. **`<Hash it up>`** is the default; **`<Best>`** (and the legacy `latest` alias) selects the best single snapshot, NN8 Traffic Selector v2. The embedded snapshots live in `crates/openmetalcrush/assets/nn_versions/`.
+- **`<Hash it up>`** assigns each computer truck NN3, NN7, or NN8 from a stable hash of its truck model file name (not its driver name), so the same truck always gets the same neural driver.
+- **Name computer trucks after NN nicknames** (Options, off by default; `<Hash it up>` mode only): when on, each computer truck in `<Hash it up>` uses the nickname of the NN its truck model hashes to (`Cruiser`, `Workhorse`, `Brawler`) as its race driver name. Other NN choices, the player and network races keep their names.
+- Neural obstacle features cover live moving objects, trains, and dynamic boxes at current positions (no trajectory prediction), and neural control-path performance improvements are included.

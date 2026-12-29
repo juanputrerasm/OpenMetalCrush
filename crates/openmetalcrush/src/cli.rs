@@ -49,6 +49,8 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
                          drawn as the debug view (the dev path)
   --fixtures <dir>       where the cases are (default fixtures/sim, or OMC_SIM_FIXTURES)
   --autopilot            the player's truck on the full autopilot
+  --nn-policy <file.json>  drive with an ai-lab NeuralPolicy JSON (overrides the embedded neural autopilot)
+  --nn-trucks player|cpu|both  which trucks the neural autopilot drives (default: the Options setting; player with --nn-policy)
   --bench <seconds>      measure that long after settling, print a JSON report and quit
   --settle <seconds>     driving before the measurement starts (default 3)
   --freeze               hold the picture at one frame for the measurement (a steady GPU figure)
@@ -90,6 +92,10 @@ pub struct Args {
     pub fixture: Option<String>,
     pub fixtures: Option<String>,
     pub autopilot: bool,
+    /// `--nn-policy`: an ai-lab NeuralPolicy JSON to drive the selected trucks.
+    pub nn_policy: Option<String>,
+    /// `--nn-trucks player|cpu|both`: who the neural policy drives (empty: Options setting).
+    pub nn_trucks: String,
     pub bench: Option<f64>,
     pub settle: f64,
     pub freeze: bool,
@@ -175,6 +181,14 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--fixture" => a.fixture = Some(it.next().ok_or("--fixture needs a case")?),
             "--fixtures" => a.fixtures = Some(it.next().ok_or("--fixtures needs a folder")?),
             "--autopilot" => a.autopilot = true,
+            "--nn-policy" => a.nn_policy = Some(it.next().ok_or("--nn-policy needs a file")?),
+            "--nn-trucks" => {
+                let v = it.next().ok_or("--nn-trucks needs player, cpu or both")?;
+                if !matches!(v.to_ascii_lowercase().as_str(), "player" | "cpu" | "both") {
+                    return Err("--nn-trucks must be player, cpu or both".into());
+                }
+                a.nn_trucks = v;
+            }
             "--bench" => a.bench = Some(num(it.next(), "--bench")?),
             "--settle" => a.settle = num(it.next(), "--settle")?,
             "--freeze" => a.freeze = true,
@@ -340,6 +354,17 @@ mod tests {
         assert_eq!(a.bench, Some(30.0));
         assert_eq!(a.size, Some((1280, 720)));
         assert!(a.hidden(), "a bench run is hidden");
+    }
+
+    #[test]
+    fn neural_autopilot_options_parse() {
+        let a = super::parse(["--track", "TPARK", "--nn-policy", "policy.json", "--nn-trucks", "both"].map(String::from).into_iter()).unwrap();
+        assert_eq!(a.nn_policy.as_deref(), Some("policy.json"));
+        assert_eq!(a.nn_trucks, "both");
+        let b = super::parse(["--track", "TPARK"].map(String::from).into_iter()).unwrap();
+        assert!(b.nn_policy.is_none());
+        assert_eq!(b.nn_trucks, "");
+        assert!(super::parse(["--track", "TPARK", "--nn-trucks", "nobody"].map(String::from).into_iter()).is_err());
     }
 
     #[test]

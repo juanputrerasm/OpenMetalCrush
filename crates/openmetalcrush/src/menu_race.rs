@@ -133,6 +133,10 @@ pub fn build_with(
     let net_seated: Vec<omc_ui::bitmap::context::NetEntrant> = seated.iter().filter_map(|e| net_entrants.iter().find(|n| (n.vehicle as usize).saturating_sub(1) == e.slot).cloned()).collect();
     // The session init makes one truck per grid slot; each slot's vehicle is the driver seated there.
     let slot_files: Vec<String> = (0..slots).map(|s| seated.iter().find(|e| e.slot == s).map_or_else(|| fallback.clone(), |e| e.file.clone())).collect();
+    // Optional NN nicknames: when enabled, computer trucks take their NN's nickname as their race driver name.
+    let mut named_seated = seated;
+    crate::nn_autopilot::apply_nn_driver_names(&mut named_seated, settings, req.net.is_some());
+    let seated = named_seated;
     let physics = resolve_physics(settings.physics, Some(&req.truck), Some(&track.game));
     let rules = physics.as_str().to_string();
     let mode = if free_roam { "freeroam".to_string() } else { req.mode.clone() };
@@ -244,6 +248,11 @@ pub fn build_with(
     // A mode's trucks at another size (Tiny trucks; race.js `truckScale`).
     let truck_scale = omc_rules::extensions::extension_truck_scale(extension);
     init.truck_scale = Some(truck_scale);
+    // OMC neural autopilot (Options or `--nn-policy`/`--nn-trucks`): offline races only (a network race stays deterministic).
+    if req.net.is_none() && crate::nn_autopilot::enabled(&settings.nn_autopilot) {
+        let truck_names: Vec<String> = by_slot.iter().map(|e| e.file.clone()).collect();
+        crate::nn_autopilot::apply_to_init(&mut init, player_slot, &settings.nn_autopilot, &truck_names);
+    }
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();

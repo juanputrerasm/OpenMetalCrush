@@ -1539,9 +1539,96 @@ impl OptionsPanel {
     fn computer_trucks(&mut self, ui: &mut Ui, t: &Tr) {
         let ir = self.in_race;
         let s = &mut self.draft;
-        let behaviours: Vec<(AiBehaviour, String)> = AiBehaviour::ALL.iter().map(|b| (*b, t.s(b.label()))).collect();
-        choose(ui, "opt-ai", &next_race(t, "Computer trucks drive as", ir), &mut s.ai_behaviour, &behaviours, None);
-        muted(ui, &t.s("OMTM2: the port's computer drivers, which weave less, catch slides, steer round objects, back out when stuck and take another course when cut off. Same as physics: the drivers of the race's physics model, MTM2's under CART Precision Racing. MTM2 and MTM1: each game's own autopilot alone, as they drove in 1998 and 1996. EVO: 4x4 Evolution's drivers on their race lines. From the next race"));
+        // One combined selector: each neural-network (NN) choice is an OMTM2 driver, so incompatible
+        // "drive as" + NN pairs cannot be picked.
+        let mut combos: Vec<(String, AiBehaviour, &'static str, String)> = Vec::new();
+        combos.push((
+            "<Best>".to_string(),
+            AiBehaviour::Omtm2,
+            NN_AUTOPILOT_LATEST,
+            "The best single neural-network (NN) driver (currently NN8 Brawler). From the next race".to_string(),
+        ));
+        combos.push((
+            "<Hash it up>".to_string(),
+            AiBehaviour::Omtm2,
+            NN_AUTOPILOT_HASH,
+            "NN means neural network. Gives each computer truck one of three NNs: NN3 Cruiser, NN7 Workhorse, or NN8 Brawler. The same truck always gets the same NN, race after race. Optional NN nicknames can be used as driver names. From the next race".to_string(),
+        ));
+        for (behaviour, label, hint) in [
+            (AiBehaviour::Physics, "Same as Physics", "The drivers of the race's physics model, MTM2's under CART Precision Racing. From the next race"),
+            (AiBehaviour::Mtm1, "MTM1", "The game's own MTM1 computer drivers, as they drove in 1996. From the next race"),
+            (AiBehaviour::Mtm2, "MTM2", "The game's own MTM2 computer drivers, as they drove in 1998. From the next race"),
+            (AiBehaviour::Evo, "EVO", "4x4 Evolution's computer drivers on their race lines. From the next race"),
+        ] {
+            combos.push((label.to_string(), behaviour, NN_AUTOPILOT_OFF, hint.to_string()));
+        }
+        combos.push((
+            "OMTM2 - Stock".to_string(),
+            AiBehaviour::Omtm2,
+            NN_AUTOPILOT_OFF,
+            "Stock OMTM2 drivers, with no neural network. From the next race".to_string(),
+        ));
+        for id in NN_AUTOPILOT_MENU.iter().rev().copied() {
+            let v = NN_AUTOPILOT_VERSIONS.iter().find(|v| v.id == id);
+            let suffix = match id {
+                "nn3" => " (Polite)",
+                "nn7" => " (Reliable)",
+                "nn8" => " (Best)",
+                _ => "",
+            };
+            let name = format!("OMTM2 - NN{} {}{}", v.map(|v| v.number).unwrap_or(0), v.map(|v| v.nickname).unwrap_or(""), suffix);
+            let line = match id {
+                "nn8" => "NN8 Brawler is the best neural network (NN) driver.",
+                "nn7" => "NN7 Workhorse is the reliable all-weather neural network (NN) driver.",
+                "nn3" => "NN3 Cruiser is the polite, steady neural network (NN) driver that finishes rough tracks most reliably.",
+                _ => "Neural network (NN) driver for the computer trucks.",
+            };
+            combos.push((name, AiBehaviour::Omtm2, id, format!("{line} From the next race")));
+        }
+        let current_nn = if s.nn_autopilot == NN_AUTOPILOT_LATEST
+            || s.nn_autopilot == NN_AUTOPILOT_HASH
+            || s.nn_autopilot == NN_AUTOPILOT_OFF
+            || NN_AUTOPILOT_MENU.contains(&s.nn_autopilot.as_str())
+        {
+            s.nn_autopilot.as_str()
+        } else {
+            NN_AUTOPILOT_LATEST
+        };
+        let mut combo_idx = combos
+            .iter()
+            .position(|(_, b, nn, _)| *b == s.ai_behaviour && *nn == current_nn)
+            .or_else(|| {
+                if s.ai_behaviour == AiBehaviour::Omtm2 {
+                    combos.iter().position(|(_, b, nn, _)| *b == AiBehaviour::Omtm2 && *nn == current_nn)
+                } else {
+                    combos.iter().position(|(_, b, _, _)| *b == s.ai_behaviour)
+                }
+            })
+            .unwrap_or(0);
+        let combo_choices: Vec<(usize, String)> = combos.iter().enumerate().map(|(i, c)| (i, c.0.clone())).collect();
+        let combo_hint = combos[combo_idx].3.clone();
+        if choose(
+            ui,
+            "opt-ai",
+            &next_race(t, "Computer trucks drive as", ir),
+            &mut combo_idx,
+            &combo_choices,
+            Some(&combo_hint),
+        ) {
+            let (_, behaviour, nn, _) = &combos[combo_idx];
+            s.ai_behaviour = *behaviour;
+            s.nn_autopilot = (*nn).to_string();
+        }
+        toggle(
+            ui,
+            &next_race(t, "Name computer trucks after NN nicknames", ir),
+            &mut s.nn_autopilot_names,
+            Some(&t.s("Only in <Hash it up> mode, name each computer truck after the nickname its truck model hashes to (Cruiser, Workhorse or Brawler). Off by default: computer trucks keep their normal driver names unless this is on. Other NN choices keep their normal names. From the next race")),
+        );
+        muted(ui, &t.s("OMTM2: the port's computer drivers, which weave less, catch slides, steer round objects, back out when stuck and take another course when cut off. Its NN options use a neural network driver instead."));
+        muted(ui, &t.s("Same as Physics: the drivers of the race's physics model, MTM2's under CART Precision Racing."));
+        muted(ui, &t.s("MTM2 and MTM1: each game's own autopilot alone, as they drove in 1998 and 1996."));
+        muted(ui, &t.s("EVO: 4x4 Evolution's drivers on their race lines. From the next race."));
         let counts: Vec<(u32, String)> = (0..=7).map(|n| (n, n.to_string())).collect();
         if choose(ui, "opt-opponents", &next_race(t, "Computer opponents", ir), &mut s.default_opponents, &counts, Some(&t.s("How many computer trucks race by default; the Races screen picks which")))
         {

@@ -17,6 +17,7 @@ mod name_sight;
 mod net;
 mod net_console;
 mod net_test;
+mod nn_autopilot;
 mod pads;
 mod fly_by;
 mod game_folder;
@@ -78,7 +79,11 @@ fn load_fixture(dir: Option<&str>, case: &str) -> Result<omc_sim::SessionInit, S
 /// The `--fixture` dev path: a recorded session drawn as the debug view.
 fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTimes), String> {
     let t = Instant::now();
-    let init = load_fixture(args.fixtures.as_deref(), case)?;
+    let mut init = load_fixture(args.fixtures.as_deref(), case)?;
+    let nn_mode = omc_rules::settings::Settings::default().nn_autopilot;
+    if nn_autopilot::enabled(&nn_mode) {
+        nn_autopilot::apply_to_init(&mut init, Some(0), &nn_mode, &[]);
+    }
     let terrain = debug_scene::terrain_of(&init);
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
@@ -117,7 +122,7 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         effects: Default::default(),
         sky_source: None,
         evo: None,
-        collision_boxes: Vec::new(),
+        collision_boxes: Default::default(),
         sight_boxes: Default::default(),
         mode_dress: None,
         notices: Vec::new(),
@@ -179,6 +184,10 @@ fn main() {
         }
     };
     game_folder::init(&args);
+    if let Err(e) = nn_autopilot::init(&args) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     // The graphics API (Windows), before anything asks for the GPU.
     let api = args.graphics_api.unwrap_or_else(|| storage::Storage::new().load_settings().graphics_api);
     omc_render::choose_backend(match api {

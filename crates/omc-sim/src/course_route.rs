@@ -7,6 +7,7 @@
 //! box standing up as a wall and a solid level box that does not move (obstacle_avoid.rs gives the last two as
 //! circles).
 
+use crate::course_torus::segment_near;
 use crate::heli_flight::spot_on_segment;
 use crate::obstacle_avoid::Circle;
 use openphotex_sim::mtm2::{max, CourseSegment};
@@ -28,6 +29,12 @@ pub const STOPPED_FT_S: f64 = 15.0;
 pub fn off_course(seg: Option<&CourseSegment>, pos: &[f64; 3]) -> bool {
     let Some(seg) = seg else { return false };
     spot_on_segment(seg, pos).is_some_and(|s| s.distance > OFF_COURSE_FT)
+}
+
+/// `off_course` with the segment at the world copy nearest `pos`.
+pub fn off_course_wrapped(seg: Option<&CourseSegment>, pos: &[f64; 3], world_ft: f64) -> bool {
+    let Some(seg) = seg else { return false };
+    spot_on_segment(&segment_near(seg, pos, world_ft), pos).is_some_and(|s| s.distance > OFF_COURSE_FT)
 }
 
 /// The distance along `heading` from `pos` to the first unmovable obstacle within PROBE_FT, or None: a ground rise
@@ -85,6 +92,24 @@ pub fn pick_route(routes: &[Vec<CourseSegment>], pos: &[f64; 3]) -> Option<(usiz
     best.map(|b| (b.0, b.1))
 }
 
+/// `pick_route` with every segment at its copy nearest `pos`.
+pub fn pick_route_wrapped(routes: &[Vec<CourseSegment>], pos: &[f64; 3], world_ft: f64) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize, f64)> = None;
+    for (route, course) in routes.iter().enumerate() {
+        for (segment, seg) in course.iter().enumerate() {
+            if seg.ctype() == 2 {
+                continue;
+            }
+            if let Some(near) = spot_on_segment(&segment_near(seg, pos, world_ft), pos) {
+                if near.distance <= OFF_COURSE_FT && best.map_or(true, |b| near.distance < b.2) {
+                    best = Some((route, segment, near.distance));
+                }
+            }
+        }
+    }
+    best.map(|b| (b.0, b.1))
+}
+
 /// Where a truck at `pos` meets the course it races: the index of a straight whose way it is on (within the
 /// straight's track width of it), or None.
 pub fn joined_segment(course: &[CourseSegment], pos: &[f64; 3]) -> Option<usize> {
@@ -94,6 +119,22 @@ pub fn joined_segment(course: &[CourseSegment], pos: &[f64; 3]) -> Option<usize>
             continue;
         }
         if let Some(near) = spot_on_segment(seg, pos) {
+            if near.distance <= s.track_width {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// `joined_segment` with each straight at its copy nearest `pos`.
+pub fn joined_segment_wrapped(course: &[CourseSegment], pos: &[f64; 3], world_ft: f64) -> Option<usize> {
+    for (i, seg) in course.iter().enumerate() {
+        let CourseSegment::Straight(s) = seg else { continue };
+        if s.ctype == 2 {
+            continue;
+        }
+        if let Some(near) = spot_on_segment(&segment_near(seg, pos, world_ft), pos) {
             if near.distance <= s.track_width {
                 return Some(i);
             }

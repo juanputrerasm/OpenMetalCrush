@@ -1,0 +1,17 @@
+[package]
+name = "ai-lab"
+description = "Headless AI racing lab for OpenMetalCrush: run computer trucks on tracks without a renderer, score them, tune them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+omc-assets = { path = "../omc-assets" }
+omc-sim = { path = "../omc-sim" }
+omc-rules = { path = "../omc-rules" }
+openphotex.workspace = true
+openphotex-sim.workspace = true
+rayon.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

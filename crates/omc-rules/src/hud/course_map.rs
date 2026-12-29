@@ -102,7 +102,6 @@ pub const MAP_HALF_WIDTH_FT: f64 = 48.0;
 pub const MAP_PIXELS_PER_FOOT: f64 = 0.09;
 /// Where the player sits on the screen, fractions of its width and height.
 pub const MAP_ORIGIN: [f64; 2] = [0.75, 0.52];
-const MAX_POINTS: usize = 512;
 /// A Parallel race's lane 2: palette colour 253, magenta.
 pub const LANE2_COLOR: [u8; 4] = [255, 0, 255, 255];
 pub const CHECKPOINT_COLOR: [u8; 4] = [90, 170, 255, 230];
@@ -166,17 +165,95 @@ pub fn unwrap_path(points: &[P2], world: f64) -> Vec<P2> {
     out
 }
 
-/// `courseLoop`: each straight's start then end, in course order, unwrapped.
-pub fn course_loop(course: &[CourseEntry], world: f64) -> Vec<P2> {
-    let mut points = Vec::new();
-    for g in straights(course) {
-        points.push([g.start[0], g.start[2]]);
-        points.push([g.end[0], g.end[2]]);
-        if points.len() >= MAX_POINTS {
-            break;
+/// The stored straights as `[start, end]`, raw, at most `max`.
+fn raw_straights(course: &[CourseEntry], max: usize) -> Vec<([f64; 2], [f64; 2])> {
+    straights(course).take(max).map(|g| ([g.start[0], g.start[2]], [g.end[0], g.end[2]])).collect()
+}
+
+fn short_delta(d: f64, world: f64) -> f64 {
+    if d >= -world / 2.0 && d < world / 2.0 { d } else { map_wrap(d, world) }
+}
+
+fn build_lift(raw: &[([f64; 2], [f64; 2])], fold_x: &[bool], fold_z: &[bool], world: f64) -> Vec<[P2; 2]> {
+    let mut out: Vec<[P2; 2]> = Vec::with_capacity(raw.len());
+    let mut last: Option<P2> = None;
+    for (i, (rs, re)) in raw.iter().enumerate() {
+        let mut start = *rs;
+        if let Some(l) = last {
+            let dx = rs[0] - l[0];
+            let sx = short_delta(dx, world);
+            if sx != dx {
+                start[0] = l[0] + sx;
+            }
+            let dz = rs[1] - l[1];
+            let sz = short_delta(dz, world);
+            if sz != dz {
+                start[1] = l[1] + sz;
+            }
+        }
+        let raw_dx = re[0] - rs[0];
+        let raw_dz = re[1] - rs[1];
+        let dx = if fold_x[i] { short_delta(raw_dx, world) } else { raw_dx };
+        let dz = if fold_z[i] { short_delta(raw_dz, world) } else { raw_dz };
+        let end = [
+            if start[0] == rs[0] && dx == raw_dx { re[0] } else { start[0] + dx },
+            if start[1] == rs[1] && dz == raw_dz { re[1] } else { start[1] + dz },
+        ];
+        out.push([start, end]);
+        last = Some(end);
+    }
+    out
+}
+
+/// The simple torus lift: each straight keeps its stored start to end; only gaps fold across the world edge. A closed
+/// loop that still winds folds long straights against the winding until it closes flat.
+pub fn lifted_straights(course: &[CourseEntry], world: f64, max: usize) -> Vec<[P2; 2]> {
+    let raw = raw_straights(course, max);
+    let n = raw.len();
+    let mut fold_x = vec![false; n];
+    let mut fold_z = vec![false; n];
+    if n > 1 {
+        for _ in 0..n {
+            let segs = build_lift(&raw, &fold_x, &fold_z, world);
+            let first = segs[0][0];
+            let last = segs[n - 1][1];
+            let cx = last[0] + short_delta(first[0] - last[0], world);
+            let cz = last[1] + short_delta(first[1] - last[1], world);
+            let wx = ((cx - first[0]) / world).round() as i32;
+            let wz = ((cz - first[1]) / world).round() as i32;
+            if wx == 0 && wz == 0 {
+                break;
+            }
+            let mut changed = false;
+            for (axis, w, fold) in [(0usize, wx, &mut fold_x), (1usize, wz, &mut fold_z)] {
+                if w == 0 {
+                    continue;
+                }
+                for i in 0..n {
+                    let d = raw[i].1[axis] - raw[i].0[axis];
+                    if !fold[i] && d.abs() > world / 2.0 && d.signum() as i32 == w.signum() {
+                        fold[i] = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
         }
     }
-    unwrap_path(&points, world)
+    build_lift(&raw, &fold_x, &fold_z, world)
+}
+
+/// `courseLoop`: each straight's start then end, in course order, lifted with the simple torus rule.
+pub fn course_loop(course: &[CourseEntry], world: f64) -> Vec<P2> {
+    let mut points = Vec::new();
+    for [a, b] in lifted_straights(course, world, 256) {
+        points.push(a);
+        points.push(b);
+    }
+    points
 }
 
 /// Where along a checkpoint gate the course passes (OMC; the Windows tester's report, 2026-12-07): the offset in
@@ -189,6 +266,14 @@ pub fn gate_crossing(pos: [f64; 3], psi: f64, half: f64, points: &[P2], open: bo
     }
     let (ax, az) = (psi.cos(), -psi.sin());
     let edges = if open { points.len() - 1 } else { points.len() };
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_z = min_z.min(p[1]);
+        max_z = max_z.max(p[1]);
+    }
+    let compact = max_x - min_x < world * 0.96 && max_z - min_z < world * 0.96;
     // A point's squared distance to the course, each edge at the copy nearest the gate.
     let dist = |x: f64, z: f64| -> f64 {
         let mut best = f64::INFINITY;
@@ -196,7 +281,9 @@ pub fn gate_crossing(pos: [f64; 3], psi: f64, half: f64, points: &[P2], open: bo
             let a = points[i];
             let b = points[(i + 1) % points.len()];
             let (sx, sz) = (map_wrap(a[0] - x, world), map_wrap(a[1] - z, world));
-            let (ex, ez) = (sx + map_wrap(b[0] - a[0], world), sz + map_wrap(b[1] - a[1], world));
+            let bdx = if compact { b[0] - a[0] } else { map_wrap(b[0] - a[0], world) };
+            let bdz = if compact { b[1] - a[1] } else { map_wrap(b[1] - a[1], world) };
+            let (ex, ez) = (sx + bdx, sz + bdz);
             let (dx, dz) = (ex - sx, ez - sz);
             let l = dx * dx + dz * dz;
             let t = if l > 0.0 { (-(sx * dx + sz * dz) / l).clamp(0.0, 1.0) } else { 0.0 };
@@ -251,7 +338,8 @@ pub struct RunPoint {
     pub i: usize,
 }
 
-/// `wrapRuns`: each edge at the copy whose midpoint is nearest the player, edges that meet joined into runs.
+/// `wrapRuns` for loose world coordinates: each edge folded short and placed at the copy whose midpoint is nearest
+/// the player (the old algorithm; the maps use `wrap_lifted_runs`).
 pub fn wrap_runs(points: &[P2], closed: bool, px: f64, pz: f64, world: f64) -> Vec<Vec<RunPoint>> {
     let n = points.len();
     let mut runs: Vec<Vec<RunPoint>> = Vec::new();
@@ -281,6 +369,79 @@ pub fn wrap_runs(points: &[P2], closed: bool, px: f64, pz: f64, world: f64) -> V
     runs
 }
 
+/// `wrapRuns` for a path already lifted in one continuous copy: the whole path is moved by one world translation
+/// so its nearest segment is as close to the player as possible. A path whose ends differ by a whole-world winding
+/// vector is repeated once each way along it so the join stays continuous.
+pub fn wrap_lifted_runs(points: &[P2], closed: bool, px: f64, pz: f64, world: f64) -> Vec<Vec<RunPoint>> {
+    let n = points.len();
+    if n == 0 || (!closed && n < 2) {
+        return Vec::new();
+    }
+    let mut base: Vec<RunPoint> = points.iter().enumerate().map(|(i, p)| RunPoint { x: p[0], z: p[1], i }).collect();
+    if closed {
+        let a = base[n - 1];
+        base.push(RunPoint { x: a.x + map_wrap(base[0].x - a.x, world), z: a.z + map_wrap(base[0].z - a.z, world), i: 0 });
+    }
+    let (a, b) = (base[0], base[base.len() - 1]);
+    let (dx, dz) = (b.x - a.x, b.z - a.z);
+    let (mx, mz) = ((dx / world).round(), (dz / world).round());
+    let winding = (mx != 0.0 || mz != 0.0) && (dx - mx * world).abs() < 1e-4 && (dz - mz * world).abs() < 1e-4;
+    let mut verts: Vec<RunPoint> = Vec::new();
+    if winding {
+        let (ex, ez) = (mx * world, mz * world);
+        for k in -1..=1 {
+            let mut copy: Vec<RunPoint> = base.iter().map(|v| RunPoint { x: v.x + k as f64 * ex, z: v.z + k as f64 * ez, i: v.i }).collect();
+            if k > -1 {
+                copy.remove(0);
+            }
+            verts.extend(copy);
+        }
+    } else {
+        verts = base;
+    }
+    let mut segs: Vec<(RunPoint, RunPoint)> = Vec::new();
+    for i in 1..verts.len() {
+        segs.push((verts[i - 1], verts[i]));
+    }
+    let dist2 = |ax: f64, az: f64, bx: f64, bz: f64, x: f64, z: f64| -> f64 {
+        let (dx, dz) = (bx - ax, bz - az);
+        let l = dx * dx + dz * dz;
+        let t = if l > 0.0 { ((x - ax) * dx + (z - az) * dz) / l } else { 0.0 }.clamp(0.0, 1.0);
+        let (ex, ez) = (ax + dx * t - x, az + dz * t - z);
+        ex * ex + ez * ez
+    };
+    let (mut tx, mut tz): (f64, f64) = (0.0, 0.0);
+    let mut best = f64::INFINITY;
+    for (a, b) in &segs {
+        let mut cand_x: Vec<f64> = Vec::new();
+        let mut cand_z: Vec<f64> = Vec::new();
+        for c in [a.x, b.x, (a.x + b.x) * 0.5] {
+            let k = ((px - c) / world).round();
+            if !cand_x.contains(&k) {
+                cand_x.push(k);
+            }
+        }
+        for c in [a.z, b.z, (a.z + b.z) * 0.5] {
+            let k = ((pz - c) / world).round();
+            if !cand_z.contains(&k) {
+                cand_z.push(k);
+            }
+        }
+        for kx in &cand_x {
+            for kz in &cand_z {
+                let (ox, oz) = (kx * world, kz * world);
+                let d2 = dist2(a.x + ox, a.z + oz, b.x + ox, b.z + oz, px, pz);
+                if d2 < best - 1e-9 || ((d2 - best).abs() <= 1e-9 && ox.abs() + oz.abs() < tx.abs() + tz.abs()) {
+                    best = d2;
+                    tx = ox;
+                    tz = oz;
+                }
+            }
+        }
+    }
+    vec![verts.iter().map(|p| RunPoint { x: p.x + tx, z: p.z + tz, i: p.i }).collect()]
+}
+
 fn unit(x: f64, z: f64) -> P2 {
     let l = x.hypot(z);
     if l > 0.0 {
@@ -293,11 +454,19 @@ fn unit(x: f64, z: f64) -> P2 {
 /// `edgeOffsets`: each point's offset, the bisector of its edges (or the normal when almost in line), one side.
 pub fn edge_offsets(points: &[P2], half: f64, open: bool, world: f64) -> Vec<P2> {
     let n = points.len();
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_z = min_z.min(p[1]);
+        max_z = max_z.max(p[1]);
+    }
+    let compact = max_x - min_x < world * 0.96 && max_z - min_z < world * 0.96;
     points
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let near = |q: P2| [p[0] + map_wrap(q[0] - p[0], world), p[1] + map_wrap(q[1] - p[1], world)];
+            let near = |q: P2| if compact { q } else { [p[0] + map_wrap(q[0] - p[0], world), p[1] + map_wrap(q[1] - p[1], world)] };
             let mut prev = near(points[(i + n - 1) % n]);
             let mut next = near(points[(i + 1) % n]);
             if open && i == 0 {
@@ -413,23 +582,7 @@ const MAX_SEGMENTS: usize = 256;
 
 /// `courseSegments`: the straights as runs, unwrapped point by point.
 pub fn course_segments(course: &[CourseEntry], world: f64) -> Vec<[P2; 2]> {
-    let mut out = Vec::new();
-    let mut last: Option<P2> = None;
-    let near = |p: P2, last: Option<P2>| match last {
-        Some(l) => [l[0] + map_wrap(p[0] - l[0], world), l[1] + map_wrap(p[1] - l[1], world)],
-        None => p,
-    };
-    for g in straights(course) {
-        let start = near([g.start[0], g.start[2]], last);
-        last = Some(start);
-        let end = near([g.end[0], g.end[2]], last);
-        last = Some(end);
-        out.push([start, end]);
-        if out.len() >= MAX_SEGMENTS {
-            break;
-        }
-    }
-    out
+    lifted_straights(course, world, MAX_SEGMENTS)
 }
 
 fn lerp(a: P2, b: P2, f: f64) -> P2 {
@@ -503,21 +656,38 @@ pub fn smooth_course_path(segments: &[[P2; 2]], looped: bool, world: f64) -> Vec
     if n == 0 {
         return Vec::new();
     }
-    let mut starts: Vec<P2> = segments.iter().map(|s| s[0]).collect();
-    let mut ends: Vec<P2> = segments.iter().map(|s| s[1]).collect();
+    let mut aligned: Vec<[P2; 2]> = Vec::with_capacity(n);
+    let mut last: Option<P2> = None;
+    for [a, b] in segments {
+        let mut start = *a;
+        if let Some(l) = last {
+            start = [l[0] + map_wrap(a[0] - l[0], world), l[1] + map_wrap(a[1] - l[1], world)];
+        }
+        let end = [start[0] + (b[0] - a[0]), start[1] + (b[1] - a[1])];
+        aligned.push([start, end]);
+        last = Some(end);
+    }
+    let mut starts: Vec<P2> = aligned.iter().map(|s| s[0]).collect();
+    let mut ends: Vec<P2> = aligned.iter().map(|s| s[1]).collect();
     let mut curves: Vec<Vec<P2>> = vec![Vec::new(); n];
+    let mut closing: Option<P2> = None;
     for i in 0..(if looped { n } else { n - 1 }) {
         let j = (i + 1) % n;
-        let end = segments[i][1];
-        let next = segments[j];
+        let end = aligned[i][1];
+        let next = aligned[j];
         let sx = map_wrap(next[0][0] - end[0], world) - (next[0][0] - end[0]);
         let sz = map_wrap(next[0][1] - end[1], world) - (next[0][1] - end[1]);
         let shifted = sx != 0.0 || sz != 0.0;
         let moved = if shifted { next.map(|p| [p[0] + sx, p[1] + sz]) } else { next };
-        let (from, to, points) = course_join(segments[i], moved);
+        let (from, to, points) = course_join(aligned[i], moved);
         ends[i] = from;
-        starts[j] = if shifted { [to[0] - sx, to[1] - sz] } else { to };
         curves[i] = points;
+        if j == 0 {
+            starts[0] = if shifted { [to[0] - sx, to[1] - sz] } else { to };
+            closing = Some(to);
+        } else {
+            starts[j] = if shifted { [to[0] - sx, to[1] - sz] } else { to };
+        }
     }
     let mut out = Vec::new();
     for i in 0..n {
@@ -526,7 +696,7 @@ pub fn smooth_course_path(segments: &[[P2; 2]], looped: bool, world: f64) -> Vec
         out.extend_from_slice(&curves[i]);
     }
     if looped {
-        out.push(starts[0]);
+        out.push(closing.unwrap_or(starts[0]));
     }
     out
 }
@@ -708,4 +878,29 @@ mod tests {
         let t = gate_crossing([8180.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2, 200.0, &[[0.0, -50.0], [100.0, -50.0]], true, 8192.0);
         assert!((t - 50.0).abs() < 0.05, "{t}");
     }
+
+    #[test]
+    fn long_straights_keep_their_direction_and_winding_loops_stay_joined() {
+        let rect = [
+            entry([0.0, 0.0, 0.0], [5000.0, 0.0, 0.0]),
+            entry([5000.0, 0.0, 0.0], [5000.0, 0.0, 1000.0]),
+            entry([5000.0, 0.0, 1000.0], [0.0, 0.0, 1000.0]),
+            entry([0.0, 0.0, 1000.0], [0.0, 0.0, 0.0]),
+        ];
+        let segs = course_segments(&rect, WORLD_FT);
+        assert_eq!(segs, [[[0.0, 0.0], [5000.0, 0.0]], [[5000.0, 0.0], [5000.0, 1000.0]], [[5000.0, 1000.0], [0.0, 1000.0]], [[0.0, 1000.0], [0.0, 0.0]]]);
+        let path = smooth_course_path(&segs, true, WORLD_FT);
+        let xs: Vec<f64> = path.iter().map(|p| p[0]).collect();
+        let (lo, hi) = xs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert!(lo >= -1e-6 && hi <= 5000.0 + 1e-6);
+        assert!(hi - lo > 4000.0);
+        // A winding closed path repeats along its winding vector so both arms stay joined at the seam.
+        let path = [[0.0, 0.0], [1000.0, 0.0], [-7000.0, 8192.0], [-8292.0, 8192.0], [-8192.0, 8192.0]];
+        let runs = wrap_lifted_runs(&path, false, 0.0, 0.0, WORLD_FT);
+        assert_eq!(runs.len(), 1);
+        let near: Vec<&RunPoint> = runs[0].iter().filter(|p| p.z.abs() < 1.0 && p.x.abs() < 2500.0).collect();
+        assert!(near.iter().any(|p| p.x < -50.0 && p.x > -200.0));
+        assert!(near.iter().any(|p| p.x > 500.0 && p.x < 1500.0));
+    }
+
 }

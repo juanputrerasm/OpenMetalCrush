@@ -31,9 +31,12 @@ pub fn wheel_keys() -> Vec<String> {
     std::iter::once("C00".to_string()).chain((1..=7).flat_map(|k| [format!("L{:02}", k * 5), format!("R{:02}", k * 5)])).collect()
 }
 
-/// `finderAngle`: degrees anticlockwise from the right with 90 straight ahead.
-pub fn finder_angle(from: [f64; 3], yaw: f64, to: [f64; 3]) -> f64 {
-    let world = (to[2] - from[2]).atan2(to[0] - from[0]).to_degrees();
+/// `finderAngle`: degrees anticlockwise from the right with 90 straight ahead. The target is read at the world
+/// copy nearest the truck (OpenMTM2 `finderAngle`), so a checkpoint across the world seam is the short way round.
+pub fn finder_angle(from: [f64; 3], yaw: f64, to: [f64; 3], world_ft: f64) -> f64 {
+    let dx = crate::hud::course_map::map_wrap(to[0] - from[0], world_ft);
+    let dz = crate::hud::course_map::map_wrap(to[2] - from[2], world_ft);
+    let world = dz.atan2(dx).to_degrees();
     ((world + yaw.to_degrees()) % 360.0 + 360.0) % 360.0
 }
 
@@ -260,10 +263,14 @@ mod tests {
     #[test]
     fn finder() {
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} vs {b}");
-        near(finder_angle([0.0; 3], 0.0, [0.0, 0.0, 100.0]), 90.0);
-        near(finder_angle([0.0; 3], 0.0, [100.0, 0.0, 0.0]), 0.0);
-        near(finder_angle([0.0; 3], std::f64::consts::FRAC_PI_2, [100.0, 0.0, 0.0]), 90.0);
-        near(finder_angle([0.0; 3], 0.0, [-100.0, 0.0, 0.0]), 180.0);
+        near(finder_angle([0.0; 3], 0.0, [0.0, 0.0, 100.0], 8192.0), 90.0);
+        near(finder_angle([0.0; 3], 0.0, [100.0, 0.0, 0.0], 8192.0), 0.0);
+        near(finder_angle([0.0; 3], std::f64::consts::FRAC_PI_2, [100.0, 0.0, 0.0], 8192.0), 90.0);
+        near(finder_angle([0.0; 3], 0.0, [-100.0, 0.0, 0.0], 8192.0), 180.0);
+        // Across the seam the target is the short way round, not across the whole world.
+        near(finder_angle([50.0, 0.0, 100.0], 0.0, [8150.0, 0.0, 100.0], 8192.0), 180.0);
+        near(finder_angle([100.0, 0.0, 50.0], 0.0, [100.0, 0.0, 8170.0], 8192.0), 270.0);
+        near(finder_angle([100.0, 0.0, 100.0], 0.0, [100.0, 0.0, 1100.0], 1024.0), 270.0);
         assert!(finder_lined_up(90.0) && finder_lined_up(70.0) && !finder_lined_up(60.0) && !finder_lined_up(120.0));
         assert_eq!(panel_for_look(0x8000), "back");
         assert_eq!(panel_for_look(0x12000), "front");
