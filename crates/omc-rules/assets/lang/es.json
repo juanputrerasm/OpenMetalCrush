@@ -952,6 +952,18 @@
   "text": "Nieve"
  },
  {
+  "tag": "Time of Day",
+  "text": "Hora del día"
+ },
+ {
+  "tag": "Day",
+  "text": "Día"
+ },
+ {
+  "tag": "Sunrise",
+  "text": "Amanecer"
+ },
+ {
   "tag": "Dusk",
   "text": "Atardecer"
  },

@@ -34,7 +34,7 @@ pub const BACKDROP_FOOT: f64 = 0.03;
 
 /// In the dark weathers, which have darkness and no fog, how much of a backdrop the darkness takes (`BACKDROP_DARK`).
 pub fn backdrop_dark(weather: i32) -> Option<f64> {
-    match weather {
+    match crate::weather::lighting_preset(weather) {
         6 => Some(0.62),
         7 => Some(0.84),
         8 => Some(1.0),
@@ -234,6 +234,7 @@ pub struct FogVolume {
 /// The fog as a volume for a weather, or None where the weather has none of its own: Dusk, Night and Pitch Black cut the
 /// view with darkness, not with fog (`fogVolume`).
 pub fn fog_volume(weather: i32, clear_range: ClearRange, options: VolumeOptions) -> Option<FogVolume> {
+    let weather = crate::weather::atmosphere_preset(weather);
     if !(0..WEATHER_LOOK.len() as i32).contains(&weather) {
         return None;
     }
@@ -295,7 +296,7 @@ pub fn fog_hides(volume: Option<&FogVolume>, distance_ft: f64) -> f64 {
 
 /// The weathers whose fog or haze stands between the eye and a backdrop (`BACKDROP_HAZED`).
 pub fn backdrop_hazed(weather: i32) -> bool {
-    (0..=5).contains(&weather)
+    (0..=5).contains(&crate::weather::atmosphere_preset(weather))
 }
 
 /// How much of a track's backdrop the fog hides, 0 to 1, for an eye on the fog's floor looking `sine` above the horizon
@@ -360,6 +361,7 @@ pub const SNOW: Precipitation = Precipitation {
 
 /// The precipitation a weather has, or None (`precipitationOf`).
 pub fn precipitation_of(weather: i32) -> Option<&'static Precipitation> {
+    let weather = crate::weather::atmosphere_preset(weather);
     if !(0..WEATHER_LOOK.len() as i32).contains(&weather) {
         return None;
     }

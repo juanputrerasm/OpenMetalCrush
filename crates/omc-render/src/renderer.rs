@@ -2549,6 +2549,13 @@ impl Renderer {
         // The lights this frame (render/light-rig.js with Natural light; race.js's white sun and ambient light
         // without), and what paint mirrors (render/gloss.js).
         let mut level_sun = Vec3::from(sun);
+        if omc_rules::weather::sunrise(f.light.weather) {
+            level_sun.x = -level_sun.x;
+            level_sun.z = -level_sun.z;
+        }
+        if omc_rules::weather::combined(f.light.weather) && !self.visuals.light && self.real_sky.is_none() {
+            level_sun = glam::DVec3::from_array(omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false)).as_vec3();
+        }
         let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
         // The realistic sky (real_sky.rs): the sun where the weather has it (lighting `sun_direction`, Dusk's low sun)
         // with Natural light or without, so the sky, the shadows and the flare agree; the sky worked out for it, and
@@ -4432,7 +4439,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     }
     trucks(pass, true, stats);
     // MTM2's truck reflections (truck-reflection.js): each body drawn again in CLOUDENV, but not in the weathers without.
-    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::NO_TRUCK_REFLECTION.contains(&w.weather), w.truck_reflections) {
+    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::NO_TRUCK_REFLECTION.contains(&omc_rules::weather::condition(w.weather)), w.truck_reflections) {
         tr.begin(pass, &t.truck_group);
         pass.set_vertex_buffer(0, t.vertices.slice(..));
         pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);

@@ -325,7 +325,7 @@ pub(crate) fn build_evo_track(
         }
     }
     // Under a sun the .SDW swaps a cell's tile for its pre-shadowed copy; the simulation keeps the .CLR's surfaces.
-    let sunny = [0, 1, 6].contains(&opts.weather);
+    let sunny = [0, 1, 6].contains(&opts.weather) && omc_rules::weather::lighting_preset(opts.time_of_day.scene(opts.weather)) < 7;
     let painted = sunny && !opts.sun_shadows;
     let sdw = if painted && !shadow.is_empty() { read(vfs, &format!("DATA\\{stem}.SDW")).and_then(|b| parse_evo_sdw(&b)) } else { None };
     let mut drawn_clr = clr.clone();
@@ -1050,7 +1050,7 @@ pub(crate) fn build_evo_track(
     // MTM2's blimp and helicopter, and the race's trucks.
     let truck_palettes = PaletteResolver::new(&mtm, "MTM2", None);
     add_race_vehicles(&mut render, &mtm, &truck_palettes);
-    render.sky = load_evo_sky(vfs, &lvl, opts.weather, &mut render.textures);
+    render.sky = load_evo_sky(vfs, &lvl, omc_rules::weather::lighting_preset(opts.time_of_day.scene(opts.weather)), &mut render.textures);
     let built = build_trucks(&mtm, &opts.truck_files, &truck_palettes);
     let mut truck_models = Vec::new();
     for (file, b) in built {

@@ -508,6 +508,7 @@ pub struct Settings {
     /// OMC remembers explicit race length edits by track file (minutes for Summit Rumble).
     pub track_lengths: BTreeMap<String, u32>,
     pub weather: WeatherChoice,
+    pub time_of_day: crate::weather::TimeOfDay,
     pub opponents: u32,
     pub net: NetSettings,
     pub opponent_trucks: Vec<String>,
@@ -832,6 +833,7 @@ impl Default for Settings {
             laps: 3,
             track_lengths: BTreeMap::new(),
             weather: WeatherChoice::Fixed(0),
+            time_of_day: Default::default(),
             opponents: 3,
             net: NetSettings::default(),
             opponent_trucks: Vec::new(),
@@ -1374,7 +1376,14 @@ impl Settings {
     }
 
     /// Typed settings from a migrated map. A value that does not read as its setting takes the default.
-    fn from_map(map: Map<String, Value>) -> Settings {
+    fn from_map(mut map: Map<String, Value>) -> Settings {
+        // Earlier versions stored the hour in the weather selector.
+        if !map.contains_key("timeOfDay") {
+            if let Some(w @ 6..=8) = map.get("weather").and_then(Value::as_u64) {
+                map.insert("timeOfDay".into(), Value::from(["dusk", "night", "pitchBlack"][w as usize - 6]));
+                map.insert("weather".into(), Value::from(0));
+            }
+        }
         if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(map.clone())) {
             return s.resolve_hill_settings();
         }

@@ -203,6 +203,16 @@ pub const SKIES: [SkyLook; WEATHER_COUNT] = [
 
 /// A weather's sky, a clear day's for an unknown weather.
 pub fn sky_look(weather: i32) -> &'static SkyLook {
+    if crate::weather::combined(weather) {
+        static MIX: std::sync::OnceLock<[SkyLook; 24]> = std::sync::OnceLock::new();
+        let mixes = MIX.get_or_init(|| std::array::from_fn(|i| {
+            let mut sky = SKIES[[6, 6, 7, 8][i / 6]];
+            if i < 6 { sky.air.sun_height_deg = Some(7.0); }
+            if i % 6 != 0 && i / 6 != 3 { sky.clouds = SKIES[i % 6].clouds; }
+            sky
+        }));
+        return &mixes[(weather - crate::weather::TimeOfDay::Sunrise.scene(0)) as usize];
+    }
     SKIES.get(weather.max(0) as usize).unwrap_or(&SKIES[0])
 }
 

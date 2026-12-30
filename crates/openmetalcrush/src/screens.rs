@@ -1358,15 +1358,17 @@ impl Game {
         // A Random weather is picked here, before the build (menu_race.rs picks it the same way where none is given), so
         // the pipelines are prepared for the weather the race begins in (a dark one's pools: VISUALS.md "Cost").
         let mut req = req;
+        let local = req.net.is_none() && !req.demo && !req.tournament && req.drag.is_none();
         if req.weather.is_none() {
             if let Some(t) = self.catalog.track(&req.track) {
-                let list = omc_rules::weather::allowed_weathers(t.weather_mask);
+                let list = if local { omc_rules::weather::race_conditions(t.weather_mask) } else { omc_rules::weather::allowed_weathers(t.weather_mask) };
                 let mut seed = self.rng ^ 0x2545_f491_4f6c_dd1d;
                 req.weather = Some(list[((xorshift(&mut seed) * list.len() as f64).floor() as usize).min(list.len() - 1)] as u32);
             }
         }
         let weather = req.weather.zip(self.catalog.track(&req.track)).map(|(w, t)| omc_rules::weather::resolve_weather(w as i32, t.weather_mask));
-        self.prepare_graphics(weather);
+        let hour = self.panels.as_ref().filter(|_| local).map(|p| p.settings.time_of_day).unwrap_or_default();
+        self.prepare_graphics(weather.map(|w| hour.scene(w)));
         let (Some(vfs), Some(panels), Some(data)) = (self.vfs.clone(), self.panels.as_ref(), self.data.as_ref()) else { return };
         // A network race runs by the owner's rules over this player's settings, for that race only (race.js
         // `raceRules`, game/host-rules.js `withHostRules`).
@@ -1883,11 +1885,12 @@ impl Game {
         let weather = match weather {
             Some(w) => omc_rules::weather::resolve_weather(w, t.weather_mask),
             None => {
-                let list = omc_rules::weather::allowed_weathers(t.weather_mask);
+                let list = omc_rules::weather::race_conditions(t.weather_mask);
                 list[((xorshift(&mut self.rng) * list.len() as f64) as usize).min(list.len() - 1)]
             }
         };
-        self.prepare_graphics(Some(weather));
+        let hour = self.panels.as_ref().map(|p| p.settings.time_of_day).unwrap_or_default();
+        self.prepare_graphics(Some(hour.scene(weather)));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
         match crate::fly_by::build(&vfs, &settings, &t, weather, overlap) {

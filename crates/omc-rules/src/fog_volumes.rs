@@ -14,7 +14,7 @@ const TILE_FT: f64 = 32.0;
 /// The light factor on a fog volume's colour in `weather` (`fogVolumeLight`, the engine's `FUN_1403e6370`), floored
 /// at 0.05.
 pub fn fog_volume_light(weather: i32) -> f64 {
-    let l = match weather {
+    let l = match crate::weather::lighting_preset(weather) {
         1 => 0.7,
         4 => 0.3,
         6 => 0.375,
@@ -55,6 +55,7 @@ pub struct FogVolume {
 
 /// Whether a volume's wmask lets it be drawn in `weather` (`fogVolumeInWeather`).
 pub fn fog_volume_in_weather(v: &FogVolume, weather: i32) -> bool {
+    let weather = crate::weather::condition(weather);
     (0..32).contains(&weather) && v.wmask & (1 << weather) != 0
 }
 

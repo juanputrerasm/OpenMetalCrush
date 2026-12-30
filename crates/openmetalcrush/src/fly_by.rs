@@ -28,6 +28,7 @@ pub const START_UP_FT: f64 = 40.0;
 pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::CatalogTrack, weather: i32, tile_overlap: Option<bool>) -> Result<(Race, LoadTimes), String> {
     let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
     let t = TrackRace {
+        time_of_day: settings.time_of_day,
         heli_response: settings.heli_response,
         game_mode: None,
         sit: &track.path,

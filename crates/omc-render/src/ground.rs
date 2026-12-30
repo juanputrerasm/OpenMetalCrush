@@ -1495,8 +1495,9 @@ impl Ground {
         self.last_time = Some(f.time_s);
         self.eye_game = f.eye_game;
         self.draw_distance_ft = f.draw_distance_ft;
-        if f.weather != self.clock.weather {
-            self.clock.set(f.weather, false);
+        let condition = omc_rules::weather::condition(f.weather);
+        if condition != self.clock.weather {
+            self.clock.set(condition, false);
         }
         self.clock.update(dt);
         let w = weather_look(f.weather);
@@ -1522,7 +1523,7 @@ impl Ground {
             }
         };
         u.gfx_sky = [light, sky_on as u32 as f32, dark, 0.0];
-        u.gfx_has[0] = (f.weather == RAIN) as u32 as f32;
+        u.gfx_has[0] = (condition == RAIN) as u32 as f32;
         u.sky_cap = [cap[0], cap[1], cap[2], 0.0];
         u.horizon = [horizon[0], horizon[1], horizon[2], 0.0];
         q.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniform));

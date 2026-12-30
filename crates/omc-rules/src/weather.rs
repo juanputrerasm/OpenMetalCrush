@@ -45,8 +45,81 @@ pub const WEATHER_LOOK: [WeatherLook; 9] = [
     WeatherLook { headlights: true, no_sky: true, ..look([0, 0, 0], 120.0, Some(800.0), 0.015, 0.0) },
 ];
 
+/// The race clock is local to a single-player race. The track and simulation
+/// always receive their original weather numbers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeOfDay {
+    #[default]
+    Day,
+    Sunrise,
+    Dusk,
+    Night,
+    PitchBlack,
+}
+
+impl TimeOfDay {
+    pub const ALL: [Self; 5] = [Self::Day, Self::Sunrise, Self::Dusk, Self::Night, Self::PitchBlack];
+
+    /// Renderer-only keys. Preserve the old presets exactly for clear skies.
+    pub fn scene(self, weather: i32) -> i32 {
+        if self == Self::Day || !(0..6).contains(&weather) { return weather; }
+        match (self, weather) {
+            (Self::Dusk, 0) => 6,
+            (Self::Night, 0) => 7,
+            (Self::PitchBlack, 0) => 8,
+            _ => FIRST + 6 * (self as i32 - 1) + weather,
+        }
+    }
+}
+
+const FIRST: i32 = 16;
+pub fn combined(w: i32) -> bool { (FIRST..FIRST + 24).contains(&w) }
+pub fn condition(w: i32) -> i32 { if combined(w) { (w - FIRST) % 6 } else { w } }
+pub fn sunrise(w: i32) -> bool { combined(w) && w < FIRST + 6 }
+pub fn lighting_preset(w: i32) -> i32 {
+    if combined(w) { [6, 6, 7, 8][((w - FIRST) / 6) as usize] } else { w }
+}
+
+/// Keep precipitating conditions available to the volume renderer.
+pub fn atmosphere_preset(w: i32) -> i32 {
+    if combined(w) && condition(w) >= 2 { condition(w) } else { lighting_preset(w) }
+}
+
+pub fn race_conditions(mask: Option<u32>) -> Vec<i32> {
+    let mut list = allowed_weathers(mask);
+    let fallback = list[0];
+    list.retain(|&w| w < 6);
+    if list.is_empty() { list.push(fallback); }
+    list
+}
+
+fn mixed_look(key: i32) -> WeatherLook {
+    let hour = lighting_preset(key);
+    let base = WEATHER_LOOK[condition(key) as usize];
+    let time = WEATHER_LOOK[hour as usize];
+    let mut look = if base.fog_end_ft.is_some() { base } else { time };
+    look.headlights = true;
+    look.no_sky |= time.no_sky;
+    look.light = time.light * base.light;
+    look.sun = time.sun * base.sun;
+    look.fog_end_ft = look.fog_end_ft.zip(time.fog_end_ft).map(|(a,b)| a.min(b));
+    let tint = match hour {
+        8 => [0.012, 0.012, 0.015],
+        7 => [0.13, 0.18, 0.25],
+        _ if sunrise(key) => [0.76, 0.61, 0.57],
+        _ => [0.68, 0.46, 0.36],
+    };
+    look.fog_color = std::array::from_fn(|i| (look.fog_color[i] as f64 * tint[i]) as u8);
+    look
+}
+
 /// A weather's look, clear for an unknown one.
 pub fn weather_look(weather: i32) -> &'static WeatherLook {
+    if combined(weather) {
+        static MIX: std::sync::OnceLock<[WeatherLook; 24]> = std::sync::OnceLock::new();
+        return &MIX.get_or_init(|| std::array::from_fn(|i| mixed_look(FIRST + i as i32)))[(weather - FIRST) as usize];
+    }
     WEATHER_LOOK.get(weather.max(0) as usize).unwrap_or(&WEATHER_LOOK[0])
 }
 
@@ -92,5 +165,51 @@ mod tests {
     fn a_weathers_name() {
         assert_eq!(weather_name(4), "Rain");
         assert_eq!(weather_name(99), "Clear");
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+    use crate::{atmosphere, lighting, materials, settings::{Settings, WeatherChoice}, sky};
+
+    #[test]
+    fn every_weather_and_hour_keeps_precipitation_and_lighting() {
+        for hour in TimeOfDay::ALL {
+            for w in 0..6 {
+                let key = hour.scene(w);
+                let look = weather_look(key);
+                assert_eq!((look.rain, look.snow, look.lightning), (w == 4, w == 5, w == 4));
+                assert_eq!(atmosphere::precipitation_of(key).is_some(), w == 4 || w == 5);
+                assert_eq!(look.headlights, hour != TimeOfDay::Day);
+                if hour == TimeOfDay::Day { assert_eq!(key, w); }
+                if w > 0 { assert_eq!(condition(key), w); }
+                let pbr = materials::weather_pbr_params(key, false, 100);
+                assert_eq!(pbr[0], materials::weather_pbr_params(w, false, 100)[0]);
+                let rig = lighting::light_rig(key, &Default::default());
+                assert!(rig.sun_strength.is_finite() && rig.sky.iter().all(|v| v.is_finite()));
+                if hour == TimeOfDay::PitchBlack { assert_eq!(rig.sun_strength, 0.0); }
+                if w >= 2 {
+                    assert!(atmosphere::fog_volume(key, Default::default(), Default::default()).is_some());
+                    if hour != TimeOfDay::PitchBlack { assert_eq!(sky::sky_look(key).clouds, sky::sky_look(w).clouds); }
+                }
+            }
+        }
+        assert_eq!(race_conditions(None), vec![0,1,2,3,4,5]);
+        assert_eq!(race_conditions(Some(144)), vec![4]);
+        assert_eq!(race_conditions(Some(128)), vec![7]);
+        assert_eq!(materials::weather_pbr_params(TimeOfDay::Night.scene(4), false, 100)[..2], [1.0,0.92]);
+    }
+
+    #[test]
+    fn previous_night_settings_and_new_combinations_survive() {
+        for (w, hour) in [(6, TimeOfDay::Dusk), (7, TimeOfDay::Night), (8, TimeOfDay::PitchBlack)] {
+            let mut s = Settings::migrate(serde_json::json!({"weather": w, "version": 16}));
+            assert_eq!((s.weather, s.time_of_day), (WeatherChoice::Fixed(0), hour));
+            assert_eq!(s.time_of_day.scene(0), w);
+            s.weather = WeatherChoice::Fixed(4);
+            let back = Settings::migrate(serde_json::to_value(&s).unwrap());
+            assert_eq!((back.weather, back.time_of_day), (WeatherChoice::Fixed(4), hour));
+        }
     }
 }

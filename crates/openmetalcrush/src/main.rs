@@ -92,6 +92,7 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
     let scene_triangles = scene.terrain.iter().map(|m| m.triangle_count() as u64).sum::<u64>()
         + scene.objects.iter().map(|o| (o.mesh.triangle_count() * o.placements.len()) as u64).sum::<u64>();
     let race = app::Race {
+        time_of_day: Default::default(),
         name: case.to_string(),
         session,
         scene,

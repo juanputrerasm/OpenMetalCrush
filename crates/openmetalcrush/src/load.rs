@@ -122,7 +122,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
     let pbr_active = settings.pbr_materials;
-    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, scope: None, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, crush_models: true, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(&settings), system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
+    let o = TrackRace { time_of_day: Default::default(), heli_response: settings.heli_response, sit: &sit, scope: None, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, crush_models: true, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(&settings), system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
     track_race(&vfs, o, times)
 }
 
@@ -132,6 +132,7 @@ pub struct TrackRace<'a> {
     /// The track's lookup family (the catalogue's `scope`), for one of another game than MTM.
     pub scope: Option<&'a str>,
     pub weather: i32,
+    pub time_of_day: omc_rules::weather::TimeOfDay,
     pub truck: Option<&'a str>,
     pub replay: Option<openphotex::mtm::replay::MtmReplay>,
     /// The replay's surface models (a race's own film, replay.js `replay.surfaceBoxes`; a .rpl file carries none).
@@ -218,7 +219,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     truck_files.extend(replay_file.iter().flat_map(|r| r.vehicles.iter().map(|v| v.truck.clone())));
     let race_type = t.mode.clone().unwrap_or_else(|| "circuit".into());
     let race_line_mode = race_type.clone();
-    let mut build = build_track(&home, &sit, &BuildOptions { truck_files, weather, tile_overlap: t.tile_overlap, race_type: race_type.clone(), visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, txv_ambience: t.txv_ambience, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
+    let mut build = build_track(&home, &sit, &BuildOptions { truck_files, weather, time_of_day: t.time_of_day, tile_overlap: t.tile_overlap, race_type: race_type.clone(), visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, txv_ambience: t.txv_ambience, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
     // Community Patch 4's 3D cockpits (worker/cockpit3d.js), shown where a mounted archive has them.
     omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
     if !build.problems.is_empty() {
@@ -364,7 +365,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         fs.droplets = m.falls.clone();
     }
     // MTM2's truck reflections in the race's weather (Options, Advanced; render/truck-reflection.js).
-    adapted.scene.truck_env = crate::track_scene::truck_env(vfs, weather);
+    adapted.scene.truck_env = crate::track_scene::truck_env(vfs, omc_rules::weather::lighting_preset(t.time_of_day.scene(weather)));
     // 4x4 Evolution's grass by the Evo grass slider and AI life's birds by Options' "Evo AI life".
     let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, t.grass_level, t.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
@@ -427,7 +428,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
-        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some((&home, &sit))).with_system_font(t.system_font),
+        crate::hud_art::HudArt::load(vfs, omc_rules::weather::lighting_preset(t.time_of_day.scene(weather)), if summit_race { "summit" } else { "circuit" }, Some((&home, &sit))).with_system_font(t.system_font),
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,
@@ -454,6 +455,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
             straights,
             checkpoints,
             weather,
+            time_of_day: t.time_of_day,
             world_ft,
             scene_triangles: adapted.triangles,
             replay,

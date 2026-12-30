@@ -66,6 +66,7 @@ pub struct BuildOptions {
     pub truck_files: Vec<String>,
     /// The weather number (0 clear, 1 cloudy, 4 rain, 5 snow, 6 dusk, 7/8 night).
     pub weather: i32,
+    pub time_of_day: omc_rules::weather::TimeOfDay,
     /// MTM2's two-pixel tile overlap; `None`: as the track's own game drew it.
     pub tile_overlap: Option<bool>,
     /// 4x4 Evolution's generated forest on a level without a `.VEG`.
@@ -100,6 +101,7 @@ impl Default for BuildOptions {
             race_type: "circuit".into(),
             truck_files: Vec::new(),
             weather: 0,
+            time_of_day: Default::default(),
             tile_overlap: None,
             evo_forest: true,
             sun_shadows: false,
@@ -1276,7 +1278,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         let fine_shade = if level.v6.is_some() {
             None
         } else {
-            let light = omc_rules::cp4_fine_shade::cp4_ground_light(opts.weather, level.lvl.sun_vector, level.lvl.shadow_intensity);
+            let light = omc_rules::cp4_fine_shade::cp4_ground_light(omc_rules::weather::lighting_preset(opts.time_of_day.scene(opts.weather)), level.lvl.sun_vector, level.lvl.shadow_intensity);
             omc_rules::cp4_fine_shade::cp4_fine_shade(fine, level.lte.as_deref(), &light)
         };
         build_fine_terrain_mesh(&FineTerrainInput {
@@ -1440,7 +1442,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     }
 
     // A CPR track takes MTM2's sky and weathers.
-    render.sky = load_sky(&mtm, &level, opts.weather, &mut render.textures);
+    render.sky = load_sky(&mtm, &level, omc_rules::weather::lighting_preset(opts.time_of_day.scene(opts.weather)), &mut render.textures);
     // With the track's own sky (`ambience`) a weather change back to Clear draws it, palette or not (`buildSky`).
     render.sky_source = (level.palette.is_some() || level.ambience.as_ref().is_some_and(|a| a.sky)).then(|| SkySource {
         stem: level_sky_stem(&level),

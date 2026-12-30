@@ -69,6 +69,7 @@ pub struct Race {
     pub straights: Vec<Straight>,
     pub checkpoints: usize,
     pub weather: i32,
+    pub time_of_day: omc_rules::weather::TimeOfDay,
     pub world_ft: f64,
     pub scene_triangles: u64,
     /// The instant replay's set-up, and a replay file to play (`crate::replay`).
@@ -223,6 +224,8 @@ pub struct App {
     ground_clock: omc_render::ground::GroundClock,
     checkpoints: usize,
     weather: i32,
+    scene_weather: i32,
+    time_of_day: omc_rules::weather::TimeOfDay,
     /// The weather the race's GPU side was loaded in (`race_follows_headset`).
     load_weather: i32,
     world_ft: f64,
@@ -432,6 +435,8 @@ impl App {
             checkpoints: race.checkpoints,
             race_hud: race_hud::RaceHud::new(race.hud.clone()),
             weather: race.weather,
+            scene_weather: race.time_of_day.scene(race.weather),
+            time_of_day: race.time_of_day,
             load_weather: race.weather,
             lightning: omc_rules::lightning::Lightning::new(0.5),
             weather_random: Box::new(xorshift(0x5851_f42d_4c95_7f2d)),
@@ -1178,7 +1183,7 @@ impl App {
         self.args.override_graphics(&mut settings);
         omc_rules::graphics::apply_graphics(&mut settings, &crate::panels::graphics_hardware(window, adapter));
         settings.rain_puddles |= self.args.puddles;
-        let visuals = omc_render::RenderVisuals::from_settings(&settings, filtered).in_weather(self.weather).with_backdrops(self.args.backdrops);
+        let visuals = omc_render::RenderVisuals::from_settings(&settings, filtered).in_weather(self.scene_weather).with_backdrops(self.args.backdrops);
         (settings, visuals)
     }
 
@@ -1363,7 +1368,7 @@ impl App {
         self.truck_flags = Default::default();
         self.wheels_news = Default::default();
         self.extension_messages_seen = 0;
-        self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
+        self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.scene_weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
         let damage_key = self.mode.as_ref().is_some_and(|m| m.manifest.damage_key.is_some());
@@ -2284,7 +2289,7 @@ impl App {
                 truck
             })
             .collect();
-        let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
+        let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.scene_weather, camera.position);
         let roof_trucks: Vec<_> = shown.iter().enumerate().filter_map(|(i, p)| {
             let list = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m))?;
             let list = omc_rules::truck_lights::lamps_left(list, self.body_dents.knocks(i));
@@ -2293,7 +2298,7 @@ impl App {
                 truck
             })
         }).collect();
-        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, self.shell.settings.truck_lamps, self.weather, camera.position));
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, self.shell.settings.truck_lamps, self.scene_weather, camera.position));
         // Use exactly the same frame clock for the beacon's visible lamps and surface illumination.
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
@@ -2302,7 +2307,7 @@ impl App {
         let mut rear_pools = Vec::new();
         let mut beacons = Vec::new();
         if self.shell.settings.truck_lamps {
-            let daylight = omc_rules::weather::weather_look(self.weather).light;
+            let daylight = omc_rules::weather::weather_look(self.scene_weather).light;
             let mut rear = Vec::new();
             for (i, pose) in shown.iter().enumerate() {
                 let Some(list) = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)) else { continue };
@@ -2311,7 +2316,7 @@ impl App {
                     lamps: self.lamps.get(i).copied().unwrap_or(0),
                     braking: tf.is_some_and(|t| t.brake_rear > omc_rules::truck_lights::BRAKE_ON),
                     reverse: tf.is_some_and(|t| t.gear == 2),
-                    night: omc_rules::weather::weather_look(self.weather).headlights,
+                    night: omc_rules::weather::weather_look(self.scene_weather).headlights,
                     ..Default::default()
                 };
                 rear.extend(crate::race_looks::rear_pools(pose, list, &state, self.body_dents.knocks(i), daylight, self.lamp_clock_ms));
@@ -2350,7 +2355,7 @@ impl App {
                 glowing: &self.loose_parts.glowing,
                 lamp_switches: &self.lamps,
                 knocks: &knocks,
-                weather: self.weather,
+                weather: self.scene_weather,
                 lamp_clock_ms: self.lamp_clock_ms,
                 mirror_window,
                 size: run.renderer.size(),
@@ -2479,7 +2484,7 @@ impl App {
                     near: &|p| nearest_copy(p, from.unwrap_or(p), w),
                     floor_at: &floor,
                 },
-                omc_rules::weather::weather_look(self.weather).light,
+                omc_rules::weather::weather_look(self.scene_weather).light,
             );
             self.crush_sparks = out.sparks;
             for s in &out.sounds {
@@ -2524,7 +2529,7 @@ impl App {
             trucks: &trucks,
             moved: &moved,
             start_lights_on: race.is_some_and(|r| !r.started),
-            fog: track_fog(self.weather, self.sky_average, draw_ft, self.ambience.as_ref()),
+            fog: track_fog(self.scene_weather, self.sky_average, draw_ft, self.ambience.as_ref()),
             draw_distance_ft: draw_ft,
             time_s: (began - first).as_secs_f64(),
             light: {
@@ -2534,8 +2539,8 @@ impl App {
                 if struck {
                     self.audio.thunder();
                 }
-                let (ambient, sun, _) = omc_rules::lightning::weather_light(self.weather, flash);
-                Light { ambient: ambient as f32, sun: sun as f32, weather: self.weather, flash: flash as f32 }
+                let (ambient, sun, _) = omc_rules::lightning::weather_light(self.scene_weather, flash);
+                Light { ambient: ambient as f32, sun: sun as f32, weather: self.scene_weather, flash: flash as f32 }
             },
             backdrops: self.args.backdrops,
             hud: &hud,
@@ -2560,7 +2565,7 @@ impl App {
                 spark_pool,
                 rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
-                ground_lit: omc_rules::weather::weather_look(self.weather).headlights,
+                ground_lit: omc_rules::weather::weather_look(self.scene_weather).headlights,
                 // What the extension mode does to the trucks, its loose wheels and Time Attack's ghost (race_scene).
                 ghost: self.race_scene.as_ref().and_then(|s| s.ghost).filter(|_| !fly_by),
                 truck_looks: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.looks),
@@ -2678,7 +2683,7 @@ impl App {
             };
             let still = self.paused || self.frozen;
             // With Natural light dust is as dim as the ground it rose from (race.js `light`).
-            let light = if self.shell.settings.natural_light { (omc_rules::weather::weather_look(self.weather).light * 1.15).min(1.0) } else { 1.0 };
+            let light = if self.shell.settings.natural_light { (omc_rules::weather::weather_look(self.scene_weather).light * 1.15).min(1.0) } else { 1.0 };
             fx.race_frame(&rf, if still { 0.0 } else { dt }, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), light, &mut self.hits_seen);
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true);
@@ -3687,7 +3692,7 @@ impl App {
             straights: &self.straights,
             surfaces: self.surface_models.as_deref(),
             loop_plates: &self.loop_plates,
-            weather: self.weather,
+            weather: self.scene_weather,
             sky_average: self.sky_average,
             ambience: self.ambience.as_ref(),
             backdrops: self.args.backdrops,
@@ -3697,7 +3702,7 @@ impl App {
             glows: &self.looks.truck_glows,
             beacons: &self.looks.truck_beacons,
             flags: crate::race_effects::Flags::of(&self.shell.settings),
-            rich_lamps: self.shell.settings.truck_lamps.then(|| crate::race_looks::RichLamps::in_weather(self.weather)),
+            rich_lamps: self.shell.settings.truck_lamps.then(|| crate::race_looks::RichLamps::in_weather(self.scene_weather)),
             ground_down: self.ground_clock.down,
             fx_ground: crate::race_effects::GroundState { snow_down: self.ground_clock.down, wet: self.ground_clock.wet, filled: self.ground_clock.filled },
             free_look: self.shell.settings.replay_free_look,
@@ -4138,12 +4143,13 @@ impl App {
     /// snow and the sound's range come with the enhanced graphics (Phase 5).
     fn set_weather(&mut self, w: i32) {
         self.weather = w;
+        self.scene_weather = self.time_of_day.scene(w);
         // GOLD's weather: snow that comes on during a race starts from nothing, and goes when the weather changes again.
         self.ground_clock.set(w, false);
         self.lightning.set((self.weather_random)());
         // The weather's sky art, and the haze of its colour (race.js `updateSky`).
         if let (Some((vfs, source)), Some(r)) = (self.sky_source.as_ref(), self.run.as_mut()) {
-            if let Some(t) = omc_assets::track::weather_sky(vfs, source, w) {
+            if let Some(t) = omc_assets::track::weather_sky(vfs, source, omc_rules::weather::lighting_preset(self.scene_weather)) {
                 let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                 self.sky_average = omc_render::fog::sky_average(&sky.rgba);
                 r.renderer.set_sky(&sky);
@@ -4152,7 +4158,7 @@ impl App {
         // A weather that lights the lamps lights the classic ground and the game's pools (weather-scene.js `set`): the
         // race's pipelines with the pools, built ahead where GOLD mode came on (`prepare_weather_change`).
         if let Some(r) = self.run.as_mut() {
-            r.renderer.light_weather(w);
+            r.renderer.light_weather(self.scene_weather);
         }
         if let Some(fx) = self.effects.as_mut() {
             fx.set_weather(w);
@@ -4275,13 +4281,13 @@ impl App {
         // headset's stock cockpit panels.
         if self.weather != self.load_weather {
             if let Some((vfs, source)) = self.sky_source.as_ref() {
-                if let Some(t) = omc_assets::track::weather_sky(vfs, source, self.weather) {
+                if let Some(t) = omc_assets::track::weather_sky(vfs, source, omc_rules::weather::lighting_preset(self.scene_weather)) {
                     let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                     run.renderer.set_sky(&sky);
                 }
             }
         }
-        run.renderer.light_weather(self.weather);
+        run.renderer.light_weather(self.scene_weather);
         self.bodies_lent = true;
         if run.renderer.xr_active() {
             if let Some(art) = self.race_hud.race.art.cockpit.as_ref() {

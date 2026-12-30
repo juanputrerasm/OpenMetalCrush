@@ -313,7 +313,7 @@ impl Bed {
         let (level, clock) = water.map(|w| (w.level_now.map(|l| l as f32).unwrap_or(-1e6), w.clock as f32 % 4096.0)).unwrap_or((-1e6, 0.0));
         let r = water.map(|w| w.ripple_at).unwrap_or([0.0; 4]);
         let mut u = [0f32; BED_FLOATS];
-        u[..8].copy_from_slice(&[level, clock, (weather != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]);
+        u[..8].copy_from_slice(&[level, clock, (omc_rules::weather::condition(weather) != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]);
         if let Some(c) = water.and_then(|w| w.surface.as_ref()).filter(|s| s.realistic).map(|s| s.caustic_frame(weather)) {
             u[8..].copy_from_slice(bytemuck::cast_slice(&c));
         }
@@ -666,7 +666,7 @@ impl Water {
     /// Once a frame, before it is drawn (race.js's water each frame): the clocks, the bob, the eye's water, and what the
     /// shaders read. `eye` is the camera, game feet.
     pub fn frame(&mut self, q: &wgpu::Queue, f: &FrameInput) {
-        let weather = f.light.weather;
+        let weather = omc_rules::weather::condition(f.light.weather);
         let dt = match self.last_time {
             Some(t) => (f.time_s - t).clamp(0.0, 0.1),
             None => 0.0,
@@ -722,7 +722,7 @@ impl Water {
     pub fn prepare(&mut self, d: &wgpu::Device, q: &wgpu::Queue, f: &FrameInput, lit: &crate::light_rig::FrameLight, natural: bool, fog: &crate::fog::Fog, haze: Option<[f32; 3]>, puddle_drop: Option<f64>, view_height: f32, timer: Option<&crate::timing::GpuTimer>) {
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water") });
         let encoder = &mut enc;
-        let weather = f.light.weather;
+        let weather = omc_rules::weather::condition(f.light.weather);
         let frozen = weather == rules::SNOW;
         let lakes = (!self.lake_tiles.is_empty()).then_some(rules::LakeMap { tile_map: &self.lake_tiles, cells: self.lake_cells, level_ft: &self.lake_levels });
         if let Some(r) = self.ripples.as_mut() {
@@ -793,7 +793,7 @@ impl Water {
                         sky_on,
                         cap: self.sky_cap,
                         horizon,
-                        dark: omc_rules::atmosphere::backdrop_dark(weather).unwrap_or(0.0) as f32,
+                        dark: omc_rules::atmosphere::backdrop_dark(f.light.weather).unwrap_or(0.0) as f32,
                         veil: 0.0,
                         // The falls' own water has no Normal-Water (waterfalls.js `uWaterDetailAt` x 0).
                         detail: [0.0, 1.0, 0.0, 8192.0],
@@ -898,7 +898,7 @@ impl Water {
         if self.game.is_none() && !self.realistic() {
             return None;
         }
-        if weather == rules::SNOW || self.level_ft.is_none() {
+        if omc_rules::weather::condition(weather) == rules::SNOW || self.level_ft.is_none() {
             return None;
         }
         self.level_now.map(|l| l as f32)
@@ -1042,7 +1042,7 @@ impl Water {
     fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
         let (mut calls, mut triangles) = (0u32, 0u64);
         if let Some(s) = &self.surface {
-            return s.draw(pass, group0, ssr, weather == rules::SNOW, self.level_ft.is_some());
+            return s.draw(pass, group0, ssr, omc_rules::weather::condition(weather) == rules::SNOW, self.level_ft.is_some());
         }
         let Some(g) = &self.game else { return (0, 0) };
         pass.set_bind_group(0, group0, &[]);
@@ -1062,7 +1062,7 @@ impl Water {
             triangles += *n as u64 / 3 * 9;
         }
         // The game's ice over the track's water in Snow (water-effects.js: `ice.visible = snowing`).
-        if let (Some(ice), true, true) = (&g.ice, weather == rules::SNOW, self.level_ft.is_some()) {
+        if let (Some(ice), true, true) = (&g.ice, omc_rules::weather::condition(weather) == rules::SNOW, self.level_ft.is_some()) {
             pass.set_pipeline(ice);
             pass.draw(0..4, 0..1);
             calls += 1;

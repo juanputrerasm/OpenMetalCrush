@@ -4,7 +4,18 @@ OpenMetalCrush's own, not in OpenMTM2, whose sky is the game's painted dome. Wit
 dome has a sky worked out from the sun and the air in its place: deep blue overhead and pale at the horizon by day,
 warm at Dusk, the stars and the moon at Night, and with Cloud quality above Off the weather's clouds as a layer over the
 land, lit by the sun where it stands and drifting on the wind. Both are off by default and taken from the next race;
-off, the picture is OpenMTM2's.
+off, the game uses the painted dome.
+
+## Time of day
+
+In Races, select the weather and the time of day separately for a single race, Free Roam or Fly-by.
+Random picks from the track's weather conditions and keeps the selected hour. The lighting stays at
+that hour throughout the race. Sunrise places the sun low on the opposite side from dusk and reuses
+the dusk artwork for the painted dome. Fog and snow can hide the sky.
+
+The simulation still receives the original weather number so rain keeps its puddles and snow freezes
+water at any hour. Instant replay uses the current lighting. Saved replay files store only the original
+weather number. Network races, tournaments, drag weekends and demos use their existing presets.
 
 | Setting (settings JSON) | Options (Display, Standard, Sky) | What it does |
 |---|---|---|

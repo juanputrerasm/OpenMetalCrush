@@ -43,11 +43,22 @@ const RIGS: [Rig; 9] = [
 /// A stadium has a roof and no sky: its floodlights light it whatever the weather (`FLOODLIT`).
 const FLOODLIT: Rig = rig([1.0, 0.98, 0.94], 1.9, 1.75, 0.0, 0.3, 0.55);
 
-fn rig_for(weather: i32, indoor: bool) -> &'static Rig {
+fn rig_for(weather: i32, indoor: bool) -> Rig {
     if indoor {
-        &FLOODLIT
+        FLOODLIT
     } else {
-        RIGS.get(weather.max(0) as usize).unwrap_or(&RIGS[0])
+        let mut rig = *RIGS.get(crate::weather::lighting_preset(weather).max(0) as usize).unwrap_or(&RIGS[0]);
+        if crate::weather::combined(weather) {
+            let cloud = RIGS[crate::weather::condition(weather) as usize];
+            rig.sun_strength *= cloud.sun_strength / RIGS[0].sun_strength;
+            rig.sky_strength *= weather_look(crate::weather::condition(weather)).light;
+            rig.shadow *= cloud.shadow;
+            if crate::weather::sunrise(weather) {
+                rig.sun = [1.0, 0.69, 0.47];
+                rig.elevation_deg = Some(7.0);
+            }
+        }
+        rig
     }
 }
 

@@ -319,7 +319,7 @@ pub fn lens_glow(light: &Lamp, level: f64, daylight: f64) -> f64 {
 /// How much there is in the air to show a beam, by weather (`BEAM_AIR`).
 pub const BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.4, 0.5, 0.55, 0.04];
 pub fn beam_air(weather: i32) -> f64 {
-    usize::try_from(weather).ok().and_then(|w| BEAM_AIR.get(w).copied()).unwrap_or(BEAM_AIR[0])
+    usize::try_from(crate::weather::atmosphere_preset(weather)).ok().and_then(|w| BEAM_AIR.get(w).copied()).unwrap_or(BEAM_AIR[0])
 }
 
 /// How much there is in the air to scatter a ray-traced lamp's light, by weather (OMC only, user 2026-12-17): `BEAM_AIR`
@@ -329,7 +329,7 @@ pub fn beam_air(weather: i32) -> f64 {
 /// none of (its fog is the dark, user 2026-12-18).
 pub const TRACED_BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.04, 0.04, 0.04, 0.04];
 pub fn traced_beam_air(weather: i32) -> f64 {
-    usize::try_from(weather).ok().and_then(|w| TRACED_BEAM_AIR.get(w).copied()).unwrap_or(TRACED_BEAM_AIR[0])
+    usize::try_from(crate::weather::atmosphere_preset(weather)).ok().and_then(|w| TRACED_BEAM_AIR.get(w).copied()).unwrap_or(TRACED_BEAM_AIR[0])
 }
 
 /// How strongly a lit headlight lights the ground, against its strength in the dark (`headlightReach`).

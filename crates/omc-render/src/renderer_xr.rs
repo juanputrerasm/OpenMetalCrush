@@ -446,6 +446,13 @@ impl Renderer {
         }
 
         let mut level_sun = Vec3::from(sun);
+        if omc_rules::weather::sunrise(f.light.weather) {
+            level_sun.x = -level_sun.x;
+            level_sun.z = -level_sun.z;
+        }
+        if omc_rules::weather::combined(f.light.weather) && !self.visuals.light && self.real_sky.is_none() {
+            level_sun = glam::DVec3::from_array(omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false)).as_vec3();
+        }
         let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
         // The realistic sky (real_sky.rs) as the desktop's frame works it out (renderer.rs `render`), for the eyes'
         // middle: its clouds marched once for both eyes, through a lens as wide as the two together (`both_eyes_fov`),

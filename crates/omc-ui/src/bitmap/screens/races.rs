@@ -26,7 +26,7 @@ use omc_rules::catalog::CatalogTrack;
 use omc_rules::extensions::{self as ext, Manifest};
 use omc_rules::menu_data::{race_type_name, track_group, track_groups, track_info_rows, track_preview_bmp, track_type_line, track_type_text, txv_rows, GAME_MODES};
 use omc_rules::settings::WeatherChoice;
-use omc_rules::weather::{allowed_weathers, resolve_weather, WEATHER_NAMES};
+use omc_rules::weather::{race_conditions, TimeOfDay, WEATHER_NAMES};
 use serde_json::Value;
 
 const SUPPORTED: [&str; 5] = ["circuit", "rally", "summit", "drag", "freeroam"];
@@ -563,8 +563,8 @@ impl Screen for Races {
         let mask = track.weather_mask;
         // An extension that plays in one weather locks the box on it (Hockey's Snow).
         let fixed = self.extension().and_then(|e| e.weather);
-        let allowed = fixed.map_or_else(|| allowed_weathers(mask), |w| vec![w as _]);
-        let mut labels: Vec<String> = allowed.iter().map(|&w| ctx.tr(WEATHER_NAMES[w as usize])).collect();
+        let allowed = fixed.map_or_else(|| race_conditions(mask), |w| vec![w as _]);
+        let mut labels: Vec<String> = allowed.iter().map(|&w| ctx.tr(WEATHER_NAMES[if w >= 6 { 0 } else { w as usize }])).collect();
         let offset = usize::from(allowed.len() > 1);
         if offset != 0 {
             labels.insert(0, format!("<{}>", ctx.tr("Random")));
@@ -572,7 +572,7 @@ impl Screen for Races {
         let mut wi = match ctx.data.settings.weather {
             WeatherChoice::Random => 0,
             WeatherChoice::Fixed(w) => {
-                let chosen = resolve_weather(w as i32, mask);
+                let chosen = w as i32;
                 offset + allowed.iter().position(|&a| a == chosen).unwrap_or(0)
             }
         };
@@ -581,6 +581,21 @@ impl Screen for Races {
         }
         if ui.select_in("races.weather", weather_r, &labels, &mut wi, fixed.is_none(), None, control_font) {
             ctx.data.settings.weather = if wi < offset { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi - offset] as u32) };
+            ctx.data.dirty.settings = true;
+            self.remember(ctx);
+        }
+        let time_r = r([487.0, 379.0, 110.0, 24.0], [308.0, 379.0, 120.0, 24.0]);
+        let time_label = [time_r[0] - 138.0, time_r[1], 130.0, time_r[3]];
+        if art {
+            label(ui, time_label, &ctx.tr("Time of Day"), false);
+        } else {
+            ui.text_in(control_font, time_label, &ctx.tr("Time of Day"), colors::WHITE, Align::Right);
+        }
+        let times = ["Day", "Sunrise", "Dusk", "Night", "Pitch Black"].map(|s| ctx.tr(s));
+        let locked_hour = allowed.iter().all(|&w| w >= 6);
+        let mut hour = if locked_hour { (allowed[0] - 4) as usize } else { ctx.data.settings.time_of_day as usize };
+        if ui.select_in("races.timeOfDay", time_r, &times, &mut hour, !locked_hour, None, control_font) {
+            ctx.data.settings.time_of_day = TimeOfDay::ALL[hour];
             ctx.data.dirty.settings = true;
             self.remember(ctx);
         }
