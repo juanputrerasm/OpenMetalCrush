@@ -12,6 +12,7 @@
 //! A stored value of the wrong type, or a choice that is not one, takes the default, as an unknown `aa` or `graphics`
 //! does in OpenMTM2.
 
+pub use openphotex_sim::mtm2::truck::simulation::{Setup as SimSetup,Differential};
 use crate::aa::AaChoice;
 use crate::extension_settings::{extension_setting_defaults, migrate_extension_settings};
 use crate::graphics::{write_flags, GraphicsChoice, GRAPHICS_PRESETS};
@@ -95,7 +96,7 @@ crate::choice_enum! {
 crate::choice_enum! {
     /// The physics a race runs under (`PHYSICS_MODELS`).
     pub enum Physics {
-        Auto = "auto", Track = "track", Omtm2 = "omtm2", Mtm2 = "mtm2", Cp4 = "cp4", Mtm1 = "mtm1", Evo2 = "evo2", Evo1 = "evo1", Cpr = "cpr",
+        Auto = "auto", Track = "track", Omtm2 = "omtm2", Mtm2 = "mtm2", Cp4 = "cp4", Mtm1 = "mtm1", Evo2 = "evo2", Evo1 = "evo1", Cpr = "cpr", Simulation = "mtmsim",
     }
 }
 
@@ -145,7 +146,7 @@ pub struct PhysicsModel {
     pub note: &'static str,
 }
 
-pub const PHYSICS_MODELS: [PhysicsModel; 9] = [
+pub const PHYSICS_MODELS: [PhysicsModel; 10] = [
     PhysicsModel { id: Physics::Auto, label: "Auto (by vehicle)", note: "The model of the player's vehicle's game, on any track: 4x4 Evolution 2 or 4x4 Evolution for their vehicles, CART Precision Racing for its cars, Monster Truck Madness for MTM1 trucks, OpenMTM2 for the rest on MTM2 and 4x4 Evolution tracks (Monster Truck Madness 2 on other games' tracks)" },
     PhysicsModel { id: Physics::Track, label: "Auto (by track)", note: "The model of the track's game: 4x4 Evolution 2 or 4x4 Evolution on their tracks, CART Precision Racing on its tracks, Monster Truck Madness on MTM1 tracks, OpenMTM2 on the rest" },
     PhysicsModel { id: Physics::Omtm2, label: "OpenMTM2", note: "Monster Truck Madness 2's, with the port's own additions: on a track made for Community Patch 4, its placed models collide by their triangles, so the trucks drive on the streets, decks and ramps they are built of" },
@@ -155,6 +156,7 @@ pub const PHYSICS_MODELS: [PhysicsModel; 9] = [
     PhysicsModel { id: Physics::Evo2, label: "4x4 Evolution 2", note: "The 2001 game's vehicle model: each Evo vehicle on its own engine, gears, springs and tires; others on MTM2's figures. Airborne vehicles fall at 1.75 g, the centre of gravity sits 2 ft forward, hard steering at speed loosens the rear" },
     PhysicsModel { id: Physics::Evo1, label: "4x4 Evolution", note: "The 2000 game's vehicle model, as Evo 2's but floatier in the air, with the centre of gravity at the middle and bodies that slide further on the ground" },
     PhysicsModel { id: Physics::Cpr, label: "CART Precision Racing", note: "The 1998 game's car model for its cars: six gears, springs and dampers from the Garage's setup, grip that falls with the load, wings that press the car down; other vehicles on MTM2's model. The torque curve and the wings' figures are the port's" },
+    PhysicsModel { id: Physics::Simulation, label: "Simulation", note: "Offline single races. MTM uses the monster truck drivetrain. EVO uses vehicle specifications. Tune each vehicle in Garage." },
 ];
 
 /// A physics model by id (`physicsModel`); an unknown id is MTM2's.
@@ -175,6 +177,11 @@ pub fn resolve_physics(id: Physics, vehicle: Option<&str>, track_game: Option<&s
         "CPR" => Physics::Cpr,
         _ => Physics::Mtm2,
     };
+    if id == Physics::Simulation {
+        let game=vehicle.unwrap_or("").split(':').next().unwrap_or("").to_ascii_uppercase();
+        if matches!(game.as_str(),"EVO1"|"EVO2"|"CPR") {return by_game(&game);}
+        return id;
+    }
     let track = track_game.unwrap_or("").to_uppercase();
     let evo_track = track == "EVO1" || track == "EVO2";
     if evo_track && id != Physics::Auto {
@@ -479,6 +486,45 @@ impl Default for SoundSettings {
 pub struct DragEntry {
     pub name: String,
     pub truck: String,
+}
+
+/// Shared Garage and in-race transfer positions. EVO uses near-unity
+/// ratios (1.001) on some vehicles with no meaningful reduction.
+pub fn sim_modes(e:&openphotex_sim::evo::EvoVehicleSpec)-> &'static [i32] {
+    if e.drive_type==0. || e.torque_pct.contains(&0.) {return &[0];}
+    match (e.drive_type==2., e.xfr_low_ratio>1.01) {
+        (true,true)=> &[1,2],
+        (true,false)=> &[1],
+        (false,true)=> &[1,2,0],
+        (false,false)=> &[1,0],
+    }
+}
+
+/// Local simulation tuning by game-qualified truck ID.
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
+#[serde(default,rename_all="camelCase")]
+pub struct VehicleTune {
+    pub original_rwd:bool,
+    pub transfer:Option<i32>,
+    pub mtm: SimSetup,
+    pub garage: crate::profile::Garage,
+}
+impl Default for VehicleTune {
+    fn default()->Self {Self{original_rwd:false,transfer:None,mtm:SimSetup::default(),garage:crate::profile::default_garage()}}
+}
+impl Settings {
+    pub fn vehicle_tune(&self,id:&str)->VehicleTune {
+        let mut t=self.sim_vehicles.get(&id.to_ascii_uppercase()).cloned().unwrap_or_default();
+        // The engine rating and factory torque split come from vehicle data.
+        t.mtm.power=SimSetup::default().power;
+        t.garage.evo.torque_split=None;
+        t
+    }
+    pub fn save_vehicle_tune(&mut self,id:&str,v:VehicleTune) {
+        if id.is_empty(){return;}
+        let key=id.to_ascii_uppercase();
+        if v==VehicleTune::default(){self.sim_vehicles.remove(&key);}else{self.sim_vehicles.insert(key,v);}
+    }
 }
 
 /// Every setting, as `DEFAULT_SETTINGS` lists them. The JSON keys are OpenMTM2's (camelCase of the field names).
@@ -787,6 +833,10 @@ pub struct Settings {
     pub rich_particles: bool,
     pub replay_effects: bool,
     pub physics: Physics,
+    pub mtm_handbrake: bool,
+    pub sim_low_speed_neutral: bool,
+    pub sim_vehicles: std::collections::BTreeMap<String,VehicleTune>,
+    pub wheel_torque_hud: bool,
     pub fly_controls: FlyControls,
     /// One of `LANGUAGES` by id; `None` until Setup picks it from the system's.
     pub language: Option<String>,
@@ -1030,6 +1080,10 @@ impl Default for Settings {
             rich_particles: false,
             replay_effects: false,
             physics: Physics::Auto,
+            mtm_handbrake: true,
+            sim_low_speed_neutral: false,
+            sim_vehicles: Default::default(),
+            wheel_torque_hud: true,
             fly_controls: FlyControls::Traxx,
             language: None,
             vr: crate::vr::settings::VrSettings::default(),

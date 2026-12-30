@@ -134,6 +134,11 @@ pub struct Mtm2TruckState {
     pub ext_moment: [f64; 3],
     pub rpm: f64,
     pub controls: ControlState,
+    /// Last coupled step, FR FL RR RL. Signed drive and tractive torque in lb-ft.
+    pub shift_seconds: f64,
+    /// Simulation transmission input speed in rad/s, independent of gear.
+    pub turbine_spin: f64,
+    pub wheel_torque: Option<[[f64; 2]; 4]>,
     pub tires: [TireState; 4],
     pub axles: [AxleState; 2],
     /// The 16 contact points in body feet (12 hull, 4 tire contacts) (+0x5a4).
@@ -255,6 +260,9 @@ pub fn create_truck_state(pos: &[f64; 3], heading: f64, gear: i32, params: Optio
         ext_moment: [0.0; 3],
         rpm: ENGINE.idle_rpm,
         controls: create_control_state(gear),
+        shift_seconds: 0.,
+        turbine_spin: 0.,
+        wheel_torque: None,
         tires: [tire(), tire(), tire(), tire()],
         axles: [AxleState { articulation: 0.0, travel: travel(0) }, AxleState { articulation: 0.0, travel: travel(2) }],
         points,

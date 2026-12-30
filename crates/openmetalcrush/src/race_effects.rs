@@ -363,6 +363,10 @@ impl Random {
 
 /// The race's (or the replay's) effects: what is in the air and the ruts, and each truck's state.
 pub struct RaceEffects {
+    exhaust_gear: i32,
+    flame_time: f64,
+    exhaust_clock: f64,
+    exhaust_rng: Random,
     pub world: EffectsWorld,
     pub pool: ParticlePool,
     pub ring: RutRing,
@@ -532,7 +536,8 @@ impl RaceEffects {
         let per = (0..trucks).map(|_| PerTruck { ruts: std::array::from_fn(|_| ring.strip()), ..Default::default() }).collect();
         // The sparks' light only in the dark the race begins in (`rich && dark`).
         let shower = omc_rules::weather::weather_look(weather).headlights.then_some(Shower { at: [0.0; 3], near: f64::INFINITY, flash: 0.0, intensity: 0.0 });
-        RaceEffects { world, pool: ParticlePool::default(), ring, per, rng: Random(seed | 1), clock: 0.0, frame_dt: 1.0 / 60.0, weather, landed: Vec::new(), drawn: None, ground: GroundState::default(), ice_strikes: Vec::new(), ice_drags: Vec::new(), shower, listener_at: [0.0; 3] }
+        RaceEffects { exhaust_gear: 0, flame_time: 0.0, exhaust_clock: 0.0, exhaust_rng: Random(seed | 3),
+            world, pool: ParticlePool::default(), ring, per, rng: Random(seed | 1), clock: 0.0, frame_dt: 1.0 / 60.0, weather, landed: Vec::new(), drawn: None, ground: GroundState::default(), ice_strikes: Vec::new(), ice_drags: Vec::new(), shower, listener_at: [0.0; 3] }
     }
 
     /// The weather the effects follow (GOLD's weather key changes it).
@@ -1458,6 +1463,62 @@ pub fn eye_of(camera: &omc_render::CameraInput, aspect: f64) -> Eye {
 }
 
 impl RaceEffects {
+    /// Two outlets just behind the rear hull. The model supplies the width and rear overhang.
+    pub fn exhaust(&mut self, f: &RaceFrame, dt: f64) {
+        use omc_rules::particles::PuffKind;
+        if dt <= 0.0 { return; }
+        let options = f.sim.crazy;
+        if !options.flames && !options.coal { return; }
+        let (Some(t), Some(body), Some(model)) = (f.sim.trucks.first(), f.shown.first(),
+            f.slot_models.first().and_then(|&id| f.models.get(id))) else { return; };
+        let previous = std::mem::replace(&mut self.exhaust_gear, t.gear);
+        if t.heli.is_some() || t.gear < 4 {
+            self.flame_time = 0.0;
+            return;
+        }
+        if previous >= 4 && previous != t.gear && t.rpm > 1700.0 { self.flame_time = 0.19; }
+        let fire = options.flames && (f.sim.nitrous_active || self.flame_time > 0.0);
+        self.flame_time = (self.flame_time - dt).max(0.0);
+        let coal = options.coal && t.throttle > 0.77 && t.brake_rear < 0.05;
+        if !fire && !coal { return; }
+        self.exhaust_clock += dt.min(0.08);
+        let period = if fire { 1.0 / 60.0 } else { 1.0 / 28.0 };
+        if self.exhaust_clock < period { return; }
+        self.exhaust_clock %= period;
+        let width = (model.hubs[2][0].abs() * 0.62).clamp(1.0, 3.5);
+        let rear = model.hull.iter().map(|v| v[2]).fold(model.hubs[2][2] - 2.0, f64::min) - 0.15;
+        let scale = body.scale;
+        let speed = f.sim.sounds.first().map_or(t.speed, |s| s.forward);
+        let axis = [body.matrix[2], body.matrix[5], body.matrix[8]];
+        let rng = &mut self.exhaust_rng;
+        for side in [-1.0, 1.0] {
+            let outlet = body.place([side * width, -0.35, rear]);
+            if coal {
+                let mut v = axis.map(|u| u * (speed * 0.34 - 14.0 * scale));
+                v[1] += 3.0 * scale;
+                let look = PuffLook { tone: Some([0.013, 0.012, 0.011]), scale: 0.63 * scale,
+                    thick: 1.72, life: 0.61 };
+                self.pool.puff(Puff::Smoke.kind(), outlet, v, look, &mut || rng.next());
+            }
+            if fire {
+                // A short-lived bright core and flickering orange plume moving with the truck.
+                let length = (if f.sim.nitrous_active { 3.1 } else { 1.8 }) * (0.75 + 0.5 * rng.next());
+                for j in (0..5).rev() {
+                    let u = j as f64 / 4.0;
+                    let at = body.place([side * width + u * (rng.next() - 0.5) * 0.22,
+                        -0.35 + u * (rng.next() - 0.32) * 0.35, rear - u * length]);
+                    let kind = PuffKind {
+                        tone: if j == 0 { [15.0, 14.0, 9.0] } else { [13.0, 4.0 * (1.0-u) + 0.4, 0.08] },
+                        ground: 0.0, size_ft: [0.55, 0.74], grow_ft: 0.09, squash: 1.0,
+                        life_s: [0.065, 0.095], opacity: 1.0, rise_ft_per_s: 0.5, drag: 0.0,
+                    };
+                    let look = PuffLook { scale: scale * (1.0 - 0.56 * u), ..Default::default() };
+                    self.pool.puff(&kind, at, axis.map(|x| x * (speed - 8.0 * scale)), look, &mut || rng.next());
+                }
+            }
+        }
+    }
+
     /// One frame of a race: every truck's wheels, then the contacts of the ticks not yet thrown (`hits_seen` the last).
     pub fn race_frame(&mut self, f: &RaceFrame, dt: f64, flags: Flags, terrain: Option<&Mtm2Terrain>, hits_seen: &mut u64) {
         let trucks = trucks_in(f);
@@ -1642,4 +1703,35 @@ mod tests {
         }
         assert!(fx.pool.counts().1 > 0);
     }
+}
+
+#[test]
+fn custom_exhaust_triggers() {
+    use crate::sim_thread::{SimFrame, TruckFrame};
+    let mut fx = RaceEffects::new(Default::default(), 1, 0, 123);
+    let mut sim = SimFrame::default();
+    sim.trucks.push(TruckFrame { gear: 4, throttle: 1.0, rpm: 5000.0, ..Default::default() });
+    let mut tick = |sim: &SimFrame| {
+        let before = fx.pool.counts().0;
+        fx.exhaust(&RaceFrame {
+            sim, shown: &[Default::default()], models: &[Default::default()], slot_models: &[0], seats: &[],
+            camera: &omc_render::CameraInput { position: STILL, forward: [0.,0.,1.], up: [0.,1.,0.], fov_deg: 60. },
+            aspect: 1.5, world_ft: 8192., bodies: None,
+        }, 0.05);
+        fx.pool.counts().0 - before
+    };
+    assert_eq!(tick(&sim), 0);
+    sim.crazy.coal = true;
+    assert_eq!(tick(&sim), 2);
+    sim.trucks[0].throttle = 0.2;
+    sim.crazy.flames = true;
+    assert_eq!(tick(&sim), 0);
+    sim.nitrous_active = true;
+    assert_eq!(tick(&sim), 10);
+    sim.nitrous_active = false;
+    assert_eq!(tick(&sim), 0);
+    sim.trucks[0].gear = 5;
+    assert_eq!(tick(&sim), 10);
+    for _ in 0..4 { tick(&sim); }
+    assert_eq!(tick(&sim), 0);
 }

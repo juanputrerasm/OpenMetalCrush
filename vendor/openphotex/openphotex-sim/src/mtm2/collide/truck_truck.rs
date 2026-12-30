@@ -47,6 +47,8 @@ fn inside_hull_box(hull: &[[f64; 3]], r: &V3) -> bool {
 }
 
 struct PairForces {
+    masses: Option<[f64;2]>,
+    impulse: f64,
     /// Each truck's force and moment in its own axes, from the last contact.
     a: Option<ForceMoment>,
     b: Option<ForceMoment>,
@@ -90,7 +92,7 @@ fn collide_near(t: &mut Bodies<'_, '_>, dt: f64, rules: &Mtm2Rules) -> TruckCont
     let speed = |s: &Mtm2TruckState| len(&to_world_v(&s.matrix, &s.bvel));
     let (slow, fast) = if speed(t[1].0) < speed(t[0].0) { (1, 0) } else { (0, 1) };
     let m_eff = min(truck_weight(t[0].1), truck_weight(t[1].1)) * INV_G;
-    let mut out = PairForces { a: None, b: None, hull: false, wheels: false };
+    let mut out = PairForces { masses: None, impulse: 0., a: None, b: None, hull: false, wheels: false };
     pass(t, fast, slow, slow, m_eff, dt, &mut out);
     wheels(t, fast, slow, slow, m_eff, dt, &mut out, rules);
     pass(t, slow, fast, slow, m_eff, dt, &mut out);
@@ -170,6 +172,13 @@ fn respond(
         k = Some(0);
     }
     let Some(k) = k else { return };
+    if out.masses.is_some() {
+        let mut n=[0.;3];
+        n[k]=if r[k]>=0. {1.} else {-1.};
+        out.hull=true;
+        impact(bodies,o,*r,*pp,n,[dx,dy,dz][k],out);
+        return;
+    }
     let tk = aa[k];
     let push = to_world_v(&mo, &[v[0] * tk, v[1] * tk, v[2] * tk]);
     // The faster truck moves.
@@ -338,6 +347,15 @@ fn respond_wheels(
         nn = *d;
         radial = false;
     }
+    if out.masses.is_some() {
+        out.wheels=true;
+        if radial && l>1e-8 {
+            impact(bodies,a,*ra,*rb,scale(&e,1./l),big_l-l,out);
+        } else {
+            impact(bodies,a,*ra,*rb,*d,da,out);
+        }
+        return;
+    }
     let f_mag = (dot(&impact_velocity(&v_a, &v_b, &v, rules), &nn).abs() / dt) * m_eff;
     let mut f = scale(&nn, f_mag);
     if radial {
@@ -377,5 +395,100 @@ fn respond_wheels(
     } else {
         out.a = Some(for_b);
         out.b = Some(for_a);
+    }
+}
+// Offline Simulation uses the existing hull and cylinder contact queries.
+// Solve each closing contact immediately so subsequent points see the change
+// in contact speed. The stock per-frame force/acceleration caps are for
+// continuous forces and would discard part of a short collision impulse.
+pub fn simulation_pair(a: TruckBody<'_>, b: TruckBody<'_>, masses: [f64;2], rules: &Mtm2Rules, world_ft:f64) -> (TruckContact,f64) {
+    let (x,z)=(a.s.pos[0],a.s.pos[2]);
+    with_nearest(b.s,x,z,world_ft,move |bs| {
+
+        if a.s.heli_timer>0. || bs.heli_timer>0. || len(&sub(&a.s.pos,&bs.pos)) >= truck_radius(a.p)+truck_radius(b.p) {
+            return (TruckContact::default(),0.);
+        }
+        let mut bodies=[(a.s,a.p),(bs,b.p)];
+        let mut out=PairForces {a:None,b:None,hull:false,wheels:false,masses:Some(masses),impulse:0.};
+        for (o,t) in [(0,1),(1,0)] {
+            pass(&mut bodies,o,t,0,0.,1.,&mut out);
+            wheels(&mut bodies,o,t,0,0.,1.,&mut out,rules);
+            wheel_hull(&mut bodies,o,t,&mut out);
+        }
+        (TruckContact{hull:out.hull,wheels:out.wheels},out.impulse)
+    })
+}
+
+// Frictionless, zero restitution. Inertia is stored in roll/pitch/yaw order.
+// The AI still drives on the race's original engine. Scale its rotational
+// inertia by the same mass ratio, keeping the proxy's radii of gyration.
+fn impact(t:&mut Bodies<'_, '_>, a:usize, ra:V3, rb:V3, n:V3, depth:f64, out:&mut PairForces) {
+    let b=1-a;
+    let masses=out.masses.unwrap();
+    let world=to_world_v(&t[a].0.matrix,&n);
+    let axes=[scale(&n,-1.),to_body_v(&t[b].0.matrix,&world)];
+    let mut angular=[[0.;3];2];
+    let mut closing=0.;
+    let mut inverse=0.;
+    for (i,(k,r)) in [(a,ra),(b,rb)].into_iter().enumerate() {
+        let (s,p)=&t[k];
+        let arm=sub(&r,&p.cg_offset);
+        closing-=dot(&point_velocity(s,&arm),&axes[i]);
+        let lever=cross(&arm,&axes[i]);
+        let [roll,pitch,yaw]=p.inertia;
+        for j in 0..3 {
+            angular[i][j]=lever[j]*p.mass_slug/(masses[k]*[pitch,yaw,roll][j]);
+        }
+        inverse+=1./masses[k]+dot(&lever,&angular[i]);
+    }
+    if !(closing>0. && inverse>0.) {return;}
+    let impulse=closing/inverse;
+    out.impulse+=impulse;
+    for (i,k) in [a,b].into_iter().enumerate() {
+        let s=&mut t[k].0;
+        let shift=depth.max(0.)*masses[1-k]/(masses[0]+masses[1]);
+        for j in 0..3 {
+            s.pos[j]+=world[j]*if i==0 {-shift} else {shift};
+            s.bvel[j]+=axes[i][j]*impulse/masses[k];
+            s.rates[(j+1)%3]+=angular[i][j]*impulse;
+        }
+    }
+}
+
+// A large tire can hit the side of a low body without either hull corner
+// entering the other hull, or the two sets of tires touching each other.
+// Test the tread against each half of the stock body box in its local axes.
+fn wheel_hull(t:&mut Bodies<'_, '_>, a:usize, b:usize, out:&mut PairForces) {
+    let (ma,mb)=(t[a].0.matrix,t[b].0.matrix);
+    let h=&t[b].1.scrape_points;
+    let boxes=[
+        ([h[0][0],h[0][1],0.],[h[1][0],h[2][1],h[0][2]]),
+        (h[10],[h[11][0],h[8][1],0.])
+    ];
+    for i in 0..4 {
+        let axis=to_body_v(&mb,&to_world_v(&ma,&half_axis(t[a].0,t[a].1,i)));
+        let length=len(&axis);
+        if length<1e-8 {continue;}
+        let dir=scale(&axis,1./length);
+        for (lo,hi) in boxes {
+            if (0..3).any(|k| !(lo[k]<=hi[k])) {continue;}
+            let hub=to_body_v(&mb,&sub(&hub_world(t[a].0,i),&t[b].0.pos));
+            let mut q=hub;
+            // Alternating projection between the axle segment and the box.
+            for _ in 0..3 {
+                let p=std::array::from_fn(|k|q[k].clamp(lo[k],hi[k]));
+                q=add(&hub,&scale(&dir,dot(&dir,&sub(&p,&hub)).clamp(-length,length)));
+            }
+            let rb=std::array::from_fn(|k|q[k].clamp(lo[k],hi[k]));
+            let delta=sub(&rb,&q);
+            let dist=len(&delta);
+            if dist<1e-8 || dist>=t[a].1.tire_radius_ft {continue;}
+            let axial=dot(&sub(&rb,&hub),&dir);
+            if axial.abs()>length+1e-6 {continue;}
+            let n=to_body_v(&ma,&to_world_v(&mb,&scale(&delta,1./dist)));
+            let ra=to_body_v(&ma,&sub(&add(&t[b].0.pos,&to_world_v(&mb,&rb)),&t[a].0.pos));
+            out.wheels=true;
+            impact(t,a,ra,rb,n,t[a].1.tire_radius_ft-dist,out);
+        }
     }
 }

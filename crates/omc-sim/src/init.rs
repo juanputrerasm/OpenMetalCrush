@@ -609,6 +609,14 @@ pub struct SessionInit {
     #[serde(default)]
     pub auto_shift: Option<bool>,
     #[serde(default)]
+    pub mtm_handbrake: Option<bool>,
+    #[serde(default)]
+    pub sim_original_rwd:bool,
+    #[serde(default)]
+    pub sim_transfer: Option<i32>,
+    #[serde(default)]
+    pub simulation_setup: Option<omc_rules::settings::SimSetup>,
+    #[serde(default)]
     pub shift_in_auto: bool,
     #[serde(default)]
     pub checkpoint_heli: bool,

@@ -28,6 +28,7 @@ pub struct DriveInput {
 
 /// `sampleInput`: `held` the keyboard's sample, `pad` the gamepad's (None with no pad).
 pub fn drive_input(mut held: HeldKeys, pad: Option<PadSample>, steering: PadSteering) -> DriveInput {
+    held.nitrous |= pad.is_some_and(|p| p.nitrous);
     if steering == PadSteering::Digital {
         if let Some(p) = pad {
             let n = p.joystick.dead_zone.unwrap_or(0.0);
@@ -64,7 +65,7 @@ mod tests {
     use super::*;
 
     fn stick(x: f64, y: f64, up: bool) -> PadSample {
-        PadSample { joystick: JoystickInput { x, y, dead_zone: Some(0.12), shift_up: up, shift_down: false }, handbrake: false }
+        PadSample { joystick: JoystickInput { x, y, dead_zone: Some(0.12), shift_up: up, shift_down: false }, handbrake: false, nitrous: false }
     }
 
     #[test]

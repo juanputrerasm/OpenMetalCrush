@@ -229,7 +229,8 @@ pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
             // The printed selector needs the selected row even if a separate lamp model is absent.
             // Custom layouts without a lamp have an empty draw for that row.
             gear_lamp: Some(lit),
-            shift_light: c3::shift_light_lit(layout.shift_light.as_ref(), rpm) && layout.shift_light.as_ref().is_some_and(|l| l.model.is_some()),
+            shift_light: layout.shift_light.as_ref().is_some_and(|l| l.model.is_some())
+                && if cx.target==0 && cx.frame.diesel {rpm>=4500.} else {c3::shift_light_lit(layout.shift_light.as_ref(), rpm)},
         });
         // Its rear-view mirror, once View Forward has switched it on (`drawMirror`): where the mirror's corners fall on
         // the screen, drawn again every frame, from the eye looking back, the cab left out.

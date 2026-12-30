@@ -15,8 +15,20 @@ use omc_rules::tournament::{Run, Tournament};
 use omc_rules::winners::ResultRow;
 use serde_json::Value;
 
+#[derive(Default)]
+pub struct VehicleSheet {
+    pub correctable:bool,
+    pub split:f64,
+    pub axle_diff:[i32;2],
+    pub rows:Vec<(String,String)>,
+    pub modes:Vec<(i32,String)>,
+    pub missing_diff:[bool;2],
+    pub missing_split:bool,
+}
+
 /// The install's menu art, read through the mounted archives (cached by the app).
 pub trait Art {
+    fn vehicle_specs(&mut self, _id:&str) -> VehicleSheet { VehicleSheet::default() }
     /// `UI\<name>.BMP`.
     fn ui_image(&mut self, name: &str) -> Option<Image>;
     /// A track's picture by its SIT's stem (`worker/track-picture.js`).

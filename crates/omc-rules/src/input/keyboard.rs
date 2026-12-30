@@ -14,6 +14,7 @@ pub struct HeldKeys {
     pub left: bool,
     pub right: bool,
     pub handbrake: bool,
+    pub nitrous: bool,
     pub shift_up: bool,
     pub shift_down: bool,
     pub helicopter: bool,
@@ -70,7 +71,7 @@ impl KeyboardInput {
             return false;
         }
         let pulses = ["shiftUp", "shiftDown", "helicopter", "autoStage", "driveMode"].map(|a| (a, b.is(a, code)));
-        let drives = ["accelerate", "brake", "left", "right", "handbrake"].iter().any(|a| b.is(a, code));
+        let drives = ["accelerate", "brake", "left", "right", "handbrake", "nitrous"].iter().any(|a| b.is(a, code));
         for (action, pressed) in pulses { if pressed { self.press_action(action); } }
         drives
     }
@@ -136,6 +137,7 @@ impl KeyboardInput {
             left: self.held("left"),
             right: self.held("right"),
             handbrake: self.held("handbrake"),
+            nitrous: self.held("nitrous"),
             shift_up: self.shift_up,
             shift_down: self.shift_down,
             helicopter: self.helicopter,
@@ -156,6 +158,19 @@ mod tests {
     use super::*;
 
     // tests/bindings.test.mjs "the keyboard follows rebinding"
+    #[test]
+    fn nitrous_is_held_and_respects_existing_bindings() {
+        let mut keys = KeyboardInput::new(None);
+        keys.key_down("KeyE", false, false);
+        assert!(keys.sample().nitrous && keys.sample().nitrous);
+        keys.key_up("KeyE");
+        assert!(!keys.sample().nitrous);
+        let saved = BTreeMap::from([("horn".to_string(), vec!["KeyE".to_string()])]);
+        let mut keys = KeyboardInput::new(Some(&saved));
+        keys.key_down("KeyE", false, false);
+        assert!(!keys.sample().nitrous);
+    }
+
     #[test]
     fn the_keyboard_follows_rebinding() {
         let mut saved = BTreeMap::new();

@@ -10,6 +10,7 @@
 pub mod console;
 pub mod error_dialog;
 pub mod fps_counter;
+pub mod wheel_monitor;
 pub mod install;
 pub mod jukebox;
 pub mod kpodman_lite;

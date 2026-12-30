@@ -41,12 +41,33 @@ pub struct KeyInput {
     pub shift_down: bool,
 }
 
+/// Optional Simulation effects for the local driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CrazyOptions {
+    pub nos: bool,
+    pub supercharger: bool,
+    pub five_speed: bool,
+    pub coal: bool,
+    pub flames: bool,
+}
+impl Default for CrazyOptions {
+    fn default() -> Self {
+        Self { nos: false, supercharger: false, five_speed: false, coal: false, flames: false }
+    }
+}
+
 /// The controls; also the gearbox state of `drivetrain::step_gearbox` (the TS `GearboxState` is a subset of it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ControlState {
     pub throttle: f64,
     pub brake_front: f64,
     pub brake_rear: f64,
+    /// Simulation MTM handbrake, independent of the service brake.
+    pub handbrake: bool,
+    pub nitrous: bool,
+    pub crazy: CrazyOptions,
+    pub simulation_drivetrain: bool,
     /// Front steering angle, rad (positive right).
     pub steer: f64,
     pub rear_steer: f64,
@@ -101,6 +122,11 @@ pub fn create_control_state(gear: i32) -> ControlState {
         throttle: 0.0,
         brake_front: 0.0,
         brake_rear: 0.0,
+        handbrake: false,
+        nitrous: false,
+        crazy: CrazyOptions::default(),
+        // Standalone simulation and unconfigured sessions retain stock behavior.
+        simulation_drivetrain: false,
         steer: 0.0,
         rear_steer: 0.0,
         gear,

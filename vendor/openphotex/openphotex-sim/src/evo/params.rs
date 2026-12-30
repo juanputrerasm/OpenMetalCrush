@@ -92,6 +92,7 @@ pub fn create_evo_params(spec: &EvoVehicleSpec, rules: &EvoRules, geometry: &Evo
     let tread = setup.tread.unwrap_or(1.0);
     EvoTruckParams {
         base: Mtm2TruckParams {
+            independent:false,
             body_weight_lb: body,
             axle_weight_lb: axle_weight,
             weight_lb,

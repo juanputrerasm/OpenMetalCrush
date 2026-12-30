@@ -44,7 +44,7 @@ pub struct TakenResults {
 
 /// The race was run: counted for the driver, a tournament's event recorded, a Hall of Fame place taken. Run once per
 /// race; returns the note the screen shows ("Hall of Fame: 2nd on Farm Road 29.") and the place it highlights.
-pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str) -> TakenResults {
+pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str, ranked: bool) -> TakenResults {
     let req = &results.request;
     let summit = req.mode == "summit";
     // An extension race shows its score as the points, and takes no Hall of Fame place (results.js).
@@ -69,7 +69,8 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
         }
     }
     let mut out = TakenResults::default();
-    if let Some(me) = me.filter(|m| !m.left && !req.demo && !req.spectator && !extension && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
+    if !ranked { out.note = Some("Simulation  /  Unranked".into()); }
+    if let Some(me) = me.filter(|m| ranked && !m.left && !req.demo && !req.spectator && !extension && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
         let track = catalog.track(&req.track);
         let i = results.rows.iter().position(|r| std::ptr::eq(r, me)).unwrap_or(0);
         let entry = HallEntry {
@@ -345,7 +346,11 @@ mod tests {
                 date: "2026-12-18".into(),
             });
         }
-        let taken = take_results(&mut d, &catalog, &results, "2026-12-18");
+        let mut unranked = data();
+        let practice = take_results(&mut unranked, &catalog, &results, "2026-12-18", false);
+        assert!(practice.hall.is_none() && !unranked.dirty.hall);
+        assert!(unranked.hall.entries.is_empty());
+        let taken = take_results(&mut d, &catalog, &results, "2026-12-18", true);
         assert_eq!(taken.hall, Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }));
         assert!(taken.note.is_some_and(|n| n.starts_with("Hall of Fame")));
     }

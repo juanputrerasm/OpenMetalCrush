@@ -26,7 +26,7 @@ use omc_rules::catalog::Catalog;
 use omc_rules::loading_bar::{race_and_skill, race_info_lines, RaceInfo, LOAD_MESSAGES, LOAD_STEPS};
 use omc_rules::menu_data::race_type_name;
 use omc_rules::winners::ResultRow;
-use omc_ui::bitmap::context::{Art, GameData, MenuAction, MenuContext, PreviewRequest, RaceConfig, RaceRequest, RaceResults};
+use omc_ui::bitmap::context::{VehicleSheet, Art, GameData, MenuAction, MenuContext, PreviewRequest, RaceConfig, RaceRequest, RaceResults};
 use omc_ui::bitmap::draw::{DrawList, Image};
 use omc_ui::bitmap::font::{Font, Glyph};
 use omc_ui::bitmap::menus::{Menus, Route};
@@ -85,6 +85,71 @@ impl ArtCache {
 }
 
 impl Art for ArtCache {
+    fn vehicle_specs(&mut self,id:&str)->VehicleSheet {
+        use omc_assets::{truck::build_truck_render,palette::PaletteResolver};
+        let Some(b)=build_truck_render(&self.vfs,id,&PaletteResolver::new(&self.vfs,"MTM2",None)) else {return VehicleSheet::default()};
+        let mut rows=Vec::new();
+        let mut add=|name:&str,value:String| rows.push((name.to_string(),value));
+        let a=&b.sim.anchors;
+        let evo=b.sim.evo_spec.as_ref();
+        let inch=|x:f64|format!("{:.3} in",12.*x);
+        let measure=|i:usize,j:usize,k:usize|match (a.get(i).copied().flatten(),a.get(j).copied().flatten()){
+            (Some(l),Some(r))=>inch((l[k]-r[k]).abs()),_=>"Unavailable".into()
+        };
+        add("Wheelbase",measure(0,2,2));
+        add("Front track",measure(0,1,0));
+        add("Rear track",measure(2,3,0));
+        let (radius,width)=if evo.is_some(){
+            b.sim.tire.map(|t|(t.radius_ft,t.width_ft)).unzip()
+        }else{
+            crate::menu_race::simulation_tire(&b.render).map(|t|(t.radius_ft,t.width_ft)).unwrap_or_default()
+        };
+        add("Tire diameter",radius.map(|r|inch(r*2.)).unwrap_or_else(||if evo.is_some(){"36 in default"}else{"72 in default"}.into()));
+        add("Tire width",width.map(inch).unwrap_or_else(||if evo.is_some(){"12 in default"}else{"41.625 in default"}.into()));
+        add("Weight",evo.map(|e|format!("{:.0} lb",e.dry_weight_lb+e.fuel_weight_lb+e.axle_weight_lb.iter().sum::<f64>())).unwrap_or_else(||"12,000 lb default".into()));
+        add("Rear steering",if evo.is_some_and(|e|!e.rear_steer){"No"}else{"Yes"}.into());
+        for (k,name) in [(2,"Hull length"),(0,"Hull width"),(1,"Hull height")] {
+            let (lo,hi)=b.sim.scrape_points.iter().fold((f64::INFINITY,f64::NEG_INFINITY),|(l,h),v|(l.min(v[k]),h.max(v[k])));
+            add(name,if hi>lo {inch(hi-lo)}else{"Unavailable".into()});
+        }
+        let base=omc_rules::settings::SimSetup::default();
+        let mut sheet=VehicleSheet::default();
+        let mut drive="4WD";
+        if let Some(e)=evo {
+            let modes=omc_rules::settings::sim_modes(e);
+            drive=if modes==[0] {if e.torque_pct[0]>0. && e.torque_pct[1]<=0. {"FWD"}else{"RWD"}}
+                else if e.drive_type==2. {"AWD"} else {"4WD"};
+            sheet.modes=modes.iter().map(|&m|(m,match m {
+                0 if modes.len()>1=>"2WD (rear)".to_string(),
+                0=>drive.to_string(),1=>format!("{drive} High"),_=>format!("{drive} Low")
+            })).collect();
+            sheet.correctable=e.correctable_2wd;
+            sheet.axle_diff=e.slip_diff_type.map(|x|x as i32);
+            sheet.split=100.*e.torque_pct[0]/e.torque_pct.iter().sum::<f64>().max(0.001);
+            sheet.missing_diff=e.missing_diff;
+            sheet.missing_split=e.missing_split && modes!=[0];
+        }
+        add("Drive",drive.into());
+        add("Engine power",evo.filter(|e|e.rated_hp>0.).map(|e|format!("{} hp",e.rated_hp)).unwrap_or_else(||format!("{} hp default",base.power)));
+        add("Transmission",format!("{}-speed",evo.map_or(3,|e|(e.max_gear as usize).saturating_sub(3))));
+        add("Peak torque",format!("{:.0} lb-ft",evo.map_or(1250.,|e|e.torque_table.iter().copied().fold(0.,f64::max))));
+        add("Redline",format!("{:.0} rpm",evo.map_or(8800.,|e|e.redline)));
+        add("Final drive",format!("{:.3}",evo.map_or(base.final_ratio,|e|e.final_drive*e.axle_ratio)));
+        add("Low range",evo.filter(|_|sheet.modes.iter().any(|m|m.0==2)).map_or("N/A".into(),|e|format!("{:.3}",e.xfr_low_ratio)));
+        add("Front / rear",match (drive,evo) {
+            ("RWD",_)=>"0% / 100%".into(),("FWD",_)=>"100% / 0%".into(),
+            (_,Some(e))=>{let pct=100.*e.torque_pct[0]/e.torque_pct.iter().sum::<f64>().max(0.001);format!("{pct:.0}% / {:.0}%",100.-pct)},
+            _=>"Load dependent".into()
+        });
+        let diff=|i:usize|match evo {
+            Some(e) if !e.missing_diff[i]=> match e.slip_diff_type[i] as i32 {0=>"Open",2=>"LSD 2",_=>"LSD 1"},
+            _=>"LSD default"
+        };
+        add("Front / rear diff",format!("{} / {}",diff(0),diff(1)));
+        add("Center",match drive {"FWD"|"RWD"=>"N/A","AWD"=>"Adaptive","4WD" if evo.is_some()=>"Open",_=>"Locked default"}.into());
+        sheet.rows=rows;
+        sheet
+    }
     fn ui_image(&mut self, name: &str) -> Option<Image> {
         self.image(format!("ui:{}", name.to_uppercase()), |v| {
             let image = ui_art::ui_image(v, name);
@@ -1605,7 +1670,7 @@ impl Game {
         }
         let left_race = r.app.left_race();
         // Time Attack's best lap, banked on leaving (race.js `bankTimeAttack`: `addEntry` then `saveHall`).
-        if let (Some(entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
+        if let (Some(entry), Some(data)) = (r.app.banked.take().filter(|_| !r.built.simulation_active), self.data.as_mut()) {
             if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry).is_some() {
                 data.dirty.hall = true;
             }
@@ -1675,7 +1740,7 @@ impl Game {
                 let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
-                    let taken = take_results(data, &self.catalog, &res, &today);
+                    let taken = take_results(data, &self.catalog, &res, &today, !r.built.simulation_active);
                     res.note = taken.note;
                     res.hall = taken.hall;
                 }
@@ -1892,7 +1957,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                 };
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
+                let built = Built { simulation_active: false, entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),
@@ -1934,7 +1999,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
+                let built = Built { simulation_active: false, entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

@@ -25,6 +25,7 @@ use std::time::Instant;
 /// What the race was built from, for the results.
 #[derive(Debug, Clone)]
 pub struct Built {
+    pub simulation_active: bool,
     /// The race's drivers in the session's order (race.js `entrants`: the player first), each with its grid `slot`.
     pub entrants: Vec<Entrant>,
     /// The player's index among `entrants` and the session's trucks (`None` watching); the session drives truck 0.
@@ -42,6 +43,27 @@ pub struct Built {
     pub net: Vec<omc_ui::bitmap::context::NetEntrant>,
     /// The extension mode the race plays and what it draws (`extension`, `extensionDress`), none for the track's race.
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
+}
+
+pub(crate) fn simulation_tire(model: &omc_assets::render_data::TruckRender) -> Option<openphotex_sim::mtm2::TireSizeInput> {
+    let size = |role: &str| model.parts.iter().find(|p| p.role == role)
+        .and_then(|p| omc_assets::foreign_truck::tire_size(Some(&p.model)))
+        .filter(|t| t.radius_ft.is_finite() && t.width_ft.is_finite());
+    let mut radius = 0.;
+    let mut width = 0.;
+    let mut count = 0.;
+    for (i, role) in ["tireFR","tireFL","tireRR","tireRL"].iter().enumerate() {
+        let left = model.anchors.get(i).copied().flatten().map_or(i%2 == 1, |a| a[0] < 0.);
+        if let Some(t) = size(role).or_else(|| size(if left {"tireLeft"} else {"tireRight"})) {
+            radius += t.radius_ft;
+            width += t.width_ft;
+            count += 1.;
+        }
+    }
+    // MTM's ground solver has a single radius and width for all wheels.
+    (count > 0.).then(|| openphotex_sim::mtm2::TireSizeInput {
+        radius_ft: Some(radius/count), width_ft: Some(width/count),
+    })
 }
 
 fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
@@ -134,7 +156,10 @@ pub fn build_with(
     // The session init makes one truck per grid slot; each slot's vehicle is the driver seated there.
     let slot_files: Vec<String> = (0..slots).map(|s| seated.iter().find(|e| e.slot == s).map_or_else(|| fallback.clone(), |e| e.file.clone())).collect();
     let physics = resolve_physics(settings.physics, Some(&req.truck), Some(&track.game));
-    let rules = physics.as_str().to_string();
+    let rules = match physics {
+        omc_rules::settings::Physics::Simulation => "omtm2",
+        _=>physics.as_str()
+    }.to_string();
     let mode = if free_roam { "freeroam".to_string() } else { req.mode.clone() };
     let o = InitOptions {
         vehicles: Some(slot_files),
@@ -241,12 +266,60 @@ pub fn build_with(
     init.loose_wheels = omc_sim::init::LooseWheels(loose.map(|repair_s| serde_json::json!({ "mode": "loose-wheels", "repairS": repair_s })));
     // The settings the session takes (Options: driving, steering, Full Autopilot; `race_settings`).
     crate::race_settings::apply_to_init(&mut init, settings, req.demo, player_slot);
+    // Simulation borrows the native EVO world and its vehicle loader while
+    // replacing the player's wheel solve. AI and network races keep native rules.
+    use omc_rules::settings::Physics;
+    let evo_sim=matches!(physics,Physics::Evo1|Physics::Evo2);
+    let eligible=settings.physics==Physics::Simulation && (physics==Physics::Simulation || evo_sim)
+        && req.net.is_none() && !req.tournament && req.drag.is_none() && !req.spectator
+        && !req.demo && !settings.full_autopilot && player_slot==Some(0);
+    init.simulation_setup=None;
+    if eligible {
+        let tune=settings.vehicle_tune(&req.truck);
+        init.cp4_rules_055.low_speed_neutral=settings.sim_low_speed_neutral;
+        init.sim_original_rwd=tune.original_rwd;
+        init.simulation_setup=Some(tune.mtm.bounded());
+        init.mtm_handbrake=Some(evo_sim || settings.mtm_handbrake);
+        let t=&mut init.trucks[0];
+        let setup=t.setup.get_or_insert_with(Default::default);
+        setup.mtm2.auto_shift=Some(settings.auto_shift);
+        if evo_sim {
+            init.sim_transfer=tune.transfer;
+            let e=tune.garage.evo;
+            setup.evo=Some(omc_sim::init::EvoSetupInit {
+                tread:Some(e.tread.min(3) as f64),
+                garage:openphotex_sim::evo::EvoGarage {
+                    springs:e.springs, axle_ratio:Some(e.axle_ratio), brake_balance:Some(e.brake_balance),
+                    torque_split:None, handling:None,
+                },
+            });
+            // Neutral handling uses the original vehicle CF. Adjust the axle
+            // balance symmetrically around the default without changing stock EVO.
+            if let Some(spec)=t.truck.evo.as_mut() {
+                let balance=0.75*(e.handling.clamp(0.,1.)-0.5);
+                for (i,cf) in spec.tire_cf.iter_mut().enumerate() {
+                    *cf*=if i<2 {1.+balance} else {1.-balance};
+                }
+            }
+        } else {
+            setup.mtm2.tire_cut=Some(tune.garage.tire_cut.min(2) as i32);
+            setup.mtm2.suspension=Some(tune.garage.suspension.min(2) as i32);
+        }
+    }
     // A mode's trucks at another size (Tiny trucks; race.js `truckScale`).
     let truck_scale = omc_rules::extensions::extension_truck_scale(extension);
     init.truck_scale = Some(truck_scale);
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
+    // Use the same corner and side meshes as track_scene. Only the offline
+    // Simulation player receives this input. Other modes keep their own geometry.
+    if init.simulation_setup.is_some() && !evo_sim && player_slot == Some(0) {
+
+        if let Some(model) = slot_models.first().and_then(|&i| build.render.trucks.get(i)) {
+            init.trucks[0].truck.spec.tire = simulation_tire(model);
+        }
+    }
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
@@ -380,7 +453,8 @@ pub fn build_with(
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode }))
+    let simulation_active = race.session.world.simulation_setup.is_some();
+    Ok((race, times, Built { simulation_active, entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode }))
 }
 
 #[cfg(test)]

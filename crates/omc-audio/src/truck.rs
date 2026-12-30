@@ -69,8 +69,42 @@ struct Rear {
     spin: Skid,
 }
 
+// Map truck revs onto the sampled engine range without changing drivetrain RPM.
+// Adjacent recordings play at the same firing frequency throughout each fade.
+fn anchored_mix(anchors: [u32; 3], rpm: f64, throttle: f64) -> ([f64; 3], [f64; 3]) {
+    let a = anchors.map(f64::from);
+    let rev = ((rpm - 850.) / (8500. - 850.)).clamp(0., 1.);
+    let target = a[0] + rev * (a[2] - a[0]);
+    let i = usize::from(target > a[1]);
+    let t = (target - a[i]) / (a[i+1] - a[i]);
+    let load = throttle.clamp(0., 1.);
+    let level = 0.88 + (0.42 * load - 0.22) * (rev * 6.).min(1.);
+    let angle = t * std::f64::consts::FRAC_PI_2;
+    let mut gains = [0.; 3];
+    gains[i] = angle.cos() * level;
+    gains[i+1] = angle.sin() * level;
+    (a.map(|base| target / base), gains)
+}
+
+#[test]
+fn calibrated_motor_tracks_revs() {
+    let anchors = [750, 1500, 2550];
+    for rpm in (850..=8500).step_by(15) {
+        let (rates, gains) = anchored_mix(anchors, rpm as f64, 1.);
+        let target = 750. + (rpm - 850) as f64 / 4.25;
+        for i in 0..3 {
+            assert!((rates[i] * anchors[i] as f64 - target).abs() < 1e-8);
+        }
+        assert!(gains.iter().filter(|g| **g > 1e-8).count() <= 2);
+    }
+    assert!(anchored_mix(anchors, 8500., 1.).1[2] > anchored_mix(anchors, 8500., 0.).1[2]);
+}
+
 #[derive(Debug, Clone)]
 struct Truck {
+    impact_hold: f64,
+    motor_mix: f64,
+    motor_state: Option<(f64, f64)>,
     engine: Option<[Option<VoiceId>; 3]>,
     heli: Option<VoiceId>,
     gear: Option<i32>,
@@ -95,6 +129,9 @@ struct Truck {
 impl Truck {
     fn new() -> Truck {
         Truck {
+            impact_hold: 0.,
+            motor_mix: 1.,
+            motor_state: None,
             engine: None,
             heli: None,
             gear: None,
@@ -140,6 +177,9 @@ pub struct TruckAudio {
     /// they are heard (Options, Advanced: "Trucks' own engine sounds").
     own: Vec<Option<EngineSounds>>,
     own_on: bool,
+    rpm_anchors: Option<[u32; 3]>,
+    player_motor_gain: f64,
+    motor: Option<[(std::sync::Arc<crate::mixer::Pcm>, f64); 3]>,
     muted: bool,
     preloaded: bool,
     rng: Xorshift,
@@ -172,10 +212,26 @@ impl TruckAudio {
             last_horn: -1,
             own: Vec::new(),
             own_on: true,
+            rpm_anchors: None,
+            player_motor_gain: 1.,
+            motor: None,
             muted: false,
             preloaded: false,
             rng: Xorshift(seed | 1),
         }
+    }
+
+    /// Install the optional idle, running and acceleration replacements before the first frame.
+    pub fn set_motor_loops(&mut self, loops: [(std::sync::Arc<crate::mixer::Pcm>, f64); 3]) {
+        self.motor = Some(loops);
+    }
+
+    pub fn set_rpm_anchors(&mut self, anchors: Option<[u32; 3]>) {
+        self.rpm_anchors = anchors.filter(|a| a[0] > 0 && a[0] < a[1] && a[1] < a[2]);
+    }
+
+    pub fn set_player_motor_volume(&mut self, percent: f64) {
+        self.player_motor_gain = if percent.is_finite() { percent.clamp(50., 300.) / 100. } else { 1. };
     }
 
     /// The trucks' own engine sounds, by truck: each takes the place of the game's, played just as it is.
@@ -373,24 +429,16 @@ impl TruckAudio {
         if self.trucks[i].engine.is_none() && near {
             let mut voices = [None; 3];
             for (k, stock) in ENGINE_LOOPS.into_iter().enumerate() {
-                let Some(name) = self.engine_sample(i, stock) else { continue };
-                let o = PlayOptions { random_start: true, ..PlayOptions::looped(0.0) }.at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
-                voices[k] = m.play(name, &o);
+                let o = PlayOptions { random_start: !player || self.rpm_anchors.is_none(), ..PlayOptions::looped(0.0) }.at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
+                voices[k] = if let Some(bank) = self.motor.as_ref().filter(|_| player) {
+                    m.play_pcm(bank[k].0.clone(), &o)
+                } else {
+                    self.engine_sample(i, stock).and_then(|name| m.play(name, &o))
+                };
             }
             self.trucks[i].engine = Some(voices);
         }
-        if let Some(voices) = self.trucks[i].engine {
-            let draw = self.random();
-            let v = engine_voices(&EngineInput { rpm: s.rpm, throttle: s.throttle, airborne: s.airborne as f64, race_clock: clock, player, random: draw, ..Default::default() });
-            for (k, lv) in [v.idle, v.mid, v.accel].into_iter().enumerate() {
-                let Some(id) = voices[k] else { continue };
-                m.set_gain(id, if near { lv.gain } else { 0.0 });
-                m.set_rate(id, lv.rate * pitch);
-                if !player {
-                    m.set_position(id, pos);
-                }
-            }
-        }
+        let engine_draw = self.trucks[i].engine.map(|_| self.random());
 
         // Skids (0x41bbd0, 0x47c480, 0x477520): no braking skid, a corner loop and a spin loop per rear tire.
         if !near {
@@ -416,16 +464,15 @@ impl TruckAudio {
                     }
                 }
             }
-            let slid = self.trucks[i].sliding.iter().any(|b| *b);
             let was = self.trucks[i].sliding;
             self.trucks[i].sliding = std::array::from_fn(|k| tire_sliding(was[k], s.tires[k].on_ground, s.tires[k].lateral, s.speed));
             let slides = self.trucks[i].sliding.iter().any(|b| *b);
-            if !slid && slides {
+            if slides {
                 for j in 0..2 {
                     self.start_skid(m, i, j, true, pos);
                 }
             }
-            if slid && !slides {
+            if !slides {
                 for r in &mut self.trucks[i].rear {
                     stop(m, &mut r.corner.voice);
                 }
@@ -439,7 +486,6 @@ impl TruckAudio {
                 }
                 Some(SpinAction::Stop) => {
                     for r in &mut self.trucks[i].rear {
-                        stop(m, &mut r.corner.voice);
                         stop(m, &mut r.spin.voice);
                     }
                 }
@@ -546,6 +592,7 @@ impl TruckAudio {
         }
 
         // Gear changes and hull impacts.
+        let mut new_impact = false;
         if near {
             let gear = self.trucks[i].gear.and_then(|from| gear_sound(from, s.gear));
             // One gear sound at a time per truck, and not within a second of the last.
@@ -581,9 +628,50 @@ impl TruckAudio {
                     self.trucks[i].impact_gap = 1.2;
                     let o = self.opt(imp.gain, i, pos);
                     self.trucks[i].impact_voice = m.play(&imp.name, &o);
+                    new_impact = self.trucks[i].impact_voice.is_some();
                 }
             }
         }
+        // Give short impacts and sustained tire cues room on the shared effects bus.
+        // Apply this only to replacement motors, leaving stock audio and the blower alone.
+        let mut motor_mix = 1.0;
+        if player && self.motor.is_some() {
+            let t = &mut self.trucks[i];
+            let skid = t.rear.iter().any(|r| playing(m, r.corner.voice) || playing(m, r.spin.voice));
+            t.impact_hold = (t.impact_hold - dt).max(0.);
+            if s.crash > 0. || s.hit.is_some_and(|h| h.force > 0.) || new_impact {
+                t.impact_hold = 0.30;
+            }
+            let target = if t.impact_hold > 0. { 0.28 } else if skid { 0.48 } else { 1.0 };
+            let tau = if target < t.motor_mix { 0.008 } else { 0.20 };
+            t.motor_mix += (target - t.motor_mix) * (1. - (-dt / tau).exp());
+            motor_mix = t.motor_mix;
+        }
+        if let Some(voices) = self.trucks[i].engine {
+            let draw = engine_draw.unwrap();
+            let v = engine_voices(&EngineInput { rpm: s.rpm, throttle: s.throttle, airborne: s.airborne as f64, race_clock: clock, player, random: draw, ..Default::default() });
+            let gain = if player && self.motor.is_some() { self.player_motor_gain } else { 1. };
+            let mut levels = [v.idle, v.mid, v.accel];
+            if let Some(anchors) = self.rpm_anchors.filter(|_| player) {
+                let state = self.trucks[i].motor_state.get_or_insert((s.rpm, s.throttle));
+                state.0 += (s.rpm - state.0) * (1. - (-dt / 0.038).exp());
+                state.1 += (s.throttle - state.1) * (1. - (-dt / 0.065).exp());
+                let (rates, gains) = anchored_mix(anchors, state.0, state.1);
+                for k in 0..3 {
+                    levels[k].rate = rates[k];
+                    levels[k].gain = gains[k] * if player { 0.97 } else { 0.85 };
+                }
+            }
+            for (k, lv) in levels.into_iter().enumerate() {
+                let Some(id) = voices[k] else { continue };
+                m.set_gain(id, if near { lv.gain * gain * motor_mix } else { 0.0 });
+                m.set_rate(id, lv.rate * pitch * self.motor.as_ref().filter(|_| player).map_or(1., |bank| bank[k].1));
+                if !player {
+                    m.set_position(id, pos);
+                }
+            }
+        }
+
         self.trucks[i].gear = Some(s.gear);
     }
 
@@ -694,6 +782,76 @@ mod tests {
         ];
         let events = t.update(&mut m, DT, &frames, [0.0; 3], Some(10.0), false);
         assert_eq!(events, vec![TruckEvent::Crash { pos: [0.0; 3], own: true, speed: 25.0 }]);
+    }
+
+    #[test]
+    fn lift_preserves_corner_squeal_and_impacts_lower_only_the_motor() {
+        let mut m = RecordingMixer::new();
+        let mut t = trucks();
+        t.set_motor_loops(std::array::from_fn(|_| (std::sync::Arc::new(crate::mixer::Pcm {
+            rate: 24000, channels: 1, loop_from_frame: Some(0), samples: vec![0.; 4096]
+        }), 1.)));
+        t.set_rpm_anchors(Some([750,1500,2550]));
+        let mut s = TruckSound { throttle: 1., speed: 40., forward: 40., ..sound() };
+        s.tires[0].lateral = 0.99;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        let corner = t.trucks[0].rear[0].corner.voice.unwrap();
+        s.throttle = 0.;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        assert!(m.playing(corner));
+        assert!(t.trucks[0].motor_mix < 0.51);
+        s.tires[0].lateral = 0.;
+        s.impact = 5000.;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        assert!(!m.playing(corner));
+        assert!(playing(&m, t.trucks[0].impact_voice));
+        assert!(t.trucks[0].motor_mix < 0.32);
+        s.impact = 0.;
+        for _ in 0..90 { t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false); }
+        assert!(t.trucks[0].motor_mix > 0.99);
+    }
+
+    #[test]
+    fn volume_scales_only_the_players_replacement_motor() {
+        fn gains(volume: f64, custom: bool, rpm: f64) -> Vec<f64> {
+            let mut m = RecordingMixer::new();
+            let mut t = TruckAudio::new(2, 0, TruckAudioOptions::default(), 7);
+            if custom {
+                t.set_motor_loops(std::array::from_fn(|_| (std::sync::Arc::new(crate::mixer::Pcm {
+                    rate: 24000, channels: 1, loop_from_frame: Some(0), samples: vec![0.; 4096]
+                }), 1.)));
+            }
+            t.set_player_motor_volume(volume);
+            // Cruise above the wheelspin trigger so this isolates the volume slider.
+            let mut frames = frame(TruckSound { rpm, throttle: 1., forward: 80., speed: 80., ..sound() });
+            frames.extend(frame(TruckSound { rpm, throttle: 1., forward: 80., speed: 80., ..sound() }));
+            t.update(&mut m, DT, &frames, [0.0; 3], Some(10.0), false);
+            t.trucks.iter().flat_map(|t| t.engine.unwrap()).map(|id| m.gains[&id.unwrap()]).collect()
+        }
+        for rpm in [850., 2200., 6500.] {
+            let gas = gains(100., false, rpm);
+            assert_eq!(gas, gains(175., false, rpm));
+            assert_eq!(gas, gains(100., true, rpm));
+            let boosted = gains(175., true, rpm);
+            assert_eq!(&boosted[3..], &gas[3..]);
+            for i in 0..3 { assert_eq!(boosted[i], gas[i] * 1.75); }
+        }
+    }
+
+    #[test]
+    fn motor_bank_replaces_all_three_engine_voices() {
+        let mut m = RecordingMixer::new();
+        let mut t = trucks();
+        t.set_motor_loops(std::array::from_fn(|_| (std::sync::Arc::new(crate::mixer::Pcm {
+            rate: 24000, channels: 1, loop_from_frame: Some(0), samples: vec![0.; 4096]
+        }), 1.)));
+        t.update(&mut m, DT, &frame(sound()), [0.0; 3], Some(10.0), false);
+        assert_eq!(m.plays.iter().filter(|p| p.name == "<pcm>" && p.options.looped).count(), 3);
+        assert!(!m.plays.iter().any(|p| ENGINE_LOOPS.contains(&p.name.as_str())));
+        let rates = m.rates.clone();
+        t.update(&mut m, DT, &frame(TruckSound { rpm: 6300., throttle: 1., ..sound() }), [0.0; 3], Some(10.1), false);
+        assert!(m.plays.iter().filter(|p| p.name == "<pcm>").any(|p| rates[&p.id] != m.rates[&p.id]));
+        assert_eq!(m.plays.iter().filter(|p| p.name == "<pcm>").count(), 3);
     }
 
     #[test]

@@ -94,13 +94,13 @@ pub fn lateral_coefficient(alpha: f64) -> f64 {
 /// Tire geometry (§14.2): hub, contact point and contact velocity, body axes.
 pub fn tire_geometry(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, i: usize) {
     let axle = s.axles[if i < 2 { 0 } else { 1 }];
-    let (ca, sa) = (axle.articulation.cos(), axle.articulation.sin());
+    let (ca, sa) = if p.independent {(1.,0.)} else {(axle.articulation.cos(), axle.articulation.sin())};
     let [ax, _, az] = p.hubs[i];
     let r = p.tire_radius_ft;
     let [roll, pitch, yaw] = s.rates; // p about z, q about x, r about y
     let bvel = s.bvel;
     let t = &mut s.tires[i];
-    t.hub = [ax * ca, ax * sa + axle.travel, az];
+    t.hub = [ax * ca, if p.independent {p.hubs[i][1]+t.compression} else {ax * sa + axle.travel}, az];
     t.contact = [t.hub[0] + sa * r, t.hub[1] - ca * r, t.hub[2]];
     let [cx, cy, cz] = t.contact;
     let (mut vx, mut vy, mut vz) = (bvel[0] + yaw * cz, bvel[1], bvel[2] - yaw * cx);
@@ -679,7 +679,28 @@ pub fn post_step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn
     let vel_max = rules.and_then(|r| r.susp_vel_max_ft_per_sec).unwrap_or(0.0);
     let mut carry = 0.0;
     for axle_idx in order {
-        carry = solve_axle(s, p, axle_idx, carry, dt, vel_max);
+        if p.independent {
+            // Each corner takes its own bump travel. Only the excess lifts the body.
+            let start=2*axle_idx;
+            let bump=p.bump_travel_ft.unwrap_or([TRUCK.bump_travel_ft;2])[axle_idx];
+            let excess=(deeper(s,start)-carry-bump).max(0.);
+            if excess>0. {
+                for k in 0..3 {s.pos[k]+=body_y[k]*excess;}
+                for d in &mut s.depths {*d-=excess;}
+                carry+=excess;
+            }
+            for i in start..start+2 {
+                let t=&mut s.tires[i];
+                let x=(t.penetration-carry).clamp(0.,bump);
+                t.extension_rate=(t.compression-x)/dt;
+                t.compression=x;
+                t.on_ground=x>0.;
+                t.water_depth-=carry;
+                s.axles[axle_idx].travel+=0.5*x;
+            }
+        } else {
+            carry = solve_axle(s, p, axle_idx, carry, dt, vel_max);
+        }
     }
 
     // Bottoming (§14.11.5).

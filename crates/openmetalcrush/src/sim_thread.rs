@@ -102,6 +102,10 @@ impl MovedFrame {
 /// What a tick publishes.
 #[derive(Debug, Clone, Default)]
 pub struct SimFrame {
+    pub wheel_monitor: Option<[[f64; 3]; 4]>,
+    pub nitrous_active: bool,
+    pub diesel: bool,
+    pub crazy: openphotex_sim::mtm2::CrazyOptions,
     pub seq: u64,
     /// When the tick's target time was taken, and its `alpha` then (`advance`).
     pub at: Option<Instant>,
@@ -335,6 +339,14 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             seq += 1;
             let f = out.back();
             f.seq = seq;
+            f.crazy = session.trucks.first().map(|t| t.state.controls.crazy).unwrap_or_default();
+            f.wheel_monitor = session.trucks.first().and_then(|t| {
+                let torque = t.state.wheel_torque?;
+                Some(std::array::from_fn(|i| [torque[i][0], torque[i][1],
+                    t.state.tires[i].spin * 60.0 / std::f64::consts::TAU]))
+            });
+            f.diesel=session.world.simulation_setup.is_some_and(|cfg|cfg.cheats.diesel);
+            f.nitrous_active = session.trucks.first().is_some_and(|t| t.state.controls.nitrous);
             f.heli_preview = match heli_path {
                 HeliPathMode::Off => None,
                 HeliPathMode::Direct => session.helicopter_drop().map(HeliPreview::Direct),

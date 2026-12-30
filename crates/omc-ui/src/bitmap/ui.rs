@@ -315,6 +315,7 @@ pub enum Align {
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonStyle {
+    GarageTab { selected: bool, modified: bool },
     /// The page's plain button.
     Normal,
     /// The yellow way in (`.primary`).
@@ -1074,6 +1075,24 @@ impl<'a> Ui<'a> {
                 } else if hover {
                     self.round_box(r, 16.0, 0.0, [255, 255, 255, 46], [255, 255, 255, 46], [0; 4], None);
                 }
+            }
+            ButtonStyle::GarageTab { selected, modified } => {
+                let down = selected || held;
+                let (top, bottom, edge) = if down {
+                    ([10, 13, 17, 255], [29, 35, 43, 255], [5, 8, 11, 255])
+                } else {
+                    ([59, 68, 80, 255], [34, 41, 50, 255], [75, 85, 98, 255])
+                };
+                self.round_box(r, 4., 1., top, bottom, if hover { GOLD } else { edge }, None);
+                let [x,y,w,h] = r;
+                if down {
+                    self.fill([x+3., y+1., w-6., 2.], [0,0,0,150]);
+                    self.fill([x+3., y+h-1., w-6., 1.], [99,111,124,255]);
+                } else {
+                    self.fill([x+3., y+1., w-6., 1.], [255,255,255,38]);
+                }
+                let ink = if modified { GOLD } else if selected { WHITE } else { TEXT };
+                self.text_in(FontKind::PxBold(13), [x,y+if down {1.} else {-1.},w,h], label, ink, Align::Centre);
             }
             ButtonStyle::Normal | ButtonStyle::Primary | ButtonStyle::Utility => {
                 // base.css `button` (`--panel`, `--panel-edge`, the accent edge on hover) and `button.primary`; in a

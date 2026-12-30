@@ -170,6 +170,8 @@ pub struct HudState<'a> {
     pub instruments_on: bool,
     /// The watched truck's forward gears (`gears`: an Evo vehicle's own), for the gear strip.
     pub gears: i32,
+    pub five_speed: bool,
+    pub diesel: bool,
     /// The player's transfer case for the indicator over the gear strip (race.js `driveHud`): Some only for a 4x4
     /// Evolution vehicle under Evo physics, out of the free camera.
     pub drive: Option<i32>,
@@ -297,6 +299,8 @@ impl RaceHud {
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
                 engine_hud(&mut c, &art, s, text_scale);
+            } else if cockpit_view && s.five_speed && s.gear > 6 {
+                gear_indicator(&mut c, &art, s, scale, [w * 0.5, h * 0.925, 0.0]);
             }
             drive_hud(&mut c, &art, s, text_scale);
             // The finder in every view while the cockpit art is loaded (race.js `cockpit.setFinder`, the `.race-finder`
@@ -363,6 +367,8 @@ impl RaceHud {
             gear: 0,
             instruments_on: false,
             gears: 0,
+            five_speed: false,
+            diesel: false,
             drive: None,
             engine: None,
             steer: 0.0,
@@ -1051,11 +1057,11 @@ fn dashboard(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState) {
     }
     let gear = ["", "P", "R", "N", "1", "2", "3"][s.gear.clamp(0, 6) as usize];
     let shifter = if s.instruments_on { &cp.shifter_backlit } else { &cp.shifter };
-    if let Some(img) = shifter.get(gear) {
+    if let Some(img) = shifter.get(gear).filter(|_| !s.five_speed || s.gear <= 6) {
         let r = layout.shifter_rect;
         c.image(img, place([r[0], r[1], img.width as f64, img.height as f64]));
     }
-    if let Some(img) = cp.shift_light.as_ref().filter(|_| s.rpm >= SHIFT_LIGHT_RPM) {
+    if let Some(img) = cp.shift_light.as_ref().filter(|_| s.rpm >= if s.diesel {4500.} else {SHIFT_LIGHT_RPM}) {
         let r = layout.shift_light_rect;
         c.image(img, place([r[0], r[1], img.width as f64, img.height as f64]));
     }

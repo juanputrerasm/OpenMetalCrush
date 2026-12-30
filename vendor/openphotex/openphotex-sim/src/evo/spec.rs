@@ -52,6 +52,16 @@ pub struct EvoVehicleSpec {
     /// 0..1, 0.5 when the garage leaves it (the constructor's; every stock .TRK says 0).
     pub brake_balance: f64,
     /// 0 two-wheel drive, 1 four-wheel drive, 2 four-wheel drive with an adaptive centre split.
+    #[serde(default)]
+    pub rated_hp: f64,
+    #[serde(default)]
+    pub missing_diff: [bool;2],
+    #[serde(default)]
+    pub missing_split: bool,
+    #[serde(default)]
+    pub independent_crossover: bool,
+    #[serde(default)]
+    pub correctable_2wd: bool,
     pub drive_type: f64,
     pub torque_pct: [f64; 2],
     pub axle_bias: [f64; 2],
@@ -137,6 +147,12 @@ pub fn evo_spec_from_trk(trk: &EvoTrk) -> EvoVehicleSpec {
         cg_offset: None,
         max_brake_pct: num(g("max_brake_force_pct"), 1.0),
         brake_balance: 0.5,
+        independent_crossover: trk.truck_name.starts_with("Lexus RX300 ") || trk.truck_name.starts_with("Toyota RAV4 "),
+        correctable_2wd: matches!(trk.truck_name.as_str(),"Lexus RX300 2WD"|"Toyota RAV4 4-Door 2WD")
+            && num(g("drive_type"),-1.)==0. && num(g("faxle.torque_pct"),-1.)==0. && num(g("raxle.torque_pct"),-1.)==1.,
+        missing_diff: ["faxle.slipDiffType","raxle.slipDiffType"].map(|k|!num(g(k),f64::NAN).is_finite()),
+        missing_split: ["faxle.torque_pct","raxle.torque_pct"].iter().all(|k|!num(g(k),f64::NAN).is_finite()),
+        rated_hp: num(g("eng.maxHP"), 0.),
         drive_type: num(g("drive_type"), 1.0),
         torque_pct: [num(g("faxle.torque_pct"), 0.5), num(g("raxle.torque_pct"), 0.5)],
         axle_bias: [num(g("faxle.axleBias"), 1.0), num(g("raxle.axleBias"), 1.0)],
@@ -417,6 +433,7 @@ pub fn evo_spec_from_mtm2(input: &Mtm2SpecInput) -> EvoVehicleSpec {
         cg_offset: Some(TRUCK.cg_offset),
         max_brake_pct: 1.0,
         brake_balance: 0.5,
+        independent_crossover:false, correctable_2wd:false, missing_diff:[false;2], missing_split:false, rated_hp: 0.,
         drive_type: 1.0,
         torque_pct: [TRUCK.torque_split_front, TRUCK.torque_split_rear],
         axle_bias: [1.0, 1.0],

@@ -254,6 +254,11 @@ impl GameSound {
     pub fn mute_race_trucks(&mut self, on: bool) {
         if let Some(r) = self.race.as_mut() {
             r.trucks.set_muted(&mut self.audio, on);
+            r.replay_muted = on;
+            if on {
+                update_nitrous(&mut self.audio, &mut r.nitrous_voice, false);
+                update_blower(&mut self.audio, &mut r.blower_voice, None);
+            }
         }
     }
 
@@ -314,7 +319,7 @@ impl AppAudio {
     /// A race starts: the mixer made the first time (on kira's mock backend in the hidden runs: nothing heard), the
     /// race's sound started. The start videos are the launch's (`crate::menu_sound`, as OpenMTM2's `main.js` plays
     /// them before the first screen), not a race's: `_intro` and `_sim` are no longer used for them.
-    pub fn attach(&mut self, race: RaceSound, settings: &omc_rules::settings::Settings, quiet: bool, _intro: bool, _sim: &crate::sim_thread::SimHandle) {
+    pub fn attach(&mut self, race: RaceSound, settings: &omc_rules::settings::Settings, quiet: bool, _intro: bool, _sim: &crate::sim_thread::SimHandle, diesel_allowed: bool) {
         let s = SoundSettings::from(settings);
         let vfs = race.vfs.clone();
         let sound = self.sound.get_or_insert_with(|| GameSound::new(vfs, s, quiet));
@@ -324,6 +329,13 @@ impl AppAudio {
             self.install.clone_from(&race.install);
         }
         sound.start_race(race, 0);
+        if diesel_allowed {
+            if let Some(active) = sound.race.as_mut() {
+                active.trucks.set_motor_loops(diesel_loops());
+                active.trucks.set_rpm_anchors(Some([690, 1650, 2790]));
+                active.trucks.set_player_motor_volume(100.);
+            }
+        }
         self.results_seen = false;
         self.trace = (quiet && std::env::var_os("OMC_AUDIO_TRACE").is_some()).then_some((0.0, 0.0));
     }
@@ -523,6 +535,96 @@ pub struct RaceFrame<'a> {
     pub blimp: Option<[f64; 3]>,
 }
 
+// V8 1.6.1, three four-second mono recordings, 24 kHz signed little endian.
+fn diesel_loops() -> [(std::sync::Arc<omc_audio::mixer::Pcm>, f64); 3] {
+    const BANK: &[u8; 576000] = include_bytes!("../../../assets/diesel-v8.pcm");
+    std::array::from_fn(|i| {
+        let samples = BANK[i*192000..(i+1)*192000].chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        (std::sync::Arc::new(omc_audio::mixer::Pcm { rate: 24000, channels: 1, loop_from_frame: Some(0), samples }), 1.)
+    })
+}
+
+#[test]
+fn standalone_v8_has_three_distinct_loops() {
+    let clips = diesel_loops();
+    for (p, rate) in &clips {
+        assert_eq!(p.samples.len(), 96000);
+        assert_eq!(*rate, 1.);
+        assert!(p.samples.iter().any(|s| s.abs() > 0.4));
+    }
+    assert_ne!(clips[0].0.samples, clips[1].0.samples);
+    assert_ne!(clips[1].0.samples, clips[2].0.samples);
+}
+
+fn update_blower(m: &mut impl Mixer, voice: &mut Option<VoiceId>, engine: Option<(f64, f64)>) {
+    use std::sync::{Arc, OnceLock};
+    use omc_audio::mixer::Pcm;
+    let Some((rpm, throttle)) = engine else {
+        if let Some(v) = voice.take() { m.stop(v); }
+        return;
+    };
+    let revs = (rpm / 8500.0).clamp(0.0, 1.0);
+    let gain = (0.22 + 0.72 * throttle.clamp(0.0, 1.0)) * (0.49 + 0.51 * revs);
+    let rate = 0.24 + 1.44 * revs;
+    if let Some(id) = voice.filter(|&id| m.playing(id)) {
+        m.set_rate(id, rate);
+        m.set_gain(id, gain);
+        return;
+    }
+    static LOOP: OnceLock<Arc<Pcm>> = OnceLock::new();
+    let clip = LOOP.get_or_init(|| Arc::new(Pcm {
+        // Quarter-speed playback moves the 3.88 kHz rotor whine to 970 Hz at unity pitch.
+        rate: 12000, channels: 1, loop_from_frame: Some(0),
+        samples: include_bytes!("../../../assets/blower.pcm").chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect(),
+    }));
+    *voice = m.play_pcm(clip.clone(), &PlayOptions::looped(gain).rate(rate).tag(TAG_RACE));
+}
+
+#[test]
+fn blower_has_audible_midrange_and_no_dc_offset() {
+    let samples: Vec<f64> = include_bytes!("../../../assets/blower.pcm").chunks_exact(2)
+        .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
+    for window in samples.chunks_exact(12000) {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let power = window.iter().map(|x| x*x).sum::<f64>() / window.len() as f64;
+        assert!(mean.abs() < 0.01 && power.sqrt() > 0.09);
+        // A 970 Hz whine completes nearly one cycle in 12 samples at 12 kHz.
+        let correlation = window.iter().zip(&window[12..]).map(|(a,b)| a*b).sum::<f64>();
+        assert!(correlation > 0.3 * power * window.len() as f64);
+    }
+}
+
+#[test]
+fn blower_tracks_rpm_without_restarting() {
+    let mut m = omc_audio::mixer::testing::RecordingMixer::new();
+    let mut v = None;
+    update_blower(&mut m, &mut v, Some((900.0, 0.0)));
+    let id = v.unwrap();
+    update_blower(&mut m, &mut v, Some((7200.0, 1.0)));
+    assert_eq!(m.plays.len(), 1);
+    assert!(m.rates[&id] > m.plays[0].options.rate && m.gains[&id] > m.plays[0].options.gain);
+    update_blower(&mut m, &mut v, None);
+    assert!(m.live.is_empty());
+}
+
+fn update_nitrous(m: &mut impl Mixer, voice: &mut Option<VoiceId>, active: bool) {
+    if !active {
+        if let Some(id) = voice.take() { m.stop(id); }
+    } else if voice.is_none_or(|id| !m.playing(id)) {
+        use std::sync::{Arc, OnceLock};
+        use omc_audio::mixer::Pcm;
+        static LOOP: OnceLock<Arc<Pcm>> = OnceLock::new();
+        let clip = LOOP.get_or_init(|| Arc::new(Pcm {
+            rate: 48000, channels: 1, loop_from_frame: Some(0),
+            samples: include_bytes!("../../../assets/nitrous.pcm").chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect(),
+        }));
+        *voice = m.play_pcm(clip.clone(), &PlayOptions::looped(1.10).tag(TAG_RACE));
+    }
+}
+
 /// The race's own sound (race.js between `createWorldAudio` and the cleanups).
 struct RaceAudio {
     trucks: TruckAudio,
@@ -535,6 +637,9 @@ struct RaceAudio {
     summit_voice: Option<VoiceId>,
     /// The blimp's hum (race.js `blimpHum`).
     blimp_voice: Option<VoiceId>,
+    nitrous_voice: Option<VoiceId>,
+    blower_voice: Option<VoiceId>,
+    replay_muted: bool,
     seen: Vec<Knocks>,
     last_laps: Option<u32>,
     last_checkpoint: Option<usize>,
@@ -580,6 +685,9 @@ impl RaceAudio {
             summit: SummitSounds::default(),
             summit_voice: None,
             blimp_voice: None,
+            nitrous_voice: None,
+            blower_voice: None,
+            replay_muted: false,
             seen: Vec::new(),
             last_laps: None,
             last_checkpoint: None,
@@ -651,6 +759,11 @@ impl RaceAudio {
     }
 
     fn frame(&mut self, m: &mut Audio, f: &RaceFrame) -> Option<CommentaryLine> {
+        let engine = f.sim.trucks.first().filter(|t| f.sim.crazy.supercharger
+            && !f.paused && !f.finishing && !self.replay_muted && t.heli.is_none() && t.rpm > 0.0);
+        update_blower(m, &mut self.blower_voice, engine.map(|t| (t.rpm, t.throttle)));
+        update_nitrous(m, &mut self.nitrous_voice,
+            f.sim.nitrous_active && !f.paused && !f.finishing && !self.replay_muted);
         let cam = f.camera;
         let listener = cam.position;
         // The sound under water: the master level drops, and the trucks and the world are heard muffled.
@@ -932,4 +1045,20 @@ mod tests {
             heli_pos: None,
         }
     }
+}
+
+#[test]
+fn nitrous_has_one_loop_and_stops_on_release() {
+    let mut mixer = omc_audio::mixer::testing::RecordingMixer::new();
+    let mut voice = None;
+    update_nitrous(&mut mixer, &mut voice, false);
+    assert!(mixer.plays.is_empty());
+    for _ in 0..60 { update_nitrous(&mut mixer, &mut voice, true); }
+    assert_eq!(mixer.plays.len(), 1);
+    assert!(mixer.plays[0].options.looped);
+    assert_eq!(mixer.plays[0].options.tag, TAG_RACE);
+    update_nitrous(&mut mixer, &mut voice, false);
+    assert!(voice.is_none() && mixer.live.is_empty());
+    update_nitrous(&mut mixer, &mut voice, true);
+    assert_eq!(mixer.live.len(), 1);
 }

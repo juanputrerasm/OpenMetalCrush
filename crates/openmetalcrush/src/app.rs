@@ -853,6 +853,14 @@ impl App {
         if self.chat.as_ref().is_some_and(|c| c.typing) {
             return;
         }
+        if alt && !control && !super_key && !shift && name == "KeyJ" && self.net.is_none() && self.shell.settings.physics == omc_rules::settings::Physics::Simulation
+            && !self.watching && self.run.is_some() && self.replay.is_none() {
+            if !repeat {
+                self.shell.settings.wheel_torque_hud = !self.shell.settings.wheel_torque_hud;
+                self.save_settings();
+            }
+            return;
+        }
         // A single-player race's box too (race.js `netChat = soloChat ?? ...`).
         if let Some(chat) = self.chat.as_mut() {
             if b.is("chat", &name) && !repeat && !combination {
@@ -1205,7 +1213,9 @@ impl App {
         omc_render::extensions::party_scene::tint_objects(&mut race.scene, &dressing.tints);
         race.scene.objects.extend(omc_render::extensions::party_scene::board_models(&dressing));
         // "Rich particles" (race_effects, render/scenery.js `particles`): made as the race loads, while the switch is on.
-        let fx_on = visuals.on.particles && !self.fly_by();
+        let custom = race.session.world.crazy;
+        let exhaust = custom.coal || custom.flames;
+        let fx_on = (visuals.on.particles || exhaust) && !self.fly_by();
         // Without it, the game's own puffs, tracks, sparks and drops (render/tire-effects.js without `rich`).
         let classic_on = !visuals.on.particles && !self.fly_by();
         // 4x4 Evolution's tire debris or MTM1's particles (race.js `createEvoParticles`, `createMtm1Particles`), not in a
@@ -1351,6 +1361,9 @@ impl App {
         self.truck_flags = Default::default();
         self.wheels_news = Default::default();
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
+        let diesel_allowed = race.session.world.simulation_setup.is_some_and(|s|s.cheats.diesel) && self.net.is_none() && !self.watching && !self.menu_flow.as_ref().is_some_and(|f| f.demo)
+            && !race.session.evo_vehicle(0)
+            && matches!(race.session.world.physics, omc_sim::session::PhysicsModel::Mtm2 | omc_sim::session::PhysicsModel::Cp4);
         let sim = sim_thread::spawn(race.session);
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
         let damage_key = self.mode.as_ref().is_some_and(|m| m.manifest.damage_key.is_some());
@@ -1368,7 +1381,7 @@ impl App {
             self.bench = Some(Bench::default());
         }
         crate::replay::start_recording(&sim, &self.replay_setup);
-        self.audio.attach(race.sound, &self.shell.settings, self.args.hidden() || self.args.bench.is_some(), self.menu_flow.is_none(), &sim);
+        self.audio.attach(race.sound, &self.shell.settings, self.args.hidden() || self.args.bench.is_some(), self.menu_flow.is_none(), &sim, diesel_allowed);
         if self.shell.ui.is_none() {
             self.shell.attach(&window, &renderer);
         }
@@ -1785,6 +1798,7 @@ impl App {
                     drive_mode: k.drive_mode,
                     auto_stage: k.auto_stage,
                     handbrake: k.handbrake,
+                    nitrous: k.nitrous && self.net.is_none() && !demo,
                 }),
                 joystick: drive.joystick,
                 joystick_handbrake: drive.joystick_handbrake,
@@ -2398,6 +2412,8 @@ impl App {
             gear: watched.map(|t| t.gear).unwrap_or(3),
             instruments_on: self.lamps.get(target).copied().unwrap_or(0) != 0,
             gears: watched.map(|t| t.gears).unwrap_or(3),
+            five_speed: target == 0 && frame.crazy.five_speed,
+            diesel: target == 0 && frame.diesel,
             // The indicator: the player's Evo vehicle's transfer case, shown all along (not with the camera flown free).
             drive: self.shown_transfer.filter(|_| self.player_evo && !(self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by)),
             engine: engine_figures.as_ref(),
@@ -2574,8 +2590,11 @@ impl App {
         let mut chat_settings = self.shell.settings.clone();
         let chat_strings = self.shell.strings();
         let chat_t = |tag: &str, args: &[String]| chat_strings.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        let monitor = frame.wheel_monitor.filter(|_| self.shell.settings.wheel_torque_hud
+            && hide_cursor && !self.watching && net.is_none() && !vr_active);
         let no_hud = omc_render::hud::Hud::default();
         let actions = self.shell.frame_with(&run.window, &mut run.renderer, &mut self.pads, if vr_active { &no_hud } else { &hud }, |ctx| {
+            if let Some(data) = monitor { omc_ui::panels::wheel_monitor::show(ctx, data); }
             if let Some(c) = chat.as_mut() {
                 c.ui(ctx, net.as_ref().map(|n| n.borrow()).as_deref(), &mut chat_settings, &chat_t);
             }
@@ -2630,7 +2649,14 @@ impl App {
             };
             let still = self.paused || self.frozen;
             let fx_dt = if still { 0.0 } else { dt };
-            fx.race_frame(&rf, fx_dt, crate::tire_debris::race_flags(&self.shell.settings), self.terrain.as_ref(), &mut self.hits_seen);
+            fx.exhaust(&rf, fx_dt);
+            let flags = crate::tire_debris::race_flags(&self.shell.settings);
+            if self.classic.is_some() {
+                // The classic tire renderer still owns the wheels. Only tick the exhaust pool.
+                fx.frame(fx_dt, &[], flags, self.terrain.as_ref(), &crate::race_effects::eye_of(rf.camera, rf.aspect));
+            } else {
+                fx.race_frame(&rf, fx_dt, flags, self.terrain.as_ref(), &mut self.hits_seen);
+            }
             // The extension mode's sparks (combat-scene.js `effects.touch`): every hit and a bare axle end dragging.
             for s in self.race_scene.as_ref().map_or(&[][..], |s| &s.sparks) {
                 fx.touch(s.truck, s.pos, s.steps, s.force, s.speed, crate::tire_debris::race_flags(&self.shell.settings), true, self.terrain.as_ref(), &|_, _| None);

@@ -481,7 +481,7 @@ fn snapshot(s: &Mtm2TruckState, heli: Option<HeliVisual>) -> Snapshot {
         speed: hypot3(s.bvel[0], s.bvel[1], s.bvel[2]),
         forward: s.bvel[2],
         gear: s.controls.gear,
-        gears: 3,
+        gears: if s.controls.crazy.five_speed { 5 } else { 3 },
         transfer: None,
         rpm: s.rpm,
         throttle: s.controls.throttle,
@@ -502,6 +502,19 @@ fn truck_snapshot(t: &Truck) -> Snapshot {
         TruckModel::Evo(p) => {
             snap.gears = max(1.0, p.params.evo.spec.max_gear - 3.0) as i32;
             snap.transfer = Some(p.state.transfer);
+            if t.params.independent {
+                // The renderer accepts one pose per axle. Fit it through the
+                // two solved hub heights without feeding it back into contacts.
+                for a in 0..2 {
+                    let i=2*a;
+                    let hubs=&t.params.hubs;
+                    let width=hubs[i][0]-hubs[i+1][0];
+                    if width.abs()<1e-6 {continue;}
+                    let y=|j:usize|hubs[j][1]+t.state.tires[j].compression;
+                    let slope=((y(i)-y(i+1))/width).clamp(-1.,1.);
+                    snap.axles[a]=(slope.asin(),y(i)-hubs[i][0]*slope);
+                }
+            }
         }
         TruckModel::Cpr(p) => snap.gears = p.params.cpr.gears.len() as i32,
         TruckModel::Mtm2 => {}
@@ -744,6 +757,7 @@ pub struct Keys {
     pub drive_mode: bool,
     pub auto_stage: bool,
     pub handbrake: bool,
+    pub nitrous: bool,
 }
 
 /// Slew mode's movement keys (MONSTER_EXE_ANALYSIS.md 15).
@@ -891,6 +905,7 @@ pub struct TreeHit {
 
 /// One truck of the session.
 pub struct Truck {
+    pub collision_mass_slug: f64,
     pub state: Mtm2TruckState,
     pub params: Mtm2TruckParams,
     /// 4x4 Evolution's or CPR's model, where it steps the truck.
@@ -1139,6 +1154,9 @@ pub struct World {
     pub world_ft: f64,
     pub rules: Mtm2Rules,
     pub physics: PhysicsModel,
+    pub crazy: CrazyOptions,
+    pub mtm_handbrake: bool,
+    pub simulation_setup: Option<omc_rules::settings::SimSetup>,
     /// 4x4 Evolution's rules under its physics (`rules` is their `base`).
     pub evo_rules: Option<EvoRules>,
     /// The CPR Skill Level's aids for the player (Options, Advanced; game/cpr-driver.js `cprAids`).
@@ -2035,11 +2053,24 @@ impl Session {
         let all_ramps: Vec<SimRamp> = init.ramps.iter().filter_map(|r| create_ramp(&r.src, r.bounds.as_ref())).collect();
         ground.terrain_ground_mut().ramps.clear();
 
+        let eligible=init.net.is_none() && init.trucks.first().is_some_and(|t| {
+            !t.remote && !t.autopilot && !t.truck.cpr && match &t.truck.evo {
+                None => matches!(init.rules.as_deref(), Some("mtm2"|"omtm2"|"cp4")),
+                Some(e) => physics==PhysicsModel::Evo && e.redline>800. && e.final_drive>0.
+                    && e.axle_ratio>0. && e.max_gear>=4. && e.max_gear<=e.gear_ratios.len() as f64
+                    && e.gear_ratios[3..e.max_gear as usize].iter().all(|&g| g>0.)
+                    && e.torque_table.iter().any(|&t|t>0.) && e.inertia.iter().all(|&x|x>0.)
+            }
+        });
+        let simulation_setup=init.simulation_setup.filter(|_|eligible).map(|mut x|{if physics==PhysicsModel::Evo {x.cheats.diesel=false; x.cheats.five_speed=false;} x.power=omc_rules::settings::SimSetup::default().power;x.bounded()});
         let mut world = World {
             world_cells,
             world_ft,
             rules,
             physics,
+            simulation_setup,
+            crazy: simulation_setup.map(|cfg|cfg.cheats.effects()).unwrap_or(CrazyOptions{nos:false,..Default::default()}),
+            mtm_handbrake: simulation_setup.is_some() && init.mtm_handbrake.unwrap_or(false),
             evo_rules,
             cpr_player_aids: cpr_aids(init.cpr_skill.as_deref()),
             truck_scale: init.truck_scale.unwrap_or(1.0),
@@ -2795,7 +2826,31 @@ fn create_truck(
         let cpu_sonic_pro = spec.autopilot && difficulty == difficulty::PROFESSIONAL && world.sonic_track;
         let evo_spec = match &spec.truck.evo {
             // The player's Garage settings for an Evo vehicle (EVO2_PHYSICS.md 2.2; `setup.evo`).
-            Some(e) => evo::apply_evo_garage(e, own.evo.as_ref().map(|g| &g.garage), rules.default_cg_z),
+            Some(e) => {
+                let mut garage=own.evo.as_ref().map(|g|g.garage.clone());
+                if i==0 && world.simulation_setup.is_some() {
+                    if let Some(g)=&mut garage {g.torque_split=None;}
+                }
+                let mut tuned=evo::apply_evo_garage(e,garage.as_ref(),rules.default_cg_z);
+                if i==0 && world.simulation_setup.is_some() && e.correctable_2wd && !init.sim_original_rwd {
+                    tuned.torque_pct=[1.,0.];
+                }
+                if i==0 && world.simulation_setup.is_some() && garage.as_ref().and_then(|g|g.springs).is_none()
+                    && e.spring_rate.iter().all(|x|x.is_finite() && *x>0.) {
+                    tuned.spring_rate=e.spring_rate;
+                    tuned.damping=e.damping;
+                    // Use the loaded hub height in the CG calculation even
+                    // when using file springs. No change to the file rates.
+                    let span=e.wheel_anchors[0][2]-e.wheel_anchors[2][2];
+                    let z=rules.default_cg_z+e.cg_modifier[2];
+                    if span>0. {
+                        let front=((z-e.wheel_anchors[2][2])/span).clamp(0.,1.);
+                        let weight=e.dry_weight_lb+e.fuel_weight_lb+e.axle_weight_lb.iter().sum::<f64>();
+                        tuned.sag_ft=Some((weight*front*0.5/e.spring_rate[0]).min(e.max_compr[0]));
+                    }
+                }
+                tuned
+            },
             None => evo::evo_spec_from_mtm2(&evo::Mtm2SpecInput {
                 wheel_anchors: spec.truck.spec.anchors.clone(),
                 scrape_points: spec.truck.spec.scrape_points.clone(),
@@ -2813,13 +2868,30 @@ fn create_truck(
             &evo_spec,
             rules,
             &evo::EvoGeometry {
-                tire_radius_ft: Some(tire.radius_ft.unwrap_or(TRUCK.tire_radius_ft)),
-                tire_width_ft: Some(tire.width_ft.unwrap_or(TRUCK.tire_width_ft)),
+                tire_radius_ft: Some(tire.radius_ft.unwrap_or(if is_evo && i==0 && world.simulation_setup.is_some(){1.5}else{TRUCK.tire_radius_ft})),
+                tire_width_ft: Some(tire.width_ft.unwrap_or(if is_evo && i==0 && world.simulation_setup.is_some(){1.0}else{TRUCK.tire_width_ft})),
             },
             &evo::EvoSetup { difficulty: Some(difficulty), cpu: Some(spec.autopilot), auto_shift: setup.auto_shift, tread: Some(tread), ..Default::default() },
         );
+        if i==0 && world.simulation_setup.is_some() {
+            let b=&mut p.base;
+            b.independent=evo_spec.independent_crossover;
+            let span=b.front_axle_z-b.rear_axle_z;
+            let front=if span>0. {(b.cg_offset[2]-b.rear_axle_z)/span} else {0.5};
+            // Estimate corner mass from static axle load. The solver integrates
+            // the complete vehicle as one body, including the two axle masses.
+            for (a,share) in [front,1.-front].into_iter().enumerate() {
+                let fraction=0.5*share.clamp(0.05,0.95);
+                let corner=b.mass_slug*fraction;
+                b.damper[a]=2.*0.47*(b.spring[a]*corner).sqrt();
+            }
+        }
         crate::truck_scale::scale_evo(&mut p, world.truck_scale);
-        let st = evo::create_evo_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
+        let mut st = evo::create_evo_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
+        if i==0 && world.simulation_setup.is_some() {
+            let modes=omc_rules::settings::sim_modes(&p.evo.spec);
+            st.evo.transfer=init.sim_transfer.filter(|m|modes.contains(m)).unwrap_or(modes[0]);
+        }
         let part = EvoPart { safe: st.evo.clone(), state: st.evo, params: p };
         (part.params.base.clone(), st.base, TruckModel::Evo(Box::new(part)))
     } else {
@@ -2834,6 +2906,29 @@ fn create_truck(
             // So does a 4x4 Evolution vehicle at 4x42.exe's (OMC only: docs/OPENMTM2_BUGS.md).
             let g = Mtm2TruckGeometry { wheel_anchors: Some(cpr_anchors::cpr_anchors_for_sag(&rest, params.sag_ft)), ..geometry };
             params = create_truck_params(&g, &setup);
+        }
+        if let Some(cfg) = world.simulation_setup.filter(|_| i == 0) {
+            // Simulation uses the actual axle spacing. Stock MTM shortens the
+            // physics wheelbase to 11.6 ft while retaining the drawn positions.
+            let mut hubs = params.draw_hubs;
+            if !hubs.iter().flatten().all(|x| x.is_finite())
+                || hubs[..2].iter().any(|a| a[2] <= 0.)
+                || hubs[2..].iter().any(|a| a[2] >= 0.)
+                || hubs[0][0] <= hubs[1][0] || hubs[2][0] <= hubs[3][0] {
+                hubs = default_wheel_anchors();
+            }
+            params.hubs = hubs;
+            params.draw_hubs = hubs;
+            params.front_axle_z = (hubs[0][2] + hubs[1][2]) * 0.5;
+            params.rear_axle_z = (hubs[2][2] + hubs[3][2]) * 0.5;
+            let rates = suspension_rates(params.front_axle_z, params.rear_axle_z,
+                params.weight_lb, setup.suspension.unwrap_or(0));
+            params.spring = rates.spring;
+            params.damper = rates.damper;
+            cfg.configure(&mut params);
+            let valid = |v: &f64| v.is_finite() && *v > 0.;
+            params.tire_radius_ft = tire.radius_ft.filter(valid).unwrap_or(3.);
+            params.tire_width_ft = tire.width_ft.filter(valid).unwrap_or(41.625/12.);
         }
         crate::truck_scale::scale_params(&mut params, world.truck_scale);
         let state = create_truck_state(&spec.start.pos, heading, gear::FIRST, Some(&params));
@@ -2876,7 +2971,19 @@ fn create_truck(
     let ai_speed = if autopilot && i > 0 { cpu_ai_speed } else { None };
     let radius = truck_radius(&params);
     let safe = Box::new((state.clone(), None));
+    // Only the local drivetrain is replaced. Give each AI proxy its own
+    // loaded mass for Simulation contacts regardless of the race engine.
+    let collision_mass_slug = if world.simulation_setup.is_some() && i!=0 && !spec.truck.cpr {
+        match &spec.truck.evo {
+            Some(e) => {
+                let lb=e.dry_weight_lb+e.fuel_weight_lb+e.axle_weight_lb.iter().sum::<f64>();
+                if lb.is_finite() && lb>0. {lb/32.174} else {params.mass_slug}
+            }
+            None => 12000.*INV_G,
+        }
+    } else {params.mass_slug};
     Ok(Truck {
+        collision_mass_slug,
         previous: snapshot(&state, None),
         state,
         params,
@@ -3504,6 +3611,8 @@ impl Session {
             self.race_step();
         }
         let go = self.race.as_ref().map_or(true, race_started);
+        if !go || self.trucks.first().is_none_or(|t| t.autopilot || t.remote) {
+        }
         // CP4's keyframed models move one tick on before the tick's physics, while the race runs (20.3).
         if self.kf_any && self.kf_calls == 0 && go {
             self.pose_keyframed(self.kf_clock + KF_TICK);
@@ -4079,23 +4188,35 @@ impl Session {
         if let Some(j) = joystick {
             apply_joystick(&mut t.state.controls, j, &ctx);
         }
-        if w.cp4_rules_055.low_speed_neutral && matches!(t.model, TruckModel::Mtm2) {
+        if w.cp4_rules_055.low_speed_neutral && w.simulation_setup.is_some() {
+            let automatic=t.params.auto_shift && !t.state.controls.auto_override;
+            crate::cp4_shift::refuse_fast_neutral(&mut t.state.controls,automatic,t.state.bvel[2]);
+        } else if w.cp4_rules_055.low_speed_neutral && matches!(t.model, TruckModel::Mtm2) {
             crate::cp4_shift::refuse_fast_neutral(&mut t.state.controls, t.params.auto_shift, t.state.bvel[2]);
         }
-        // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
-        // under MTM physics the rear brakes locked.
+        // Optional MTM-family handbrake in Simulation. Native EVO behavior is independent.
+        let handbrake = self.keys.handbrake || joystick_handbrake;
+        t.state.controls.nitrous = w.crazy.nos && self.keys.nitrous && go && w.simulation_setup.is_some()
+            && !self.keys.brake && !handbrake
+            && w.network_drivers == 0.0 && t.human && !t.remote && !t.autopilot;
+        t.state.controls.handbrake = handbrake && go && w.mtm_handbrake && local_mtm_driver(w, t, 0)
+            && matches!(&t.model, TruckModel::Mtm2);
         if t.evo_vehicle {
-            let handbrake = self.keys.handbrake || joystick_handbrake;
             match &mut t.model {
                 TruckModel::Evo(p) => p.state.handbrake = handbrake,
-                _ if handbrake => t.state.controls.brake_rear = 1.0,
+                // Preserve upstream's rear service-brake behavior when the optional MTM lock is off.
+                _ if handbrake && !t.state.controls.handbrake => t.state.controls.brake_rear = 1.0,
                 _ => {}
             }
         }
         // The Drive Mode key (0x489a90): the transfer case 2WD, 4WD High, 4WD Low and round, under Evo physics; a
         // vehicle without four-wheel drive (drive_type 0) stays in 2WD.
         if let (true, TruckModel::Evo(p)) = (self.keys.drive_mode, &mut t.model) {
-            p.state.transfer = if p.params.evo.spec.drive_type == 0.0 { 0 } else { (p.state.transfer + 1) % 3 };
+            p.state.transfer = if w.simulation_setup.is_some() {
+                let modes=omc_rules::settings::sim_modes(&p.params.evo.spec);
+                let next=modes.iter().position(|m|*m==p.state.transfer).map_or(0,|i|i+1);
+                modes[next % modes.len()]
+            } else if p.params.evo.spec.drive_type == 0.0 { 0 } else { (p.state.transfer + 1) % 3 };
         }
         if t.cpr_driver.is_some() && go {
             // The CPR aids (CPR_PHYSICS.md 14.3): the autopilot's pedals and a window on the wheel; speed control
@@ -4753,6 +4874,20 @@ impl Session {
             v6_world: w.v6_world,
             dry_on_objects: true,
         };
+        let custom = local_mtm_driver(w, t, i);
+        let player_sim=i==0 && w.simulation_setup.is_some() && t.human && !t.remote
+            && !t.autopilot && !w.online && w.network_drivers==0.;
+        t.state.controls.crazy=if player_sim {w.crazy} else {CrazyOptions{nos:false,..Default::default()}};
+        let c=&mut t.state.controls;
+        if c.nitrous {
+            let limit=match &t.model {
+                TruckModel::Evo(e)=>e.params.evo.spec.redline,
+                _=>w.simulation_setup.map_or(0.,|cfg|cfg.cheats.redline()),
+            };
+            c.nitrous=player_sim && w.crazy.nos && t.state.heli_timer<=0. && t.state.bvel[2]>= -1.
+                && c.gear>=gear::FIRST && c.throttle>0. && c.brake_front==0. && c.brake_rear==0.
+                && t.state.tires.iter().any(|wheel|wheel.on_ground) && t.state.rpm<limit;
+        }
         match &mut t.model {
             TruckModel::Cpr(p) => {
                 let mut s = CprTruckState { base: t.state.clone(), cpr: p.state.clone() };
@@ -4763,7 +4898,11 @@ impl Session {
             TruckModel::Evo(p) => {
                 let flying = t.state.heli_timer > 0.0;
                 let mut s = EvoTruckState { base: t.state.clone(), evo: p.state.clone() };
-                evo::step_evo_truck(&mut s, &p.params, &ctx, dt);
+                if i==0 && w.simulation_setup.is_some() && t.human && !t.remote && !t.autopilot {
+                    truck::simulation_step::step_sim_evo(&mut s.base,&p.params,&mut s.evo,w.simulation_setup.as_ref().unwrap(),&ctx,dt);
+                } else {
+                    evo::step_evo_truck(&mut s, &p.params, &ctx, dt);
+                }
                 t.state = s.base;
                 p.state = s.evo;
                 if !flying && w.ground.evo_mesh().is_some() {
@@ -4772,7 +4911,21 @@ impl Session {
                 }
             }
             TruckModel::Mtm2 => {
-                step_truck(&mut t.state, &t.params, &ctx, dt);
+                let mtm = matches!(w.physics, PhysicsModel::Mtm2 | PhysicsModel::Cp4);
+                let sim=w.simulation_setup.filter(|_|custom);
+                t.state.controls.simulation_drivetrain = sim.is_some();
+                if !mtm || !t.human || t.remote || t.autopilot || t.state.heli_timer > 0.0 {
+                    t.state.controls.nitrous = false;
+                }
+                if !custom || !w.mtm_handbrake {
+                    t.state.controls.handbrake = false;
+                }
+                if let Some(cfg)=sim {
+                    truck::simulation_step::step_simulation(&mut t.state,&t.params,&ctx,dt,&cfg);
+                } else {
+                    t.state.wheel_torque=None;
+                    step_truck(&mut t.state,&t.params,&ctx,dt);
+                }
             }
         }
         if w.tri_meshes.is_some() {
@@ -5379,7 +5532,14 @@ impl Session {
                 };
                 // How fast they close on each other, along the line between them, before the pair's response.
                 let closing = closing_speed_of(&a.state, &b.state);
-                let met = collide_trucks(TruckBody { s: &mut a.state, p: &a.params }, TruckBody { s: &mut b.state, p: &b.params }, dt, &self.world.rules, world_ft);
+                let (met,sim_force) = if self.world.simulation_setup.is_some() {
+                    let (hit,j)=collide::truck_truck::simulation_pair(
+                        TruckBody{s:&mut a.state,p:&a.params},TruckBody{s:&mut b.state,p:&b.params},
+                        [a.collision_mass_slug,b.collision_mass_slug],&self.world.rules,world_ft);
+                    (hit,j/dt)
+                } else {
+                    (collide_trucks(TruckBody { s: &mut a.state, p: &a.params }, TruckBody { s: &mut b.state, p: &b.params }, dt, &self.world.rules, world_ft),0.)
+                };
                 if let Some((bf, bm)) = copy_before {
                     let d = hypot3(a.state.pos[0] - b.state.pos[0], a.state.pos[1] - b.state.pos[1], a.state.pos[2] - b.state.pos[2]);
                     if d < truck_radius(&a.params) + truck_radius(&b.params) {
@@ -5398,7 +5558,7 @@ impl Session {
                 }
                 // A hull against a hull: the pair's forces changed. Remember the hardest hit and where the trucks met.
                 let f = a.state.ext_force;
-                let force = hypot3(f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]);
+                let force = sim_force + hypot3(f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]);
                 if force > 0.0 {
                     let (la, lb) = (a.lane, b.lane);
                     let key = i * 4096 + j;
@@ -7344,7 +7504,10 @@ mod heli_drop_tests {
             }
         }
         assert!(crossed);
-        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 300.0]);
+        let [x, y, z] = s.trucks[0].state.pos;
+        assert_eq!([x, z], [700.0, 300.0]);
+        // Integrating the descent can leave the height a couple of ULPs above the preview.
+        assert!((y - 108.0).abs() <= 4.0 * f64::EPSILON * 108.0, "drop height {y}");
     }
 
     #[test]
@@ -7406,5 +7569,37 @@ mod heli_drop_tests {
         let mut beside = [2.0, 40.0, 20.0];
         raise_heli_drop(&mut beside, &deck, 8192.0);
         assert_eq!(beside[1], 40.0);
+    }
+}
+
+// Vehicle and physics determine eligibility independently of the track archive.
+fn local_mtm_driver(w: &World, t: &Truck, i: usize) -> bool {
+    i == 0 && t.human && !t.remote && !t.autopilot && !t.evo_vehicle
+        && !w.online && w.network_drivers == 0.0 && matches!(w.physics, PhysicsModel::Mtm2 | PhysicsModel::Cp4)
+}
+
+#[cfg(test)]
+#[test]
+fn optional_mtm_controls_stay_local_and_offline() {
+    for rules in ["mtm2", "cp4"] {
+        for (net, evo) in [(false,false),(true,false),(false,true),(true,true)] {
+            let mut init: crate::init::SessionInit = serde_json::from_value(serde_json::json!({
+                "rules":rules,"heights":vec![50u8;65536],"clr":vec![0u16;65536],"textureValues":vec![0i32;64],
+                "weather":0,"difficulty":1,"trucks":[{"truck":{},"start":{"pos":[500,110,500],"heading":0},"autopilot":false}]
+            })).unwrap();
+            init.mtm_handbrake = Some(true);
+            init.simulation_setup=Some(Default::default());
+            if net { init.net = Some(crate::init::NetInit {policy:Some("cp4".into()),authority:None}); }
+            let mut s = Session::new(init).unwrap();
+            s.trucks[0].evo_vehicle = evo;
+            s.keys.handbrake = true;
+            s.drive_player(None, false, true);
+            let allowed = !net && !evo;
+            assert_eq!(s.trucks[0].state.controls.handbrake, allowed);
+            if evo { assert_eq!(s.trucks[0].state.controls.brake_rear, 1.); }
+            s.step_truck_physics(0);
+            assert_eq!(s.trucks[0].state.controls.simulation_drivetrain, allowed);
+            assert!(!local_mtm_driver(&s.world, &s.trucks[0], 1));
+        }
     }
 }

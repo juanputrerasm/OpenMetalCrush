@@ -246,6 +246,7 @@ pub fn create_cpr_params(spec: &CprSpec, tire: &TireSizeInput, setup: &CprCarSet
     let aids = setup.aids.unwrap_or_default();
     CprTruckParams {
         base: Mtm2TruckParams {
+            independent:false,
             body_weight_lb: w_lb,
             axle_weight_lb: 0.0,
             weight_lb: w_lb,

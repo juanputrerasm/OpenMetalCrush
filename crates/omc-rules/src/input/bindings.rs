@@ -48,6 +48,7 @@ pub const ACTIONS: &[Action] = &[
     a("shiftDown", "Shift Down", Driving),
     a("handbrake", "Emergency Brake", Driving),
     a("driveMode", "Drive Mode", Driving),
+    a("nitrous", "NOS Boost (Hold)", Driving),
 
     a("viewLeft", "Camera Left", Camera),
     a("viewRight", "Camera Right", Camera),
@@ -95,6 +96,7 @@ pub fn default_keys(id: &str) -> &'static [&'static str] {
         "shiftUp" => &["KeyQ", "PageUp"],
         "shiftDown" => &["KeyZ", "PageDown"],
         "handbrake" => &["KeyB"],
+        "nitrous" => &["KeyE"],
         "driveMode" => &["KeyR"],
         "helicopter" => &["KeyH"],
         // The game's own key is S, which is Brake here (WASD).
@@ -190,7 +192,7 @@ pub fn merge_bindings(saved: Option<&BTreeMap<String, Vec<String>>>) -> Bindings
         }
     }
     // New default keys must not steal a player's existing custom binding.
-    for id in ["viewForward", "viewBackward", "zoomIn", "zoomOut"] {
+    for id in ["nitrous", "viewForward", "viewBackward", "zoomIn", "zoomOut"] {
         if saved.is_none_or(|s| !s.contains_key(id)) {
             let available: Vec<String> = merged[id].iter().filter(|key| {
                 !merged.iter().any(|(&other, keys)| other != id && keys.contains(key))
@@ -358,10 +360,10 @@ mod tests {
     #[test]
     fn shift_up_and_down_share_a_row_on_both_pages() {
         let keyboard: Vec<_> = ACTIONS.iter().filter(|a| a.group == Driving).map(|a| a.id).collect();
-        assert_eq!(keyboard, ["accelerate", "brake", "left", "right", "shiftUp", "shiftDown", "handbrake", "driveMode"]);
+        assert_eq!(keyboard, ["accelerate", "brake", "left", "right", "shiftUp", "shiftDown", "handbrake", "driveMode", "nitrous"]);
         let pad_ids = super::super::pad_bindings::pad_actions();
         let gamepad: Vec<_> = pad_ids.into_iter().filter(|id| keyboard.contains(id)).collect();
-        assert_eq!(gamepad, ["shiftUp", "shiftDown", "handbrake", "driveMode"]);
+        assert_eq!(gamepad, ["shiftUp", "shiftDown", "handbrake", "driveMode", "nitrous"]);
     }
 
     #[test]

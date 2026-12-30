@@ -6,7 +6,7 @@
 //! own `.gar` files to load and save through the desktop's file dialogs.
 
 use super::Screen;
-use crate::bitmap::context::MenuContext;
+use crate::bitmap::context::{MenuContext,VehicleSheet};
 use crate::bitmap::draw::Image;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, stage_label, BarAction, FrameSpec};
@@ -34,7 +34,12 @@ fn vehicle_game(file: Option<&str>) -> Option<String> {
     matches!(g.as_str(), "EVO1" | "EVO2" | "CPR").then_some(g)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GaragePage { Tuning, Specs, Cheats }
+
 pub struct Garage {
+    sheet:Option<(String,VehicleSheet)>,
+    page: GaragePage,
     game: Option<String>,
     /// The vehicle's game as Driver Check-in names it ("MTM2", "MTM1", "EVO2", "CPR"...), for the modern header.
     kind: String,
@@ -47,7 +52,7 @@ impl Garage {
         let file = ctx.player_truck();
         let game = vehicle_game(file.as_deref());
         let kind = file.as_deref().and_then(|f| ctx.catalog.truck(f)).map(super::drivers::truck_kind).or_else(|| game.clone()).unwrap_or_else(|| "MTM2".into());
-        Garage { game, kind }
+        Garage { game, kind, page:GaragePage::Tuning,sheet:None }
     }
 }
 
@@ -137,8 +142,313 @@ fn physics_id(ctx: &MenuContext) -> String {
     serde_json::to_value(ctx.data.settings.physics).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
 }
 
+// Draw the return arrow in stage pixels so it works with either bitmap font.
+fn restore(ui:&mut Ui,key:&str,x:f32,y:f32,changed:bool)->bool {
+    let style=if changed {ButtonStyle::Primary} else {ButtonStyle::Normal};
+    let hit=ui.button(&format!("restore.{key}"),[x,y,21.,20.],"",style,changed);
+    let ink=if changed {[35,24,5,255]} else {[100,107,113,255]};
+    ui.fill([x+5.,y+7.,11.,2.],ink);
+    ui.fill([x+15.,y+8.,2.,7.],ink);
+    ui.fill([x+8.,y+14.,8.,2.],ink);
+    for i in 0..5 {
+        let j=i as f32;
+        ui.fill([x+4.+j,y+7.-j,1.,2.+2.*j],ink);
+    }
+    hit
+}
+fn reset_num(ui:&mut Ui,key:&str,x:f32,y:f32,value:&mut f64,base:f64) {
+    let changed=(*value-base).abs()>1e-7;
+    if restore(ui,key,x,y,changed) || !changed {*value=base;}
+}
+
+// Simulation tuning uses the same modern stage in either skin.
+// The classic bitmap has a permanent transfer-gear label.
+fn simulation_garage(ui: &mut Ui, ctx: &mut MenuContext, page:&mut GaragePage,sheet:&VehicleSheet) -> Nav {
+    use omc_rules::settings::Differential;
+    let out = frame(ui, ctx, &FrameSpec { title: "Garage", current: Some(BarAction::Garage), ..Default::default() });
+    if let Some(a) = out.action { return Nav::Bar(a); }
+    let id=ctx.player_truck().unwrap_or_default();
+    let title=ctx.catalog.truck(&id).map(|t|t.name.clone()).unwrap_or_else(||id.clone());
+    let evo=matches!(vehicle_game(Some(&id)).as_deref(),Some("EVO1"|"EVO2"));
+    let mut tune_data=ctx.data.settings.vehicle_tune(&id);
+    let original=tune_data.clone();
+    let base_tune=omc_rules::settings::VehicleTune::default();
+    let stock=base_tune.mtm;
+    let mut cfg=tune_data.mtm.bounded();
+    let mut tire=tune_data.garage.tire_cut.min(2) as usize;
+    let mut spring=tune_data.garage.suspension.min(2) as usize;
+    ui.panel([20.,58.,600.,342.]);
+    ui.text_in(FontKind::PxBold(13),[30.,61.,292.,27.],&title,colors::GOLD,Align::Left);
+    let info=|key:&str|sheet.rows.iter().find(|v|v.0==key).map_or("-",|v|v.1.as_str());
+    let mut active = cfg.cheats;
+    if evo {
+        active.diesel = false;
+        active.five_speed = false;
+    }
+    let modified = active != stock.cheats;
+    for (tab, key, label, x) in [
+        (GaragePage::Tuning, "sim.tune", "Tuning", 330.),
+        (GaragePage::Specs, "sim.specs", "Specs", 426.),
+        (GaragePage::Cheats, "sim.cheats", "Cheats", 522.),
+    ] {
+        let style=ButtonStyle::GarageTab {
+            selected: *page == tab,
+            modified: tab == GaragePage::Cheats && modified,
+        };
+        if ui.button(key,[x,62.,88.,25.],label,style,true) {
+            *page=tab;
+        }
+    }
+    if *page==GaragePage::Specs {
+        let mut rows=sheet.rows.clone();
+        if sheet.correctable && !tune_data.original_rwd {
+            for (k,v) in &mut rows {
+                if k=="Drive" {*v="FWD (corrected)".into();}
+                if k=="Front / rear" {*v="100% / 0%".into();}
+            }
+        }
+        for (col,label) in ["CHASSIS","POWERTRAIN"].iter().enumerate(){
+            let x=30.+col as f32*294.;
+            ui.section_box([x,94.,286.,258.]);
+            ui.text(FontKind::Label,x+9.,101.,label,colors::GOLD);
+            for (i,(name,value)) in rows.iter().skip(col*10).take(10).enumerate() {
+                let y=122.+i as f32*22.;
+                ui.text_in(FontKind::Px(12),[x+9.,y,119.,20.],name,colors::MUTED,Align::Left);
+                ui.text_in(FontKind::PxBold(12),[x+129.,y,148.,20.],value,colors::WHITE,Align::Right);
+            }
+        }
+        let note=if rows.is_empty(){"Vehicle data unavailable"}else{"Base specs before tuning   /   Tire sizes from models   /   LSD = limited slip"};
+        ui.text_in(FontKind::Px(11),[30.,355.,578.,24.],note,colors::MUTED,Align::Left);
+        return Nav::Stay;
+    }
+    if *page==GaragePage::Cheats {
+        let c=&mut cfg.cheats;
+        ui.section_box([30.,95.,286.,245.]);
+        ui.section_box([324.,95.,286.,245.]);
+        ui.text(FontKind::Label,43.,106.,"POWERTRAIN",colors::GOLD);
+        ui.text(FontKind::Label,337.,106.,"BOOST & EXHAUST",colors::GOLD);
+        if !evo {
+            let mut engine=c.diesel as usize;
+            ui.select("sim.engine",[43.,135.,232.,25.],&["Gas V8 (default)","6.6 L V8 diesel"].map(String::from),&mut engine,true);
+            c.diesel=engine==1;
+            if restore(ui,"engine",282.,137.,c.diesel) {c.diesel=false;}
+            let mut gears=c.five_speed as usize;
+            ui.select("sim.gears",[43.,169.,232.,25.],&["3-speed (default)","5-speed"].map(String::from),&mut gears,true);
+            c.five_speed=gears==1;
+            if restore(ui,"gears",282.,171.,c.five_speed) {c.five_speed=false;}
+        } else {
+            c.diesel=false;
+            c.five_speed=false;
+            ui.text_in(FontKind::Body,[43.,135.,232.,25.],"Original EVO engine",colors::WHITE,Align::Left);
+        }
+        let spec=if c.diesel {"2,000 lb-ft   /   5,200 rpm limit".into()}
+            else {format!("{}   /   {}",info("Peak torque"),info("Redline"))};
+        if evo {ui.text_in(FontKind::Px(11),[43.,169.,260.,20.],info("Transmission"),colors::MUTED,Align::Left);}
+        ui.text(FontKind::Label,43.,201.,"Engine power",colors::TEXT);
+        ui.slider("sim.power",[43.,220.,204.,23.],50.,150.,1.,&mut c.power_pct,true);
+        ui.text_in(FontKind::PxBold(13),[245.,199.,58.,21.],&format!("{:.0}%",c.power_pct),colors::WHITE,Align::Right);
+        reset_num(ui,"power",282.,222.,&mut c.power_pct,100.);
+        for (x,label) in [(43.,"50%"),(127.,"100%"),(210.,"150%")] {
+            ui.text(FontKind::Px(10),x,245.,label,colors::MUTED);
+        }
+        let base=if c.diesel {Some(1200.)} else {info("Engine power").split_whitespace().next().and_then(|v|v.parse::<f64>().ok())};
+        if let Some(hp)=base {
+            ui.text_in(FontKind::PxBold(13),[43.,270.,260.,23.],&format!("{:.0} hp before boost",hp*c.power_pct/100.),colors::WHITE,Align::Left);
+        }
+        ui.text(FontKind::Px(11),43.,305.,&spec,colors::MUTED);
+        for (key,y,label,value,hint) in [
+            ("blower",131.,"Supercharger",&mut c.supercharger,"Boost and whine build with RPM."),
+            ("nos",181.,"NOS",&mut c.nos,"Hold NOS Boost while accelerating."),
+            ("coal",231.,"Black smoke",&mut c.coal,"Heavy throttle produces black smoke."),
+            ("flames",281.,"Exhaust flames",&mut c.flames,"Flames on gear changes and NOS.") ] {
+            ui.checkbox(&format!("sim.{key}"),[337.,y,225.,23.],label,value,true);
+            if restore(ui,key,578.,y+1.,*value) {*value=false;}
+            ui.text(FontKind::Px(11),339.,y+24.,hint,colors::MUTED);
+        }
+        ui.text_in(FontKind::Px(11),[32.,361.,422.,28.],"Saved for this vehicle only. Boost stacks up to +80%.",colors::MUTED,Align::Left);
+        if ui.button("sim.cheatreset",[465.,361.,145.,28.],"Reset cheats",ButtonStyle::Normal,*c!=stock.cheats) {*c=Default::default();}
+        tune_data.mtm=cfg;
+        if tune_data!=original {
+            ctx.data.settings.save_vehicle_tune(&id,tune_data);
+            ctx.data.dirty.settings=true;
+        }
+        return Nav::Stay;
+    }
+    let reset=ui.button("sim.reset",[465.,361.,145.,28.],"Reset vehicle",ButtonStyle::Normal,original!=base_tune);
+    let drive=if sheet.correctable && !tune_data.original_rwd {"FWD"} else {info("Drive")};
+    let engine=if cfg.cheats.diesel && !evo {"6.6 L diesel"} else {info("Engine power")};
+    let summary=format!("{}   /   {}   /   {}",drive,engine,if !evo && cfg.cheats.five_speed {"5-speed"} else {info("Transmission")});
+    ui.section_box([30.,92.,282.,257.]);
+    ui.section_box([322.,92.,288.,257.]);
+    ui.text(FontKind::Label,40.,100.,"POWERTRAIN & CHASSIS",colors::GOLD);
+    ui.text(FontKind::Label,332.,100.,"DIFFERENTIALS",colors::GOLD);
+    fn tune(ui:&mut Ui, y:f32, name:&str, value:&mut f64, base:f64, min:f64,max:f64,step:f64,unit:&str) {
+        ui.text_in(FontKind::Small,[38.,y,92.,23.],name,colors::TEXT,Align::Left);
+        ui.slider(&format!("sim.{name}"),[131.,y,84.,23.],min,max,step,value,true);
+        reset_num(ui,name,284.,y+1.,value,base);
+        let read=match unit {
+            "ratio"=>format!("{:.2}:1",*value),
+            "damping"=>format!("{:.0}%",*value*100.),
+            _=>format!("{:.0}{unit}",*value),
+        };
+        ui.text_in(FontKind::PxBold(11),[216.,y,65.,23.],&read,colors::WHITE,Align::Right);
+    }
+    ui.text_in(FontKind::Body,[38.,121.,264.,23.],&summary,colors::WHITE,Align::Left);
+    if evo {
+        let note=if sheet.correctable {
+            if tune_data.original_rwd {"Original EVO drive selected. Real 2WD is FWD."}
+            else {"Corrected to FWD. EVO specifies RWD."}
+        } else if sheet.modes.len()>1 {"Drive Mode switches ranges during a race."}
+        else {"Fixed drive configuration"};
+        ui.text_in(FontKind::Px(11),[38.,141.,265.,17.],note,colors::MUTED,Align::Left);
+        ui.text_in(FontKind::Small,[38.,160.,91.,22.],"Drive mode",colors::TEXT,Align::Left);
+        if sheet.correctable {
+            let mut idx=tune_data.original_rwd as usize;
+            if ui.select("sim.drive",[131.,160.,147.,22.],&["FWD (corrected)","RWD (EVO)"].map(String::from),&mut idx,true) {
+                tune_data.original_rwd=idx==1;
+            }
+            if restore(ui,"drive",284.,161.,tune_data.original_rwd) {tune_data.original_rwd=false;}
+        } else if !sheet.modes.is_empty() {
+            let labels:Vec<_>=sheet.modes.iter().map(|m|m.1.clone()).collect();
+            let mut idx=sheet.modes.iter().position(|m|Some(m.0)==tune_data.transfer).unwrap_or(0);
+            if ui.select("sim.mode",[131.,160.,147.,22.],&labels,&mut idx,labels.len()>1) {
+                tune_data.transfer=(idx!=0).then_some(sheet.modes[idx].0);
+            }
+        }
+        if !sheet.correctable && sheet.modes.len()>1 {
+            if restore(ui,"mode",284.,161.,tune_data.transfer.is_some()) {tune_data.transfer=None;}
+        }
+        let mut tread=tune_data.garage.evo.tread.min(3) as usize;
+        ui.text_in(FontKind::Small,[38.,187.,91.,22.],"Tire tread",colors::TEXT,Align::Left);
+        ui.select("sim.tread",[131.,187.,147.,22.],&EVO_TREADS.map(String::from),&mut tread,true);
+        if restore(ui,"tread",284.,188.,tread!=DEFAULT_EVO_GARAGE.tread as usize) {tread=DEFAULT_EVO_GARAGE.tread as usize;}
+        tune_data.garage.evo.tread=tread as u8;
+        for (i,(key,label)) in [("springs","Suspension"),("axleRatio","Axle ratio"),("brakeBalance","Brake bias"),("handling","Handling")].iter().enumerate() {
+            let y=214.+i as f32*31.;
+            let v=evo_value(&tune_data.garage,key);
+            let mut amount=v.unwrap_or(0.5)*100.;
+            ui.text_in(FontKind::Small,[38.,y,91.,21.],label,colors::TEXT,Align::Left);
+            if ui.slider(&format!("sim.{key}"),[131.,y,84.,21.],0.,100.,5.,&mut amount,true) {
+                set_evo(&mut tune_data.garage,key,Some(amount/100.));
+            }
+            let base=evo_value(&base_tune.garage,key);
+            if restore(ui,key,284.,y,evo_value(&tune_data.garage,key)!=base) {
+                set_evo(&mut tune_data.garage,key,base);
+            }
+            let read=evo_slider_reading(key,evo_value(&tune_data.garage,key));
+            ui.text_in(FontKind::PxBold(11),[216.,y,65.,21.],&read,colors::WHITE,Align::Right);
+            let hint=match *key {
+                "springs"=>if v.is_some(){format!("Stiff   {:.0}%   Soft",amount)}else{"Stiff                 Soft".into()},
+                "axleRatio"=>"Accel.           Speed".into(),
+                "brakeBalance"=>"Front               Rear".into(),
+                _=>"Understeer     Oversteer".into(),
+            };
+            ui.text_in(FontKind::Px(10),[119.,y+17.,126.,13.],&hint,colors::MUTED,Align::Centre);
+        }
+    } else {
+    let (a,b)=(cfg.cheats.stall_scale(),cfg.cheats.gearing());
+    let (mut stall,mut ratio)=(cfg.stall*a,cfg.final_ratio*b);
+    tune(ui,150.,"Converter stall",&mut stall,stock.stall*a,2800.*a,4200.*a,50.*a," rpm");
+    tune(ui,179.,"Overall gearing",&mut ratio,stock.final_ratio*b,20.*b,32.*b,0.25*b,"ratio");
+    if stall!=cfg.stall*a {cfg.stall=if stall==stock.stall*a {stock.stall} else {stall/a};}
+    if ratio!=cfg.final_ratio*b {cfg.final_ratio=if ratio==stock.final_ratio*b {stock.final_ratio} else {ratio/b};}
+    ui.text_in(FontKind::Small,[38.,201.,265.,16.],"Higher ratio gives more torque and less speed.",colors::MUTED,Align::Left);
+    tune(ui,220.,"Front brake bias",&mut cfg.brake_bias,stock.brake_bias,45.,70.,1.,"%");
+    tune(ui,248.,"Damping",&mut cfg.damping,stock.damping,0.8,1.2,0.01,"damping");
+    for (key,y,labels,idx) in [("Tire cut",278.,TIRE_CUTS,&mut tire),("Suspension",310.,SUSPENSIONS,&mut spring)] {
+        ui.text_in(FontKind::Body,[38.,y,94.,23.],key,colors::TEXT,Align::Left);
+        ui.select(&format!("sim.{key}"),[135.,y,143.,23.],&labels.map(String::from),idx,true);
+        if restore(ui,key,284.,y+1.,*idx!=1) {*idx=1;}
+    }
+    tune_data.garage.tire_cut=tire as u8;
+    tune_data.garage.suspension=spring as u8;
+    }
+    let rear_only=drive=="RWD" || (drive=="4WD" && tune_data.transfer==Some(0) && sheet.modes.iter().any(|m|m.0==0));
+    let front_only=drive=="FWD";
+    let choices=[Differential::Open,Differential::Limited,Differential::Locked];
+    let names=["Open","Limited slip","Locked"].map(String::from);
+    for (i,label) in ["Front","Center","Rear"].iter().enumerate() {
+        let y=121.+i as f32*57.;
+        let inactive=(front_only && i!=0) || (rear_only && i!=2);
+        if evo && (inactive || i==1 || !sheet.missing_diff[i/2]) {
+            let fixed=if inactive {"Disconnected"} else if i==1 {info("Center")}
+                else {match sheet.axle_diff[i/2] {0=>"Open",2=>"Limited slip 2",_=>"Limited slip 1"}};
+            ui.text_in(FontKind::Body,[331.,y,88.,22.],label,colors::MUTED,Align::Left);
+            ui.select(&format!("sim.diff.{i}"),[424.,y,175.,22.],&[fixed.to_owned()],&mut 0,false);
+            let desc=if inactive {"No drive torque"} else if i==1 {"Determined by drive mode"} else {"Fixed by EVO vehicle file"};
+            ui.text_in(FontKind::Small,[331.,y+24.,270.,21.],desc,colors::MUTED,Align::Left);
+            continue;
+        }
+        let mut index=choices.iter().position(|v| *v==cfg.diff[i]).unwrap_or(0);
+        ui.text_in(FontKind::Body,[331.,y,88.,22.],label,colors::TEXT,Align::Left);
+        ui.select(&format!("sim.diff.{i}"),[424.,y,151.,22.],&names,&mut index,true);
+        cfg.diff[i]=choices[index];
+        if restore(ui,&format!("diff.{i}"),581.,y+1.,cfg.diff[i]!=stock.diff[i]) {cfg.diff[i]=stock.diff[i];}
+        if cfg.diff[i]==Differential::Limited {
+            ui.text_in(FontKind::Small,[331.,y+24.,57.,21.],"Preload",colors::MUTED,Align::Left);
+            ui.slider(&format!("sim.preload.{i}"),[390.,y+24.,107.,21.],50.,3500.,50.,&mut cfg.preload[i],true);
+            reset_num(ui,&format!("preload.{i}"),581.,y+24.,&mut cfg.preload[i],stock.preload[i]);
+            ui.text_in(FontKind::PxBold(11),[498.,y+24.,78.,21.],&format!("{:.0} lb-ft",cfg.preload[i]),colors::WHITE,Align::Right);
+        } else {
+            let hint=match (i,cfg.diff[i]) {
+                (1,Differential::Locked)=>"Front and rear axle speeds stay coupled.",
+                (1,_)=>"Axles can turn at different speeds.",
+                (_,Differential::Locked)=>"Left and right wheels turn together.",
+                _=>"Left and right wheels share torque equally.",
+            };
+            ui.text_in(FontKind::Small,[331.,y+24.,270.,21.],hint,colors::MUTED,Align::Left);
+        }
+    }
+    ui.text_in(FontKind::Label,[331.,288.,270.,20.],"FRONT / REAR TORQUE",colors::GOLD,Align::Left);
+    if evo && (rear_only || front_only || !sheet.missing_split) {
+        let pct=if front_only {100.} else if rear_only {0.} else {sheet.split};
+        let gray=[128,136,145,255];
+        ui.fill([332.,319.,171.,4.],[74,79,85,255]);
+        ui.fill([332.+163.*(pct/100.) as f32,314.,8.,14.],gray);
+        ui.text_in(FontKind::Label,[504.,309.,97.,23.],&format!("{pct:.0}% / {:.0}%",100.-pct),colors::MUTED,Align::Right);
+    } else if !evo && cfg.diff[1]==Differential::Locked {
+        ui.text_in(FontKind::Small,[331.,309.,270.,23.],"Locked center distributes torque by load.",colors::MUTED,Align::Left);
+    } else {
+        ui.slider("sim.split",[332.,309.,171.,23.],20.,80.,1.,&mut cfg.front_pct,true);
+        reset_num(ui,"split",581.,310.,&mut cfg.front_pct,stock.front_pct);
+        ui.text_in(FontKind::PxBold(11),[503.,309.,75.,23.],&format!("{:.0}% / {:.0}%",cfg.front_pct,100.-cfg.front_pct),colors::WHITE,Align::Right);
+    }
+    tune_data.mtm=cfg;
+    let s=&mut ctx.data.settings;
+    // Reserve the full label width plus space for the independent reset arrow.
+    fn preference(ui:&mut Ui,key:&str,x:f32,y:f32,w:f32,label:&str,value:&mut bool,enabled:bool)->bool {
+        #[cfg(test)]
+        assert!(ui.text_width(FontKind::Body,label)<=w-44., "clipped preference {label}");
+        let hit=ui.checkbox(key,[x,y,w-24.,21.],label,value,enabled);
+        if enabled && restore(ui,key,x+w-22.,y,!*value) {*value=true;return true;}
+        hit
+    }
+    let mut brake=evo || s.mtm_handbrake;
+    let auto_changed=preference(ui,"sim.auto",32.,352.,190.,"Automatic gears",&mut s.auto_shift,true);
+    let hud=preference(ui,"sim.monitor",237.,352.,210.,"Wheel torque (Alt+J)",&mut s.wheel_torque_hud,true);
+    let brake_changed=preference(ui,"sim.brake",32.,375.,190.,"Handbrake",&mut brake,!evo);
+    if brake_changed {s.mtm_handbrake=brake;}
+    let mut unrestricted=!s.sim_low_speed_neutral;
+    let reverse_changed=preference(ui,"sim.reverse",237.,375.,210.,"Reverse at any speed",&mut unrestricted,true);
+    if reverse_changed {s.sim_low_speed_neutral=!unrestricted;}
+    if reset {tune_data=Default::default();}
+    let changed=tune_data!=original;
+    if changed { s.save_vehicle_tune(&id,tune_data); }
+    ctx.data.dirty.settings |= changed || auto_changed || hud || brake_changed || reverse_changed;
+    Nav::Stay
+}
+
 impl Screen for Garage {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
+        use omc_rules::settings::{resolve_physics,Physics};
+        if ctx.data.settings.physics==Physics::Simulation && ctx.net.game.is_none()
+            && matches!(resolve_physics(Physics::Simulation,ctx.player_truck().as_deref(),None),Physics::Simulation|Physics::Evo1|Physics::Evo2) {
+            let id=ctx.player_truck().unwrap_or_default();
+            if self.sheet.as_ref().map(|v|&v.0)!=Some(&id) {
+                self.sheet=Some((id.clone(),ctx.art.vehicle_specs(&id)));
+            }
+            return simulation_garage(ui,ctx,&mut self.page,&self.sheet.as_ref().unwrap().1);
+        }
         let classic = ui.skin == Skin::Classic && ctx.art.ui_image("GARAGE").is_some();
         if !classic {
             return self.modern(ui, ctx);
@@ -174,6 +484,7 @@ impl Screen for Garage {
             Some("CPR") => cpr_panel(ui, ctx, &mut setup, EXTRA_RECT),
             _ => {}
         }
+        ctx.data.dirty.settings |= ui.checkbox("garage.auto",[40.,370.,157.,21.],"Automatic gears",&mut ctx.data.settings.auto_shift,true);
         self.keep(ctx, setup, &before);
         Nav::Stay
     }
@@ -252,6 +563,7 @@ impl Garage {
         transfer_slider(ui, ctx, &mut setup, [t[0] + 160.0, t[1] + 10.0, 280.0, 22.0]);
         let summary = garage_summary(&setup).to_lowercase();
         ui.text_in_shadowed(FontKind::Bold, [t[0] + 450.0, t[1] + 6.0, t[2] - 458.0, 30.0], &summary, colors::WHITE, Align::Centre, SOFT_SHADOW);
+        ctx.data.dirty.settings |= ui.checkbox("garage.auto",[40.,370.,157.,21.],"Automatic gears",&mut ctx.data.settings.auto_shift,true);
         self.keep(ctx, setup, &before);
         Nav::Stay
     }
@@ -274,6 +586,7 @@ fn evo_defaults(setup: &mut Setup) {
 fn evo_sliders(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup, r: [f32; 4], mut y: f32) {
     let x0 = r[0] + 10.0;
     for s in &EVO_GARAGE_SLIDERS {
+        if s.key=="torqueSplit" && physics_id(ctx)=="mtmsim" {continue;}
         let v = evo_value(setup, s.key);
         ui.text(FontKind::Body, x0, y, &ctx.tr(s.label), colors::WHITE);
         ui.text(FontKind::Body, x0 + 120.0, y, &ctx.tr(&evo_slider_reading(s.key, v)), colors::GOLD);
@@ -312,7 +625,7 @@ fn evo_panel(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup, r: [f32; 4])
     if ui.button("garage.evo.default", [x0, r[1] + r[3] - 26.0, 120.0, 20.0], &ctx.tr("Default Settings"), ButtonStyle::Normal, true) {
         evo_defaults(setup);
     }
-    if !matches!(physics_id(ctx).as_str(), "auto" | "evo1" | "evo2") {
+    if !matches!(physics_id(ctx).as_str(), "auto" | "evo1" | "evo2" | "mtmsim") {
         ui.paragraph(FontKind::Small, [x0 + 128.0, r[1] + r[3] - 28.0, r[2] - 148.0, 28.0], &ctx.tr("Used when the race runs on a 4x4 Evolution physics model (Options, Physics)."), colors::MUTED);
     }
 }
@@ -339,11 +652,11 @@ fn evo_modern(ui: &mut Ui, ctx: &mut MenuContext, setup: &mut Setup) {
     }
     let label = ctx.tr("Default Settings");
     let w = ui.text_width(FontKind::Body, &label) + 24.0;
-    if ui.button("garage.evo.default", [tread_box[0] + tread_box[2] - 8.0 - w, tread_box[1] + 5.0, w, 22.0], &label, ButtonStyle::Normal, true) {
+    if physics_id(ctx)!="mtmsim" && ui.button("garage.evo.default", [tread_box[0] + tread_box[2] - 8.0 - w, tread_box[1] + 5.0, w, 22.0], &label, ButtonStyle::Normal, true) {
         evo_defaults(setup);
     }
     evo_sliders(ui, ctx, setup, slider_box, slider_box[1] + 8.0);
-    if !matches!(physics_id(ctx).as_str(), "auto" | "evo1" | "evo2") {
+    if !matches!(physics_id(ctx).as_str(), "auto" | "evo1" | "evo2" | "mtmsim") {
         header_note(ui, ctx, 300.0, "Used when the race runs on a 4x4 Evolution physics model (Options, Physics).");
     }
 }
@@ -563,5 +876,192 @@ mod tests {
         h.catalog.trucks.truncate(1);
         let (game, _) = h.with(&net, |ctx| Garage::new(ctx).game);
         assert_eq!(game, None);
+    }
+
+    #[test]
+    fn simulation_garage_keeps_original_profile_and_ratio() {
+        use crate::bitmap::{draw::DrawList, ui::{Fonts, Input, StageMap, UiState}};
+        use omc_rules::settings::{Physics,Differential,Settings};
+        for skin in [Skin::Modern,Skin::Classic] {
+            let mut h=Harness::new();
+            h.catalog.trucks=vec![truck("BIGFOOT.TRK",None)];
+            let net=NetView::default();
+            h.data.settings.physics=Physics::Simulation;
+            let original=h.data.profiles.current_driver().garage.clone();
+            let mut garage=h.with(&net,|ctx|Garage::new(ctx)).0;
+            let mut state=UiState::default();
+            let fonts=Fonts{system:crate::bitmap::ttf::SystemFonts::shared(),..Default::default()};
+            let mut click=|h:&mut Harness,x:f32,y:f32| {
+                for down in [true,false] {
+                    let input=Input{pointer:Some([x,y]),pressed:down,down,..Default::default()};
+                    let mut out=DrawList::default();
+                    let mut ui=Ui::new(&input,&mut state,&mut out,&fonts,StageMap::fit(640.,480.),skin);
+                    h.with(&net,|ctx|garage.ui(&mut ui,ctx));
+                    ui.finish();
+                    if h.data.settings.physics != Physics::Simulation { continue; }
+                    for label in ["Tuning","Specs","Cheats"] {
+                        assert!(out.texts.iter().any(|t|t==label));
+                    }
+                    assert!(!out.texts.iter().any(|t|t=="Back to tuning"));
+                }
+            };
+            click(&mut h,0.,0.);
+            click(&mut h,558.,74.);
+            click(&mut h,103.,145.);
+            click(&mut h,103.,190.);
+            for y in [140.,190.,240.,290.] {click(&mut h,357.,y);}
+            click(&mut h,196.,230.);
+            let c=Settings::from_json(&h.data.settings.to_json()).vehicle_tune("BIGFOOT.TRK").mtm.cheats;
+            assert!(c.diesel && c.coal && c.flames && c.nos && c.supercharger,"{c:?}");
+            assert_eq!(c.power_pct,125.);
+            click(&mut h,103.,180.);
+            click(&mut h,103.,224.);
+            let c=h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.cheats;
+            assert!(c.five_speed && c.diesel);
+            click(&mut h,292.,231.);
+            click(&mut h,587.,190.);
+            let c=h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.cheats;
+            assert_eq!(c.power_pct,100.);
+            assert!(!c.nos && c.supercharger && c.diesel && c.five_speed);
+            click(&mut h,290.,180.);
+            let c=h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.cheats;
+            assert!(!c.five_speed && c.diesel);
+            click(&mut h,290.,180.);
+            assert_eq!(c,h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.cheats);
+            click(&mut h,530.,362.);
+            click(&mut h,370.,74.);
+            assert!(h.data.settings.sim_vehicles.is_empty());
+            let was_auto=h.data.settings.auto_shift;
+            click(&mut h,60.,366.);
+            assert_ne!(Settings::from_json(&h.data.settings.to_json()).auto_shift,was_auto);
+            click(&mut h,60.,385.);
+            click(&mut h,300.,385.);
+            click(&mut h,300.,366.);
+            let saved=Settings::from_json(&h.data.settings.to_json());
+            assert!(!saved.mtm_handbrake && saved.sim_low_speed_neutral && !saved.wheel_torque_hud);
+            assert!(saved.sim_vehicles.is_empty());
+            click(&mut h,194.,189.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.final_ratio,29.);
+            assert!(h.data.dirty.settings);
+            click(&mut h,500.,185.);
+            click(&mut h,478.,208.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.diff[1],Differential::Open);
+            click(&mut h,207.,289.);
+            click(&mut h,196.,309.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").garage.tire_cut,0);
+            click(&mut h,469.,319.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.front_pct,68.);
+            click(&mut h,590.,320.);
+            let m=h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm;
+            assert_eq!(m.front_pct,50.);
+            assert_eq!(m.diff[1],Differential::Open);
+            click(&mut h,293.,190.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.final_ratio,25.);
+            click(&mut h,194.,189.);
+            let restored=Settings::from_json(&h.data.settings.to_json());
+            assert_eq!(restored.vehicle_tune("BIGFOOT.TRK").mtm,h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm);
+            assert_eq!(restored.vehicle_tune("BIGFOOT.TRK").garage.tire_cut,0);
+            h.data.settings.physics=Physics::Mtm2;
+            click(&mut h,246.,345.);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.final_ratio,29.);
+            h.data.settings.physics=Physics::Simulation;
+            let original_ratio=h.data.profiles.current_driver().garage.transfer_setting;
+            click(&mut h,558.,74.);
+            click(&mut h,103.,145.);
+            click(&mut h,103.,190.);
+            for y in [140.,190.,240.,290.] {click(&mut h,357.,y);}
+            click(&mut h,196.,230.);
+            click(&mut h,370.,74.);
+            let mut other=h.data.settings.vehicle_tune("EVO2:OTHER.TRK");
+            other.mtm.cheats.nos=true;
+            h.data.settings.save_vehicle_tune("EVO2:OTHER.TRK",other.clone());
+            assert!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm.cheats.diesel);
+            click(&mut h,530.,375.);
+            let after=Settings::from_json(&h.data.settings.to_json());
+            assert_eq!(after.vehicle_tune("BIGFOOT.TRK"),Default::default());
+            assert_eq!(after.vehicle_tune("EVO2:OTHER.TRK"),other);
+            assert_ne!(after.auto_shift,was_auto);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").mtm,Settings::default().vehicle_tune("BIGFOOT.TRK").mtm);
+            assert_eq!(h.data.profiles.current_driver().garage.transfer_setting,original_ratio);
+            assert_eq!(h.data.profiles.current_driver().garage.tire_cut,original.tire_cut);
+            assert_eq!(h.data.settings.vehicle_tune("BIGFOOT.TRK").garage.suspension,1);
+            let saved=Settings::from_json(&h.data.settings.to_json());
+            assert_eq!(saved.vehicle_tune("BIGFOOT.TRK").garage.suspension, 1);
+            assert_eq!(saved.vehicle_tune("BIGFOOT.TRK").garage.tire_cut, 1);
+            assert_eq!(saved.physics, Physics::Simulation);
+        }
+    }
+
+    #[test]
+    fn evo_specs_and_reset_are_local() {
+        use crate::bitmap::{draw::DrawList,ui::{Fonts,Input,StageMap,UiState}};
+        use omc_rules::settings::Physics;
+        let mut h=Harness::new();
+        h.catalog.trucks=vec![truck("EVO2:TEST.TRK",Some("EVO2"))];
+        h.data.profiles.current_driver_mut().last_truck=Some("EVO2:TEST.TRK".into());
+        let net=NetView::default();
+        h.data.settings.physics=Physics::Simulation;
+        let mut garage=h.with(&net,|ctx|Garage::new(ctx)).0;
+        let mut state=UiState::default();
+        let fonts=Fonts{system:crate::bitmap::ttf::SystemFonts::shared(),..Default::default()};
+        let mut click=|g:&mut Garage,h:&mut Harness,x:f32,y:f32| {
+            for down in [true,false] {
+                let input=Input{pointer:Some([x,y]),pressed:down,down,..Default::default()};
+                let mut out=DrawList::default();
+                let mut ui=Ui::new(&input,&mut state,&mut out,&fonts,StageMap::fit(640.,480.),Skin::Modern);
+                h.with(&net,|ctx|g.ui(&mut ui,ctx));
+                ui.finish();
+            }
+        };
+        click(&mut garage,&mut h,0.,0.);
+        garage.sheet.as_mut().unwrap().1.modes=vec![(1,"4WD High".into()),(2,"4WD Low".into()),(0,"2WD".into())];
+        click(&mut garage,&mut h,200.,171.);
+        click(&mut garage,&mut h,200.,211.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").transfer,Some(2));
+        for y in [255.,286.,317.] {click(&mut garage,&mut h,209.,y);}
+        let evo=h.data.settings.vehicle_tune("EVO2:TEST.TRK").garage.evo;
+        assert!(evo.axle_ratio>0.5 && evo.brake_balance>0.5 && evo.handling>0.5);
+        assert_eq!(evo.torque_split,None);
+        click(&mut garage,&mut h,294.,256.);
+        let t=h.data.settings.vehicle_tune("EVO2:TEST.TRK");
+        assert_eq!(t.garage.evo.axle_ratio,0.5);
+        assert_eq!(t.transfer,Some(2));
+        assert!(t.garage.evo.handling>0.5);
+        click(&mut garage,&mut h,293.,170.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").transfer,None);
+        click(&mut garage,&mut h,196.,223.);
+        assert!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").garage.evo.springs.is_some());
+        click(&mut garage,&mut h,295.,224.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").garage.evo.springs,None);
+        click(&mut garage,&mut h,176.,198.);
+        click(&mut garage,&mut h,176.,218.);
+        click(&mut garage,&mut h,300.,385.);
+        assert!(h.data.settings.sim_low_speed_neutral);
+        h.data.settings.mtm_handbrake=false;
+        click(&mut garage,&mut h,60.,385.);
+        assert!(!h.data.settings.mtm_handbrake);
+        garage.sheet.as_mut().unwrap().1.correctable=true;
+        click(&mut garage,&mut h,200.,171.);
+        click(&mut garage,&mut h,200.,211.);
+        assert!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").original_rwd);
+        click(&mut garage,&mut h,410.,318.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").mtm.front_pct,50.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK").garage.evo.tread,0);
+        assert_eq!(h.data.settings.vehicle_tune("EVO1:TEST.TRK").garage.evo.tread,1);
+        click(&mut garage,&mut h,558.,74.);
+        click(&mut garage,&mut h,103.,145.);
+        click(&mut garage,&mut h,103.,190.);
+        click(&mut garage,&mut h,357.,190.);
+        let c=h.data.settings.vehicle_tune("EVO2:TEST.TRK").mtm.cheats;
+        assert!(c.nos && !c.diesel);
+        click(&mut garage,&mut h,370.,74.);
+        click(&mut garage,&mut h,465.,74.);
+        assert_eq!(garage.page,GaragePage::Specs);
+        click(&mut garage,&mut h,550.,74.);
+        assert_eq!(garage.page,GaragePage::Cheats);
+        click(&mut garage,&mut h,370.,74.);
+        assert_eq!(garage.page,GaragePage::Tuning);
+        click(&mut garage,&mut h,530.,375.);
+        assert_eq!(h.data.settings.vehicle_tune("EVO2:TEST.TRK"),Default::default());
     }
 }

@@ -63,6 +63,7 @@ pub struct Mtm2TruckSetup {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mtm2TruckParams {
+    pub independent:bool,
     pub body_weight_lb: f64,
     pub axle_weight_lb: f64,
     /// Body + both axles.
@@ -191,6 +192,7 @@ pub fn create_truck_params(geometry: &Mtm2TruckGeometry, setup: &Mtm2TruckSetup)
         _ => d,
     };
     Mtm2TruckParams {
+        independent:false,
         body_weight_lb: TRUCK.body_weight_lb,
         axle_weight_lb: TRUCK.axle_weight_lb,
         weight_lb,

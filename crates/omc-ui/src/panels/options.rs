@@ -502,7 +502,11 @@ impl OptionsPanel {
                 .response
                 .on_hover_text(t.s(physics_model(s.physics.as_str()).note));
         });
-        toggle(ui, &t.s("Automatic gears"), &mut s.auto_shift, None);
+        if s.physics == Physics::Simulation {
+                muted(ui, &t.s("Save, then open Garage to tune Simulation. Offline single races only. No Hall of Fame entries."));
+        } else {
+            toggle(ui, &t.s("Automatic gears"), &mut s.auto_shift, None);
+        }
         if toggle(ui, &t.s("Crash damage"), &mut s.crash_damage, Some(&t.s("Trucks dent where they are hit"))) && !s.crash_damage {
             // Wheels damage goes with it.
             s.loose_wheels = false;
