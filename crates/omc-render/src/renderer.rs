@@ -43,6 +43,8 @@ const MIRROR_MARGIN: f32 = 0.12;
 /// How near the eye a ground chunk is drawn fine in the water's mirror, feet (ground.rs `FINE_RANGE_FT` in the eye's
 /// picture): farther off, the coarse ground's reflection is the fine one's through the waves.
 const MIRROR_FINE_FT: f64 = 150.0;
+/// How near the eye grass is drawn in "Realistic water"'s mirror, feet, for the same reason.
+const MIRROR_GRASS_FT: f32 = 150.0;
 /// Where the world is drawn, in worlds: the original first, then its eight neighbours (track-scene.js `WORLD_COPIES`).
 const WORLD_COPIES: [[i32; 2]; 9] = [[0, 0], [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
 /// A copy is drawn while the camera is within the draw distance and this of it (track-scene.js `COPY_MARGIN_FT`).
@@ -497,7 +499,7 @@ pub struct CockpitDraw {
     pub turns: [([f32; 3], f32); 4],
     pub gear_lamp: Option<usize>,
     pub shift_light: bool,
-    /// Cockpit shadows (`Settings::cockpit_shadows`): the cab throws the sun's shadow on itself.
+    /// Cockpit shadows: the cab throws the sun's shadow on itself.
     pub sun_shadows: bool,
 }
 
@@ -623,6 +625,8 @@ struct ViewUniform {
     cab_enabled: [f32; 4],
     // Each texture cycle's frame now (view.wgsl `cycles`, `cycle_frames`).
     cycles: [[f32; 4]; 8],
+    // The snow on props (view.wgsl `snow`).
+    snow: [f32; 4],
 }
 
 /// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
@@ -728,6 +732,13 @@ impl PipeKey {
     /// (`Pipelines::need`), not with every set.
     fn rare(&self) -> bool {
         self.additive || self.zflip || self.cp3 || self.pbr
+    }
+
+    /// The key it is drawn with before the world for the ray-traced sun's rays (sun_pass.rs): solid parts that write
+    /// depth. None for what is seen through or adds its light, and what writes no depth: those trace their own. `cp3`
+    /// there stands for either shading with normal maps, which may turn a face to the sun.
+    fn sun_key(self) -> Option<PipeKey> {
+        (!self.blended && !self.additive && !self.zflip).then_some(PipeKey { cp3: self.cp3 || self.pbr, pbr: false, ..self })
     }
 }
 
@@ -845,6 +856,39 @@ struct MovingSlot {
     facing: bool,
     object: usize,
     placed: Mat4,
+    /// Its share of the snow (`prop_snow_word`), where props take any.
+    snow: Option<u32>,
+}
+
+impl MovingSlot {
+    /// Its instance's words once the simulation has moved it, at the snow's clock `now_s`: what lay on it has fallen off.
+    fn moved_info(&self, now_s: f64) -> [u32; 4] {
+        [self.facing as u32 | self.snow.map_or(0, |_| PROP_SNOW), 1, 0, self.snow.map_or(0, |w| (w & 255) | (((now_s * 4.0) as u32).max(1) << 8))]
+    }
+}
+
+/// An instance flag (world.wgsl `PROP_SNOW`): an object of the track that snow lies on. Its `info.w` is `prop_snow_word`:
+/// the share it keeps in the low byte, and over it when it was last moved, quarters of a second (0: never).
+pub(crate) const PROP_SNOW: u32 = 64;
+
+pub(crate) fn prop_snow_word(kept: f32) -> u32 {
+    (kept.clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+/// `ViewUniform::snow`.
+fn prop_snow_uniform(ground: Option<&crate::ground::Ground>) -> [f32; 4] {
+    ground.map_or([0.0; 4], |g| [g.clock().down as f32, g.clock().run as f32, 0.0, 0.0])
+}
+
+/// A model's normals made to say how open to the sky each vertex is under the model's own roof (omc-rules
+/// `open_to_sky`): the shaders take a normal's way, never its length, but for the snow. Upright faces, which hold none,
+/// keep theirs.
+pub(crate) fn mark_open(vertices: &mut [Vertex], open: &[f32]) {
+    for (v, o) in vertices.iter_mut().zip(open) {
+        let n = Vec3::from(v.normal).normalize_or(Vec3::Y);
+        let long = if n.y.abs() > 0.3 { 0.3 + 0.7 * o } else { 1.0 };
+        v.normal = (n * long).to_array();
+    }
 }
 
 /// Where the moved objects' instances are, by SIT index.
@@ -865,8 +909,71 @@ struct TrackShadows {
     static_group: wgpu::BindGroup,
     truck_group: wgpu::BindGroup,
     restore_group: wgpu::BindGroup,
-    /// A cascade's kept copy: the placed objects and the ground boxes, as a render bundle, with its draws.
-    bundles: Vec<(wgpu::RenderBundle, u32)>,
+    /// What a cascade's kept copy holds: the placed objects, the ground boxes and the ground.
+    casters: KeptCasters,
+}
+
+/// What never moves as it casts the sun's shadow, for a cascade's kept copy: each draw with its first instance, its
+/// count and the box round its placements in the first copy of the world (None for what is always drawn), the ones that
+/// share a pipeline and a texture together; and with Natural light the ground, in `copies` copies of the world.
+struct KeptCasters {
+    statics: Vec<(Draw, u32, u32, Option<crate::occlusion::Bounds>)>,
+    ground: Vec<Draw>,
+    copies: u32,
+}
+
+/// The cascade a kept copy is drawn for (`KeptCasters::draw`): its index and fit, the world copy the placed objects cast
+/// in (`offset`, scene x and z), the copies its ground is in reach in (shadows.rs `ground_copies`), and the eye.
+struct KeptView<'a> {
+    cascade: usize,
+    fit: &'a shadows::Fit,
+    offset: [f32; 2],
+    copies: [[f32; 4]; 9],
+    eye: Vec3,
+}
+
+impl KeptCasters {
+    /// Draws into cascade `v.cascade`'s kept copy what meets the cascade, as three.js culls each mesh for the light's
+    /// camera too (`WebGLShadowMap`, `frustumCulled`): the near cascades hold a small part of a track.
+    fn draw(&self, pass: &mut wgpu::RenderPass, pipelines: &Pipelines, t: &Track, v: &KeptView, stats: &mut FrameStats) {
+        let frustum = crate::occlusion::Frustum::new(&v.fit.view_proj);
+        let sh = &t.shadows;
+        pass.set_bind_group(0, &sh.static_group, &[((SLOT_STATIC + v.cascade) as u64 * CASTER_STRIDE) as u32]);
+        pass.set_vertex_buffer(0, t.vertices.slice(..));
+        pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let at = Vec3::new(v.offset[0], 0.0, v.offset[1]);
+        let mut last: Option<(bool, usize)> = None;
+        for (dr, base, count, _) in self.statics.iter().filter(|c| c.3.is_none_or(|(mid, half)| frustum.meets_box(Vec3::from(mid) + at, Vec3::from(half)))) {
+            if last != Some((dr.key.double_sided, dr.array)) {
+                pass.set_pipeline(&pipelines.shadow_casters[dr.key.double_sided as usize]);
+                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                last = Some((dr.key.double_sided, dr.array));
+            }
+            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *base..*base + count);
+            stats.draw_calls += 1;
+            stats.triangles += (dr.index_count / 3) as u64 * *count as u64;
+        }
+        // The ground in each copy of the world (instance k its copy k), from behind.
+        let Some(first) = self.ground.first() else { return };
+        pass.set_bind_group(0, &sh.static_group, &[((SLOT_GROUND + v.cascade) as u64 * CASTER_STRIDE) as u32]);
+        pass.set_pipeline(&pipelines.ground_caster);
+        let mut run = |pass: &mut wgpu::RenderPass, first_index: u32, index_count: u32, base_vertex: i32, copies: std::ops::Range<u32>| {
+            stats.draw_calls += 1;
+            stats.triangles += (index_count / 3) as u64 * copies.len() as u64;
+            pass.draw_indexed(first_index..first_index + index_count, base_vertex, copies);
+        };
+        if let Some(chunks) = t.ground.as_ref().filter(|_| self.ground.len() == 1).and_then(|g| g.casts(&frustum, &v.copies, v.eye, v.fit.margin())) {
+            pass.set_bind_group(1, &t.arrays[first.array], &[]);
+            for (r, k) in chunks {
+                run(pass, r.first_index, r.index_count, r.base_vertex, k..k + 1);
+            }
+            return;
+        }
+        for dr in &self.ground {
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            run(pass, dr.first_index, dr.index_count, dr.base_vertex, 0..self.copies);
+        }
+    }
 }
 
 /// The shadows' bookkeeping from frame to frame.
@@ -967,6 +1074,10 @@ struct Track {
     object_boxes: HashMap<u32, crate::occlusion::Bounds>,
     /// Skip hidden scenery (occlusion.rs) and the race camera's bundles it culls (solid, blended), with the setting.
     occlusion: Option<(crate::occlusion::Occlusion, Bundles, Bundles)>,
+    /// The race camera's solid bundles again, culled the same way, as the ray-traced sun's pass draws them before the
+    /// world (sun_pass.rs), and that pass, where the race traces the sun's shadows so.
+    sun_solid: Bundles,
+    sun_pass: Option<crate::sun_pass::SunPass>,
     /// Community Patch 4 beta 0.53's shadow shells (shells.rs), where the sun casts shadows.
     shells: Option<crate::shells::Shells>,
     /// MTM2's truck reflections (truck_reflection.rs), where Options asks for them.
@@ -1003,6 +1114,13 @@ struct SetKey {
     defines: Vec<&'static str>,
 }
 
+impl SetKey {
+    /// The solid world reads the ray-traced sun's rays from their own pass (sun_pass.rs).
+    fn sun_pass(&self) -> bool {
+        self.defines.contains(&crate::sun_pass::SUN_PASS)
+    }
+}
+
 /// The world's pipelines for one `SetKey`: built in `Renderer::new` for the base look, and in `load_track` for a race's
 /// switches (kept for the next race that asks for the same).
 #[derive(Clone)]
@@ -1024,9 +1142,19 @@ struct WorldSet {
     shaft_mapped: Option<wgpu::RenderPipeline>,
     /// With ray-traced lamp shadows the beams read the scene's depth (glow.wgsl `shaft_depth`, group 2: `draw_glow`).
     shaft_depth: bool,
+    /// The solid keys as the ray-traced sun's pass draws them before the world (sun_pass.rs), by `sun_key`; empty where
+    /// the set's shaders trace their own rays, or none.
+    sun: HashMap<(bool, PipeKey), wgpu::RenderPipeline>,
 }
 
 impl WorldSet {
+    /// The pipeline that draws `key` before the world for the ray-traced sun's rays (sun_pass.rs); None for what traces
+    /// its own (`PipeKey::sun_key`).
+    fn sun(&self, copies: bool, key: PipeKey) -> Option<&wgpu::RenderPipeline> {
+        let key = key.sun_key()?;
+        self.sun.get(&(copies, key)).or_else(|| self.sun.get(&(copies, PipeKey { coverage: false, ..key })))
+    }
+
     /// The pipeline for `key`, or for it without alpha to coverage where this set has none (no MSAA, or no Natural light),
     /// or the common key's where a rare key's was not built (`PipeKey::rare`).
     fn world(&self, copies: bool, key: PipeKey) -> &wgpu::RenderPipeline {
@@ -1040,14 +1168,22 @@ impl WorldSet {
 
     /// Builds the rare keys' pipelines this set lacks (`PipeKey::rare`), their modules compiled for them.
     fn ensure(&mut self, d: &wgpu::Device, shaders: &mut Shaders, layouts: &WorldLayouts, needed: &std::collections::BTreeSet<(bool, PipeKey)>) {
-        let mut modules: HashMap<(bool, bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
+        let mut modules: HashMap<(bool, bool, bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
         for &(copies, pk) in needed {
             if self.world.contains_key(&(copies, pk)) {
                 continue;
             }
-            let m = (copies, pk.coverage, pk.cp3, pk.pbr);
+            if let Some(k) = pk.sun_key().filter(|k| k.cp3 && self.key.sun_pass() && !self.sun.contains_key(&(copies, *k))) {
+                match shaders.module(d, WORLD, &sun_defines(&self.key, copies, k)) {
+                    Ok(module) => {
+                        self.sun.insert((copies, k), sun_pipeline(d, layouts.plain, &module, k));
+                    }
+                    Err(e) => eprintln!("shader: {e}"),
+                }
+            }
+            let m = (copies, pk.coverage, pk.cp3, pk.pbr, pk.sun_key().is_some());
             if let std::collections::hash_map::Entry::Vacant(e) = modules.entry(m) {
-                match shaders.module(d, WORLD, &world_defines(&self.key, copies, pk.coverage, pk.cp3, pk.pbr, false)) {
+                match shaders.module(d, WORLD, &world_defines(&self.key, copies, pk, false)) {
                     Ok(module) => {
                         e.insert(module);
                     }
@@ -1887,7 +2023,7 @@ impl Renderer {
         }
         let lit = RenderVisuals { pools: true, ..self.visuals };
         let mut key = self.pipelines.set.key.clone();
-        key.defines = lit.defines();
+        key.defines = crate::sun_pass::marked(lit.defines(), key.samples);
         let ground = self.track.as_ref().and_then(|t| t.ground.as_ref()).map(|g| {
             let gk = crate::ground::GroundKey { defines: key.defines.clone(), ..g.key().clone() };
             crate::ground::prepare(&self.device, &self.pipelines.view_layout, world_vertex_layout(), gk)
@@ -1923,7 +2059,7 @@ impl Renderer {
             g => g.and_then(Result::ok),
         };
         let mut key = self.pipelines.set.key.clone();
-        key.defines = lit.visuals.defines();
+        key.defines = crate::sun_pass::marked(lit.visuals.defines(), key.samples);
         if let Some(set) = world {
             self.pipelines.spare.push(set);
         }
@@ -1941,7 +2077,7 @@ impl Renderer {
         let (solid, blend, fading) = t.scenery.record(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, fade.as_ref());
         (t.solid, t.blend, t.fading) = (solid, blend, fading);
         if let Some((o, solid, blend)) = t.occlusion.as_mut() {
-            (*solid, *blend) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
+            (*solid, *blend, t.sun_solid) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
         }
     }
 
@@ -2076,6 +2212,9 @@ impl Renderer {
             (Some(_), None) => Some(sky_plane_mesh(&self.device)),
             (None, _) => None,
         };
+        if let Some(r) = self.real_sky.as_mut() {
+            r.set_track_sky(&self.device, sky.track.map(|_| crate::real_sky::TrackSky { view: view.clone(), tones: crate::real_sky::track_tones(sky) }));
+        }
         // The port's water mirrors the new sky (water_surface.rs `set_sky`); the realistic sky's round picture stays in
         // the art's place, made for the new weather each frame.
         if let Some(w) = t.water.as_mut().filter(|_| self.real_sky.is_none()) {
@@ -2134,7 +2273,22 @@ impl Renderer {
     /// time. Returns the mode's name (`OVERLAY_MODES`), None without a track.
     pub fn cycle_collision_overlay(&mut self, boxes: &[crate::collision_overlay::OverlayBox]) -> Option<&'static str> {
         let t = self.track.as_mut()?;
-        Some(t.collision.get_or_insert_with(|| crate::collision_overlay::CollisionOverlay::new(&self.device, boxes)).cycle())
+        let collision = match t.collision.as_mut() {
+            Some(c) => {
+                c.update(&self.device, &self.queue, boxes);
+                c
+            }
+            None => t.collision.insert(crate::collision_overlay::CollisionOverlay::new(&self.device, boxes)),
+        };
+        Some(collision.cycle())
+    }
+
+    /// Move GOLD's collision boxes to this frame's poses (the simulation's moved boxes and leaned trees), once Ctrl+B
+    /// has made the overlay.
+    pub fn update_collision_overlay(&mut self, boxes: &[crate::collision_overlay::OverlayBox]) {
+        let Some(t) = self.track.as_mut() else { return };
+        let Some(c) = t.collision.as_mut() else { return };
+        c.update(&self.device, &self.queue, boxes);
     }
 
     /// Each truck's recovery flight this frame, `None` where it has none, and the frame's step (heli-object.js `update`).
@@ -2209,6 +2363,15 @@ impl Renderer {
     /// Options' Evo forest model distance, feet, at once: chunks nearer are models, the rest flat pictures.
     pub fn set_forest_model_ft(&mut self, ft: f32) {
         self.forest_model_ft = ft;
+    }
+
+    /// A 4x4 Evolution tree drawn with `matrix` (column-major, scene feet) from now on: a touched one leans and springs
+    /// back (omc-rules `falling_trees`). Its kept shadow, and what the rays see, stay the upright tree's: ten degrees
+    /// at most, for a moment.
+    pub fn lean_tree(&mut self, tree: usize, matrix: [f32; 16]) {
+        let Some(t) = self.track.as_ref() else { return };
+        let Some(slot) = t.forest.as_ref().and_then(|f| f.tree(tree)) else { return };
+        self.queue.write_buffer(&t.instances, slot as u64 * std::mem::size_of::<Instance>() as u64, bytemuck::bytes_of(&matrix));
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {
@@ -2425,10 +2588,11 @@ impl Renderer {
         // The vegetation's chunks at the copy of the world nearest the eye (vegetation.js `update`).
         if let Some(v) = self.track.as_mut().and_then(|t| t.vegetation.as_mut()) {
             let e = f.camera.position;
-            // A chunk that moved or turned on or off casts anew: the kept copies again (track-scene.js `bumpShadowStatic`).
-            if v.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]) && v.casts() {
-                self.shadow_frames.cascades.bump_static(None);
-                chunks_moved = true;
+            // A caster that went to another copy of the world casts anew: the kept copies again (track-scene.js
+            // `bumpShadowStatic`). The rest are in the copies as far as the eye goes before each is drawn afresh.
+            let jumped = v.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]);
+            if !jumped.is_empty() {
+                self.shadow_frames.cascades.bump_static(Some(jumped));
             }
         }
         // The shadow shells holding the camera (sun-shadows.js `_updateShells`): their models stop casting.
@@ -2493,6 +2657,17 @@ impl Renderer {
                 }
             }
         }
+        // Nor while the water is hidden behind the land (occlusion.rs `WaterWatch`).
+        if let Some(t) = self.track.as_mut() {
+            if let Some((o, _, _)) = t.occlusion.as_mut().filter(|(o, _, _)| o.active && o.queries && f.layer.is_none()) {
+                if o.water.hidden(water_mirror_view.is_some().then_some((eye, fwd))) {
+                    water_mirror_view = None;
+                    if let Some(w) = t.water.as_mut() {
+                        w.mirror_matrix(&self.queue, None);
+                    }
+                }
+            }
+        }
         // The lights this frame (render/light-rig.js with Natural light; race.js's white sun and ambient light
         // without), and what paint mirrors (render/gloss.js).
         let mut level_sun = Vec3::from(sun);
@@ -2548,11 +2723,11 @@ impl Renderer {
         // The materials apply the curve where they go to the screen themselves: not through the lens, whose final pass
         // applies it.
         let curve = (self.visuals.light && !self.visuals.on.lens) as u32 as f32;
-        // TAA/TAAU shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
+        // TAAU shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
         let size_now = self.post.as_ref().map(|_| crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale));
         let drawn_proj = match (self.post.as_mut(), size_now) {
             (Some(p), Some(sz)) if p.chain.taau && f.layer.is_none() => p.taa.jitter_taau(proj, sz, self.visuals.render_scale as f64),
-            (Some(p), Some(sz)) if p.chain.taa && f.layer.is_none() => p.taa.jitter(proj, sz),
+            (Some(p), Some(_)) if p.chain.taa && f.layer.is_none() => p.taa.native_projection(proj),
             _ => proj,
         };
         let mip_bias = if self.visuals.taau && f.layer.is_none() { omc_rules::aa::taau_mip_bias(self.visuals.render_scale as f64) as f32 } else { 0.0 };
@@ -2650,6 +2825,7 @@ impl Renderer {
             cab_clip: [[0.0; 16]; 5],
             cab_enabled: [0.0; 4],
             cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
+            snow: prop_snow_uniform(self.track.as_ref().and_then(|t| t.ground.as_ref())),
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2740,7 +2916,17 @@ impl Renderer {
                 let ground = t.ground.as_ref();
                 match t.occlusion.as_mut() {
                     Some((o, _, _)) => {
-                        // What came loose last frame is never left out for being out of view from now on.
+                        // What the simulation moves is never left out: its box is where it was placed, not where it
+                        // is drawn now. Pin it the frame it first moves, before this frame's picture is prepared.
+                        for m in f.moved {
+                            if let Some(slots) = t.moving.slots.get(&m.sit_index) {
+                                for ms in slots {
+                                    if !self.shadow_frames.loose.contains_key(&ms.slot) {
+                                        o.pin_slot(ms.slot);
+                                    }
+                                }
+                            }
+                        }
                         for slot in self.came_loose.drain(..) {
                             o.pin_slot(slot);
                         }
@@ -2782,7 +2968,7 @@ impl Renderer {
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
         // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
         let mut cab_sphere: Option<(Vec3, f32)> = None;
-        // Per-object motion draws for TAAU (empty when TAAU is off).
+        // Per-object motion draws for both temporal AA modes.
         let mut motion_draws: Vec<crate::motion::MotionDraw> = Vec::new();
         let mut dented_motion_draws: Vec<(usize, u32, u32, u32)> = Vec::new();
         let track_motion = self.motion.is_some() && f.layer.is_none();
@@ -2792,6 +2978,7 @@ impl Renderer {
         let frames = &mut self.shadow_frames;
         if let Some(t) = &self.track {
             let stride = std::mem::size_of::<Instance>() as u64;
+            let snow_now = t.ground.as_ref().map_or(0.0, |g| g.clock().run);
             let copy0_shift = Mat4::from_translation(Vec3::new(copies[0][0], 0.0, copies[0][1]));
             for m in f.moved {
                 let Some(slots) = t.moving.slots.get(&m.sit_index) else { continue };
@@ -2812,6 +2999,9 @@ impl Renderer {
                             if !matrices_close(&last.0, &model) {
                                 last.0 = model;
                                 cast_moved = true;
+                                if ms.snow.is_some() {
+                                    self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&ms.moved_info(snow_now)));
+                                }
                             }
                         }
                         None if !matrices_close(&ms.placed, &model) => {
@@ -2824,7 +3014,7 @@ impl Renderer {
                             frames.cascades.bump_static(Some(vec![at(&ms.placed), at(&model)]));
                             frames.loose.insert(ms.slot, (model, ms.object, reach));
                             self.came_loose.push(ms.slot);
-                            let info = [ms.facing as u32, 1, 0, 0];
+                            let info = ms.moved_info(snow_now);
                             self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&info));
                             cast_moved = true;
                         }
@@ -2886,17 +3076,13 @@ impl Renderer {
                     for k in (0..2u32).filter(|&k| !look.hidden_axles[k as usize]) {
                         truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
                     }
-                    let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
+                    let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye), look.hidden_axles);
                     for ((mut verts, mat), pbr_idx) in [(bars, r.bar), (shocks, r.shock)].into_iter().zip(model.ribbon_pbr) {
-                        // The parts come axle by axle, front first: a lost axle's are folded to nothing.
-                        let half = verts.len() / 2;
-                        for (k, v) in verts.iter_mut().enumerate() {
-                            if look.hidden_axles[usize::from(k >= half)] {
-                                v.pos = [0.0; 3];
-                            }
-                            if let Some(idx) = pbr_idx {
-                                v.ext = [idx, 0];
-                            }
+                        if verts.is_empty() {
+                            continue;
+                        }
+                        if let Some(idx) = pbr_idx {
+                            verts.iter_mut().for_each(|v| v.ext = [idx, 0]);
                         }
                         let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
                         let key = PipeKey { double_sided: true, pbr: pbr_idx.is_some(), ..Default::default() };
@@ -3326,6 +3512,7 @@ impl Renderer {
                         dent_gens: &self.truck_parts.dent_gens,
                         keyframes_moved,
                         chunks_moved,
+                        eye,
                         veg: t.vegetation.as_ref(),
                         forest: t.forest.as_ref(),
                     },
@@ -3379,7 +3566,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, if slot == SLOT_STATIC { fit.margin().to_bits() } else { 0 }], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -3415,11 +3602,15 @@ impl Renderer {
                     // What never moves, drawn afresh and kept.
                     {
                         let mut pass = depth_pass(&mut encoder, i, true);
-                        pass.execute_bundles(std::iter::once(&sh.bundles[i].0));
-                        stats.draw_calls += sh.bundles[i].1;
+                        if let Some(fit) = &frames.cascades.cascades[i].fit {
+                            let copies = shadows::ground_copies(&copies, fit, t.world_ft as f32);
+                            sh.casters.draw(&mut pass, &self.pipelines, t, &KeptView { cascade: i, fit, offset: frames.offset, copies, eye }, &mut stats);
+                        }
                         // Community Patch 4's trees and grass that cast (vegetation.rs `draw_shadow`).
                         if let Some(v) = &t.vegetation {
-                            stats.draw_calls += v.draw_shadow(&mut pass, &sh.static_group, ((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32, &t.arrays, &t.vertices, &t.indices);
+                            let (calls, triangles) = v.draw_shadow(&mut pass, &sh.static_group, ((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32, &t.arrays, &t.vertices, &t.indices, &frames.cascades.cast_view(i, far, to_sun));
+                            stats.draw_calls += calls;
+                            stats.triangles += triangles;
                         }
                     }
                     encoder.copy_texture_to_texture(layer(i), kept(i), whole);
@@ -3501,6 +3692,14 @@ impl Renderer {
                 u.shadow.set_cab(&fit, t.shadows.cab_layer.unwrap_or(0));
             }
         }
+        // The ray-traced sun's rays in a pass of their own before each picture of the world (sun_pass.rs). A picture they
+        // cannot be traced for (larger than they are kept for; the menus' 2D layer) has no sun's shadow.
+        let sun_pass = self.track.as_ref().filter(|_| self.pipelines.set.key.sun_pass()).and_then(|t| t.sun_pass.as_ref().zip(t.rt.as_ref()));
+        let sun_size = [u.rt[2] as u32, u.rt[3] as u32];
+        let sun_for = |picture: crate::sun_pass::Picture, size: [u32; 2]| sun_pass.is_some_and(|(p, rays)| p.prepare(&self.device, picture, size, &rays.borrow(), &self.view_buffer));
+        if self.pipelines.set.key.sun_pass() && !(f.layer.is_none() && u.shadow.params[0] > 0.0 && sun_for(crate::sun_pass::Picture::Race, sun_size)) {
+            u.shadow.params[0] = 0.0;
+        }
         // The rear-view mirror's picture (race.js `renderMirror`, render/cockpit3d.js `drawMirror`): the scene again from
         // its camera, into its own picture, which the HUD shows (`hud::MIRROR_IMAGE`). The view's uniform is the
         // mirror's for its pass and the frame's after it (copied in between, in the encoder's order).
@@ -3514,7 +3713,7 @@ impl Renderer {
                 self.mirror = Some(target);
             }
             // The mirror's picture is a target of its own, which three.js does not tone map: no curve in it.
-            let mu = ViewUniform {
+            let mut mu = ViewUniform {
                 view_proj: (mproj * mview).to_cols_array(),
                 eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
@@ -3525,6 +3724,14 @@ impl Renderer {
                 cab_enabled: [0.0; 4],
                 ..u
             };
+            // No temporal anti-aliasing gathers the mirror's frames: its rays go straight, with no noise.
+            mu.rt[0] = 0.0;
+            if self.pipelines.set.key.sun_pass() {
+                (mu.rt[2], mu.rt[3]) = (m.size[0] as f32, m.size[1] as f32);
+                if mu.shadow.params[0] > 0.0 && !sun_for(crate::sun_pass::Picture::Mirror, m.size) {
+                    mu.shadow.params[0] = 0.0;
+                }
+            }
             self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&mu));
             self.queue.write_buffer(&self.view_staging, 0, bytemuck::bytes_of(&u));
             if let (Some(t), Some(mt)) = (&self.track, &self.mirror) {
@@ -3535,26 +3742,6 @@ impl Renderer {
                 // And the rich particles, as the scene has them (race.js `renderMirror` draws the one scene again).
                 let mirror_particles = self.particles.as_ref().filter(|p| p.any());
                 let lamps = !mirror_glow.is_empty() || shaft_count > 0 || mirror_fx.is_some() || mirror_particles.is_some();
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mirror"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &mt.view,
-                        depth_slice: None,
-                        resolve_target: (sampled && !lamps).then_some(&mt.shown),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: fog_c[0] as f64, g: fog_c[1] as f64, b: fog_c[2] as f64, a: 1.0 }),
-                            store: if sampled && !lamps { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &mt.depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: if lamps { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: timer.and_then(|t| t.begin(crate::timing::MIRROR)),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
                 // The cab is not in its own mirror's picture: the view back from the eye would be its back wall.
                 let w = WorldDraw {
                     pipelines: &self.pipelines,
@@ -3579,11 +3766,35 @@ impl Renderer {
                     sky_weather: sky_in_weather(f.light.weather),
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
-                    ground_seen: None,
+                    ground_fine_ft: None,
+                    view: Some(crate::vegetation::VegView { frustum: crate::occlusion::Frustum::new(&(mproj * mview)), grass_ft: f32::INFINITY }),
                     occlusion: None,
                     ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                     real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
                 };
+                if let Some((p, _)) = sun_pass.filter(|_| mu.shadow.params[0] > 0.0) {
+                    p.trace(&self.queue, &mut encoder, crate::sun_pass::Picture::Mirror, mproj * mview, me, timer, crate::timing::MIRROR, |pass| draw_solid(&w, pass, scenery_seen(&w).as_deref(), true, &mut stats));
+                }
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mirror"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &mt.view,
+                        depth_slice: None,
+                        resolve_target: (sampled && !lamps).then_some(&mt.shown),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: fog_c[0] as f64, g: fog_c[1] as f64, b: fog_c[2] as f64, a: 1.0 }),
+                            store: if sampled && !lamps { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &mt.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: if lamps { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timer.and_then(|t| t.begin(crate::timing::MIRROR)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
                 draw_world(&w, &mut pass, &mut stats);
                 // The ruts in the mirror too, after what is seen through (tire-tracks.js `TRACK_ORDER`).
                 if let Some(r) = self.ruts.as_ref() {
@@ -3646,6 +3857,12 @@ impl Renderer {
             if self.visuals.water_real {
                 wu.shadow.params[0] = 0.0;
             }
+            if let Some(size) = self.water_mirror.as_ref().map(|(mt, _)| mt.size).filter(|_| self.pipelines.set.key.sun_pass()) {
+                (wu.rt[2], wu.rt[3]) = (size[0] as f32, size[1] as f32);
+                if wu.shadow.params[0] > 0.0 && !sun_for(crate::sun_pass::Picture::WaterMirror, size) {
+                    wu.shadow.params[0] = 0.0;
+                }
+            }
             if let (Some(t), Some((mt, buf))) = (&self.track, &self.water_mirror) {
                 // The part of the picture drawn (`mirror_within`), in texels, and the view cut down to it.
                 let within = mirror_within.map(|r| {
@@ -3656,14 +3873,48 @@ impl Renderer {
                     let crop = glam::Mat4::from_cols(glam::Vec4::new(sx, 0.0, 0.0, 0.0), glam::Vec4::new(0.0, sy, 0.0, 0.0), glam::Vec4::Z, glam::Vec4::new(-(r[0] + r[2]) * 0.5 * sx, -(r[1] + r[3]) * 0.5 * sy, 0.0, 1.0));
                     ([x0 as u32, y0 as u32, (x1 - x0).max(1.0) as u32, (y1 - y0).max(1.0) as u32], crop * mvp)
                 });
-                // The ground the mirrored camera sees: none of what is out of its view (or the part drawn) or under the
-                // water.
-                let ground_seen = t.ground.as_ref().map(|g| g.chunks_seen(&within.map_or(mvp, |w| w.1), &copies));
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&wu));
                 self.queue.write_buffer(&self.view_staging, 0, bytemuck::bytes_of(&u));
                 encoder.copy_buffer_to_buffer(buf, 0, &self.view_buffer, 0, std::mem::size_of::<ViewUniform>() as u64);
                 {
                     let sampled = mt.samples > 1;
+                    let w = WorldDraw {
+                        pipelines: &self.pipelines,
+                        t,
+                        parts: &self.truck_parts,
+                        sky_mesh: &self.sky_mesh,
+                        truck_draws: &truck_draws,
+                        dented_bodies: &dented_bodies,
+                        ribbon_draws: &ribbon_draws,
+                        cockpit_draws: &cockpit_draws,
+                        copies: &copies,
+                        backdrops: f.backdrops,
+                        drag_beams: f.race.drag_beams,
+                        water: None,
+                        weather: f.light.weather,
+                        precipitation: None,
+                        fields_in_world: true,
+                        fade_from: None,
+                        sky_weather: sky_in_weather(f.light.weather),
+                        flare: None,
+                        truck_reflections: false,
+                        // Coarse far off only for "Realistic water", which blurs it; MTM2's own mirror keeps its ground.
+                        ground_fine_ft: self.visuals.water_real.then_some(MIRROR_FINE_FT),
+                        // What the mirrored camera sees: none of what is out of its view (or the part drawn) or under the
+                        // water.
+                        view: Some(crate::vegetation::VegView { frustum: crate::occlusion::Frustum::new(&within.map_or(mvp, |w| w.1)), grass_ft: if self.visuals.water_real { MIRROR_GRASS_FT } else { f32::INFINITY } }),
+                        occlusion: None,
+                        ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
+                        real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
+                    };
+                    if let Some((p, _)) = sun_pass.filter(|_| wu.shadow.params[0] > 0.0) {
+                        p.trace(&self.queue, &mut encoder, crate::sun_pass::Picture::WaterMirror, mvp, me, timer, crate::timing::MIRROR, |pass| {
+                            if let Some(([x, y, w, h], _)) = within {
+                                pass.set_scissor_rect(x, y, w, h);
+                            }
+                            draw_solid(&w, pass, scenery_seen(&w).as_deref(), true, &mut stats);
+                        });
+                    }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("water mirror"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3688,32 +3939,6 @@ impl Renderer {
                     if let Some(([x, y, w, h], _)) = within {
                         pass.set_scissor_rect(x, y, w, h);
                     }
-                    let w = WorldDraw {
-                        pipelines: &self.pipelines,
-                        t,
-                        parts: &self.truck_parts,
-                        sky_mesh: &self.sky_mesh,
-                        truck_draws: &truck_draws,
-                        dented_bodies: &dented_bodies,
-                        ribbon_draws: &ribbon_draws,
-                        cockpit_draws: &cockpit_draws,
-                        copies: &copies,
-                        backdrops: f.backdrops,
-                        drag_beams: f.race.drag_beams,
-                        water: None,
-                        weather: f.light.weather,
-                        precipitation: None,
-                        fields_in_world: true,
-                        fade_from: None,
-                        sky_weather: sky_in_weather(f.light.weather),
-                        flare: None,
-                        truck_reflections: false,
-                        // Coarse far off only for "Realistic water", which blurs it; MTM2's own mirror keeps its ground.
-                        ground_seen: ground_seen.as_deref().map(|s| (s, if self.visuals.water_real { MIRROR_FINE_FT } else { f64::INFINITY })),
-                        occlusion: None,
-                        ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
-                        real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
-                    };
                     draw_world(&w, &mut pass, &mut stats);
                 }
                 stats.draw_calls += mt.make_mips(&mut encoder);
@@ -3754,7 +3979,7 @@ impl Renderer {
             // picture size (full display scale when TAAU upscales before the lens).
             let dense = if p.chain.taau { self.scale.min(2.0).max(1.0) } else { (self.scale.min(2.0) * self.visuals.render_scale).max(1.0) };
             p.prepare(&self.device, &self.queue, scene_sz, out_size, dense);
-            if p.chain.taa {
+            if p.chain.taa || p.chain.rtao || p.chain.v2() {
                 taa_frame = Some(p.taa.settle(drawn_proj, view, proj));
             }
         }
@@ -3782,10 +4007,53 @@ impl Renderer {
             None => (crate::post::Attach { view: &target, resolve: None }, crate::post::Attach { view: &hud_target, resolve: None }, &self.depth),
         };
         // The depth is read after the pass by the lamps, particles, TAA/TAAU, GTAO, and SSR.
-        let keep_depth = lamps_lit || after_lamps || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
+        let v2_depth = post.is_some_and(|p| p.chain.v2());
+        let keep_depth = lamps_lit || after_lamps || v2_depth || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
         // The fog along every way from the eye, worked out just before the world is drawn (fog-state.js `prepare`).
         if let (Some(t), None) = (&self.track, f.layer) {
             stats.draw_calls += t.weather.atmosphere.dispatch(&mut encoder, timer);
+        }
+        // The copies of the world out of the race camera's view are not drawn (occlusion.rs `copy_seen`).
+        let mut race_copies = copies;
+        if let Some((o, _, _)) = self.track.as_ref().and_then(|t| t.occlusion.as_ref()).filter(|(o, _, _)| o.active && f.layer.is_none()) {
+            for (k, c) in race_copies.iter_mut().enumerate().skip(1) {
+                if !o.copy_seen(k) {
+                    c[3] = 0.0;
+                }
+            }
+        }
+        let race = self.track.as_ref().map(|t| {
+            WorldDraw {
+                pipelines: &self.pipelines,
+                t,
+                parts: &self.truck_parts,
+                sky_mesh: &self.sky_mesh,
+                truck_draws: &truck_draws,
+                dented_bodies: &dented_bodies,
+                ribbon_draws: &ribbon_draws,
+                cockpit_draws: &cockpit_draws,
+                copies: &race_copies,
+                backdrops: f.backdrops,
+                drag_beams: f.race.drag_beams,
+                water: t.water.as_ref(),
+                weather: f.light.weather,
+                precipitation: t.weather.precipitation.as_ref().filter(|_| f.layer.is_none()),
+                fields_in_world: false,
+                fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (eye, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
+                // Not in the weathers that show fog alone, but with the fog as a volume, which veils it, in every
+                // weather (weather-scene.js `skyShown`).
+                sky_weather: sky_in_weather(f.light.weather),
+                flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
+                truck_reflections: true,
+                ground_fine_ft: None,
+                view: Some(crate::vegetation::VegView { frustum: crate::occlusion::Frustum::new(&glam::Mat4::from_cols_array(&u.view_proj)), grass_ft: f32::INFINITY }),
+                occlusion: t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()).map(|(o, solid, blend)| (o, solid, blend, asking)),
+                ssr: self.ssr.as_ref().map(|s| s.read_group()),
+                real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, true)),
+            }
+        });
+        if let (Some((p, _)), Some(w), true) = (sun_pass, &race, u.shadow.params[0] > 0.0) {
+            p.trace(&self.queue, &mut encoder, crate::sun_pass::Picture::Race, drawn_proj * view, eye, timer, crate::timing::SUN, |pass| draw_solid(w, pass, scenery_seen(w).as_deref(), true, &mut stats));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3820,44 +4088,8 @@ impl Renderer {
                     pass.set_scissor_rect(x, y, w, h);
                 }
             }
-            if let Some(t) = &self.track {
-                // The copies of the world out of the race camera's view are not drawn (occlusion.rs `copy_seen`).
-                let mut race_copies = copies;
-                if let Some((o, _, _)) = t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()) {
-                    for (k, c) in race_copies.iter_mut().enumerate().skip(1) {
-                        if !o.copy_seen(k) {
-                            c[3] = 0.0;
-                        }
-                    }
-                }
-                let w = WorldDraw {
-                    pipelines: &self.pipelines,
-                    t,
-                    parts: &self.truck_parts,
-                    sky_mesh: &self.sky_mesh,
-                    truck_draws: &truck_draws,
-                    dented_bodies: &dented_bodies,
-                    ribbon_draws: &ribbon_draws,
-                    cockpit_draws: &cockpit_draws,
-                    copies: &race_copies,
-                    backdrops: f.backdrops,
-                    drag_beams: f.race.drag_beams,
-                    water: t.water.as_ref(),
-                    weather: f.light.weather,
-                    precipitation: t.weather.precipitation.as_ref().filter(|_| f.layer.is_none()),
-                    fields_in_world: false,
-                    fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (eye, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
-                    // Not in the weathers that show fog alone, but with the fog as a volume, which veils it, in every
-                    // weather (weather-scene.js `skyShown`).
-                    sky_weather: sky_in_weather(f.light.weather),
-                    flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
-                    truck_reflections: true,
-                    ground_seen: None,
-                    occlusion: t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()).map(|(o, solid, blend)| (o, solid, blend, asking)),
-                    ssr: self.ssr.as_ref().map(|s| s.read_group()),
-                    real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, true)),
-                };
-                draw_world(&w, &mut pass, &mut stats);
+            if let (Some(t), Some(w)) = (&self.track, &race) {
+                draw_world(w, &mut pass, &mut stats);
                 stats.triangles = stats.triangles.saturating_sub(w.occlusion.map_or(0, |o| o.0.left_triangles));
                 // The ruts, after what is seen through (tire-tracks.js `TRACK_ORDER`), with "Rich particles".
                 if let Some(r) = self.ruts.as_ref().filter(|_| f.layer.is_none()) {
@@ -3881,7 +4113,7 @@ impl Renderer {
         }
         if let (Some(t), true) = (&self.track, lamps_lit) {
             // The particles' pass resolves the samples where it follows.
-            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps };
+            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps || v2_depth || post.is_some_and(|p| p.chain.rtao) };
             let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
             let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
             draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
@@ -4142,9 +4374,12 @@ struct WorldDraw<'a> {
     sky_weather: bool,
     /// MTM2's truck reflections are drawn (not in the water's mirrored picture).
     truck_reflections: bool,
-    /// For a view without Skip hidden scenery of its own: which copies of each ground chunk it sees (ground.rs
-    /// `chunks_seen`), the rest left out, and how near the eye a chunk is drawn fine (feet); None for all, as the eye's.
-    ground_seen: Option<(&'a [u16], f64)>,
+    /// How near the eye a ground chunk is drawn fine, feet (the water's mirror's); None as the eye's.
+    ground_fine_ft: Option<f64>,
+    /// What this picture sees. The plants' chunks out of it are left out (vegetation.rs), and in a picture without
+    /// `occlusion` the placed models and the ground's chunks too, as three.js culls each mesh for whatever camera draws
+    /// it (`frustumCulled`). None for all of them.
+    view: Option<crate::vegetation::VegView>,
     /// The race camera's picture with Skip hidden scenery (occlusion.rs): the culled bundles, the chunks left out, and
     /// this frame's boxes asked after the solid scene.
     occlusion: Option<(&'a crate::occlusion::Occlusion, &'a Bundles, &'a Bundles, Option<crate::occlusion::Asking>)>,
@@ -4155,94 +4390,194 @@ struct WorldDraw<'a> {
     real_sky: Option<(&'a crate::real_sky::RealSky, bool)>,
 }
 
-/// The world into `pass`: the sky and backdrops, the solid world, the trucks and the 3D cockpit, what is seen through,
-/// the drag strip's lines.
-fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats) {
+/// The trucks' solid or blended parts into `pass`: their bodies, wheels and loose parts, the dented ones from their own
+/// vertices, the ribbons and the 3D cockpit. `sun`: as the ray-traced sun's pass draws them before the world (sun_pass.rs).
+fn draw_trucks(w: &WorldDraw, pass: &mut wgpu::RenderPass, blended: bool, sun: bool, stats: &mut FrameStats) {
     let t = w.t;
-    let trucks = |pass: &mut wgpu::RenderPass, blended: bool, stats: &mut FrameStats| {
-        pass.set_bind_group(0, &t.truck_group, &[]);
-        let bind_group2 = |pass: &mut wgpu::RenderPass, key: PipeKey| {
-            if key.pbr {
-                if let Some(g) = &t.scenery.pbr_group {
-                    pass.set_bind_group(2, g, &[]);
-                }
-            } else if key.cp3 {
-                if let Some(g) = &t.scenery.cp3_group {
-                    pass.set_bind_group(2, g, &[]);
-                }
+    pass.set_bind_group(0, &t.truck_group, &[]);
+    let pipeline = |key: PipeKey| if sun { w.pipelines.set.sun(false, key) } else { Some(w.pipelines.world(false, key)) };
+    let bind_group2 = |pass: &mut wgpu::RenderPass, key: PipeKey| {
+        if sun {
+            // The plain pipelines' groups are enough (`sun_pipeline`).
+        } else if key.pbr {
+            if let Some(g) = &t.scenery.pbr_group {
+                pass.set_bind_group(2, g, &[]);
             }
-        };
+        } else if key.cp3 {
+            if let Some(g) = &t.scenery.cp3_group {
+                pass.set_bind_group(2, g, &[]);
+            }
+        }
+    };
+    pass.set_vertex_buffer(0, t.vertices.slice(..));
+    pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+    let mut last: Option<(PipeKey, usize)> = None;
+    // A truck's first instance is its body's: only its body is drawn with it.
+    let dented = |slot: u32| w.dented_bodies.iter().find(|b| b.0 == slot);
+    for (dr, slot) in w.truck_draws.iter().filter(|(dr, _)| dr.key.blended == blended) {
+        // A dented body is drawn below, from its own vertices.
+        if dented(*slot).is_some() {
+            continue;
+        }
+        if last != Some((dr.key, dr.array)) {
+            let Some(p) = pipeline(dr.key) else { continue };
+            pass.set_pipeline(p);
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            bind_group2(pass, dr.key);
+            last = Some((dr.key, dr.array));
+        }
+        pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
+        stats.draw_calls += 1;
+        stats.triangles += (dr.index_count / 3) as u64;
+    }
+    for &(slot, index, model) in w.dented_bodies {
+        let (Some((_, buf)), Some(m)) = (w.parts.dented.get(&index), t.trucks.get(model)) else { continue };
+        pass.set_vertex_buffer(0, buf.slice(..));
+        for dr in m.body.iter().filter(|dr| dr.key.blended == blended) {
+            let Some(p) = pipeline(dr.key) else { continue };
+            pass.set_pipeline(p);
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            bind_group2(pass, dr.key);
+            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, 0, slot..slot + 1);
+            stats.draw_calls += 1;
+            stats.triangles += (dr.index_count / 3) as u64;
+        }
+    }
+    // The parts that came off dented, each from its own vertices, which start at its first in the body.
+    for &(slot, id, model, part) in &w.parts.loose_now {
+        let (Some(buf), Some((verts, draws))) = (w.parts.loose.get(&id), t.trucks.get(model).and_then(|m| m.parts.get(part))) else { continue };
+        pass.set_vertex_buffer(0, buf.slice(..));
+        for dr in draws.iter().filter(|dr| dr.key.blended == blended) {
+            let Some(p) = pipeline(dr.key) else { continue };
+            pass.set_pipeline(p);
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            bind_group2(pass, dr.key);
+            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, -(verts.start as i32), slot..slot + 1);
+            stats.draw_calls += 1;
+            stats.triangles += (dr.index_count / 3) as u64;
+        }
+    }
+    if !blended && !w.ribbon_draws.is_empty() {
+        if let Some((buf, _)) = &w.parts.ribbons {
+            pass.set_vertex_buffer(0, buf.slice(..));
+            for &(array, key, first, count, slot) in w.ribbon_draws {
+                let Some(p) = pipeline(key) else { continue };
+                pass.set_pipeline(p);
+                pass.set_bind_group(1, &t.arrays[array], &[]);
+                bind_group2(pass, key);
+                pass.draw(first..first + count, slot..slot + 1);
+                stats.draw_calls += 1;
+                stats.triangles += (count / 3) as u64;
+            }
+        }
+    }
+    // The 3D cockpit with the trucks, from the track's vertices.
+    if !w.cockpit_draws.is_empty() {
         pass.set_vertex_buffer(0, t.vertices.slice(..));
-        pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
-        let mut last: Option<(PipeKey, usize)> = None;
-        // A truck's first instance is its body's: only its body is drawn with it.
-        let dented = |slot: u32| w.dented_bodies.iter().find(|b| b.0 == slot);
-        for (dr, slot) in w.truck_draws.iter().filter(|(dr, _)| dr.key.blended == blended) {
-            // A dented body is drawn below, from its own vertices.
-            if dented(*slot).is_some() {
-                continue;
-            }
-            if last != Some((dr.key, dr.array)) {
-                pass.set_pipeline(w.pipelines.world(false, dr.key));
-                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
-                bind_group2(pass, dr.key);
-                last = Some((dr.key, dr.array));
-            }
+        for (dr, slot) in w.cockpit_draws.iter().filter(|(dr, _)| dr.key.blended == blended) {
+            let Some(p) = pipeline(dr.key) else { continue };
+            pass.set_pipeline(p);
+            pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+            bind_group2(pass, dr.key);
             pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
             stats.draw_calls += 1;
             stats.triangles += (dr.index_count / 3) as u64;
         }
-        for &(slot, index, model) in w.dented_bodies {
-            let (Some((_, buf)), Some(m)) = (w.parts.dented.get(&index), t.trucks.get(model)) else { continue };
-            pass.set_vertex_buffer(0, buf.slice(..));
-            for dr in m.body.iter().filter(|dr| dr.key.blended == blended) {
-                pass.set_pipeline(w.pipelines.world(false, dr.key));
-                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
-                bind_group2(pass, dr.key);
-                pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, 0, slot..slot + 1);
-                stats.draw_calls += 1;
-                stats.triangles += (dr.index_count / 3) as u64;
-            }
-        }
-        // The parts that came off dented, each from its own vertices, which start at its first in the body.
-        for &(slot, id, model, part) in &w.parts.loose_now {
-            let (Some(buf), Some((verts, draws))) = (w.parts.loose.get(&id), t.trucks.get(model).and_then(|m| m.parts.get(part))) else { continue };
-            pass.set_vertex_buffer(0, buf.slice(..));
-            for dr in draws.iter().filter(|dr| dr.key.blended == blended) {
-                pass.set_pipeline(w.pipelines.world(false, dr.key));
-                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
-                bind_group2(pass, dr.key);
-                pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, -(verts.start as i32), slot..slot + 1);
-                stats.draw_calls += 1;
-                stats.triangles += (dr.index_count / 3) as u64;
-            }
-        }
-        if !blended && !w.ribbon_draws.is_empty() {
-            if let Some((buf, _)) = &w.parts.ribbons {
-                pass.set_vertex_buffer(0, buf.slice(..));
-                for &(array, key, first, count, slot) in w.ribbon_draws {
-                    pass.set_pipeline(w.pipelines.world(false, key));
-                    pass.set_bind_group(1, &t.arrays[array], &[]);
-                    bind_group2(pass, key);
-                    pass.draw(first..first + count, slot..slot + 1);
-                    stats.draw_calls += 1;
-                    stats.triangles += (count / 3) as u64;
-                }
-            }
-        }
-        // The 3D cockpit with the trucks, from the track's vertices.
-        if !w.cockpit_draws.is_empty() {
-            pass.set_vertex_buffer(0, t.vertices.slice(..));
-            for (dr, slot) in w.cockpit_draws.iter().filter(|(dr, _)| dr.key.blended == blended) {
-                pass.set_pipeline(w.pipelines.world(false, dr.key));
-                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
-                bind_group2(pass, dr.key);
-                pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *slot..*slot + 1);
-                stats.draw_calls += 1;
-                stats.triangles += (dr.index_count / 3) as u64;
-            }
-        }
+    }
+}
+
+/// Which of the placed models a picture that is not the race camera's sees, by world copy (occlusion.rs `seen_by`); None
+/// where the bundles are drawn.
+fn scenery_seen(w: &WorldDraw) -> Option<Vec<Option<Vec<bool>>>> {
+    let (v, o) = w.view.as_ref().filter(|_| w.occlusion.is_none()).zip(w.t.occlusion.as_ref().map(|o| &o.0))?;
+    Some((0..w.t.solid.len()).map(|k| o.seen_by(&v.frustum, k, w.copies[k])).collect())
+}
+
+/// The solid world into `pass`: the placed models (those `seen`, `scenery_seen`), the trucks and the cockpit, the ground,
+/// the plants. `sun`: as the ray-traced sun's pass draws them before the world (sun_pass.rs), what traces its own rays
+/// left out and nothing faded.
+fn draw_solid(w: &WorldDraw, pass: &mut wgpu::RenderPass, seen: Option<&[Option<Vec<bool>>]>, sun: bool, stats: &mut FrameStats) {
+    let t = w.t;
+    let shown = |k: usize| k == 0 || w.copies[k][3] != 0.0;
+    // A copy that reaches the far fade's start dissolves into the backdrop: its blended copy (`solidWhenNear`).
+    let fades = |k: usize| {
+        let Some((eye, start, side)) = w.fade_from.filter(|_| !t.fading.is_empty()) else { return false };
+        let [x0, z1] = [w.copies[k][0], w.copies[k][1]];
+        let far_x = (eye.x - x0).abs().max((eye.x - x0 - side).abs());
+        let far_z = (eye.z - z1).abs().max((eye.z - z1 + side).abs());
+        far_x.hypot(far_z) >= start
     };
+    // With Skip hidden scenery the race camera's own bundles, each placed model drawn as its arguments say (occlusion.rs).
+    // Another picture (a mirror's, an eye's, a replay's) draws only the models it sees, one by one (`draw_seen`).
+    let solid = if sun { &t.sun_solid } else { w.occlusion.map_or(&t.solid, |o| o.1) };
+    let every = (sun && w.occlusion.is_none() && seen.is_none()).then(|| vec![true; t.scenery.statics.len()]);
+    for k in (0..t.solid.len()).filter(|&k| shown(k)) {
+        let one_by_one = match (seen, &every) {
+            (Some(seen), _) => Some(seen[k].as_deref()),
+            (None, Some(every)) => Some(Some(every.as_slice())),
+            _ => None,
+        };
+        if let Some(seen) = one_by_one.filter(|_| sun || !fades(k)) {
+            t.scenery.draw_seen(pass, &w.pipelines.set, t, false, k as u32, seen, sun, stats);
+            continue;
+        }
+        let Some(b) = (if fades(k) && !sun { t.fading.get(k) } else { solid.get(k) }) else { continue };
+        pass.execute_bundles(std::iter::once(&b.0));
+        stats.draw_calls += b.1;
+        stats.triangles += b.2;
+    }
+    draw_trucks(w, pass, false, sun, stats);
+    // The ground after the rest of what is opaque (track-scene.js `GROUND_ORDER`), so it is not shaded under what stands
+    // in front of it (ground.rs).
+    if let Some(g) = &t.ground {
+        let fade = w.fade_from.filter(|_| !t.fading.is_empty()).map(|(_, start, _)| (start as f64, std::array::from_fn(fades)));
+        let hidden = w.occlusion.map(|o| move |c: usize, k: usize| o.0.chunk_hidden(c, k));
+        let ground_seen = w.view.as_ref().filter(|_| w.occlusion.is_none()).map(|v| g.chunks_seen(&v.frustum, w.copies));
+        let unseen = ground_seen.as_ref().map(|seen| move |c: usize, k: usize| seen.get(c).is_some_and(|m| m & (1 << k) == 0));
+        let hidden: Option<&dyn Fn(usize, usize) -> bool> = match (&hidden, &unseen) {
+            (Some(h), _) => Some(h),
+            (None, Some(u)) => Some(u),
+            (None, None) => None,
+        };
+        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), w.ssr, fade, hidden, w.ground_fine_ft, sun);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+    // 4x4 Evolution's trees after the ground (track-scene.js `FOREST_ORDER`), its grass and AI life's birds.
+    if let Some(fo) = &t.forest {
+        let (calls, triangles) = fo.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices, sun);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+    // These trace their own rays (sun_pass.rs).
+    if let Some(g) = t.evo_grass.as_ref().filter(|_| !sun) {
+        let (calls, triangles) = g.draw(pass, &t.static_group);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+    if let Some(l) = t.evo_life.as_ref().filter(|_| !sun) {
+        let (calls, triangles) = l.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+    // The pterodactyl (heli.rs), by the birds' morph drawer.
+    if let Some((l, _, _)) = t.heli.as_ref().and_then(|h| h.teryl.as_ref()).filter(|_| !sun) {
+        let (calls, triangles) = l.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+    // Community Patch 4's trees and grass after the ground, as the forest (vegetation.js `VEGETATION_ORDER`).
+    if let Some(v) = &t.vegetation {
+        let (calls, triangles) = v.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices, w.view.as_ref(), sun);
+        stats.draw_calls += calls;
+        stats.triangles += triangles;
+    }
+}
+
+/// The world into `pass`: the sky and backdrops, the solid world, the trucks and the 3D cockpit, what is seen through,
+/// the drag strip's lines.
+fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats) {
+    let t = w.t;
     // Under the water there is no sky (race.js: `sky.visible = weatherScene.skyShown`).
     let sky_shown = !w.water.is_some_and(|x| x.eye_under()) && w.sky_weather;
     let sky = |pass: &mut wgpu::RenderPass, stats: &mut FrameStats| {
@@ -4289,85 +4624,38 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
         }
     }
     let shown = |k: usize| k == 0 || w.copies[k][3] != 0.0;
-    // A copy that reaches the far fade's start dissolves into the backdrop: its blended copy (`solidWhenNear`).
-    let fades = |k: usize| {
-        let Some((eye, start, side)) = w.fade_from.filter(|_| !t.fading.is_empty()) else { return false };
-        let [x0, z1] = [w.copies[k][0], w.copies[k][1]];
-        let far_x = (eye.x - x0).abs().max((eye.x - x0 - side).abs());
-        let far_z = (eye.z - z1).abs().max((eye.z - z1 + side).abs());
-        far_x.hypot(far_z) >= start
-    };
-    // With Skip hidden scenery the race camera's own bundles, each placed model drawn as its arguments say (occlusion.rs).
-    let solid = w.occlusion.map_or(&t.solid, |o| o.1);
-    for b in solid.iter().enumerate().filter(|(k, _)| shown(*k)).map(|(k, b)| if fades(k) { &t.fading[k] } else { b }) {
-        pass.execute_bundles(std::iter::once(&b.0));
-        stats.draw_calls += b.1;
-        stats.triangles += b.2;
-    }
-    trucks(pass, false, stats);
-    // The ground after the rest of what is opaque (track-scene.js `GROUND_ORDER`), so it is not shaded under what stands
-    // in front of it (ground.rs).
-    if let Some(g) = &t.ground {
-        let fade = w.fade_from.filter(|_| !t.fading.is_empty()).map(|(_, start, _)| (start as f64, std::array::from_fn(fades)));
-        let hidden = w.occlusion.map(|o| move |c: usize, k: usize| o.0.chunk_hidden(c, k));
-        let unseen = w.ground_seen.map(|(seen, _)| move |c: usize, k: usize| seen.get(c).is_some_and(|m| m & (1 << k) == 0));
-        let hidden: Option<&dyn Fn(usize, usize) -> bool> = match (&hidden, &unseen) {
-            (Some(h), _) => Some(h),
-            (None, Some(u)) => Some(u),
-            (None, None) => None,
-        };
-        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), w.ssr, fade, hidden, w.ground_seen.map(|g| g.1));
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
-    // 4x4 Evolution's trees after the ground (track-scene.js `FOREST_ORDER`), its grass and AI life's birds.
-    if let Some(fo) = &t.forest {
-        let (calls, triangles) = fo.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
-    if let Some(g) = &t.evo_grass {
-        let (calls, triangles) = g.draw(pass, &t.static_group);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
-    if let Some(l) = &t.evo_life {
-        let (calls, triangles) = l.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
-    // The pterodactyl (heli.rs), by the birds' morph drawer.
-    if let Some((l, _, _)) = t.heli.as_ref().and_then(|h| h.teryl.as_ref()) {
-        let (calls, triangles) = l.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
-    // Community Patch 4's trees and grass after the ground, as the forest (vegetation.js `VEGETATION_ORDER`).
-    if let Some(v) = &t.vegetation {
-        let (calls, triangles) = v.draw(pass, &t.static_group, &t.arrays, &t.vertices, &t.indices);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
-    }
+    let seen = scenery_seen(w);
+    draw_solid(w, pass, seen.as_deref(), false, stats);
     // Once the solid scene is drawn, the boxes asked of the GPU (occlusion.js `ask`, after `GROUND_ORDER`).
     if let Some((o, _, _, Some(a))) = w.occlusion {
         stats.draw_calls += o.ask(pass, &t.static_group, a);
     }
     // The water (water.rs), seen through, before the blended scenery.
     if let Some(water) = w.water {
-        let (calls, triangles) = water.draw(pass, &t.static_group, w.ssr, w.weather);
-        stats.draw_calls += calls;
-        stats.triangles += triangles;
+        let mut draw = |pass: &mut wgpu::RenderPass| {
+            let (calls, triangles) = water.draw(pass, &t.static_group, w.ssr, w.weather);
+            stats.draw_calls += calls;
+            stats.triangles += triangles;
+        };
+        match w.occlusion {
+            Some((o, _, _, Some(a))) => o.ask_water(pass, a, draw),
+            _ => draw(pass),
+        }
     }
     // Then what is seen through: blended scenery, the trucks' glass.
     let blend = w.occlusion.map_or(&t.blend, |o| o.2);
-    for b in blend.iter().enumerate().filter(|(k, b)| shown(*k) && b.1 > 0).map(|(_, b)| b) {
+    for (k, b) in blend.iter().enumerate().filter(|(k, b)| shown(*k) && b.1 > 0) {
+        if let Some(seen) = &seen {
+            t.scenery.draw_seen(pass, &w.pipelines.set, t, true, k as u32, seen[k].as_deref(), false, stats);
+            continue;
+        }
         pass.execute_bundles(std::iter::once(&b.0));
         stats.draw_calls += b.1;
         stats.triangles += b.2;
     }
-    trucks(pass, true, stats);
+    draw_trucks(w, pass, true, false, stats);
     // MTM2's truck reflections (truck-reflection.js): each body drawn again in CLOUDENV, but not in the weathers without.
-    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::NO_TRUCK_REFLECTION.contains(&w.weather), w.truck_reflections) {
+    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::no_truck_reflection(w.weather), w.truck_reflections) {
         tr.begin(pass, &t.truck_group);
         pass.set_vertex_buffer(0, t.vertices.slice(..));
         pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -4956,7 +5244,7 @@ fn chain_of(eyes: Option<Eyes>, config: &wgpu::SurfaceConfiguration, sample_coun
         vr_vis.ssr = false;
         vr_vis.taau = false;
         let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
-        let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, ssr: false, rcas: false, spatial: None, scaled: false };
+        let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, gi_quality: 0, ssr: false, rcas: false, spatial: None, scaled: false };
         return (xr.eye_size(), chain, key);
     }
     let (chain, key) = set_key(config, sample_counts, visuals);
@@ -4968,7 +5256,7 @@ fn set_key(config: &wgpu::SurfaceConfiguration, counts: &[(wgpu::TextureFormat, 
     let size = crate::post::scene_size([config.width, config.height], visuals.render_scale);
     let supported = |f: wgpu::TextureFormat, n: u32| counts.iter().any(|(g, flags)| *g == f && flags.sample_count_supported(n));
     let chain = crate::post::Chain::new(visuals, size, supported, config.format);
-    let key = SetKey { format: chain.scene_format(config.format), samples: chain.samples, defines: visuals.defines() };
+    let key = SetKey { format: chain.scene_format(config.format), samples: chain.samples, defines: crate::sun_pass::marked(visuals.defines(), chain.samples) };
     (chain, key)
 }
 
@@ -5005,7 +5293,7 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
         // The scene the rays see (rt.rs), on a device that traces them (in the vertex stage too: the dust's light).
-        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::VERTEX_FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
+        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::VERTEX_FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).chain([crate::sun_pass::layout_entry()]).collect() } else { Vec::new() })
         .collect::<Vec<_>>(),
     });
     let caster_uniform = wgpu::BindingType::Buffer {
@@ -5164,12 +5452,12 @@ fn fade_pipelines(d: &wgpu::Device, shaders: &mut Shaders, layouts: &WorldLayout
     }
     // The track's rare opaque keys fade too (atmosphere.js changes the blending of whatever material is opaque).
     keys.extend(rare.iter().filter(|(c, k)| *c == copies && !k.blended).map(|(_, k)| *k));
-    let mut modules: HashMap<(bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
+    let mut modules: HashMap<(bool, bool, bool, bool), wgpu::ShaderModule> = HashMap::new();
     let mut out = HashMap::new();
     for pk in keys {
-        let m = (pk.coverage, pk.cp3, pk.pbr);
+        let m = (pk.coverage, pk.cp3, pk.pbr, pk.sun_key().is_some());
         if let std::collections::hash_map::Entry::Vacant(e) = modules.entry(m) {
-            e.insert(shaders.module(d, WORLD, &world_defines(key, copies, pk.coverage, pk.cp3, pk.pbr, true))?);
+            e.insert(shaders.module(d, WORLD, &world_defines(key, copies, pk, true))?);
         }
         out.insert(pk, world_pipeline(d, layouts, &modules[&m], key, pk, true));
     }
@@ -5209,12 +5497,13 @@ type Bundles = Vec<(wgpu::RenderBundle, u32, u64)>;
 
 impl Scenery {
     /// One copy's bundle, solid or blended, with `set`'s pipelines (`fading` the faded ones); with `args` (Skip hidden
-    /// scenery, occlusion.rs) each draw is indirect, its arguments in `args` at copy `copy`'s row of the statics.
+    /// scenery, occlusion.rs) each draw is indirect, its arguments in `args` at copy `copy`'s row of the statics. `sun`: as
+    /// the ray-traced sun's pass draws it before the world (sun_pass.rs).
     #[allow(clippy::too_many_arguments)]
-    fn record_one(&self, d: &wgpu::Device, set: &WorldSet, group: &wgpu::BindGroup, (vertices, indices): (&wgpu::Buffer, &wgpu::Buffer), arrays: &[wgpu::BindGroup], blended: bool, copy: u32, fading: Option<&HashMap<PipeKey, wgpu::RenderPipeline>>, args: Option<&wgpu::Buffer>) -> (wgpu::RenderBundle, u32, u64) {
+    fn record_one(&self, d: &wgpu::Device, set: &WorldSet, group: &wgpu::BindGroup, (vertices, indices): (&wgpu::Buffer, &wgpu::Buffer), arrays: &[wgpu::BindGroup], blended: bool, copy: u32, fading: Option<&HashMap<PipeKey, wgpu::RenderPipeline>>, args: Option<&wgpu::Buffer>, sun: bool) -> (wgpu::RenderBundle, u32, u64) {
         let mut enc = d.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
             label: Some(if blended { "blended scenery" } else { "static scenery" }),
-            color_formats: &[Some(set.key.format)],
+            color_formats: &[Some(if sun { crate::sun_pass::STARTS } else { set.key.format })],
             depth_stencil: Some(wgpu::RenderBundleDepthStencil { format: DEPTH, depth_read_only: false, stencil_read_only: true }),
             sample_count: set.key.samples,
             multiview: None,
@@ -5226,10 +5515,16 @@ impl Scenery {
         let mut last: Option<(PipeKey, usize)> = None;
         let row = copy as u64 * self.statics.len() as u64;
         for (k, (dr, base, count)) in self.statics.iter().enumerate().filter(|(_, (dr, _, _))| dr.key.blended == blended) {
+            let before = if sun { set.sun(self.copies, dr.key) } else { None };
+            if sun && before.is_none() {
+                continue;
+            }
             if last != Some((dr.key, dr.array)) {
-                enc.set_pipeline(fading.and_then(|f| f.get(&dr.key).or_else(|| f.get(&PipeKey { coverage: false, ..dr.key }))).unwrap_or_else(|| set.world(self.copies, dr.key)));
+                enc.set_pipeline(before.or_else(|| fading.and_then(|f| f.get(&dr.key).or_else(|| f.get(&PipeKey { coverage: false, ..dr.key })))).unwrap_or_else(|| set.world(self.copies, dr.key)));
                 enc.set_bind_group(1, &arrays[dr.array], &[]);
-                if let (true, Some(g)) = (dr.key.pbr, self.pbr_group.as_ref()) {
+                if sun {
+                    // The plain pipelines' groups are enough (`sun_pipeline`).
+                } else if let (true, Some(g)) = (dr.key.pbr, self.pbr_group.as_ref()) {
                     enc.set_bind_group(2, g, &[]);
                 } else if let (true, Some(g)) = (dr.key.cp3, self.cp3_group.as_ref()) {
                     enc.set_bind_group(2, g, &[]);
@@ -5246,7 +5541,7 @@ impl Scenery {
             draws += 1;
             triangles += (dr.index_count / 3) as u64 * *count as u64;
         }
-        if let (false, 0, Some((lb, n))) = (blended, copy, &self.lines) {
+        if let (false, 0, Some((lb, n)), false) = (blended, copy, &self.lines, sun) {
             enc.set_pipeline(&set.line);
             enc.set_vertex_buffer(0, lb.slice(..));
             enc.draw(0..*n, 0..1);
@@ -5255,9 +5550,46 @@ impl Scenery {
         (enc.finish(&wgpu::RenderBundleDescriptor { label: None }), draws, triangles)
     }
 
+    /// One copy's scenery drawn as `record_one` records it, but only the statics `seen` says (occlusion.rs `seen_by`;
+    /// None for none): for the pictures the race camera's bundles are not culled for. `sun`: as the ray-traced sun's pass
+    /// draws it before the world (sun_pass.rs).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_seen(&self, pass: &mut wgpu::RenderPass, set: &WorldSet, t: &Track, blended: bool, copy: u32, seen: Option<&[bool]>, sun: bool, stats: &mut FrameStats) {
+        let Some(seen) = seen else { return };
+        pass.set_bind_group(0, &t.static_group, &[]);
+        pass.set_vertex_buffer(0, t.vertices.slice(..));
+        pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut last: Option<(PipeKey, usize)> = None;
+        for ((dr, base, count), _) in self.statics.iter().zip(seen).filter(|((dr, _, _), seen)| dr.key.blended == blended && **seen) {
+            if last != Some((dr.key, dr.array)) {
+                let Some(pipeline) = (if sun { set.sun(self.copies, dr.key) } else { Some(set.world(self.copies, dr.key)) }) else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                if sun {
+                    // The plain pipelines' groups are enough (`sun_pipeline`).
+                } else if let (true, Some(g)) = (dr.key.pbr, self.pbr_group.as_ref()) {
+                    pass.set_bind_group(2, g, &[]);
+                } else if let (true, Some(g)) = (dr.key.cp3, self.cp3_group.as_ref()) {
+                    pass.set_bind_group(2, g, &[]);
+                }
+                last = Some((dr.key, dr.array));
+            }
+            let at = copy * self.instance_count + base;
+            pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, at..at + count);
+            stats.draw_calls += 1;
+            stats.triangles += (dr.index_count / 3) as u64 * *count as u64;
+        }
+        if let (false, 0, Some((lb, n)), false) = (blended, copy, &self.lines, sun) {
+            pass.set_pipeline(&set.line);
+            pass.set_vertex_buffer(0, lb.slice(..));
+            pass.draw(0..*n, 0..1);
+            stats.draw_calls += 1;
+        }
+    }
+
     /// The bundles with `set`'s pipelines (`fade` the faded ones, with the dissolve): solid, blended, faded.
     fn record(&self, d: &wgpu::Device, set: &WorldSet, group: &wgpu::BindGroup, buffers: (&wgpu::Buffer, &wgpu::Buffer), arrays: &[wgpu::BindGroup], fade: Option<&HashMap<PipeKey, wgpu::RenderPipeline>>) -> (Bundles, Bundles, Bundles) {
-        let record = |blended: bool, copy: u32, fading: Option<&HashMap<PipeKey, wgpu::RenderPipeline>>| self.record_one(d, set, group, buffers, arrays, blended, copy, fading, None);
+        let record = |blended: bool, copy: u32, fading: Option<&HashMap<PipeKey, wgpu::RenderPipeline>>| self.record_one(d, set, group, buffers, arrays, blended, copy, fading, None, false);
         let n_copies = if self.copies { 9 } else { 1 };
         let solid = (0..n_copies).map(|k| record(false, k, None)).collect();
         let blend = (0..n_copies).map(|k| record(true, k, None)).collect();
@@ -5266,12 +5598,11 @@ impl Scenery {
     }
 
     /// The race camera's bundles with Skip hidden scenery (occlusion.rs): solid and blended, every draw indirect from
-    /// `args`.
-    fn record_culled(&self, d: &wgpu::Device, set: &WorldSet, group: &wgpu::BindGroup, buffers: (&wgpu::Buffer, &wgpu::Buffer), arrays: &[wgpu::BindGroup], args: &wgpu::Buffer) -> (Bundles, Bundles) {
+    /// `args`; and where the ray-traced sun has a pass of its own, the solid ones as it draws them.
+    fn record_culled(&self, d: &wgpu::Device, set: &WorldSet, group: &wgpu::BindGroup, buffers: (&wgpu::Buffer, &wgpu::Buffer), arrays: &[wgpu::BindGroup], args: &wgpu::Buffer) -> (Bundles, Bundles, Bundles) {
         let n_copies = if self.copies { 9 } else { 1 };
-        let solid = (0..n_copies).map(|k| self.record_one(d, set, group, buffers, arrays, false, k, None, Some(args))).collect();
-        let blend = (0..n_copies).map(|k| self.record_one(d, set, group, buffers, arrays, true, k, None, Some(args))).collect();
-        (solid, blend)
+        let record = |blended: bool, sun: bool| (0..n_copies).map(|k| self.record_one(d, set, group, buffers, arrays, blended, k, None, Some(args), sun)).collect();
+        (record(false, false), record(true, false), if set.key.sun_pass() { record(false, true) } else { Vec::new() })
     }
 }
 
@@ -5434,8 +5765,9 @@ struct WorldLayouts<'a> {
 
 /// The defines of world.wgsl for a pipeline of the set `key`: in the world's copies or once (Glossy paint only once, the
 /// trucks'), Natural light's clean edges (`coverage`), Community Patch 3's shading (`cp3`), PBR material layers (`pbr`),
-/// and the far fade (`fade`).
-fn world_defines(key: &SetKey, copies: bool, coverage: bool, cp3: bool, pbr: bool, fade: bool) -> Vec<&'static str> {
+/// the far fade (`fade`), and the ray-traced sun's rays from their own pass for what is solid (sun_pass.rs).
+fn world_defines(key: &SetKey, copies: bool, pk: PipeKey, fade: bool) -> Vec<&'static str> {
+    let PipeKey { coverage, cp3, pbr, .. } = pk;
     let mut defs: Vec<&'static str> = Vec::new();
     if copies {
         defs.push("WORLD_COPIES");
@@ -5452,7 +5784,31 @@ fn world_defines(key: &SetKey, copies: bool, coverage: bool, cp3: bool, pbr: boo
     } else if cp3 {
         defs.push("CP3");
     }
+    if key.sun_pass() && pk.sun_key().is_some() {
+        defs.push("SUN_SEEN");
+    }
     defs
+}
+
+/// The defines of world.wgsl for the pipeline that draws the solid key `k` (`PipeKey::sun_key`) before the world for the
+/// ray-traced sun's rays (sun_pass.rs).
+fn sun_defines(key: &SetKey, copies: bool, k: PipeKey) -> Vec<&'static str> {
+    let mut defs = crate::sun_pass::pre_defines(&world_defines(key, copies, PipeKey { cp3: false, ..k }, false));
+    if k.cp3 {
+        defs.push("SUN_PRE_ALL");
+    }
+    defs
+}
+
+/// That pipeline. The plain world's groups (`layout`) are enough: neither Community Patch 3's shading nor a PBR
+/// material's moves a vertex or cuts a texel out.
+fn sun_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, k: PipeKey) -> wgpu::RenderPipeline {
+    crate::sun_pass::PrePipeline { label: "world, the sun's rays", layout, module, vertex: world_vertex_layout(), double_sided: k.double_sided, bias: depth_bias(k) }.build(d)
+}
+
+/// Toward the eye, as three.js's polygonOffsetUnits -2 (the road over the ground it lies on).
+fn depth_bias(pk: PipeKey) -> wgpu::DepthBiasState {
+    if pk.bias { wgpu::DepthBiasState { constant: -2, slope_scale: -1.0, clamp: 0.0 } } else { Default::default() }
 }
 
 /// A world pipeline (world.wgsl) for `pk` in the set `key`. A blended part leaves the depth to what is solid, as glass
@@ -5493,8 +5849,7 @@ fn world_pipeline(d: &wgpu::Device, layouts: &WorldLayouts, module: &wgpu::Shade
             depth_write_enabled: Some(pk.blended == pk.zflip),
             depth_compare: Some(if pk.blended { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Less }),
             stencil: Default::default(),
-            // Toward the eye, as three.js's polygonOffsetUnits -2 (the road over the ground it lies on).
-            bias: if pk.bias { wgpu::DepthBiasState { constant: -2, slope_scale: -1.0, clamp: 0.0 } } else { Default::default() },
+            bias: depth_bias(pk),
         }),
         // The edge spread over the samples only where there are several (WebGL's SAMPLE_ALPHA_TO_COVERAGE).
         multisample: wgpu::MultisampleState { count: key.samples, alpha_to_coverage_enabled: pk.coverage && key.samples > 1, ..Default::default() },
@@ -5527,6 +5882,19 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
         shaders.module(d, WORLD, &defs(&with, gloss)).map(Some).map_err(RenderError::Shader)
     };
     let (clean_copies, clean_once) = (clean(&["WORLD_COPIES"], false)?, clean(&[], true)?);
+    // Where the ray-traced sun has a pass of its own (sun_pass.rs): the solid keys' shaders, which read it, and the ones
+    // that draw them before the world for it, by (copies, coverage).
+    let mut rays: HashMap<(bool, bool), (wgpu::ShaderModule, wgpu::ShaderModule)> = HashMap::new();
+    if key.sun_pass() {
+        for copies in [false, true] {
+            for coverage in [false, true].into_iter().filter(|&c| !c || clean_edges) {
+                let pk = PipeKey { coverage, ..Default::default() };
+                let lit = shaders.module(d, WORLD, &world_defines(&key, copies, pk, false)).map_err(RenderError::Shader)?;
+                let before = shaders.module(d, WORLD, &sun_defines(&key, copies, pk)).map_err(RenderError::Shader)?;
+                rays.insert((copies, coverage), (lit, before));
+            }
+        }
+    }
     let backdrop = shaders.module(d, WORLD, &defs(&["BACKDROP"], false)).map_err(RenderError::Shader)?;
     // The sky and the lamps take the fog as a volume where it is on (`veilSky`, `fogDims`).
     let volumetric: Vec<&'static str> = key.defines.iter().copied().filter(|d| *d == "VOLUMETRIC").collect();
@@ -5609,6 +5977,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     // Each pipeline on a thread of its own (shader.rs `parallel`), with the set's others below.
     enum Job {
         World(bool, PipeKey),
+        Before(bool, PipeKey),
         Backdrop(bool),
         Sky,
         Line,
@@ -5616,9 +5985,11 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
         Shaft,
         ShaftMapped,
     }
+    let before: Vec<Job> = keys.iter().filter(|(c, k)| !k.blended && rays.contains_key(&(*c, k.coverage))).map(|&(c, k)| Job::Before(c, k)).collect();
     let jobs: Vec<Job> = keys
         .into_iter()
         .map(|(c, k)| Job::World(c, k))
+        .chain(before)
         .chain([Job::Backdrop(false), Job::Backdrop(true), Job::Sky, Job::Line, Job::Glow, Job::Shaft])
         .chain(glow_mapped.is_some().then_some(Job::ShaftMapped))
         .collect();
@@ -5657,7 +6028,8 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     });
     // The world's variants share two modules: one of each first (`parallel_shared`).
     let source = |job: &Job| match job {
-        Job::World(copies, _) => *copies as u8,
+        Job::World(copies, k) => *copies as u8 | ((!k.blended && !rays.is_empty()) as u8) << 4,
+        Job::Before(copies, _) => *copies as u8 | 1 << 5,
         Job::Backdrop(_) => 2,
         Job::Sky => 3,
         Job::Line => 4,
@@ -5668,6 +6040,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     let built = crate::shader::parallel_shared(jobs, source, |job| match job {
         Job::World(copies, pk) => {
             let module = match (pk.coverage, copies) {
+                _ if !pk.blended && rays.contains_key(&(copies, pk.coverage)) => &rays[&(copies, pk.coverage)].0,
                 (true, true) => clean_copies.as_ref().unwrap_or(&world_copies),
                 (true, false) => clean_once.as_ref().unwrap_or(&world_once),
                 (false, true) => &world_copies,
@@ -5675,6 +6048,7 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
             };
             (Some((copies, pk)), world_pipeline(d, &WorldLayouts { plain: world_layout, cp3: world_layout, pbr: world_layout }, module, &key, pk, false))
         }
+        Job::Before(copies, pk) => (Some((copies, pk)), sun_pipeline(d, world_layout, &rays[&(copies, pk.coverage)].1, pk)),
         Job::Backdrop(blend) => (None, make(if blend { "backdrop blended" } else { "backdrop" }, world_layout, &backdrop, &world_vb, tl, None, blend, false, le, false, false)),
         Job::Sky => (None, make("sky", sky_pl, &sky, &sky_vb, tl, None, false, false, le, false, false)),
         Job::Line => (None, make("lines", line_pl, &line, &line_vb, wgpu::PrimitiveTopology::LineList, None, false, true, le, false, false)),
@@ -5682,10 +6056,14 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
         Job::Shaft => (None, shaft_pipe(&glow)),
         Job::ShaftMapped => (None, shaft_pipe(glow_mapped.as_ref().unwrap_or(&glow))),
     });
-    let mut world = HashMap::new();
+    let (mut world, mut sun) = (HashMap::new(), HashMap::new());
     let mut rest = Vec::new();
     for (k, p) in built {
         match k {
+            // The world's own come first (`jobs`), then the same keys drawn before it.
+            Some(k) if world.contains_key(&k) => {
+                sun.insert(k, p);
+            }
             Some(k) => {
                 world.insert(k, p);
             }
@@ -5694,13 +6072,31 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
     }
     let shaft_mapped = if glow_mapped.is_some() { rest.pop() } else { None };
     let [backdrop, backdrop_blend, sky, line, glow, shaft]: [wgpu::RenderPipeline; 6] = rest.try_into().map_err(|_| RenderError::Shader("the world's pipelines".into()))?;
-    Ok(WorldSet { key, glow, shaft, shaft_mapped, shaft_depth, world, backdrop, backdrop_blend, sky, line })
+    Ok(WorldSet { key, glow, shaft, shaft_mapped, shaft_depth, world, backdrop, backdrop_blend, sky, line, sun })
 }
 
 #[cfg(test)]
 mod present_mode_tests {
     use super::*;
     use wgpu::PresentMode::*;
+
+    #[test]
+    fn a_moved_prop_keeps_its_share_and_sheds_its_snow() {
+        let ms = MovingSlot { slot: 3, scale: [1.0; 3], facing: false, object: 0, placed: Mat4::IDENTITY, snow: Some(prop_snow_word(0.5)) };
+        assert_eq!(ms.moved_info(10.0), [PROP_SNOW, 1, 0, 128 | (40 << 8)]);
+        // Moved at the very start, it is still told from one that never was.
+        assert_eq!(ms.moved_info(0.0)[3] >> 8, 1);
+        assert_eq!(MovingSlot { snow: None, facing: true, ..ms }.moved_info(10.0), [1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_normals_length_says_how_open_it_is() {
+        let v = |n: [f32; 3]| Vertex { normal: n, ..Zeroable::zeroed() };
+        let mut vs = [v([0.0, 2.0, 0.0]), v([0.0, 1.0, 0.0]), v([0.0, 0.0, 1.0]), v([0.0; 3])];
+        mark_open(&mut vs, &[1.0, 0.0, 0.0, 0.0]);
+        let long: Vec<f32> = vs.iter().map(|v| Vec3::from(v.normal).length()).collect();
+        assert_eq!(long, [1.0, 0.3, 1.0, 0.3]);
+    }
 
     #[test]
     fn own_roof_cockpit_shield_preserves_world_lighting() {
@@ -6122,6 +6518,14 @@ mod present_mode_tests {
         // 32 frames in, back at the first of 8; seven fifteenths in, the second of 3.
         assert_eq!(at[0], [0.0, 0.0, 1.0, 0.0]);
         assert_eq!(cycle_frames(&geo.cycles, 5.0 / 64.0 + 1e-6)[0], [0.0, 5.0, 1.0, 0.0]);
+        // ZooN MooN's track lights (0.4959 s a frame), lightning (0.248) and static (0.0496) over a minute, at any
+        // frame rate: as often as Community Patch 4 changes them.
+        for (frames, seconds, changes) in [(2, 0.4959, 120), (3, 0.248, 241), (2, 0.0496, 1209)] {
+            for fps in [60, 144, 1000] {
+                let at = |f: u32| cycle_frames(&[(frames, seconds)], f as f64 / fps as f64)[0][1];
+                assert_eq!((1..=60 * fps).filter(|&f| at(f) != at(f - 1)).count(), changes, "{seconds} s at {fps} fps");
+            }
+        }
         // Past the 31st, one with as many frames.
         for k in 0..40 {
             geo.register_cycle(&part(2, 1.0 + k as f32));

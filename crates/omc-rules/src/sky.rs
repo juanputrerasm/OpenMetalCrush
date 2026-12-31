@@ -202,8 +202,13 @@ pub const SKIES: [SkyLook; WEATHER_COUNT] = [
 ];
 
 /// A weather's sky, a clear day's for an unknown weather.
-pub fn sky_look(weather: i32) -> &'static SkyLook {
-    SKIES.get(weather.max(0) as usize).unwrap_or(&SKIES[0])
+pub fn sky_look(weather: i32) -> SkyLook {
+    use crate::weather::{dark_of, plain_weather, FIRST_PAIR};
+    if weather >= FIRST_PAIR {
+        // The weather's clouds in the time's air.
+        return SkyLook { air: SKIES[dark_of(weather) as usize].air, clouds: SKIES[plain_weather(weather) as usize].clouds };
+    }
+    SKIES.get(weather.max(0) as usize).copied().unwrap_or(SKIES[0])
 }
 
 /// The moon's light against the sun's (the night sky is the moon's, as bright as `Air::exposure` draws it).
@@ -358,7 +363,7 @@ pub fn sunlight_at(height_ft: f64, to_sun: [f64; 3], haze: f64) -> [f64; 3] {
 /// drawn (exposed), each the mean of four bearings.
 pub fn sky_tones(weather: i32, to_sun: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let look = sky_look(weather);
-    let light = scale(sun_or_moon(look), look.air.exposure);
+    let light = scale(sun_or_moon(&look), look.air.exposure);
     let zenith = air_radiance([0.0, 1.0, 0.0], to_sun, look.air.haze);
     let mut horizon = [0.0; 3];
     for k in 0..4 {
@@ -401,7 +406,7 @@ pub const CLOUD_SUN: f64 = 0.09;
 pub fn cloud_light(weather: i32, to_sun: [f64; 3]) -> CloudLight {
     let look = sky_look(weather);
     let to_sun = normalize(to_sun);
-    let light = scale(sun_or_moon(look), look.air.exposure);
+    let light = scale(sun_or_moon(&look), look.air.exposure);
     let tint = |c: [f64; 3]| [0, 1, 2].map(|i| c[i] * light[i]);
     // The upper half's mean, from a few ways (cosine weighted: what a level face takes).
     let mut above = [0.0; 3];
@@ -471,8 +476,8 @@ mod tests {
 
     #[test]
     fn each_weather_has_a_sky_and_an_unknown_one_is_clear() {
-        assert_eq!(sky_look(99), &SKIES[0]);
-        assert_eq!(sky_look(-1), &SKIES[0]);
+        assert_eq!(sky_look(99), SKIES[0]);
+        assert_eq!(sky_look(-1), SKIES[0]);
         for s in SKIES {
             let c = s.clouds;
             assert!(c.top_ft > c.base_ft && c.base_ft > 500.0, "{c:?}");

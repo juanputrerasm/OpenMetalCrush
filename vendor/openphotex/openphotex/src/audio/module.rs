@@ -279,14 +279,41 @@ impl Player<'_> {
         }
     }
 
-    fn do_row(&mut self, tick: i64, ch: &mut Channel) {
+    /// The note an arpeggio plays on `tick`.
+    fn arpeggio(&self, ch: &mut Channel, tick: i64, x: i32, y: i32) {
+        let from = if ch.target != 0.0 { ch.target } else { ch.period };
+        let base = self.note_index_of(from, ch.finetune);
+        let step = match tick % 3 {
+            0 => 0,
+            1 => x as usize,
+            _ => y as usize,
+        };
+        ch.arp_index = (PERIODS.len() - 1).min(base + step);
+    }
+
+    /// `first` is the row's first tick; tick 0 without it starts a repeat of the row (EEx), which reads no cells and
+    /// changes no position.
+    fn do_row(&mut self, tick: i64, ch: &mut Channel, first: bool) {
         let ModCell { effect, param, .. } = ch.cell;
         let (x, y) = ((param >> 4) as i32, (param & 15) as i32);
         let clamp_period = |p: f64| p.clamp(113.0, 856.0);
         let slide = |v: i32, d: i32| (v + d).clamp(0, 64);
         let vol_delta = if x != 0 { x } else { -y };
-        if tick == 0 {
+        // E1x, E2x, EAx and EBx: once a row, and again each time EEx repeats it.
+        let fine_slide = |ch: &mut Channel| match x {
+            0x1 => ch.period = clamp_period(ch.period - y as f64),
+            0x2 => ch.period = clamp_period(ch.period + y as f64),
+            0xa => ch.volume = (ch.volume + y).min(64),
+            0xb => ch.volume = (ch.volume - y).max(0),
+            _ => {}
+        };
+        if first {
             match effect {
+                0x0 => {
+                    if param != 0 {
+                        self.arpeggio(ch, 0, x, y);
+                    }
+                }
                 0x3 => {
                     if param != 0 {
                         ch.portamento = param as f64;
@@ -336,8 +363,6 @@ impl Player<'_> {
                     }
                 }
                 0xe => match x {
-                    0x1 => ch.period = clamp_period(ch.period - y as f64),
-                    0x2 => ch.period = clamp_period(ch.period + y as f64),
                     0x3 => ch.glissando = y != 0,
                     0x4 => ch.vibrato_wave = y,
                     0x5 => ch.finetune = if y > 7 { y - 16 } else { y },
@@ -361,10 +386,8 @@ impl Player<'_> {
                         }
                     }
                     0x7 => ch.tremolo_wave = y,
-                    0xa => ch.volume = (ch.volume + y).min(64),
-                    0xb => ch.volume = (ch.volume - y).max(0),
                     0xe => self.pattern_delay = y as i64,
-                    _ => {}
+                    _ => fine_slide(ch),
                 },
                 _ => {}
             }
@@ -376,14 +399,7 @@ impl Player<'_> {
         match effect {
             0x0 => {
                 if param != 0 {
-                    let from = if ch.target != 0.0 { ch.target } else { ch.period };
-                    let base = self.note_index_of(from, ch.finetune);
-                    let step = match tick % 3 {
-                        0 => 0,
-                        1 => x as usize,
-                        _ => y as usize,
-                    };
-                    ch.arp_index = (PERIODS.len() - 1).min(base + step);
+                    self.arpeggio(ch, tick, x, y);
                 }
             }
             0x1 => ch.period = clamp_period(ch.period - param as f64),
@@ -410,6 +426,9 @@ impl Player<'_> {
             0x7 => ch.tremolo.pos = (ch.tremolo.pos + ch.tremolo.speed) & 63,
             0xa => ch.volume = slide(ch.volume, vol_delta),
             0xe => {
+                if tick == 0 {
+                    fine_slide(ch);
+                }
                 if x == 0x9 && y > 0 && tick % y as i64 == 0 {
                     ch.pos = 0.0;
                     ch.active = true;
@@ -461,28 +480,28 @@ pub fn render_mod(song: &ModSong, options: RenderModOptions) -> RenderedMod {
         pattern_delay: 0,
     };
     let (mut left, mut right): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
-    let mut visited: HashMap<i64, usize> = HashMap::new();
+    // Where each row was first played, by position and the channels' loop counters: a row an E6x loop repeats is not the
+    // song looping.
+    let mut visited: HashMap<(i64, i64, Vec<i32>), usize> = HashMap::new();
     let mut loop_start_frame: Option<usize> = None;
     // Channels add up as unrelated signals, not in step: their square root keeps a full song at about -16 dBFS
     // RMS, as loud as MTM2's WAV music.
     let mix_gain = MOD_MIX_GAIN / (channel_count.max(1) as f64).sqrt();
 
     while left.len() < max_frames {
-        let key = player.order * 64 + player.row;
         if player.order >= song.song_length as i64 {
             break;
         }
-        if player.pattern_delay == 0 {
-            if let Some(&frame) = visited.get(&key) {
-                loop_start_frame = Some(frame);
-                break;
-            }
-            visited.insert(key, left.len());
+        let key = (player.order, player.row, chans.iter().map(|ch| ch.loop_count).collect());
+        if let Some(&frame) = visited.get(&key) {
+            loop_start_frame = Some(frame);
+            break;
         }
+        visited.insert(key, left.len());
         let pattern = song.patterns.get(song.orders[player.order as usize] as usize);
         player.next_order = -1;
         player.next_row = -1;
-        let delayed = player.pattern_delay > 0;
+        player.pattern_delay = 0;
         // The row's cells.
         for (c, ch) in chans.iter_mut().enumerate() {
             let cell = pattern
@@ -490,22 +509,19 @@ pub fn render_mod(song: &ModSong, options: RenderModOptions) -> RenderedMod {
                 .copied()
                 .unwrap_or_default();
             ch.cell = cell;
-            if delayed {
-                continue;
-            }
             if cell.effect == 0xe && cell.param >> 4 == 0xd && cell.param & 15 != 0 {
                 ch.pending_note = Some((cell.sample, cell.period));
                 continue;
             }
             player.trigger_note(ch, cell.sample, cell.period, cell.effect == 0x3 || cell.effect == 0x5);
         }
-        // A speed change on a row applies to the rest of that row.
-        let repeat = player.pattern_delay + 1;
+        // A speed change on a row applies to the rest of that row; so does its pattern delay (EEx), which repeats its
+        // ticks.
         let mut tick = 0;
-        while tick < player.speed * repeat {
+        while tick < player.speed * (player.pattern_delay + 1) {
             for ch in chans.iter_mut() {
                 let t = tick % player.speed;
-                player.do_row(t, ch);
+                player.do_row(t, ch, tick == 0);
             }
             let frames = crate::js::round((sample_rate * 2.5) / player.tempo) as usize;
             for _ in 0..frames {
@@ -568,9 +584,6 @@ pub fn render_mod(song: &ModSong, options: RenderModOptions) -> RenderedMod {
                 break;
             }
             tick += 1;
-        }
-        if player.pattern_delay > 0 {
-            player.pattern_delay = 0;
         }
         // Where next.
         if player.next_order >= 0 || player.next_row >= 0 {

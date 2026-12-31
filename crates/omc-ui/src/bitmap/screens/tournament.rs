@@ -72,7 +72,7 @@ pub struct TournamentScreen {
 impl TournamentScreen {
     pub fn new(ctx: &mut MenuContext) -> TournamentScreen {
         let ai = ctx.data.settings.ai_speed as f64;
-        TournamentScreen { picked: 0, size: 0, ai_speed: ai.clamp(70.0, 130.0), note: String::new(), editor: None, confirm: None, go_drag: false }
+        TournamentScreen { picked: 0, size: 0, ai_speed: ai.clamp(50.0, 130.0), note: String::new(), editor: None, confirm: None, go_drag: false }
     }
 
     fn all(ctx: &MenuContext) -> Vec<Tournament> {
@@ -313,7 +313,7 @@ impl TournamentScreen {
             self.size = sizes[si];
         }
         ui.text(FontKind::Body, p[0] + 10.0, fy + 32.0, &ai_label, colors::WHITE);
-        ui.slider("tourney.ai", [cx, fy + 28.0, 200.0, 22.0], 70.0, 130.0, 5.0, &mut self.ai_speed, true);
+        ui.slider("tourney.ai", [cx, fy + 28.0, 200.0, 22.0], 50.0, 130.0, 5.0, &mut self.ai_speed, true);
         ui.text(FontKind::Body, cx + 210.0, fy + 32.0, &format!("{}%", self.ai_speed as i64), colors::GOLD);
         let problem = match &picked {
             Some(t) => start_problem(t, self.size),

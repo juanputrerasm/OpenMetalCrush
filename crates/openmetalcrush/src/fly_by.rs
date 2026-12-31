@@ -11,7 +11,7 @@
 use crate::app::Race;
 use crate::load::{track_race, LoadTimes, TrackRace};
 use crate::panels::ConsoleCx;
-use crate::race_console::{on_off, weather_index, weather_names, Desk, DeskRequest, SharedDesk};
+use crate::race_console::{on_off, weather_names, Desk, DeskRequest, SharedDesk};
 use crate::track_scene::Look;
 use omc_assets::pod_set::PodSet;
 use omc_rules::settings::{FlyControls, Settings};
@@ -53,12 +53,13 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         waterfalls: settings.cp4_waterfalls,
         shadow_shells: settings.cp4_shadow_shells,
         realistic_crush: false,
+        crush_models: false,
         veg_grass: omc_rules::options_lists::grass_level(settings) > 0,
         grass_level: omc_rules::options_lists::grass_level(settings),
         evo_life: settings.evo_life,
         droplets: settings.cp4_waterfall_droplets,
         race_line: settings.race_line,
-        original_backdrops: settings.original_backdrops,
+        original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(settings),
         system_font: settings.system_font,
         pbr: settings.pbr_materials.then(|| {
             let install = crate::game_folder::game_folder(&settings.mounts);
@@ -148,15 +149,14 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk) {
     let help = format!("changes the weather: {}", names.iter().enumerate().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>().join(", "));
     console.register(
         "weather",
-        Command::new(Some("weather <n|name>"), &help, move |_, args, _| {
+        Command::new(Some("weather <n|name> [dusk|night|pitchblack]"), &help, move |_, _, rest| {
             let mut d = d.borrow_mut();
-            let names = weather_names();
-            let Some(i) = args.first().and_then(|w| weather_index(w)) else {
-                let now = d.weather.max(0) as usize;
-                return Ok(Some(format!("Usage: weather <0-{}|{}>. Now {now} {}.", names.len() - 1, names.join("|"), names[now.min(names.len() - 1)])));
+            let Some(w) = omc_rules::weather::weather_by_name(rest) else {
+                let now = omc_rules::weather::weather_name(d.weather).to_lowercase().replace(',', "");
+                return Ok(Some(format!("Usage: weather <0-{}|{}> [dusk|night|pitchblack]. Now {} {now}.", omc_rules::weather::WEATHER_CODES - 1, weather_names().join("|"), d.weather)));
             };
-            d.requests.push(DeskRequest::Weather(i as i32));
-            Ok(Some(format!("Weather: {}.", omc_rules::weather::WEATHER_NAMES[i])))
+            d.requests.push(DeskRequest::Weather(w));
+            Ok(Some(format!("Weather: {}.", omc_rules::weather::weather_name(w))))
         })
         .with_complete(|_, _| weather_names()),
     );

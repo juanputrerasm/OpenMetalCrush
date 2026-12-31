@@ -4,7 +4,7 @@
 enable wgpu_ray_query;
 #define_import_path omc::view
 #ifdef RT_SHADOWS
-#import omc::rt::{rt_blocked, rt_cone, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
+#import omc::rt::{rt_blocked, rt_cone, rt_noise, RT_MASK_ALL, RT_MASK_CARDS, RT_MASK_GRASS}
 #endif
 
 struct View {
@@ -97,6 +97,8 @@ struct View {
     cab_enabled: vec4<f32>,
     // Each texture cycle's frame now, four a vector, by its number in the vertices' flags (0: no cycle, always 0).
     cycles: array<vec4<f32>, 8>,
+    // The snow on props (world.wgsl `PROP_SNOW`): x how much of the snow is down, y its clock, seconds.
+    snow: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -135,7 +137,58 @@ fn view_pixel(world: vec3<f32>) -> vec2<f32> {
     return floor(vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * view.rt.zw);
 }
 
+#ifdef SUN_SEEN
+// The sun's rays of this picture, a bit a pixel, set where something stands in the way (sun_pass.wgsl).
+@group(0) @binding(29) var<storage, read> sun_bits: array<u32>;
+#endif
+
+// `sun_shadow_of` for what is drawn at `px` of the picture. With SUN_SEEN (the solid world with the ray-traced sun) the
+// ray was traced before the world was drawn, once for what is seen there (sun_pass.wgsl), and its answer is read here,
+// so nothing hidden behind it asks for one.
+fn sun_shadow_at(px: vec2<f32>, world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+#ifdef SUN_SEEN
+    if view.shadow.x <= 0.0 || depth < 0.0 {
+        return 1.0;
+    }
+    let p = vec2<u32>(px);
+    let word = sun_bits[(p.y >> 2u) * ((u32(view.rt.z) + 7u) >> 3u) + (p.x >> 3u)];
+    return select(1.0, 1.0 - view.shadow.x, ((word >> (((p.y & 3u) << 3u) + (p.x & 7u))) & 1u) != 0u);
+#else
+    return sun_shadow_of(world, n, depth, card);
+#endif
+}
+
+// Off a face on the sun's side, whichever way its normal was made.
+fn sun_side(n: vec3<f32>) -> vec3<f32> {
+    return select(-n, n, dot(n, view.sun.xyz) >= 0.0);
+}
+
+#ifdef SUN_PRE
+// Where the sun's rays start (sun_pass.wgsl), drawn before the world: how far the surface is (view depth `depth`), and
+// which way off it (`sun_side`), ten bits a number, with 1 above them where its shadow is read, 2 for a camera-facing
+// card. The distance is written as it is: the depth picture's own, a perspective's, is feet off by the far side of a
+// town, more than the rays are lifted. The side is told here too: ten bits hold no zero, and a wall along the sun's rays
+// would start them on either side of itself.
+fn sun_from(n: vec3<f32>, depth: f32, card: bool) -> vec2<u32> {
+    let way = vec3<u32>(round((sun_side(n) * 0.5 + 0.5) * 1023.0));
+    return vec2<u32>(bitcast<u32>(depth), way.x | (way.y << 10u) | (way.z << 20u) | (select(1u, 2u, card) << 30u));
+}
+#endif
+
 #ifdef RT_SHADOWS
+// Pair opposite points on the solar disc so a straight edge through the centre
+// sees one lit and one blocked ray per pair. Reverse the five radial bits for
+// coverage over short histories. The odd angular step visits all 32 bins.
+// The two rotations use different pixel axes to avoid locking angle to radius.
+fn sun_disc_sample(pixel: vec2<f32>, frame: u32) -> vec2<f32> {
+    let phase = frame & 63u;
+    let pair_index = phase >> 1u;
+    let radius_sq = f32(reverseBits(pair_index) >> 27u) / 32.0;
+    let angle = f32((pair_index * 5u) & 31u) / 32.0 + f32(phase & 1u) * 0.5;
+    let rotation = vec2<f32>(rt_noise(pixel, 0.0), rt_noise(pixel.yx, 17.0));
+    return fract(rotation + vec2<f32>(radius_sq, angle));
+}
+
 // The ray-traced sun (docs/RAY_TRACING.md): a ray from just off the surface to the sun, through the cut-outs'
 // see-through texels, the sun's disc spread over the frames where the temporal anti-aliasing gathers them. A
 // camera-facing card (`card`) is not shadowed by the cards, which stand turned to the sun in the scene the rays see.
@@ -144,16 +197,23 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
     if strength <= 0.0 || depth < 0.0 {
         return 1.0;
     }
-    // Off the face on the sun's side, whichever way its normal was made.
-    let lift = select(-n, n, dot(n, view.sun.xyz) >= 0.0);
+    return select(1.0, 1.0 - strength, sun_blocked(view_pixel(world), world, sun_side(n), depth, card));
+}
+
+// Whether something stands between `world`, drawn at pixel `px`, and the sun. `lift`: which way off the surface.
+fn sun_blocked(px: vec2<f32>, world: vec3<f32>, lift: vec3<f32>, depth: f32, card: bool) -> bool {
     let origin = world + lift * (RT_SHADOW_LIFT + depth * RT_SHADOW_LIFT_FAR);
     var dir = view.sun.xyz;
     if view.rt.x > 0.0 {
-        let px = view_pixel(world);
-        dir = rt_cone(dir, RT_SUN_SPREAD, vec2<f32>(rt_noise(px, view.rt.y), rt_noise(px + vec2<f32>(37.0, 11.0), view.rt.y)));
+        dir = rt_cone(dir, RT_SUN_SPREAD, sun_disc_sample(px, u32(view.rt.y)));
     }
-    let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
-    return select(1.0, 1.0 - strength, rt_blocked(origin, dir, RT_SUN_REACH, mask));
+    var mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
+    // Grass casts near the eye alone (rt.rs): its shadows thin out before the scene the rays see has no more of it.
+    let away = (distance(world, view.eye.xyz) - RT_GRASS_NEAR) / (RT_GRASS_FAR - RT_GRASS_NEAR);
+    if away > 0.0 && away > rt_noise(px, view.rt.x * view.rt.y) {
+        mask &= ~RT_MASK_GRASS;
+    }
+    return rt_blocked(origin, dir, RT_SUN_REACH, mask);
 }
 
 // How far off its surface a shadow ray starts, feet, and more by the view depth.
@@ -163,6 +223,9 @@ const RT_SHADOW_LIFT_FAR: f32 = 0.0006;
 // for the soft edge three.js's soft shadow has.
 const RT_SUN_REACH: f32 = 20000.0;
 const RT_SUN_SPREAD: f32 = 0.008;
+// Where grass's shadows start to thin out and where the last goes (vegetation.rs `GRASS_SHADOW_FT`), feet from the eye.
+const RT_GRASS_NEAR: f32 = 300.0;
+const RT_GRASS_FAR: f32 = 500.0;
 #endif
 
 // The cascade is the one whose band of view depth the point lies in (sun-shadows.js COMPARED_PARS); past the last,
@@ -250,6 +313,12 @@ fn air_shadow(at: vec3<f32>, depth: f32) -> f32 {
 #else
     return cascade_shadow(at, view.sun.xyz, depth);
 #endif
+}
+
+// How many times the painted sky's art goes round the horizon: four, or once for a track's own picture of the whole
+// horizon, which is wider than high (omc-rules `ambience::sky_turns`).
+fn sky_turns(size: vec2<u32>) -> f32 {
+    return select(4.0, 1.0, size.x > size.y);
 }
 
 // Where along `way` the realistic sky's round picture is (real_sky.rs `round_view`), read `blur` levels down: in the

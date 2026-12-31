@@ -7,6 +7,7 @@
 //! another part of the lap. The computer trucks keep the game's own flight (MONSTER_EXE_ANALYSIS.md 8.2, 0x46ed90):
 //! `timer_visual` places the helicopter for that flight from the truck's `heli_timer`.
 
+use omc_rules::extensions::start_places::{TrailSpot, TRAIL_REACH_FT};
 use omc_rules::settings::HeliResponse;
 use openphotex_sim::mtm2::{hypot2, js_round, max, min, CourseSegment, Mtm2TruckState};
 use std::f64::consts::PI;
@@ -186,6 +187,30 @@ fn segment_length(seg: &CourseSegment) -> f64 {
         CourseSegment::Arc(a) => wrap_pi(a.exit_angle - a.entry_angle).abs() * a.radius,
         CourseSegment::Straight(s) => hypot2(s.end[0] - s.start[0], s.end[2] - s.start[2]),
     }
+}
+
+/// The segment of the race's built course that trail point `at` lies on, looked for from segment `from`, the grid's own,
+/// back along the course only as far as the point is behind it, and how many segments before `from` it is (OpenMTM2
+/// `src/game/extensions/start-places.js` `segmentBehind`). Another part of the course may pass nearer, and is not the one
+/// these trucks are on.
+pub fn segment_behind(course: &[CourseSegment], from: usize, at: &TrailSpot) -> (usize, usize) {
+    let (mut best, mut away, mut reached) = ((from, 0), f64::INFINITY, 0.0);
+    for back in 0..course.len() {
+        if reached > at.behind_ft + TRAIL_REACH_FT {
+            break;
+        }
+        let segment = (from + course.len() - back) % course.len();
+        if let Some(spot) = spot_on_segment(&course[segment], &[at.at.x, 0.0, at.at.z]) {
+            if spot.distance < away - 0.01 && wrap_pi(spot.heading - at.at.heading).abs() < PI / 2.0 {
+                best = (segment, back);
+                away = spot.distance;
+            }
+        }
+        if back > 0 {
+            reached += segment_length(&course[segment]);
+        }
+    }
+    best
 }
 
 /// The point `u` (0 to 1) of the way along a segment, (x, z).
@@ -467,6 +492,25 @@ pub fn timer_visual(timer: f64, pos: &[f64; 3], heading: f64) -> Option<HeliVisu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // tests/imported-extensions.test.mjs "more trucks round a corner behind the grid"
+    #[test]
+    fn a_place_behind_the_grid_is_on_the_segment_it_stands_on_and_not_the_nearest() {
+        use omc_rules::extensions::start_places::{course_trail, trail_spot};
+        use omc_rules::race_setup::GridSlot;
+        // The road comes up from the south, turns east to the grid's own straight, and comes back near the first corner.
+        let corners = [[0.0, 0.0], [0.0, 400.0], [400.0, 400.0], [400.0, -60.0], [330.0, -70.0], [0.0, 0.0]];
+        let lap: Vec<_> = corners.windows(2).map(|w| ([w[0][0], 20.0, w[0][1]], [w[1][0], 20.0, w[1][1]])).collect();
+        let course: Vec<CourseSegment> = lap.iter().map(|(a, b)| straight(*a, *b)).collect();
+        let slot = |x: f64, z: f64, heading: f64| GridSlot { pos: [x, 26.0, z], heading, filled: true };
+        let first = slot(5.0, 40.0, 0.0);
+        let trail = course_trail(&lap, true, &first, 8192.0);
+        let at = |x, z, heading| segment_behind(&course, 0, &trail_spot(&trail, &slot(x, z, heading), &first, 8192.0).unwrap());
+        assert_eq!(at(0.0, 10.0, 0.0), (0, 0));
+        assert_eq!(at(200.0, -30.0, (-330.0f64).atan2(70.0)), (4, 1));
+        assert_eq!(at(400.0, 100.0, PI), (2, 3));
+        assert_eq!(trail_spot(&[], &first, &first, 8192.0), None);
+    }
 
     #[test]
     fn underwater_rescue_clears_water() {

@@ -187,12 +187,6 @@ impl RaceMode {
             date: date.into(),
         })
     }
-
-    /// Whether the race starts with the drivers' names over the trucks (`namesMode`): an extension's race does, unless
-    /// its manifest or its "names" setting says no.
-    pub fn names_on(manifest: &Manifest, extensions: &serde_json::Map<String, Value>) -> bool {
-        omc_rules::extension_settings::settings_for_extension(extensions, manifest.id).get("names").and_then(Value::as_bool).unwrap_or(manifest.names)
-    }
 }
 
 /// The race a party mode that does not keep the track's brings with its runtime (race.js `race: gameMode && !keepsRace

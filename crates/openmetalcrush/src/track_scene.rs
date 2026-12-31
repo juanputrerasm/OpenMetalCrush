@@ -408,21 +408,7 @@ fn build_pbr_material(
     let resolved = if let Some((res, _)) = p.pbr_cache.get(&key) {
         res.clone()
     } else {
-        let q = MaterialQuery {
-            scope: ctx.scope,
-            track: pbr.track,
-            truck: ctx.truck,
-            model: ctx.model,
-            texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
-            cutout: m.cutout,
-            blended: m.blended,
-            shiny: m.shiny,
-            foliage: m.translucency > 0.0,
-            // A surface model's face its .SRF's ground (`ModelMesh::surface`).
-            tty_value: m.surface.filter(|_| ctx.scope == MaterialScope::TrackModel),
-            ..Default::default()
-        };
-        let res = pbr.packs.stack.resolve(&q);
+        let res = pbr.packs.stack.resolve(&omc_assets::materials::mesh_query(ctx.scope, pbr.track, ctx.truck, ctx.model, m));
         let diff = m.texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
         let cp3_n = m.normal_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
         let cp3_ao = m.ao_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
@@ -504,6 +490,9 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         p.cp4_mips.extend((t.layer..t.layer + frames.max(1) as u32).map(|l| (t.array, l)));
     }
     let lit = if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth };
+    // A scenery part whose texture runs through a cycle glows (`fullBright`), as Community Patch 4 draws it: at its own
+    // brightness in every weather, pitch black included. The part alone, not its model, and not with a material record.
+    let full_bright = frames > 1 && m.material.is_none() && m.opacity.is_none() && ctx.scope == MaterialScope::TrackModel;
     let plain = Material {
         texture,
         color: if texture.is_some() { [255; 4] } else { rgb(m.color.unwrap_or(0x808080)) },
@@ -511,7 +500,7 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         double_sided: m.double_sided,
         lamp: lamp_of(&m.texture_name),
         blended: m.blended,
-        lighting: if m.emissive { Lighting::Unlit } else { lit },
+        lighting: if m.emissive || full_bright { Lighting::Unlit } else { lit },
         depth_bias: false,
         frames,
         frame_seconds: m.frame_seconds,
@@ -932,7 +921,8 @@ fn separate_default_cab_surfaces(cab: &mut SceneMesh, order: &[usize], auxiliary
 
 /// Recolour just the dedicated gear-lamp models, never the cab, needles or physical lever.
 /// One normal-alpha pass per original part avoids an additive wash over the printed legend.
-fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMesh {
+/// `printed`: the lamp has its letter's picture without a colour of its own (`cockpit_atlas`), which it keeps.
+fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32, printed: bool) -> SceneMesh {
     use omc_rules::hud::gauges::gear_color;
     // The general model converter can emit both glass and solid passes of the same face.
     // A lamp needs just one pass. The sorted order puts the textured solid pass first, when present.
@@ -942,7 +932,7 @@ fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMe
     for part in &mut mesh.parts {
         let mat = &mut part.material;
         // Fallback for custom cockpits without the stock printed selector plate.
-        mat.texture = None;
+        if !printed { mat.texture = None; }
         let color = gear_color(gear);
         mat.color = [color[0], color[1], color[2], 255];
         mat.lighting = Lighting::Unlit;
@@ -1117,6 +1107,42 @@ fn ground_weather(r: &RenderData, scene: &mut TrackScene) {
     }
 }
 
+/// How much of the snow each placed object holds (scenery.js's `createGroundSurface` options, render/prop-snow.js): by what
+/// stands over it and by the course, once every object is in the scene.
+pub fn prop_snow(r: &RenderData, scene: &mut TrackScene) {
+    let maps = &r.ground_maps;
+    let cover = maps.cover.as_ref().map(|c| (c.side, c.top.as_slice()));
+    let course = maps.snow.as_ref().map(|s| omc_rules::snow_cover::SnowCover::new(|_, _| 0.0, &s.calm, None, None));
+    scene.prop_snow = scene
+        .objects
+        .iter()
+        .map(|o| {
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in o.mesh.positions.as_chunks::<3>().0 {
+                for k in 0..3 {
+                    (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+                }
+            }
+            o.placements
+                .iter()
+                .map(|p| {
+                    // The highest corner of its box as it stands, and its place, game z the scene's mirrored.
+                    let m = &p.matrix;
+                    let top = m[13] + [1, 5, 9].iter().zip(lo.iter().zip(&hi)).map(|(&k, (a, b))| (m[k] * a).max(m[k] * b)).sum::<f32>();
+                    let (x, z) = (m[12] as f64, -m[14] as f64);
+                    omc_rules::prop_snow::prop_snow_kept(cover, x, z, top as f64, course.as_ref().map_or(1.0, |c| c.course_share_at(x, z))) as f32
+                })
+                .collect()
+        })
+        .collect();
+}
+
+/// What a sky texture of `name` brings as the track's own (`ambient_sky`'s), or None for a weather's or a level's.
+pub fn track_art(name: &str, ambience: Option<&omc_rules::ambience::Ambience>) -> Option<omc_render::scene::TrackArt> {
+    let a = ambience.filter(|_| name == omc_rules::ambience::SKY_NAME)?;
+    Some(omc_render::scene::TrackArt { colours: a.sky_top.is_some() || a.sky_bottom.is_some() })
+}
+
 /// The colour of the sky art's top rows (`skyCapColor`).
 pub(crate) fn sky_cap(w: u32, h: u32, rgba: &[u8]) -> [u8; 3] {
     let row = (2.min(h.saturating_sub(1)) * w * 4) as usize;
@@ -1187,19 +1213,7 @@ fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey,
         }
         let key = pbr_cache_key(ctx, m);
         if seen.insert(key.clone()) {
-            let q = MaterialQuery {
-                scope: ctx.scope,
-                track: pbr.track,
-                truck: ctx.truck,
-                model: ctx.model,
-                texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
-                cutout: m.cutout,
-                blended: m.blended,
-                shiny: m.shiny,
-                foliage: m.translucency > 0.0,
-                ..Default::default()
-            };
-            resolved_list.push(pbr.packs.stack.resolve(&q));
+            resolved_list.push(pbr.packs.stack.resolve(&omc_assets::materials::mesh_query(ctx.scope, pbr.track, ctx.truck, ctx.model, m)));
             keys.push(key);
         }
     };
@@ -1351,6 +1365,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // The ground itself (track-scene.js's mesh "terrain"), which casts the sun's shadow with Natural light.
         scene.ground = Some(scene.terrain.len());
         scene.terrain.push(surface(&r.terrain.mesh, ground, shade));
+        scene.ground_sub = if r.terrain.indices_per_cell > 6 { (r.terrain.indices_per_cell / 6).isqrt() } else { 0 };
         // The drawn ground (track-scene.js `createTerrain`, `terrain.relief`): its fine level and its coarse one, whose
         // mesh is the ground's own above; the renderer draws the near chunks fine.
         if let Some(relief) = &r.terrain.relief {
@@ -1503,9 +1518,9 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             let Some(model) = r.model_index.get(&sp.model).and_then(|&m| r.models.get(m)) else { continue };
             let place = v.places.len();
             v.places.push(sp.place.clone());
-            v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, model, look), band: band(sp.model_band), card: false, casts: sp.cast_shadow, place });
+            v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, model, look), band: band(sp.model_band), card: false, grass: sp.grass, casts: sp.cast_shadow, place });
             if let (Some(card), Some(cb)) = (sp.card.as_ref().and_then(|c| r.model_index.get(c)).and_then(|&m| r.models.get(m)), sp.card_band) {
-                v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, card, look), band: band(cb), card: true, casts: sp.card_shadow, place });
+                v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, card, look), band: band(cb), card: true, grass: false, casts: sp.card_shadow, place });
             }
         }
         if !v.layers.is_empty() {
@@ -1538,7 +1553,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let Some(m) = forest_model(&mut p, &mut forest, o.model, false) else { continue };
         let card = o.far.and_then(|(c, matrix)| forest_model(&mut p, &mut forest, c, true).map(|c| (c, matrix)));
         triangles += forest.models[m].mesh.triangle_count() as u64;
-        forest.add(m, o.matrix, card);
+        forest.add(m, o.matrix, card, o.tree);
     }
     if !forest.chunks.is_empty() {
         scene.forest = Some(forest);
@@ -1630,7 +1645,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             None => omc_render::fog::sky_average(&s.rgba),
         };
         if r.stadium.is_none() && sky_shown {
-            scene.sky = Some(Sky { width: s.width, height: s.height, rgba: s.rgba.clone(), cap_color: sky_cap(s.width, s.height, &s.rgba), flat });
+            scene.sky = Some(Sky { width: s.width, height: s.height, rgba: s.rgba.clone(), cap_color: sky_cap(s.width, s.height, &s.rgba), flat, track: track_art(&s.name, r.ambience.as_ref()) });
         }
     }
     scene.lamp_colours = r.start_light_colours;
@@ -1674,13 +1689,17 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             if has_printed_selector { return SceneMesh::default(); }
             let Some(model) = l.gear_lamps[i].as_ref().and_then(|g| g.model.as_deref()).and_then(|n| c.model(n)) else { return SceneMesh::default(); };
             let (lamp, order) = model_mesh_ordered_ctx(&mut p, r, model, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&model.name), ..Default::default() });
-            colored_gear_lamp(lamp, &order, i as i32 + 1)
+            let printed = model.meshes.iter().any(|m| m.texture_name == omc_assets::cockpit_atlas::LAMP_PICTURE);
+            colored_gear_lamp(lamp, &order, i as i32 + 1, printed)
         });
         // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
             for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
-                if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
+                if model.meshes[i].group_name == omc_assets::cockpit_atlas::AUXILIARY_NEEDLE {
+                    light_gauge(&mut part.material);
+                    part.material.color = [255; 4];
+                } else if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
                     light_gauge(&mut part.material);
                 }
             }
@@ -1736,27 +1755,149 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
     Adapted { scene, trucks, sky_average, ambience: r.ambience.clone(), triangles, looks }
 }
 
+/// One box's update metadata: its full size in feet and its model's origin in the box's frame (4x4 Evolution).
+#[derive(Clone, Copy, Debug)]
+struct CollisionEntry {
+    size: [f64; 3],
+    draw_offset: Option<[f64; 3]>,
+}
+
+/// GOLD's collision boxes and ramps, keeping the boxes the simulation moves in step with its poses.
+#[derive(Clone, Debug, Default)]
+pub struct CollisionBoxes {
+    entries: Vec<CollisionEntry>,
+    by_sit: HashMap<i64, Vec<usize>>,
+    boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+}
+
+impl CollisionBoxes {
+    /// The current drawable boxes, in the order they were built.
+    pub fn boxes(&self) -> &[omc_render::collision_overlay::OverlayBox] {
+        &self.boxes
+    }
+
+    /// Follow the simulation's moved boxes (model origin and rotation, game feet), at the copy nearest the camera.
+    pub fn update(&mut self, moved: &[omc_render::MovedObject], world_ft: f64, camera_ft: [f64; 3]) {
+        for m in moved {
+            let Some(indices) = self.by_sit.get(&m.sit_index) else { continue };
+            for &idx in indices {
+                let entry = self.entries[idx];
+                let mat = &m.matrix;
+                let mut pos = m.pos;
+                if let Some(off) = entry.draw_offset {
+                    pos = [
+                        pos[0] - (mat[0] * off[0] + mat[1] * off[1] + mat[2] * off[2]),
+                        pos[1] - (mat[3] * off[0] + mat[4] * off[1] + mat[5] * off[2]),
+                        pos[2] - (mat[6] * off[0] + mat[7] * off[1] + mat[8] * off[2]),
+                    ];
+                }
+                let pos = omc_rules::replay::nearest_copy(pos, camera_ft, world_ft);
+                let base = omc_assets::render_data::to_scene_matrix(mat, &pos);
+                self.boxes[idx].matrix = scaled_overlay_matrix(base, entry.size);
+            }
+        }
+    }
+}
+
+/// A scene matrix (column-major) with its x, y and z columns multiplied by `size`.
+fn scaled_overlay_matrix(mut base: [f32; 16], size: [f64; 3]) -> [f32; 16] {
+    for (k, v) in base.iter_mut().take(12).enumerate() {
+        *v *= size[k / 4] as f32;
+    }
+    base
+}
+
+/// A box's full size in feet: its model's bounds, else the SIT's width, height, length.
+fn overlay_size(bounds: Option<omc_assets::render_data::Bounds>, size_ft: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    let size = bounds
+        .map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]])
+        .or_else(|| size_ft.map(omc_assets::sim_data::sit_size_xyz))
+        .unwrap_or([0.0; 3]);
+    (!size.iter().all(|v| *v == 0.0)).then_some(size)
+}
+
+/// An animated model's bounds over its meshes and every keyframe, for its overlay box.
+fn animated_model_size(model: &Model) -> Option<[f64; 3]> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut add = |positions: &[f32]| {
+        for p in positions.chunks_exact(3) {
+            for k in 0..3 {
+                let v = p[k] as f64;
+                if v < lo[k] { lo[k] = v; }
+                if v > hi[k] { hi[k] = v; }
+            }
+        }
+    };
+    for mesh in &model.meshes {
+        add(&mesh.positions);
+    }
+    for frame in &model.keyframes {
+        for (positions, _) in &frame.meshes {
+            add(positions);
+        }
+    }
+    (0..3).all(|k| hi[k] >= lo[k]).then(|| [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
+}
+
+/// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place` and `overlayItems`): collision boxes,
+/// ramps and animated drive-through or camera-facing objects that have no collision box, each sized by its model's
+/// bounds (for an animated object over all its frames) else the SIT, turned by its angles or placement matrix.
+fn collision_overlay_model(sim: &omc_assets::sim_data::TrackSim, render: Option<&RenderData>) -> CollisionBoxes {
+    fn push(out: &mut CollisionBoxes, matrix: [f32; 16], ramp: bool, size: [f64; 3], draw_offset: Option<[f64; 3]>, key: Option<i64>) {
+        let idx = out.boxes.len();
+        out.entries.push(CollisionEntry { size, draw_offset });
+        out.boxes.push(omc_render::collision_overlay::OverlayBox { matrix: scaled_overlay_matrix(matrix, size), ramp });
+        if let Some(sit) = key {
+            out.by_sit.entry(sit).or_default().push(idx);
+        }
+    }
+    let mut out = CollisionBoxes::default();
+    for b in &sim.boxes {
+        let Some(size) = overlay_size(b.bounds, b.size_ft) else { continue };
+        let mut m = [0.0; 9];
+        openphotex_sim::mtm2::euler_to_matrix(b.theta, b.phi, b.psi, &mut m);
+        let base = omc_assets::render_data::to_scene_matrix(&m, &b.position_ft);
+        push(&mut out, base, false, size, b.draw_offset, Some(b.sit_index as i64));
+    }
+    for r in &sim.ramps {
+        let Some(size) = overlay_size(r.bounds, r.size_ft) else { continue };
+        let mut m = [0.0; 9];
+        openphotex_sim::mtm2::euler_to_matrix(r.theta, r.phi, r.psi, &mut m);
+        let base = omc_assets::render_data::to_scene_matrix(&m, &r.position_ft);
+        push(&mut out, base, true, size, None, None);
+    }
+    if let Some(render) = render {
+        for object in &render.objects {
+            if let Some(si) = object.sit_index {
+                if out.by_sit.contains_key(&(si as i64)) { continue; }
+            }
+            let Some(model) = render.models.get(object.model) else { continue };
+            let animated = model.keyframes.len() > 1;
+            if !animated && !object.moving { continue; }
+            let size = if animated {
+                animated_model_size(model)
+            } else {
+                model.bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]])
+            };
+            let Some(size) = size else { continue };
+            if size.iter().all(|v| *v == 0.0) { continue; }
+            push(&mut out, object.matrix, false, size, None, object.sit_index.map(|si| si as i64));
+        }
+    }
+    out
+}
+
+/// GOLD's collision boxes and ramps for a full track build, including animated objects that have no collision box.
+pub fn collision_overlay_boxes(sim: &omc_assets::sim_data::TrackSim, render: &RenderData) -> CollisionBoxes {
+    collision_overlay_model(sim, Some(render))
+}
+
 /// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place`): each centred on its position, turned
 /// by its angles, sized by its model's bounds when it has one, else by the SIT; one with no size or no place is left out.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn collision_boxes(sim: &omc_assets::sim_data::TrackSim) -> Vec<omc_render::collision_overlay::OverlayBox> {
-    let place = |pos: [f64; 3], (theta, phi, psi): (f64, f64, f64), bounds: Option<omc_assets::render_data::Bounds>, size: Option<[f64; 3]>, ramp: bool| {
-        // Model bounds already use XYZ. Convert SIT dimensions to the same local axes as physics.
-        let sit_size = size.map(omc_assets::sim_data::sit_size_xyz);
-        let size = bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]).or(sit_size).unwrap_or([0.0; 3]);
-        if size.iter().all(|v| *v == 0.0) {
-            return None;
-        }
-        let mut m = [0.0; 9];
-        openphotex_sim::mtm2::euler_to_matrix(theta, phi, psi, &mut m);
-        // `matrix.scale(size)`: each axis' column times its size.
-        let mut matrix = omc_assets::render_data::to_scene_matrix(&m, &pos);
-        for (k, v) in matrix.iter_mut().take(12).enumerate() {
-            *v *= size[k / 4] as f32;
-        }
-        Some(omc_render::collision_overlay::OverlayBox { matrix, ramp })
-    };
-    let boxes = sim.boxes.iter().filter_map(|b| place(b.position_ft, (b.theta, b.phi, b.psi), b.bounds, b.size_ft, false));
-    boxes.chain(sim.ramps.iter().filter_map(|r| place(r.position_ft, (r.theta, r.phi, r.psi), r.bounds, r.size_ft, true))).collect()
+    collision_overlay_model(sim, None).boxes
 }
 
 /// The race's course as the racing line takes it (race.js `straights = raceCourse`): each entry's ends and type.
@@ -1768,6 +1909,17 @@ pub fn line_straights(course: Option<&[openphotex_sim::mtm2::SitStraightInput]>)
         .collect()
 }
 
+/// The ground boxes and ramps the racing line lies on (race.js `createLineGround`; CP4 beta 0.56), or None without any.
+pub fn line_ground(sim: &omc_assets::sim_data::TrackSim) -> Option<omc_rules::line_ground::LineGround> {
+    use openphotex_sim::mtm2::{create_ramp, RampSource};
+    let boxes = omc_rules::ground_boxes::CoverTest::new(sim.ra0.as_deref(), sim.ra1.as_deref(), sim.ground_box_v6, sim.world_cells.max(1));
+    let ramps = sim.ramps.iter().filter_map(|r| {
+        let src = RampSource { position_ft: Some(r.position_ft), theta: r.theta, phi: r.phi, psi: r.psi, size_ft: r.size_ft, ..Default::default() };
+        create_ramp(&src, r.bounds.as_ref().map(|b| openphotex_sim::mtm2::ModelBounds { min: b.min, max: b.max }).as_ref())
+    });
+    omc_rules::line_ground::LineGround::new(boxes, ramps.collect())
+}
+
 /// Community Patch 3's racing line (render/race-line.js `createRaceLine`, Options' "Racing line") as Community Patch 4
 /// beta 0.54 hotfix 4 draws it (CP4_EXE_ANALYSIS.md 21.5 in OpenMTM2): a line through the course's straights' ends,
 /// each piece of it at most 24 ft (128 to a line), 0.35 ft over the height found under each piece's ends (the surface
@@ -1775,7 +1927,7 @@ pub fn line_straights(course: Option<&[openphotex_sim::mtm2::SitStraightInput]>)
 /// drawn with the debug view's lines, in a Circuit or a Rally only. As the port, every line is drawn, the fog and the
 /// draw distance taking the far ones.
 pub fn race_line(
-    on: bool, mode: &str, straights: &[omc_rules::race_line::LineStraight], height: &mut dyn FnMut(f64, f64, f64) -> f64,
+    on: bool, mode: &str, straights: &[omc_rules::race_line::LineStraight], height: &mut dyn FnMut(f64, f64, f64, f64) -> omc_rules::race_line::LineSample,
 ) -> Vec<omc_render::SceneLine> {
     if !on || !(mode == "circuit" || mode == "rally") || straights.is_empty() {
         return Vec::new();
@@ -2075,6 +2227,7 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
         driveshaft: s.driveshaft,
         bar: ribbon(p, s.bar_texture, &s.bar_texture_name),
         shock: ribbon(p, s.shock_texture, &s.shock_texture_name),
+        evo: s.evo,
     });
     // Stock flare sprites carry no glass outline. Use the optical glow for those, and otherwise
     // keep the original lamp bitmap, including its own falloff.
@@ -2315,6 +2468,25 @@ mod tests {
         assert_eq!(m.frame_seconds, 1.0 / 64.0);
     }
 
+    /// ZooN MooN's track lights (TRACKL~1.BIN: FULBLACK and FULYELLO in turn): the lamps glow in pitch black, the post
+    /// that carries them does not, nor a truck's part, nor one with a material record.
+    #[test]
+    fn a_scenery_part_with_a_texture_cycle_glows() {
+        let texture = |name: &str| omc_assets::render_data::Texture { name: name.into(), width: 2, height: 2, rgba: vec![255; 16], source: omc_assets::render_data::ArtSource::Raw, has_alpha: false };
+        let r = RenderData { textures: vec![texture("FULBLACK.RAW"), texture("FULYELLO.RAW")], ..Default::default() };
+        let lamp = ModelMesh { texture: Some(0), frame_textures: vec![Some(0), Some(1)], frame_seconds: 0.4959, ..Default::default() };
+        let post = ModelMesh { texture: Some(0), ..Default::default() };
+        for look in [Look::Classic, Look::Enhanced] {
+            let of = |m: &ModelMesh, scope| model_material_ctx(&mut Packer::default(), &r, m, look, PbrCtx { scope, ..Default::default() });
+            let m = of(&lamp, MaterialScope::TrackModel);
+            assert_eq!((m.lighting, m.frames, m.frame_seconds, m.weather_shade), (Lighting::Unlit, 2, 0.4959, false));
+            assert_ne!(of(&post, MaterialScope::TrackModel).lighting, Lighting::Unlit);
+            assert_ne!(of(&lamp, MaterialScope::TruckBody).lighting, Lighting::Unlit);
+            let recorded = ModelMesh { material: Some(record(mrglmat::LIT)), ..lamp.clone() };
+            assert_ne!(of(&recorded, MaterialScope::TrackModel).lighting, Lighting::Unlit);
+        }
+    }
+
     fn material_of(flags: u32) -> Material {
         let mesh = ModelMesh { material: Some(record(flags)), color: Some(0x00ff00), ..Default::default() };
         model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced)
@@ -2420,7 +2592,7 @@ mod tests {
         let material = Material { texture: Some(texture), blended: true, additive: true, color: [255, 0, 0, 128], ..Default::default() };
         let part = MeshPart { first_index: 0, index_count: 0, material };
         let mesh = SceneMesh { parts: vec![part, part], ..Default::default() };
-        let lamp = colored_gear_lamp(mesh, &[0, 0], 3);
+        let lamp = colored_gear_lamp(mesh, &[0, 0], 3, false);
         assert_eq!(lamp.parts.len(), 1);
         let mat = lamp.parts[0].material;
         assert_eq!(mat.color, [55, 255, 95, 255]);
@@ -2651,8 +2823,10 @@ mod tests {
 
 #[cfg(test)]
 mod collision_overlay_tests {
-    use super::collision_boxes;
+    use super::{collision_boxes, collision_overlay_boxes};
+    use omc_assets::render_data::{Bounds, Keyframe, Model, ModelMesh, ObjectKind, PlacedObject, RenderData};
     use omc_assets::sim_data::{CollisionBox, TrackSim};
+    use omc_render::MovedObject;
     use openphotex_sim::mtm2::{create_level_box, LevelBoxSource};
 
     #[test]
@@ -2682,4 +2856,44 @@ mod collision_overlay_tests {
             }
         }
     }
+    #[test]
+    fn animated_objects_without_collision_boxes_get_boxes_over_all_their_frames() {
+        let frame = |x: f32| Keyframe { meshes: vec![(vec![-x, -1.0, -1.0, x, 1.0, 1.0], Vec::new())] };
+        let model = Model {
+            meshes: vec![ModelMesh { positions: vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0], ..Default::default() }],
+            keyframes: vec![frame(1.0), frame(2.0)],
+            ..Default::default()
+        };
+        let render = RenderData {
+            models: vec![model],
+            objects: vec![PlacedObject {
+                model: 0, kind: ObjectKind::Box(8), sit_index: Some(9),
+                matrix: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, -30.0, 1.0],
+                billboard: false, forest: false, tree: None, moving: false, crush: None, frame_seconds: None, far: None, tilt: None,
+            }],
+            ..Default::default()
+        };
+        let shapes = collision_overlay_boxes(&TrackSim::default(), &render);
+        assert_eq!(shapes.boxes().len(), 1);
+        let m = shapes.boxes()[0].matrix;
+        assert_eq!([m[0], m[5], m[10]], [4.0, 2.0, 2.0]);
+        assert_eq!([m[12], m[13], m[14]], [10.0, 20.0, -30.0]);
+    }
+
+    #[test]
+    fn moved_boxes_follow_their_pose_with_draw_offset_undone() {
+        let b = CollisionBox {
+            sit_index: 4,
+            bounds: Some(Bounds { min: [-1.0; 3], max: [1.0; 3] }),
+            draw_offset: Some([0.0, 2.0, 0.0]),
+            ..Default::default()
+        };
+        let sim = TrackSim { boxes: vec![b], ..Default::default() };
+        let mut shapes = collision_overlay_boxes(&sim, &RenderData::default());
+        shapes.update(&[MovedObject { sit_index: 4, pos: [10.0, 12.0, 20.0], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }], 8192.0, [0.0; 3]);
+        let m = shapes.boxes()[0].matrix;
+        assert_eq!([m[0], m[5], m[10]], [2.0, 2.0, 2.0]);
+        assert_eq!([m[12], m[13], m[14]], [10.0, 10.0, -20.0]);
+    }
+
 }

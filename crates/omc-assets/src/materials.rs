@@ -612,6 +612,28 @@ impl MaterialPackSet {
     }
 }
 
+/// What a model's mesh asks the material layers for: one place, so every way to a material asks alike.
+///
+/// A surface model's face is its .SRF's ground (`ModelMesh::surface`). A shiny facet on a track's model shines only with
+/// Community Patch 3 art, a normal map or a material record, as without PBR (`model_material_ctx`): it is also the one
+/// face type that is shaded smoothly, so roads and hills made of it are not lacquered.
+pub fn mesh_query<'a>(scope: MaterialScope, track: Option<&'a str>, truck: Option<&'a str>, model: Option<&'a str>, m: &'a crate::render_data::ModelMesh) -> MaterialQuery<'a> {
+    let placed = scope == MaterialScope::TrackModel;
+    MaterialQuery {
+        scope,
+        track,
+        truck,
+        model,
+        texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
+        cutout: m.cutout,
+        blended: m.blended,
+        shiny: m.shiny && (!placed || m.normal_texture.is_some() || m.material.is_some()),
+        foliage: m.translucency > 0.0,
+        tty_value: m.surface.filter(|_| placed),
+        ..Default::default()
+    }
+}
+
 /// Raw RGBA8 image buffer for a PBR map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PbrImage {
@@ -1209,17 +1231,7 @@ pub fn dump_track_material_template(track_sit: &str, r: &RenderData, stack: &Mat
             if tex_stem.is_empty() || !seen_model.insert((model_stem.clone(), tex_stem.clone())) {
                 continue;
             }
-            let q = MaterialQuery {
-                scope: MaterialScope::TrackModel,
-                track: Some(&track_stem),
-                model: Some(&model_stem),
-                texture: Some(&tex_stem),
-                cutout: mesh.cutout,
-                blended: mesh.blended,
-                shiny: mesh.shiny,
-                foliage: mesh.translucency > 0.0,
-                ..Default::default()
-            };
+            let q = MaterialQuery { texture: Some(&tex_stem), ..mesh_query(MaterialScope::TrackModel, Some(&track_stem), None, Some(&model_stem), mesh) };
             let res = stack.resolve(&q);
             rules.push(MaterialRule {
                 name: format!("{model_stem} / {tex_stem}"),
@@ -1316,6 +1328,16 @@ mod tests {
             }
         }
         rgba
+    }
+
+    /// A ground model's face keeps its .SRF's surface, and its shiny flag alone does not lacquer it (MTRIFIC.POD).
+    #[test]
+    fn a_track_models_mesh_asks_by_its_surface_and_shines_only_with_art() {
+        let mesh = crate::render_data::ModelMesh { shiny: true, surface: Some(3), ..Default::default() };
+        let q = mesh_query(MaterialScope::TrackModel, Some("T.SIT"), None, Some("HILL.BIN"), &mesh);
+        assert_eq!((q.tty_value, q.shiny), (Some(3), false));
+        let q = mesh_query(MaterialScope::TruckBody, None, Some("T.TRK"), Some("BODY.BIN"), &mesh);
+        assert_eq!((q.tty_value, q.shiny), (None, true));
     }
 
     #[test]

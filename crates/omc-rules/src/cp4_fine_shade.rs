@@ -25,7 +25,7 @@ pub struct GroundLight {
 pub fn cp4_ground_light(weather: i32, sun_vector: Option<[f64; 3]>, ambient: Option<f64>) -> GroundLight {
     let [x, y, z] = sun_vector.unwrap_or([0.0; 3]);
     let (mut amb, mut div) = (ambient.unwrap_or(0.0), 1.0);
-    match weather {
+    match crate::weather::dark_of(weather) {
         6 => (div, amb) = (2.0, 0x8000 as f64),
         7 => (div, amb) = (4.0, 0x4000 as f64),
         8 => (div, amb) = (8.0, 0.0),

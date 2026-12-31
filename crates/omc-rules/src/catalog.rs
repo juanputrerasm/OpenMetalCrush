@@ -49,6 +49,9 @@ pub struct CatalogTrack {
     pub hidden: bool,
     /// 6 for a track format version 6 track (`.SI3`).
     pub format_version: Option<u32>,
+    /// Every key its `.TXV` holds, `(key, value)` in the file's order, each once (`txvPairs`): for the track's details.
+    #[serde(default)]
+    pub txv: Vec<(String, String)>,
 }
 
 /// A truck, as `buildCatalog` lists it.

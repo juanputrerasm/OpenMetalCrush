@@ -43,6 +43,9 @@ pub struct SimTopCrush {
     pub radius: f64,
     /// The crushed fraction (+0x84): 0 intact.
     pub crush: f64,
+    /// Community Patch 4: the faces that stand against another car's or box's, a bit each by face number
+    /// (`cp4::crush_car::join_crush_cars`). Nothing meets them.
+    pub joined: u8,
 }
 
 /// A top-crush car's SIT record (the session's init `topCrush` entries; their `bodyBounds` / `cabBounds` are passed
@@ -97,6 +100,7 @@ pub fn create_top_crush(
         rates: src.rates,
         radius: (h2 * h2 + l * l + w * w).sqrt(),
         crush: 0.0,
+        joined: 0,
     }
 }
 
@@ -105,6 +109,9 @@ pub fn crush_corners(part: &CrushPart) -> [V3; 8] {
     let CrushPart { a, b, bottom: lo, top: hi, .. } = *part;
     [[-a, lo, b], [a, lo, b], [-a, hi, b], [a, hi, b], [-a, hi, -b], [a, hi, -b], [-a, lo, -b], [a, lo, -b]]
 }
+
+/// How far over the body's top the cab's roof stops (§14.27.5).
+pub const ROOF_GAP: f64 = 0.25;
 
 // Faces: 0 left (-x), 1 right (+x), 2 bottom, 3 top, 4 front (+z), 5 back (-z).
 const HULL_ORDER: [usize; 6] = [2, 3, 4, 5, 0, 1];
@@ -119,13 +126,13 @@ fn bounds(part: &CrushPart) -> (V3, V3) {
 }
 
 /// The face a ray crosses first (at most two crossings counted; later faces win ties), or None.
-fn nearest_face(part: &CrushPart, origin: &V3, dir: &V3, directional: bool, order: &[usize]) -> Option<usize> {
+fn nearest_face(part: &CrushPart, origin: &V3, dir: &V3, directional: bool, order: &[usize], joined: u8) -> Option<usize> {
     let (lo, hi) = bounds(part);
     let (mut best, mut face, mut crossings) = (999999.0, None, 0);
     for &f in order {
         let axis = AXIS[f];
         let sign = OUT[f][axis];
-        if dir[axis] == 0.0 || crossings >= 2 {
+        if dir[axis] == 0.0 || crossings >= 2 || joined & (1 << f) != 0 {
             continue;
         }
         let plane = if sign > 0.0 { hi[axis] } else { lo[axis] };
@@ -239,7 +246,7 @@ pub fn collide_truck_top_crush(
         let u = unit(&sub(&q, &rf));
         for cab in [false, true] {
             let part = if cab { car.cab } else { car.body };
-            let Some(face) = nearest_face(&part, &rf, &u, true, &HULL_ORDER) else { continue };
+            let Some(face) = nearest_face(&part, &rf, &u, true, &HULL_ORDER, car.joined) else { continue };
             let mut depth = depth_inside(&part, &q, face);
             if !(depth > s.depths[j]) {
                 continue;
@@ -303,7 +310,7 @@ fn wheel_on_part(
     let (ca, sa) = (art.sin(), art.cos());
     let o = to_world_v(&mt, &[ca * r + sa * side * w / 2.0, ca * side * w / 2.0 - sa * r, 0.0]);
     let rf = to_body_v(&mm, &add(&sub(&sp, &c), &o));
-    let Some(face) = nearest_face(&part, &rf, &u, false, &WHEEL_ORDER) else { return };
+    let Some(face) = nearest_face(&part, &rf, &u, false, &WHEEL_ORDER, car.joined) else { return };
     let n_in = scale(&OUT[face], -1.0);
     let nt = to_body_v(&mt, &to_world_v(&mm, &n_in));
     if !(nt[1].abs() > 0.5) || !(nt[1] < -0.5) {
@@ -346,7 +353,7 @@ fn tire_point_on_part(
     if ray[0] == 0.0 && ray[1] == 0.0 && ray[2] == 0.0 {
         return;
     }
-    let Some(face) = nearest_face(&part, &rf, &unit(&ray), false, &WHEEL_ORDER) else { return };
+    let Some(face) = nearest_face(&part, &rf, &unit(&ray), false, &WHEEL_ORDER, car.joined) else { return };
     let nw = to_world_v(&mm, &scale(&OUT[face], -1.0));
     let nt = to_body_v(&mt, &nw);
     let (a1, a2) = ((-nt[2]).atan2(-nt[1]), (-nt[0]).atan2(-nt[1]));

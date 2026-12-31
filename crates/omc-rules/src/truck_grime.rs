@@ -86,14 +86,14 @@ const ROAD_GRIME_TONE: [f32; 3] = [0.26, 0.25, 0.24];
 /// What ground of `.TTY` type `kind` gives in `weather` (none: the tires take nothing off it).
 pub fn muck(kind: i32, weather: i32) -> Option<Muck> {
     let m = |wheels: f64, body: f64, most: [f64; 2], tone: [f32; 3]| Some(Muck { wheels, body, most, tone });
-    if kind == TYPE_SNOW || (weather == SNOW && kind != TYPE_CEMENT && kind != TYPE_ICE) {
+    if kind == TYPE_SNOW || (crate::weather::plain_weather(weather) == SNOW && kind != TYPE_CEMENT && kind != TYPE_ICE) {
         return m(0.13, 0.0325, [0.84, 0.42], SNOW_TONE);
     }
     if kind == TYPE_MUD {
-        return if weather == RAIN { m(0.286, 0.091, [1.0, 0.78], MUD_TONE) } else { m(0.208, 0.065, [1.0, 0.66], MUD_TONE) };
+        return if crate::weather::plain_weather(weather) == RAIN { m(0.286, 0.091, [1.0, 0.78], MUD_TONE) } else { m(0.208, 0.065, [1.0, 0.66], MUD_TONE) };
     }
     let soft = matches!(surface_family(kind), SurfaceFamily::Dirt | SurfaceFamily::Gravel);
-    if weather == RAIN {
+    if crate::weather::plain_weather(weather) == RAIN {
         // Soft ground turns to mud in the rain; a road throws up a thin grey film.
         return if soft {
             m(0.156, 0.039, [0.96, 0.54], if surface_family(kind) == SurfaceFamily::Gravel { GRAVEL_TONE } else { WET_DIRT_TONE })
@@ -101,7 +101,7 @@ pub fn muck(kind: i32, weather: i32) -> Option<Muck> {
             m(0.013, 0.0052, [0.144, 0.072], ROAD_GRIME_TONE)
         };
     }
-    if !soft || weather == SNOW {
+    if !soft || crate::weather::plain_weather(weather) == SNOW {
         return None;
     }
     match kind {
@@ -118,7 +118,7 @@ pub fn start(weather: i32) -> Grime {
 }
 
 fn start_wet(weather: i32) -> f64 {
-    match weather {
+    match crate::weather::plain_weather(weather) {
         RAIN => 1.0,
         SNOW => SNOW_WET,
         _ => 0.0,
@@ -156,7 +156,7 @@ pub fn step(g: &Grime, i: &GrimeIn, dt: f64) -> Grime {
         body *= (-dt / WASH_BODY_S).exp();
         wet = 1.0;
     }
-    match i.weather {
+    match crate::weather::plain_weather(i.weather) {
         RAIN => {
             wet += (1.0 - wet) * (1.0 - (-dt / WET_IN_S * 3.0).exp());
             // The rain rinses the cover off, slowly: what the tires throw up keeps it on.
@@ -166,7 +166,7 @@ pub fn step(g: &Grime, i: &GrimeIn, dt: f64) -> Grime {
         }
         _ if i.in_water => {}
         _ => {
-            let floor = if i.weather == SNOW { SNOW_WET } else { 0.0 };
+            let floor = if crate::weather::plain_weather(i.weather) == SNOW { SNOW_WET } else { 0.0 };
             if wet > floor {
                 // A finite linear fade: a fully wet truck reaches its weather floor after DRY_OUT_S.
                 // Snap within a tiny tolerance to absorb repeated f32 storage rounding.
@@ -174,7 +174,7 @@ pub fn step(g: &Grime, i: &GrimeIn, dt: f64) -> Grime {
                 if wet - floor <= 1e-4 {
                     wet = floor;
                 }
-            } else if i.weather == SNOW {
+            } else if crate::weather::plain_weather(i.weather) == SNOW {
                 wet += (floor - wet) * (1.0 - (-dt / WET_IN_S).exp());
             }
         }

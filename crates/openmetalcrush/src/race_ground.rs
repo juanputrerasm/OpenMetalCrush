@@ -74,7 +74,7 @@ impl RaceGround {
     /// In Snow the water is ice, level over its bed (race.js `weatherScene.weather === 5 ? build.waterLevelFt`): a wheel
     /// over it is left alone.
     pub fn ice_level_ft(&self, weather: i32) -> Option<f64> {
-        if weather == 5 {
+        if omc_rules::weather::plain_weather(weather) == 5 {
             self.water_level_ft
         } else {
             None

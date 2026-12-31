@@ -45,6 +45,7 @@ mod sky;
 pub mod sprites;
 pub mod ssr;
 pub mod sun_flare;
+mod sun_pass;
 pub mod timing;
 pub mod tire_debris;
 pub mod tire_tracks;

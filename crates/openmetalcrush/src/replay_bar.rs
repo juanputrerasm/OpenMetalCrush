@@ -45,6 +45,8 @@ pub enum ReplayAction {
     Save,
     /// Save to classic MTM2: the last 2240 records.
     SaveClassic,
+    /// Hide the bar (H).
+    Hide,
     /// Close (Esc).
     Close,
 }
@@ -63,6 +65,8 @@ pub struct BarState {
     pub view: u32,
     /// Options' "Free mouse look" (`replayFreeLook`).
     pub free_look: bool,
+    /// The bar is hidden (Hide, or H): nothing is drawn of it.
+    pub hidden: bool,
 }
 
 /// The play button's face (`refreshButtons`): pause while it plays, play while it does not.
@@ -102,7 +106,7 @@ pub fn vcr_buttons(playing: bool) -> [(&'static str, &'static str, ReplayAction)
 
 /// The buttons after the lists, in order, the Free mouse look box between the first and the rest: label and title
 /// (message tags), action.
-pub const TAIL_BUTTONS: [(&str, &str, ReplayAction); 4] = [
+pub const TAIL_BUTTONS: [(&str, &str, ReplayAction); 5] = [
     ("Free camera", "Fly the camera free, as a spectator (B)", ReplayAction::FreeCamera),
     (
         "Save",
@@ -110,6 +114,7 @@ pub const TAIL_BUTTONS: [(&str, &str, ReplayAction); 4] = [
         ReplayAction::Save,
     ),
     ("Save to classic MTM2", "Save the last 2240 records as a .rpl file, as much as Monster Truck Madness 2 itself plays back", ReplayAction::SaveClassic),
+    ("Hide", "Hide this bar (H); H shows it again", ReplayAction::Hide),
     ("Close", "Back (Esc)", ReplayAction::Close),
 ];
 
@@ -180,6 +185,9 @@ pub struct BarOut {
 /// Draw the bar along the bottom of the window.
 pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
     let mut out = BarOut::default();
+    if s.hidden {
+        return out;
+    }
     let screen = ctx.content_rect();
     let tr = |tag: &str| strings.tr(tag);
     let r = egui::Area::new(Id::unique("omc-replay-controls")).anchor(Align2::LEFT_BOTTOM, Vec2::ZERO).order(egui::Order::Middle).show(ctx, |ui| {
@@ -292,7 +300,7 @@ mod tests {
         assert_eq!(vcr_buttons(true)[3].0, "\u{23f8}", "pause while it plays");
         assert_eq!(vcr_buttons(false)[3].0, "\u{25b6}", "play while it does not");
         let tail: Vec<&str> = TAIL_BUTTONS.iter().map(|b| b.0).collect();
-        assert_eq!(tail, ["Free camera", "Save", "Save to classic MTM2", "Close"]);
+        assert_eq!(tail, ["Free camera", "Save", "Save to classic MTM2", "Hide", "Close"]);
     }
 
     #[test]
@@ -313,6 +321,11 @@ mod tests {
             assert!(bar.height > 20.0 && bar.height < h / 2.0, "{w}x{h}: {}", bar.height);
             assert!(bar.actions.is_empty());
         }
+        // Hidden: nothing drawn, and the mark and the caption go down to the edge.
+        let mut bar = BarOut { height: 1.0, ..Default::default() };
+        let mut o = ctx.run_pass(egui::RawInput::default(), |ctx| bar = show(ctx, &strings, &BarState { hidden: true, ..s.clone() }));
+        o.textures_delta.clear();
+        assert_eq!(bar.height, 0.0);
         // Every face is painted, or written in egui's own fonts.
         for face in vcr_buttons(true).iter().map(|b| b.0).chain([play_face(false), "\u{25c0}", "\u{25b6}"]) {
             let written = ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(SIZE), face));
@@ -331,7 +344,7 @@ mod tests {
             tags.push(label);
             tags.push(title);
         }
-        tags.extend(["Position", "paused", "Truck", "Camera", "Free mouse look", "The mouse looks round on the outside cameras", "Replay saved", "<<1>> of <<2>>"]);
+        tags.extend(["Position", "paused", "Truck", "Camera", "Free mouse look", "The mouse looks round on the outside cameras", "Replay saved", "Press H to show the controls", "<<1>> of <<2>>"]);
         for tag in tags {
             let quoted = serde_json::to_string(tag).unwrap();
             assert!(es.contains(&format!("\"tag\": {quoted}")), "{tag}");

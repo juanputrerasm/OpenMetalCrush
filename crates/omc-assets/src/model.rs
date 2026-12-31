@@ -9,7 +9,7 @@
 //! Departure: a BIN that OpenPhotex cannot walk to the end (its `Err`) is no model here, where the JS build would
 //! throw; the track then lists it as missing.
 
-use crate::render_data::{Bounds, Keyframe, Model, ModelMesh};
+use crate::render_data::{Bounds, Keyframe, Model, ModelCrushed, ModelMesh};
 use openphotex::model::bin::{mrglmat, parse_bin, BinKind, BinMaterial, BIN_UV_SCALE};
 use std::collections::HashMap;
 
@@ -81,6 +81,16 @@ fn decode_model_with_precision(bytes: &[u8], name: &str, unit_scale: f64, full_p
             hi[k] = hi[k].max(g[k]);
         }
     }
+    // Where each vertex is once the vehicle is driven flat (Community Patch 4 beta 0.56's MCRU, OpenPhotex docs/BIN.md).
+    let crush = bin.crush.as_ref().filter(|c| c.vertices.len() == w.len()).map(|c| ModelCrushed {
+        sink_ft: f64::from(c.sink) * scale * 0.5,
+        places: (0..count)
+            .map(|i| {
+                let g = [c.vertices[i * 3], c.vertices[i * 3 + 1], c.vertices[i * 3 + 2]].map(|word| vertex_coord(word, scale, full_precision));
+                ([vx[i], vy[i], vz[i]], [g[0] as f32, g[1] as f32, -g[2] as f32])
+            })
+            .collect(),
+    });
     let mut groups: Vec<Group> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
     let mut texture_names: Vec<String> = Vec::new();
@@ -195,6 +205,8 @@ fn decode_model_with_precision(bytes: &[u8], name: &str, unit_scale: f64, full_p
         meshes,
         texture_names,
         bounds: if count > 0 { Some(Bounds { min: lo, max: hi }) } else { None },
+        physics: bin.physics,
+        crush,
         ..Default::default()
     })
 }
@@ -407,7 +419,23 @@ mod tests {
     }
 
     /// A resolved animated model: frame 0's meshes, every frame's positions, the control file's frame time.
-    fn animated(frame_ys: &[f32], frame_seconds: Option<f64>) -> Model {
+/// A vehicle's crushed places are read beside its own, in the scene's frame (OpenMTM2 tests/model-crush.test.mjs).
+    #[test]
+    fn a_models_crushed_places() {
+        let vertices = [0, 0, 0, 512, 0, 0, 0, 1024, 256];
+        let mut words = vec![20, 65536, 2, 0, 3];
+        words.extend(vertices);
+        words.extend([0x19, 3, 0, 0, 65536, 0, 0, 1, 2, 0]);
+        let whole = words.clone();
+        words.extend([1, 0, 300, 0, 0, 0, 0, 3, 0, 200, 0, 0, 512, 0, 0, 0, 0, 300, 256, 0, 92, 0x5552_434d, 0]);
+        let bytes = |w: &[i32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let crush = decode_model(&bytes(&words), "CAR.BIN", 1.0).unwrap().crush.unwrap();
+        assert_eq!(crush.sink_ft, 300.0 / 256.0);
+        assert_eq!(crush.places[2], ([0.0, 4.0, -1.0], [0.0, 300.0 / 256.0, -1.0]));
+        assert_eq!(decode_model(&bytes(&whole), "CAR.BIN", 1.0).unwrap().crush, None);
+    }
+
+        fn animated(frame_ys: &[f32], frame_seconds: Option<f64>) -> Model {
         let keyframes: Vec<Keyframe> = frame_ys
             .iter()
             .map(|&y| Keyframe { meshes: vec![(slab(y), vec![0.0; slab(y).len()])] })

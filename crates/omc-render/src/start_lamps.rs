@@ -218,7 +218,7 @@ mod tests {
         };
         let mut forest = ForestScene::new(8192.0, true);
         forest.models.push(crate::forest::ForestModel { mesh, card: false });
-        forest.add(0, Mat4::from_translation(Vec3::new(1449.5, 192.2, -4060.5)).to_cols_array(), None);
+        forest.add(0, Mat4::from_translation(Vec3::new(1449.5, 192.2, -4060.5)).to_cols_array(), None, None);
         let bars = bars_of(&[], Some(&forest));
         assert_eq!(bars.len(), 1);
         assert!(bars[0].red);

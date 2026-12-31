@@ -1,12 +1,11 @@
-//! What is hidden behind something else is not drawn (Options' "Skip hidden scenery"). Ports OpenMTM2
+//! What is hidden behind something else is not drawn ("Skip hidden scenery", always on). Ports OpenMTM2
 //! `src/render/occlusion.js` `createOcclusion`.
 //!
 //! In a city most of what lies inside the view is behind the nearest walls. Each frame, once the solid scene is drawn,
 //! the box round each such thing in view is asked of the graphics card (an occlusion query: did any sample of the box
 //! pass the scene's depth). A thing whose box was hidden two frames running is left out of the picture, and its box is
 //! asked again every frame, so it comes back the frame after its box shows. The box is `MARGIN_FT` larger every way than
-//! the thing, which covers the frame or two an answer takes. Only the race camera's picture is culled; the sun's shadows,
-//! the mirror and the water's picture draw everything.
+//! the thing, which covers the frame or two an answer takes. Only the race camera's picture is culled this way.
 //!
 //! What is watched is OpenMTM2's (track-scene.js `occludees`): each placed model's draws in each world copy, its box the
 //! one round all its placements (`boundInstances`), and the drawn ground's chunks in each copy. three.js leaves a hidden
@@ -20,8 +19,16 @@
 //! mesh (`frustumCulled`) and OpenMTM2 gets for free: each placed model's box and each ground chunk in each copy, and a
 //! whole copy of the world whose box is out of view. That part needs no answer from the GPU, so it is decided the same
 //! frame and is on even without Skip hidden scenery (`Occlusion::queries` off: nothing asked, nothing occluded). A
-//! placed model one of whose placements has come loose (`pin_slot`) is never left out for being out of view, since its
-//! box is where it stood.
+//! placed model one of whose placements has come loose (`pin_slot`) is never left out of the picture at all: its box is
+//! where it stood, not where it draws, so it is neither frustum-culled nor hidden by an answer about the old box.
+//!
+//! The other pictures of the world (the driving mirror's, the water's, the headset's eyes', a replay's) leave out what
+//! lies outside their own view the same way (`seen_by`), asking the GPU nothing.
+//!
+//! OpenMetalCrush's own: the water is counted as it is drawn, and while none of it has shown for `HIDDEN_FRAMES` answers
+//! the picture of the world it mirrors is not drawn (`WaterWatch`). Terrain hides a river or a lake for most of a lap of
+//! many tracks, and that picture costs a tenth of the frame. The water itself is always drawn, so it is asked every
+//! frame, and it mirrors the sky alone for the frame or two between its first pixel and the answer about it.
 
 use glam::{Mat4, Vec3, Vec4};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,23 +135,33 @@ impl Watch {
     /// while not drawn at all), which of those are left out, and which are asked (pushed onto `ask` with their boxes,
     /// grown by the margin, up to `max_ask`). Returns how many are left out.
     pub fn prepare(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
-        self.prepare_culled(frustum, eye, bounds, &|_| false, ask, max_ask)
+        self.prepare_culled(frustum, eye, bounds, &|_| true, ask, max_ask)
     }
 
     /// `prepare`, and the items `cull(i)` allows are left out while their box is wholly outside the view (counted in the
     /// return). Such an item is out of view for the watching too: when it comes back it is drawn until its box has been
-    /// hidden anew, so nothing learnt while it was outside leaves it out at the edge of the picture.
+    /// hidden anew, so nothing learnt while it was outside leaves it out at the edge of the picture. An item `cull(i)`
+    /// refuses (a placed model with a placement come loose) is left in the picture altogether: its box no longer holds
+    /// what it draws, so it is neither left out for being out of view nor hidden by an answer about the old box.
     pub fn prepare_culled(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, cull: &dyn Fn(usize) -> bool, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
         self.frame += 1;
         let frame = self.frame;
         let mut left_out = 0;
         for (i, t) in self.items.iter_mut().enumerate() {
             t.outside = false;
+            if !cull(i) {
+                // A loose object's model: its box is where it stood, not where it draws. Keep it drawn, and ignore
+                // any answer about the old box.
+                t.hidden = false;
+                t.runs = 0;
+                t.since = frame + 1;
+                continue;
+            }
             let in_view = bounds(i).is_some_and(|(c, h)| {
                 let (c, h) = (Vec3::from(c), Vec3::from(h) + Vec3::splat(MARGIN_FT));
                 // The eye in the box: it is about the eye, and no answer could say it is hidden.
                 let inside = ((eye - c).abs() - (h + Vec3::splat(2.0))).max_element() < 0.0;
-                if !inside && cull(i) && !frustum.meets_box(c, h) {
+                if !inside && !frustum.meets_box(c, h) {
                     t.outside = true;
                     return false;
                 }
@@ -179,6 +196,48 @@ impl Watch {
             if let Some(t) = self.items.get_mut(i as usize) {
                 t.pending = false;
             }
+        }
+    }
+}
+
+/// Whether any of the water has shown lately, for the picture it mirrors (renderer.rs "water mirror").
+#[derive(Debug, Default)]
+pub struct WaterWatch {
+    /// Answers running in which none of it showed.
+    runs: u32,
+    /// The mirror's camera last frame, None where the water was not in view then.
+    last: Option<(Vec3, Vec3)>,
+    /// Its answers from frames before this say nothing: the camera was elsewhere.
+    since: u64,
+    frame: u64,
+    /// Asked in this frame's pass.
+    wanted: bool,
+}
+
+impl WaterWatch {
+    /// How far the eye goes in a frame, feet, and the least its way before and now agree, before it is another camera's.
+    const CUT_FT: f32 = 60.0;
+    const CUT_COS: f32 = 0.9;
+
+    /// Before the frame's pictures: `camera` the eye and its way where the water may be in view. Whether none of it
+    /// shows, so that its mirror need not be drawn. A cut to another camera starts the watching afresh, and so does
+    /// water that comes back into view: what is not known to be hidden is mirrored.
+    pub fn hidden(&mut self, camera: Option<(Vec3, Vec3)>) -> bool {
+        self.frame += 1;
+        self.wanted = camera.is_some();
+        let same = camera.zip(self.last).is_some_and(|((e, f), (le, lf))| e.distance(le) < Self::CUT_FT && f.dot(lf) > Self::CUT_COS);
+        self.last = camera;
+        if !same {
+            self.runs = 0;
+            self.since = self.frame;
+        }
+        self.wanted && self.runs >= HIDDEN_FRAMES
+    }
+
+    /// The answer for frame `asked`: whether any of the water showed in it.
+    pub fn answer(&mut self, asked: u64, seen: bool) {
+        if asked >= self.since {
+            self.runs = if seen { 0 } else { self.runs + 1 };
         }
     }
 }
@@ -222,6 +281,8 @@ struct Slot {
     /// In use: resolved this frame or waiting for its map.
     busy: bool,
     items: Vec<u32>,
+    /// The frame (`WaterWatch::frame`) whose water the query after the boxes' counts.
+    water: Option<u64>,
 }
 
 /// One frame's questions: which slot, how many.
@@ -229,12 +290,22 @@ struct Slot {
 pub struct Asking {
     slot: usize,
     count: u32,
+    /// The water is counted too, by the query after the boxes'.
+    water: bool,
+}
+
+impl Asking {
+    fn queries(&self) -> u32 {
+        self.count + self.water as u32
+    }
 }
 
 /// The culling of one loaded track: the watching, the boxes' pipeline and buffer, the ring, and the placed models' draw
 /// arguments.
 pub struct Occlusion {
     watch: Watch,
+    /// Whether the water shows, for its mirror.
+    pub water: WaterWatch,
     /// The items' boxes in the world's first copy: the placed models' (`statics`), then the ground's chunks.
     boxes: Vec<Option<Bounds>>,
     /// How many of the items are placed models' draws in one copy, and how many copies there are.
@@ -251,6 +322,8 @@ pub struct Occlusion {
     pub args: wgpu::Buffer,
     draws_of: Vec<Vec<usize>>,
     counts: Vec<u32>,
+    /// Each static draw's watched model, None for what is always drawn (`seen_by`).
+    watched: Vec<Option<usize>>,
     /// Whether last frame was culled (a replay's frames are not).
     was_active: bool,
     /// Each item's state as its draw arguments last had it.
@@ -349,11 +422,13 @@ impl Occlusion {
                 ready: Arc::new(AtomicBool::new(false)),
                 busy: false,
                 items: Vec::new(),
+                water: None,
             })
             .collect();
         let items = boxes.len() * copies;
         Ok(Occlusion {
             watch: Watch::new(items),
+            water: WaterWatch::default(),
             boxes,
             statics: models,
             copies,
@@ -366,6 +441,7 @@ impl Occlusion {
             args,
             draws_of: (0..models).map(|j| watched.iter().enumerate().filter(|(_, w)| **w == Some(j)).map(|(s, _)| s).collect()).collect(),
             counts: statics.iter().map(|s| s.instance_count).collect(),
+            watched,
             shown_hidden: vec![false; items],
             was_active: true,
             left_triangles: 0,
@@ -380,7 +456,9 @@ impl Occlusion {
     }
 
     /// The placed model whose placement has instance `slot` (first copy) has come loose: its box no longer holds it, so
-    /// it is never left out for being out of view from now on (hidden behind something it still is, as before).
+    /// it is never left out of the race camera's picture from now on, whether out of view or by an answer about the old
+    /// box. In OpenMTM2 a knocked placement is drawn by itself, outside the watched instanced mesh (`occlusion.js`
+    /// never sees `loosen`'s loose group).
     pub fn pin_slot(&mut self, slot: u32) {
         if let Some(j) = self.runs.iter().position(|&(first, count)| slot >= first && slot < first + count) {
             self.pinned[j] = true;
@@ -390,6 +468,18 @@ impl Occlusion {
     /// Whether copy `k` of the world is in the race camera's view this frame.
     pub fn copy_seen(&self, k: usize) -> bool {
         self.seen.get(k).copied().unwrap_or(true)
+    }
+
+    /// Which static draws of world copy `k` (standing at `copy`, as `prepare`'s) a view other than the race camera's sees
+    /// (a mirror's, an eye's in the headset, a replay's): all but the placed models whose box is wholly outside it, none
+    /// come loose among them. None where none of the copy is in it. Nothing is asked of the GPU for these views.
+    pub fn seen_by(&self, frustum: &Frustum, k: usize, copy: [f32; 4]) -> Option<Vec<bool>> {
+        let at = Vec3::new(copy[0], 0.0, copy[1]);
+        if k != 0 && !frustum.meets_box(Vec3::from(self.world.0) + at, Vec3::from(self.world.1)) {
+            return None;
+        }
+        let models: Vec<bool> = (0..self.statics).map(|j| self.pinned[j] || self.boxes[j].is_none_or(|(c, h)| frustum.meets_box(Vec3::from(c) + at, Vec3::from(h) + Vec3::splat(MARGIN_FT)))).collect();
+        Some(self.watched.iter().map(|w| w.is_none_or(|j| models[j])).collect())
     }
 
     /// The bytes on the card.
@@ -419,6 +509,7 @@ impl Occlusion {
             self.watch = Watch::new(n);
             for r in &mut self.ring {
                 r.items.clear();
+                r.water = None;
             }
         }
         self.was_active = self.active;
@@ -441,7 +532,9 @@ impl Occlusion {
             Some(([c[0] + copy[0], c[1], c[2] + copy[1]], h))
         };
         let mut asking = std::mem::take(&mut self.asking);
-        let max = if slot.is_some() && self.active && self.queries { MAX_ASKED } else { 0 };
+        // One query is kept for the water.
+        let max = if slot.is_some() && self.active && self.queries { MAX_ASKED - 1 } else { 0 };
+        let water = max > 0 && self.water.wanted;
         let cull = |i: usize| {
             let thing = i / n_copies;
             thing >= statics || !pinned[thing]
@@ -471,16 +564,17 @@ impl Occlusion {
                 q.write_buffer(&self.args, k * stride + s as u64 * 20 + 4, bytemuck::bytes_of(&count));
             }
         }
-        let out = match (slot, asking.is_empty()) {
+        let out = match (slot, asking.is_empty() && !water) {
             (Some(k), false) => {
                 let data: Vec<[f32; 8]> = asking.iter().map(|(_, (c, h))| [c[0], c[1], c[2], 0.0, h[0], h[1], h[2], 0.0]).collect();
                 q.write_buffer(&self.box_buf, 0, bytemuck::cast_slice(&data));
                 let r = &mut self.ring[k];
                 r.items.clear();
                 r.items.extend(asking.iter().map(|(i, _)| *i));
+                r.water = water.then_some(self.water.frame);
                 r.busy = true;
                 self.next = (k + 1) % RING;
-                Some(Asking { slot: k, count: asking.len() as u32 })
+                Some(Asking { slot: k, count: asking.len() as u32, water })
             }
             _ => None,
         };
@@ -506,17 +600,28 @@ impl Occlusion {
         a.count
     }
 
+    /// Round the water's own draw in the race camera's pass, after `ask`: how much of it shows.
+    pub fn ask_water(&self, pass: &mut wgpu::RenderPass, a: Asking, draw: impl FnOnce(&mut wgpu::RenderPass)) {
+        if a.water {
+            pass.begin_occlusion_query(a.count);
+        }
+        draw(pass);
+        if a.water {
+            pass.end_occlusion_query();
+        }
+    }
+
     /// After the pass: the answers into the slot's read buffer.
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, a: Asking) {
         let r = &self.ring[a.slot];
-        encoder.resolve_query_set(&r.set, 0..a.count, &r.resolve, 0);
-        encoder.copy_buffer_to_buffer(&r.resolve, 0, &r.read, 0, a.count as u64 * 8);
+        encoder.resolve_query_set(&r.set, 0..a.queries(), &r.resolve, 0);
+        encoder.copy_buffer_to_buffer(&r.resolve, 0, &r.read, 0, a.queries() as u64 * 8);
     }
 
     /// After the submit: asks for the slot's bytes.
     pub fn map(&self, a: Asking) {
         let ready = self.ring[a.slot].ready.clone();
-        self.ring[a.slot].read.map_async(wgpu::MapMode::Read, ..a.count as u64 * 8, move |r| {
+        self.ring[a.slot].read.map_async(wgpu::MapMode::Read, ..a.queries() as u64 * 8, move |r| {
             if r.is_ok() {
                 ready.store(true, Ordering::Release);
             }
@@ -529,17 +634,21 @@ impl Occlusion {
             if !r.busy || !r.ready.load(Ordering::Acquire) {
                 continue;
             }
-            let n = r.items.len();
+            let n = r.items.len() + r.water.is_some() as usize;
             if n > 0 {
                 let Ok(view) = r.read.get_mapped_range(..n as u64 * 8) else { continue };
                 for (c, &i) in view.as_chunks::<8>().0.iter().zip(&r.items) {
                     self.watch.answer(i as usize, u64::from_le_bytes(*c) != 0);
+                }
+                if let (Some(asked), Some(c)) = (r.water, view.as_chunks::<8>().0.get(r.items.len())) {
+                    self.water.answer(asked, u64::from_le_bytes(*c) != 0);
                 }
             }
             r.read.unmap();
             r.ready.store(false, Ordering::Release);
             r.busy = false;
             r.items.clear();
+            r.water = None;
         }
     }
 
@@ -548,6 +657,7 @@ impl Occlusion {
         let r = &mut self.ring[a.slot];
         self.watch.drop_pending(&r.items);
         r.items.clear();
+        r.water = None;
         r.busy = false;
     }
 }
@@ -649,6 +759,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_item_is_never_hidden_or_left_out() {
+        let (f, eye) = looking_down_z();
+        let mut w = Watch::new(1);
+        let ahead = |_: usize| Some(([0.0, 0.0, -500.0], [10.0, 10.0, 10.0]));
+        let mut ask = Vec::new();
+        // Two hidden answers hide an ordinary item: its box no longer tells where a knocked object is drawn.
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        ask.clear();
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        ask.clear();
+        assert_eq!(w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10), 1);
+        assert!(w.hidden(0));
+        // Pinned (a placement came loose): drawn, not asked again, not left out near or behind the camera.
+        ask.clear();
+        assert_eq!(w.prepare_culled(&f, eye, &ahead, &|_| false, &mut ask, 10), 0);
+        assert!(!w.left_out(0) && !w.hidden(0) && ask.is_empty());
+        let behind = |_: usize| Some(([0.0, 0.0, 500.0], [10.0, 10.0, 10.0]));
+        assert_eq!(w.prepare_culled(&f, eye, &behind, &|_| false, &mut ask, 10), 0);
+        assert!(!w.left_out(0) && ask.is_empty());
+    }
+
+    #[test]
     fn nothing_learnt_outside_the_view_hides_it_when_it_comes_back() {
         let (f, eye) = looking_down_z();
         let mut w = Watch::new(1);
@@ -661,6 +795,33 @@ mod tests {
         w.answer(0, false);
         w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
         assert!(!w.left_out(0));
+    }
+
+    #[test]
+    fn the_water_is_not_mirrored_while_none_of_it_shows() {
+        let mut w = WaterWatch::default();
+        let at = |x: f32| Some((Vec3::new(x, 0.0, 0.0), Vec3::NEG_Z));
+        // Mirrored until two answers say that none of it shows, and again after one that says some does.
+        assert!(!w.hidden(at(0.0)));
+        w.answer(1, false);
+        assert!(!w.hidden(at(2.0)));
+        w.answer(2, false);
+        assert!(w.hidden(at(4.0)));
+        w.answer(3, true);
+        assert!(!w.hidden(at(6.0)));
+        // Another camera, and water that comes back into view, are mirrored at once; an answer from before says nothing.
+        w.answer(4, false);
+        w.answer(4, false);
+        assert!(w.hidden(at(8.0)));
+        assert!(!w.hidden(at(500.0)));
+        w.answer(5, false);
+        w.answer(5, false);
+        assert!(!w.hidden(at(500.0)));
+        w.answer(7, false);
+        w.answer(7, false);
+        assert!(w.hidden(at(500.0)));
+        assert!(!w.hidden(None));
+        assert!(!w.hidden(at(500.0)));
     }
 
     #[test]

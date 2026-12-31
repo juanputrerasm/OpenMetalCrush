@@ -586,7 +586,7 @@ fn parse_boxes_v7(lines: &[String], start: usize, source_name: &str) -> (Vec<Evo
         let trimmed = js_trim(&lines[i]);
         if trimmed == "// boxTypeList" {
             let count = int0(js_trim(line(lines, i + 1)));
-            let count = if count > 0.0 { count as usize } else { 0 };
+            let count = if count > 0.0 { (count as usize).min(lines.len()) } else { 0 };
             for t in 0..count {
                 let entry = js_trim(line(lines, i + 2 + t));
                 let parts: Vec<&str> = entry.split(is_js_whitespace).filter(|p| !p.is_empty()).collect();

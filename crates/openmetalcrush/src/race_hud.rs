@@ -206,8 +206,35 @@ pub struct HudState<'a> {
     pub zoom_readout: Option<&'a str>,
     /// The 3D cockpit is shown in place of the 2D one.
     pub cockpit3d: bool,
+    /// What the imported mutators draw (`imported_mutators::HudMark`).
+    pub extensions: &'a [omc_sim::imported_mutators::HudMark],
     /// Where the mirror's picture goes, `[x, y, w, h]` window pixels, and its size in texels.
     pub mirror: Option<([f32; 4], [u32; 2])>,
+}
+
+/// What imported mutators draw on the screen (OpenMTM2 `src/render/extension-hud.js`), which is 480 high for them.
+fn extension_marks(c: &mut Canvas, s: &HudState) {
+    use omc_sim::imported_mutators::HudShape as Shape;
+    let k = s.size[1] / 480.0;
+    for m in s.extensions {
+        let color = m.color.map(|v| (v * 255.0).round() as u8);
+        let at = |p: [f64; 2]| [s.size[0] * f64::from(m.from[0]) / 2.0 + p[0] * k, s.size[1] * f64::from(m.from[1]) / 2.0 + p[1] * k];
+        match &m.shape {
+            Shape::Rect { at: p, size } => {
+                let [x, y] = at(*p);
+                c.rect([x, y, size[0] * k, size[1] * k], color, m.opacity);
+            }
+            Shape::Line { from, to, width } => c.line(at(*from), at(*to), width * k, color, m.opacity, false),
+            Shape::Circle { at: p, radius, width } if *width > 0.0 => c.ring(at(*p), radius * k, width * k, color, m.opacity),
+            Shape::Circle { at: p, radius, .. } => c.disc(at(*p), radius * k, color, m.opacity),
+            Shape::Text { at: p, size, align, text: words } => {
+                let [x, y] = at(*p).map(|v| (v / s.ppp) as f32);
+                let anchor = [Anchor::LeftAt, Anchor::CentredAt, Anchor::RightAt][usize::from(*align).min(2)];
+                let [r, g, b] = color;
+                c.hud.texts.push(text(words.clone(), [x, y], (size * k / s.ppp) as f32, [r, g, b, (m.opacity * 255.0).round() as u8], anchor));
+            }
+        }
+    }
 }
 
 /// Chase-style instruments replace a missing dashboard, not a rendered 3D cab.
@@ -284,8 +311,10 @@ impl RaceHud {
                     dashboard(&mut c, cp, &art, s);
                 }
                 // The mirror's picture over the dashboard (its own layer in race.js), turned half a circle: the
-                // picture of the view back, mirrored left to right.
+                // picture of the view back, mirrored left to right. Over black: a cut-out's edges leave less than a whole
+                // alpha in that picture, and what is behind the mirror would show through every leaf.
                 if let Some((dst, [tw, th])) = s.mirror {
+                    c.hud.shapes.push(omc_render::HudShape::Rect { rect: dst, color: [0, 0, 0, 255] });
                     c.hud.shapes.push(omc_render::HudShape::Image { image: omc_render::MIRROR_IMAGE, src: [tw as f32, 0.0, -(tw as f32), th as f32], dst, color: [255; 4] });
                 }
             }
@@ -309,6 +338,10 @@ impl RaceHud {
                 c.hud.over.extend(ring);
             }
             timing_board(&mut c, &art, s, text_scale);
+            // Put away with the times, and where the camera flies free.
+            if s.settings.timing_hud && !s.flying && s.results.is_none() {
+                extension_marks(&mut c, s);
+            }
             if let Some(d) = s.race.and_then(|r| r.drag.as_ref()) {
                 drag_tree(&mut c, d, s);
             }
@@ -383,6 +416,7 @@ impl RaceHud {
             overlay: &[],
             zoom_readout: None,
             cockpit3d: false,
+            extensions: &[],
             mirror: None,
         };
         name_tags(&mut Canvas::new(hud, l.size), art, &s);
@@ -847,7 +881,8 @@ fn timing_board(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
                 // summitBoard: every driver with their score, the leader first; the player's name in dark red.
                 let mut board: Vec<(usize, i64)> = r.trucks.iter().enumerate().map(|(i, t)| (i, t.score.round() as i64)).collect();
                 board.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-                for (i, score) in board {
+                let mine = board.iter().position(|&(i, _)| Some(i) == s.player);
+                for (_, (i, score)) in board.into_iter().enumerate().filter(|(k, _)| omc_rules::race_setup::on_board(*k, mine)) {
                     let name = s.trucks.get(i).map(|t| t.truck_name.clone()).unwrap_or_else(|| format!("Driver {}", i + 1));
                     let mut row = Row::pair(name, score.to_string());
                     if Some(i) == s.player {

@@ -34,7 +34,7 @@ pub const BACKDROP_FOOT: f64 = 0.03;
 
 /// In the dark weathers, which have darkness and no fog, how much of a backdrop the darkness takes (`BACKDROP_DARK`).
 pub fn backdrop_dark(weather: i32) -> Option<f64> {
-    match weather {
+    match crate::weather::dark_of(weather) {
         6 => Some(0.62),
         7 => Some(0.84),
         8 => Some(1.0),
@@ -231,6 +231,17 @@ pub struct FogVolume {
     pub light_ft: f64,
 }
 
+/// The weather whose air a number has: at a time of day of its own, the fog's, the rain's or the snow's; a merely cloudy
+/// one has the dark's.
+fn haze_of(weather: i32) -> i32 {
+    use crate::weather::{dark_of, plain_weather, FIRST_PAIR};
+    match plain_weather(weather) {
+        _ if weather < FIRST_PAIR => weather,
+        1 => dark_of(weather),
+        sky => sky,
+    }
+}
+
 /// The fog as a volume for a weather, or None where the weather has none of its own: Dusk, Night and Pitch Black cut the
 /// view with darkness, not with fog (`fogVolume`).
 pub fn fog_volume(weather: i32, clear_range: ClearRange, options: VolumeOptions) -> Option<FogVolume> {
@@ -238,7 +249,7 @@ pub fn fog_volume(weather: i32, clear_range: ClearRange, options: VolumeOptions)
         return None;
     }
     let look = weather_look(weather);
-    let volume = *VOLUMES.get(weather as usize)?;
+    let volume = *VOLUMES.get(haze_of(weather) as usize)?;
     let VolumeOptions { indoor, amount, backdrop } = options;
     let (half_ft, fade_start_ft, far_ft, reach_ft) = match look.fog_end_ft {
         None => {
@@ -295,7 +306,7 @@ pub fn fog_hides(volume: Option<&FogVolume>, distance_ft: f64) -> f64 {
 
 /// The weathers whose fog or haze stands between the eye and a backdrop (`BACKDROP_HAZED`).
 pub fn backdrop_hazed(weather: i32) -> bool {
-    (0..=5).contains(&weather)
+    (0..=5).contains(&haze_of(weather))
 }
 
 /// How much of a track's backdrop the fog hides, 0 to 1, for an eye on the fog's floor looking `sine` above the horizon

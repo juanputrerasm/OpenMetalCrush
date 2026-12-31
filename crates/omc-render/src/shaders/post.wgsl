@@ -38,7 +38,7 @@ struct Post {
     gi_sky: vec4<f32>,
     gi_ground: vec4<f32>,
     // TAA and the realistic sky (taa.wgsl `before`): xy, this frame's shift, of the picture's width and height (aa.rs
-    // `TaaFrame::shift`); z, 1 where the sky has the realistic sky's clouds, drawn unshifted.
+    // `TaaFrame::shift`); z, 1 where the sky has the realistic sky's clouds, drawn unshifted. w holds the independent 32-frame AO phase.
     sky: vec4<f32>,
 };
 

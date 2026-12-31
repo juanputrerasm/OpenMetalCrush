@@ -16,6 +16,7 @@
 //! stacks, normal and occlusion maps, CP4 shadow shells, HD weather skies. CP4's waterfalls, their mist, fog volumes
 //! and vegetation are built (`falls`, `fog_volumes`, `vegetation`).
 
+use openphotex::model::bin::BinPhysics;
 use std::collections::HashMap;
 
 /// An index into `RenderData::textures`.
@@ -116,6 +117,14 @@ pub struct Keyframe {
     pub meshes: Vec<(Vec<f32>, Vec<f32>)>,
 }
 
+/// A vehicle's crushed shape (OpenPhotex docs/BIN.md, "MCRU"): the height its hard part then has, feet over its origin,
+/// and each vertex's place (the scene's frame) with the place it is crushed to.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ModelCrushed {
+    pub sink_ft: f64,
+    pub places: Vec<([f32; 3], [f32; 3])>,
+}
+
 /// A decoded model (`decodeModel`, `decodeSmfModel`, `decodeCmdModel`).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -129,6 +138,10 @@ pub struct Model {
     /// An animated model's time a frame, seconds.
     pub frame_seconds: Option<f64>,
     pub bounds: Option<Bounds>,
+    /// Where a pushed prop of this model has its weight, and how hard it is to turn (Community Patch 4 beta 0.56's MPHY).
+    pub physics: Option<BinPhysics>,
+    /// How this vehicle looks once driven flat (Community Patch 4 beta 0.56's MCRU).
+    pub crush: Option<ModelCrushed>,
     /// Morph targets of an animated model, frame 0 included; empty for a still one.
     pub keyframes: Vec<Keyframe>,
 }
@@ -145,12 +158,14 @@ pub enum ObjectKind {
 }
 
 /// Which part of which top-crush car an object is (its SIT group), and the most of its height a cab can lose (omc-rules
-/// `car_crush::crush_most`, by its two models' heights as the simulation has them; 0 for a body).
+/// `car_crush::crush_most`, by its two models' heights as the simulation has them; 0 for a body). `record`: neither, but a
+/// vehicle that crushes by its model's own record (`Model::crush`), `car` its number after the SIT's top-crush cars.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrushPart {
     pub car: usize,
     pub cab: bool,
     pub most: f64,
+    pub record: bool,
 }
 
 /// A model placed in the world.
@@ -166,6 +181,8 @@ pub struct PlacedObject {
     pub billboard: bool,
     /// Never moves and nothing meets it: drawn by chunks around the camera, once (`forest` in the JS).
     pub forest: bool,
+    /// A 4x4 Evolution tree's number: the simulation names it `t<n>` when a truck touches it.
+    pub tree: Option<usize>,
     /// Moved by the simulation (a mover, a path's object): drawn by itself.
     pub moving: bool,
     /// A top-crush car's body or cab: the cab is shown by how far it is crushed.
@@ -410,6 +427,8 @@ pub struct TruckSuspension {
     pub driveshaft: [f64; 3],
     pub shock_texture_name: String,
     pub bar_texture_name: String,
+    /// A 4x4 Evolution truck's instead (foreign-truck-build.js `evoSuspension`).
+    pub evo: Option<omc_rules::evo_suspension::EvoSuspension>,
     pub shock_texture: Option<TextureId>,
     pub bar_texture: Option<TextureId>,
 }

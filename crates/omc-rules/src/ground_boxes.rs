@@ -51,6 +51,13 @@ impl CoverTest {
         (hi > lo && top <= ceiling).then_some(top)
     }
 
+    /// The top of the ground box in the cell at (x, z), or None where there is none.
+    pub fn top_at(&self, x: f64, z: f64) -> Option<f64> {
+        let i = self.cell(x, z);
+        let (&lo, &hi) = (self.ra0.get(i)?, self.ra1.get(i)?);
+        (lo != hi).then_some(self.base_ft + hi as f64 * self.step_ft)
+    }
+
     /// Whether the point (game feet) is under a ground box.
     pub fn covered(&self, x: f64, y: f64, z: f64) -> bool {
         let i = self.cell(x, z);

@@ -127,7 +127,6 @@ pub struct KpodmanLite {
     open: bool,
     root: PathBuf,
     mounts: Mounts,
-    exe_version: Option<String>,
     game: Option<GameKind>,
     prefs: Preferences,
     /// `pod.ini`'s entries as read: the window has changes when `mounted` differs.
@@ -168,10 +167,10 @@ impl KpodmanLite {
         &self.mounted
     }
 
-    /// Open on the game folder `mounts` names (the POD manager's), MONSTER.EXE's version shown as information.
-    pub fn open(&mut self, mounts: &Mounts, exe_version: Option<String>, strings: &Strings, host: &mut dyn PanelHost) {
+    /// Open on the game folder `mounts` names (the POD manager's).
+    pub fn open(&mut self, mounts: &Mounts, strings: &Strings, host: &mut dyn PanelHost) {
         let t = Tr(strings);
-        *self = KpodmanLite { open: true, mounts: mounts.clone(), exe_version, ..KpodmanLite::default() };
+        *self = KpodmanLite { open: true, mounts: mounts.clone(), ..KpodmanLite::default() };
         self.root = PathBuf::from(mounts.folder.clone().unwrap_or_default());
         let Some(kl) = host.kpodman() else {
             self.status = t.s("Kpodman lite is not available here.");
@@ -608,13 +607,6 @@ impl KpodmanLite {
                 ui.colored_label(Color32::from_rgb(220, 150, 45), t.s("Not saved"));
             }
             ui.weak(&self.status);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let exe = match &self.exe_version {
-                    Some(v) => t.a("MONSTER.EXE <<1>>", &[v]),
-                    None => t.s("MONSTER.EXE version unknown"),
-                };
-                ui.weak(exe).on_hover_text(t.s("Shown for information. Tracks and conflicts follow OMC's track rules (Community Patch 4 2.0.52.4's): every .SIT, .SI2 and .SI3 is a track of its own, known by its file name with the extension."));
-            });
         });
         // Save and close (the user, 2026-12-03): pod.ini saved as Save in the leave prompt saves it, then the window
         // closes once its result is read; with nothing changed it just closes. Close asks first when there are changes.
@@ -1342,8 +1334,8 @@ mod tests {
     }
 
     impl PanelHost for Host {
-        fn exe_version(&self) -> Option<String> {
-            None
+        fn features(&self) -> omc_rules::mounts::GameFeatures {
+            Default::default()
         }
         fn loc_files(&self) -> Vec<String> {
             Vec::new()
@@ -1417,7 +1409,7 @@ mod tests {
     fn opened(h: &mut Host) -> KpodmanLite {
         let mut k = KpodmanLite::new();
         let mounts = Mounts { folder: Some("/game".into()), unmounted: vec!["B.POD".into()], ..Default::default() };
-        k.open(&mounts, Some("2.00.42".into()), &Strings::default(), h);
+        k.open(&mounts, &Strings::default(), h);
         k
     }
 

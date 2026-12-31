@@ -355,6 +355,15 @@ pub struct Sky {
     /// MTM1's own sky or a Terminal Velocity, Fury3 or Hellbender level's (track-scene.js `createFlatSky`): a flat
     /// ceiling with the art fixed to the world, fading into its horizon colour; `None` for the dome.
     pub flat: Option<FlatSky>,
+    /// The track's own sky (omc-rules `ambience::ambient_sky`), which the realistic sky takes too: whether it has
+    /// colours of its own, or its picture alone (the art's alpha says where that is). `None` for any other sky.
+    pub track: Option<TrackArt>,
+}
+
+/// What a track's own sky brings (`Sky::track`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackArt {
+    pub colours: bool,
 }
 
 /// A flat sky (track-scene.js `createFlatSky`): the horizon colour it fades into with distance, and the height it is
@@ -464,6 +473,9 @@ pub struct TruckRibbons {
     pub driveshaft: [f64; 3],
     pub bar: Material,
     pub shock: Material,
+    /// A 4x4 Evolution truck's parts instead (game/evo-suspension.js): flat pieces, not ribbons that face the eye, and
+    /// neither offset is used.
+    pub evo: Option<omc_rules::evo_suspension::EvoSuspension>,
 }
 
 /// A chunk of the drawn ground (worker/relief-mesh.js `chunks`): 64 x 64 cells at `row`, `col`, a run of its level's
@@ -620,6 +632,12 @@ pub struct TrackScene {
     pub ground_tiles: Option<GroundTiles>,
     /// The drawn ground's two levels, drawn in place of `terrain[ground]` (None: the game's own two triangles a cell).
     pub ground_levels: Option<GroundLevels>,
+    /// The game's own ground as a fine grid: how many of its cells go to the side of a 32 ft one (omc-assets
+    /// `build_fine_terrain_mesh`), for its coarse level (ground.rs `chunk_plain`); 0 for two triangles a cell.
+    pub ground_sub: u32,
     /// The ground in the weather ("Rain puddles", "Snow cover").
     pub ground_weather: GroundWeather,
+    /// How much of the snow a prop can hold lies on each placement, 0 to 1, by object and placement (omc-rules
+    /// `prop_snow_kept`): an object past its end takes none.
+    pub prop_snow: Vec<Vec<f32>>,
 }

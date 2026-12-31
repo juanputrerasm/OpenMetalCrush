@@ -121,6 +121,8 @@ pub struct SimFrame {
     pub race: Option<RaceView>,
     /// Wheels damage's view (`latest.wheels`: loose-wheels-session.js `view`), with the mutator on.
     pub wheels: Option<serde_json::Value>,
+    /// What became of the imported mutators so far (one that could not start, or was turned off), oldest first.
+    pub extension_messages: Vec<omc_rules::strings::Notice>,
     /// The player's truck as the sound (and the rumble) hears it.
     pub player_sound: Option<Sound>,
     /// Every truck as the sound hears it this tick (`race_audio`); its knocks are in `knocks`.
@@ -140,6 +142,12 @@ pub struct SimFrame {
     /// The hull contacts of the last few ticks, each with the tick it came in, so a frame that skips a tick still
     /// throws its sparks ("Rich particles": `race_effects`).
     pub hits: Vec<TickHits>,
+    /// The 4x4 Evolution trees touched in the last few ticks, each with its tick (`evo_scenery`).
+    pub tree_hits: Vec<(u64, omc_sim::session::TreeHit)>,
+    /// What the imported mutators show and sound of each truck in the last few ticks, each with its tick.
+    pub effects: Vec<(u64, Vec<Option<omc_sim::imported_mutators::TruckEffects>>)>,
+    /// What they draw on the player's screen, as last drawn.
+    pub hud: Vec<omc_sim::imported_mutators::HudMark>,
 }
 
 /// One truck's hull contacts in one tick: against the ground and things (`damage`), and against another truck.
@@ -233,7 +241,11 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
     let (mut seq, mut busy_total, mut ticks) = (0u64, 0.0, 0u64);
     let mut results: Option<RaceView> = None;
     let mut knocks: Vec<crate::race_audio::Knocks> = Vec::new();
+    let mut extension_messages = Vec::new();
     let mut hits: Vec<TickHits> = Vec::new();
+    let mut tree_hits: Vec<(u64, omc_sim::session::TreeHit)> = Vec::new();
+    let mut effects = Vec::new();
+    let mut hud = Vec::new();
     let mut recorder: Option<Box<omc_rules::replay::ReplayRecorder>> = None;
     // Off until the app sets the race's switch.
     let mut damage = crate::truck_damage::SimDamage::new(0, false);
@@ -367,6 +379,8 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             f.crush.clone_from(&adv.crush);
             f.race = adv.race;
             f.wheels = adv.wheels;
+            extension_messages.extend(session.take_extension_messages());
+            f.extension_messages.clone_from(&extension_messages);
             crate::race_audio::mark_knocks(&mut knocks, seq, adv.poses.iter().map(|p| &p.sound));
             hits.retain(|h| h.seq + HITS_KEPT > seq);
             for (truck, p) in adv.poses.iter().enumerate() {
@@ -375,6 +389,16 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 }
             }
             f.hits.clone_from(&hits);
+            tree_hits.retain(|h| h.0 + HITS_KEPT > seq);
+            tree_hits.extend(session.take_fallen().into_iter().map(|h| (seq, h)));
+            f.tree_hits.clone_from(&tree_hits);
+            effects.retain(|e: &(u64, _)| e.0 + HITS_KEPT > seq);
+            if !adv.effects.is_empty() {
+                effects.push((seq, adv.effects));
+            }
+            f.effects.clone_from(&effects);
+            hud = adv.hud.unwrap_or(hud);
+            f.hud.clone_from(&hud);
             f.sounds.clear();
             f.sounds.extend(adv.poses.iter().map(|p| p.sound.clone()));
             f.knocks.clone_from(&knocks);

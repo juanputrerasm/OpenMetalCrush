@@ -4,9 +4,7 @@
 //! The default layout is `DATA\_DEFAULT_CP.CPT` with its models in `MODELS\` and its art in `ART\` (CP4's cockpit.pod,
 //! which also holds the 2D cockpit's art). A truck's `.TRK` may name its own layout (`omc_rules::cockpit3d::
 //! trk_cockpit_name`); which one it gets follows the engine's fallbacks (`resolve_cockpit`). The models are decoded as
-//! a truck's are and their textures found as a truck's are (PNG, TGA, then RAW).
-//!
-//! Departure: normal and occlusion maps are not loaded (a Phase 5 hook, as for the trucks).
+//! a truck's are and their textures found as a truck's are (PNG, TGA, then RAW), with their normal and occlusion maps.
 
 use omc_rules::truck_files::{trk_twin, truck_file_name};
 use crate::art::{load_art_texture, ArtOptions};
@@ -98,7 +96,7 @@ pub fn build_cockpit3d(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolver)
     let (resolved, mut read) = resolve_truck_cockpit(vfs, trk_name);
     let layout = resolved.layout?;
     // Only the models the layout draws.
-    let models: Vec<(String, Model)> = layout_models(Some(&layout)).into_iter().filter_map(|n| read.remove(&n).map(|m| (n, m))).collect();
+    let mut models: Vec<(String, Model)> = layout_models(Some(&layout)).into_iter().filter_map(|n| read.remove(&n).map(|m| (n, m))).collect();
     // Each texture the models name, the first mesh to name it saying whether it is a cutout.
     let mut wanted: Vec<(String, bool)> = Vec::new();
     for mesh in models.iter().flat_map(|(_, m)| &m.meshes) {
@@ -108,7 +106,7 @@ pub fn build_cockpit3d(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolver)
             }
         }
     }
-    let textures: Vec<Texture> = wanted
+    let mut textures: Vec<Texture> = wanted
         .par_iter()
         .filter_map(|(name, cutout)| {
             load_art_texture(vfs, name, Some(palettes), ArtOptions { cutout: *cutout, ..Default::default() }).map(|mut t| {
@@ -117,6 +115,17 @@ pub fn build_cockpit3d(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolver)
             })
         })
         .collect();
+    // Their Community Patch 3 normal maps and occlusion, as `<stem>_N` and `<stem>_AO` (`link_model_textures`).
+    let mut stems: Vec<String> = models.iter().flat_map(|(_, m)| &m.meshes).map(|m| crate::art::art_stem(&m.texture_name)).filter(|s| !s.is_empty()).collect();
+    stems.sort();
+    stems.dedup();
+    let maps: Vec<Texture> = stems
+        .par_iter()
+        .flat_map_iter(|stem| ["_N", "_AO"].map(|suffix| format!("{stem}{suffix}")))
+        .filter_map(|name| crate::art::hd_image(vfs, &name, crate::art::HD_TEXTURE_LIMIT).map(|(image, source)| Texture { name, width: image.width as u32, height: image.height as u32, rgba: image.rgba, source, has_alpha: true }))
+        .collect();
+    textures.extend(maps);
+    crate::cockpit_atlas::prepare_atlas_cockpit(&layout, &mut models, &mut textures);
     Some(Cockpit3dBuild { layout, reason: resolved.reason, models, textures })
 }
 

@@ -277,6 +277,31 @@ fn ready_location_chat_and_the_host_may_start_once_all_are_ready() {
 }
 
 #[test]
+fn a_track_installed_during_the_lobby_clears_its_mark() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let here = Arc::new(AtomicBool::new(false));
+    let mut l = Lobby::new(&["Host", "Cy"], false, |name, o| {
+        if name == "Cy" {
+            let here = here.clone();
+            o.has_track = Box::new(move |_| here.load(Ordering::Relaxed));
+        }
+    });
+    l.s[0].set_track("TPARK.SIT", "Farm Road 29").unwrap();
+    l.flush();
+    let cy = l.s[1].self_id();
+    assert!(player(&l.s[0].state(), cy).missing_track);
+    l.s[1].recheck_track();
+    l.flush();
+    assert!(player(&l.s[0].state(), cy).missing_track, "still not here");
+    here.store(true, Ordering::Relaxed);
+    l.s[1].recheck_track();
+    l.flush();
+    let st = l.s[0].state();
+    let p = player(&st, cy);
+    assert!(!p.missing_track && p.track_crc == Some(0x1234));
+}
+
+#[test]
 fn a_joiner_without_the_track_says_so_and_a_same_checksum_is_not_noticed() {
     let mut l2 = Lobby::new(&["Host2", "Cy"], false, |name, o| {
         if name == "Cy" {

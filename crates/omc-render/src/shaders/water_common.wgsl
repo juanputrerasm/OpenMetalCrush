@@ -6,6 +6,8 @@
 #import omc::view::{view, view_depth}
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
+#else
+#import omc::view::sky_turns
 #endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog as a volume (fog.wgsl, render/atmosphere.js `mtmFogApply`), and its veil over the sky.
@@ -135,8 +137,8 @@ fn sky_along(way: vec3<f32>, blur: f32) -> vec3<f32> {
 #else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.07);
     let around = atan2(way.x, -way.z) / 6.2831853;
-    // Four turns of the picture around the horizon; its rows from the bottom at the horizon to the top at 67.5 degrees.
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    // Four turns of the picture around the horizon (`sky_turns`); its rows from the bottom at the horizon to the top at 67.5 degrees.
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(sky_art)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var shown = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, blur).rgb, surface.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
     shown = mix(shown, surface.horizon.rgb, surface.sky.y * (1.0 - smoothstep(0.0, 0.22, way.y)));

@@ -46,7 +46,34 @@ fn inside_hull_box(hull: &[[f64; 3]], r: &V3) -> bool {
     p11[2] <= r[2] && p11[0] <= r[0] && r[0] <= p12[0] && p11[1] <= r[1] && r[1] <= p9[1]
 }
 
-struct PairForces {
+/// One contact of `contact_trucks`: what met, how fast and how deep. The rest is the host's to set, as given an inelastic
+/// hit between the two weights: a hook changes what it wants of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TruckContactPoint {
+    /// 0 a hull's point in the other's hull, 1 a tire against a tire, 2 a tire against the other's hull.
+    pub kind: u8,
+    /// The speed they close at along the contact, ft/s, and how far one is in the other, ft.
+    pub closing: f64,
+    pub depth: f64,
+    /// The two trucks' masses for this contact, slugs, in the order `contact_trucks` was given them.
+    pub masses: [f64; 2],
+    /// 0 to 1: how much of the closing speed they part with again. 0 as given.
+    pub bounce: f64,
+    /// 0 to 1: how much of the hit there is. 1 as given; with 0 they pass through each other.
+    pub strength: f64,
+    /// 0 to 1: how much of the depth they are moved apart at once. 1 as given.
+    pub push: f64,
+}
+
+/// `contact_trucks`: the host's hook, the masses in the pair's order, and what has been dealt, lb s.
+struct Points<'h> {
+    hook: &'h mut dyn FnMut(&mut TruckContactPoint),
+    masses: [f64; 2],
+    impulse: f64,
+}
+
+struct PairForces<'h> {
+    points: Option<Points<'h>>,
     /// Each truck's force and moment in its own axes, from the last contact.
     a: Option<ForceMoment>,
     b: Option<ForceMoment>,
@@ -90,7 +117,7 @@ fn collide_near(t: &mut Bodies<'_, '_>, dt: f64, rules: &Mtm2Rules) -> TruckCont
     let speed = |s: &Mtm2TruckState| len(&to_world_v(&s.matrix, &s.bvel));
     let (slow, fast) = if speed(t[1].0) < speed(t[0].0) { (1, 0) } else { (0, 1) };
     let m_eff = min(truck_weight(t[0].1), truck_weight(t[1].1)) * INV_G;
-    let mut out = PairForces { a: None, b: None, hull: false, wheels: false };
+    let mut out = PairForces { points: None, a: None, b: None, hull: false, wheels: false };
     pass(t, fast, slow, slow, m_eff, dt, &mut out);
     wheels(t, fast, slow, slow, m_eff, dt, &mut out, rules);
     pass(t, slow, fast, slow, m_eff, dt, &mut out);
@@ -106,7 +133,7 @@ fn collide_near(t: &mut Bodies<'_, '_>, dt: f64, rules: &Mtm2Rules) -> TruckCont
 }
 
 /// The points of `T` against the hull box of `O`.
-fn pass(bodies: &mut Bodies<'_, '_>, o: usize, t: usize, slow: usize, m_eff: f64, dt: f64, out: &mut PairForces) {
+fn pass(bodies: &mut Bodies<'_, '_>, o: usize, t: usize, slow: usize, m_eff: f64, dt: f64, out: &mut PairForces<'_>) {
     let (mo, mt) = (bodies[o].0.matrix, bodies[t].0.matrix);
     let po = bodies[o].1;
     let hull = &po.scrape_points;
@@ -133,7 +160,7 @@ fn pass(bodies: &mut Bodies<'_, '_>, o: usize, t: usize, slow: usize, m_eff: f64
 
 fn respond(
     bodies: &mut Bodies<'_, '_>, o: usize, t: usize, slow: usize, pp: &V3, r: &V3, m_eff: f64, dt: f64,
-    out: &mut PairForces,
+    out: &mut PairForces<'_>,
 ) {
     let (mo, mt) = (bodies[o].0.matrix, bodies[t].0.matrix);
     let hull = &bodies[o].1.scrape_points;
@@ -170,6 +197,13 @@ fn respond(
         k = Some(0);
     }
     let Some(k) = k else { return };
+    if let Some(points) = &mut out.points {
+        let mut n = [0.0; 3];
+        n[k] = if r[k] >= 0.0 { 1.0 } else { -1.0 };
+        out.hull = true;
+        impact(bodies, o, 0, r, pp, &n, [dx, dy, dz][k], points);
+        return;
+    }
     let tk = aa[k];
     let push = to_world_v(&mo, &[v[0] * tk, v[1] * tk, v[2] * tk]);
     // The faster truck moves.
@@ -219,7 +253,7 @@ fn hub_world(s: &Mtm2TruckState, k: usize) -> V3 {
 
 /// The wheels of `B` against the wheels of `A` (`0x491950`, §14.20).
 fn wheels(
-    bodies: &mut Bodies<'_, '_>, a: usize, b: usize, slow: usize, m_eff: f64, dt: f64, out: &mut PairForces,
+    bodies: &mut Bodies<'_, '_>, a: usize, b: usize, slow: usize, m_eff: f64, dt: f64, out: &mut PairForces<'_>,
     rules: &Mtm2Rules,
 ) {
     let ra = truck_radius(bodies[a].1);
@@ -235,7 +269,7 @@ fn wheels(
 
 fn wheel_pair(
     bodies: &mut Bodies<'_, '_>, a: usize, aw: usize, b: usize, bw: usize, slow: usize, m_eff: f64, dt: f64,
-    out: &mut PairForces, rules: &Mtm2Rules,
+    out: &mut PairForces<'_>, rules: &Mtm2Rules,
 ) {
     let (sa, pa) = (&*bodies[a].0, bodies[a].1);
     let (sb, pb) = (&*bodies[b].0, bodies[b].1);
@@ -287,7 +321,7 @@ pub fn impact_velocity(v_a: &V3, v_b: &V3, rel: &V3, rules: &Mtm2Rules) -> V3 {
 /// The wheel contact's response (`0x491e20`, §14.20), in A's axes.
 fn respond_wheels(
     bodies: &mut Bodies<'_, '_>, a: usize, aw: usize, b: usize, bw: usize, slow: usize, m_eff: f64, dt: f64,
-    out: &mut PairForces, ra: &V3, rb: &V3, eb: &V3, d: &V3, rules: &Mtm2Rules,
+    out: &mut PairForces<'_>, ra: &V3, rb: &V3, eb: &V3, d: &V3, rules: &Mtm2Rules,
 ) {
     let (sa, pa) = (&*bodies[a].0, bodies[a].1);
     let (sb, pb) = (&*bodies[b].0, bodies[b].1);
@@ -338,6 +372,15 @@ fn respond_wheels(
         nn = *d;
         radial = false;
     }
+    if let Some(points) = &mut out.points {
+        out.wheels = true;
+        if radial && l > 1e-8 {
+            impact(bodies, a, 1, ra, rb, &scale(&e, 1.0 / l), big_l - l, points);
+        } else {
+            impact(bodies, a, 1, ra, rb, d, da, points);
+        }
+        return;
+    }
     let f_mag = (dot(&impact_velocity(&v_a, &v_b, &v, rules), &nn).abs() / dt) * m_eff;
     let mut f = scale(&nn, f_mag);
     if radial {
@@ -377,5 +420,118 @@ fn respond_wheels(
     } else {
         out.a = Some(for_b);
         out.b = Some(for_a);
+    }
+}
+
+/// Two trucks met as bodies with weights. NOT the game's: an opt-in host choice in the place of `collide_trucks`. The game's
+/// own contact tests find where they touch, and a tire against a hull besides, which the game does not look for; each
+/// contact is then dealt with at once, as an impulse at the point that both trucks turn with, so momentum is kept and
+/// nothing gains energy. `hook` may change each one (`TruckContactPoint`). `masses` in slugs; a truck whose mass here is
+/// not its own turns as one that much heavier would. Returns what met and the impulses dealt, lb s.
+///
+/// From OpenMetalCrush pull request 58 (och-dx).
+pub fn contact_trucks(
+    a: TruckBody<'_>, b: TruckBody<'_>, masses: [f64; 2], hook: &mut dyn FnMut(&mut TruckContactPoint), rules: &Mtm2Rules, world_ft: f64,
+) -> (TruckContact, f64) {
+    let (ax, az) = (a.s.pos[0], a.s.pos[2]);
+    let bp = b.p;
+    with_nearest(b.s, ax, az, world_ft, move |bs| {
+        let mut bodies = [(a.s, a.p), (bs, bp)];
+        let mut out = PairForces { points: Some(Points { hook, masses, impulse: 0.0 }), a: None, b: None, hull: false, wheels: false };
+        let (s, t) = (&bodies[0], &bodies[1]);
+        if s.0.heli_timer <= 0.0 && t.0.heli_timer <= 0.0 && len(&sub(&s.0.pos, &t.0.pos)) < truck_radius(s.1) + truck_radius(t.1) {
+            for (o, t) in [(0, 1), (1, 0)] {
+                pass(&mut bodies, o, t, 0, 0.0, 1.0, &mut out);
+                wheels(&mut bodies, o, t, 0, 0.0, 1.0, &mut out, rules);
+                wheels_on_hull(&mut bodies, o, t, &mut out);
+            }
+        }
+        (TruckContact { hull: out.hull, wheels: out.wheels }, out.points.map_or(0.0, |p| p.impulse))
+    })
+}
+
+/// One contact at `ra` of truck `a` and `rb` of the other, each in its own axes; `n` is the way out of `a`, in `a`'s. No
+/// friction.
+#[allow(clippy::too_many_arguments)]
+fn impact(bodies: &mut Bodies<'_, '_>, a: usize, kind: u8, ra: &V3, rb: &V3, n: &V3, depth: f64, points: &mut Points<'_>) {
+    let b = 1 - a;
+    let world = to_world_v(&bodies[a].0.matrix, n);
+    let axes = [scale(n, -1.0), to_body_v(&bodies[b].0.matrix, &world)];
+    let mut closing = 0.0;
+    let mut levers = [[0.0; 3]; 2];
+    for (i, (k, r)) in [(a, ra), (b, rb)].into_iter().enumerate() {
+        let arm = sub(r, &bodies[k].1.cg_offset);
+        closing -= dot(&point_velocity(bodies[k].0, &arm), &axes[i]);
+        levers[i] = cross(&arm, &axes[i]);
+    }
+    if !(closing > 0.0) {
+        return;
+    }
+    // The hook sees the pair in the order it was given.
+    let mut contact = TruckContactPoint { kind, closing, depth, masses: points.masses, bounce: 0.0, strength: 1.0, push: 1.0 };
+    (points.hook)(&mut contact);
+    let mass = [contact.masses[a], contact.masses[b]];
+    // The inertia is kept in roll, pitch, yaw order, and goes up with the mass.
+    let mut inverse = 0.0;
+    let mut turns = [[0.0; 3]; 2];
+    for (i, k) in [a, b].into_iter().enumerate() {
+        let p = bodies[k].1;
+        let [roll, pitch, yaw] = p.inertia;
+        for (j, own) in [pitch, yaw, roll].into_iter().enumerate() {
+            turns[i][j] = (levers[i][j] * p.mass_slug) / (mass[i] * own);
+        }
+        inverse += 1.0 / mass[i] + dot(&levers[i], &turns[i]);
+    }
+    if !(inverse > 0.0) {
+        return;
+    }
+    let impulse = ((contact.strength * (1.0 + contact.bounce)) * closing) / inverse;
+    points.impulse += impulse;
+    for (i, k) in [a, b].into_iter().enumerate() {
+        let shift = ((contact.push * max(0.0, depth)) * mass[1 - i]) / (mass[0] + mass[1]);
+        let s = &mut *bodies[k].0;
+        for j in 0..3 {
+            s.pos[j] += world[j] * if i == 0 { -shift } else { shift };
+            s.bvel[j] += (axes[i][j] * impulse) / mass[i];
+            s.rates[(j + 1) % 3] += turns[i][j] * impulse;
+        }
+    }
+}
+
+/// The tires of `a` against the hull of `b`: a big tire can be against the side of a low body with no hull corner in the
+/// other's hull and no tire on a tire. Each tire, as its axle with a radius, against the two halves of the hull box.
+fn wheels_on_hull(bodies: &mut Bodies<'_, '_>, a: usize, b: usize, out: &mut PairForces<'_>) {
+    let h = &bodies[b].1.scrape_points;
+    let boxes = [([h[0][0], h[0][1], 0.0], [h[1][0], h[2][1], h[0][2]]), (h[10], [h[11][0], h[8][1], 0.0])];
+    let r = bodies[a].1.tire_radius_ft;
+    for i in 0..4 {
+        for (lo, hi) in boxes {
+            let (sa, sb) = (&*bodies[a].0, &*bodies[b].0);
+            let half = to_body_v(&sb.matrix, &to_world_v(&sa.matrix, &half_axis(sa, bodies[a].1, i)));
+            let length = len(&half);
+            if length < 1e-8 || !(0..3).all(|k| lo[k] <= hi[k]) {
+                continue;
+            }
+            let dir = scale(&half, 1.0 / length);
+            let held = |p: &V3| -> V3 { std::array::from_fn(|k| max(lo[k], min(hi[k], p[k]))) };
+            let hub = to_body_v(&sb.matrix, &sub(&hub_world(sa, i), &sb.pos));
+            // The point of the axle nearest the box, found from each to the other in turn.
+            let mut q = hub;
+            for _ in 0..3 {
+                q = add(&hub, &scale(&dir, max(-length, min(length, dot(&dir, &sub(&held(&q), &hub))))));
+            }
+            let rb = held(&q);
+            let away = sub(&rb, &q);
+            let distance = len(&away);
+            if distance < 1e-8 || distance >= r || dot(&sub(&rb, &hub), &dir).abs() > length + 1e-6 {
+                continue;
+            }
+            let n = to_body_v(&sa.matrix, &to_world_v(&sb.matrix, &scale(&away, 1.0 / distance)));
+            let ra = to_body_v(&sa.matrix, &sub(&add(&sb.pos, &to_world_v(&sb.matrix, &rb)), &sa.pos));
+            out.wheels = true;
+            if let Some(points) = &mut out.points {
+                impact(bodies, a, 2, &ra, &rb, &n, r - distance, points);
+            }
+        }
     }
 }

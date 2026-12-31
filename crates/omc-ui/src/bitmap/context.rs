@@ -153,6 +153,9 @@ pub struct NetRaceParams {
     pub penalties: bool,
     /// An online room (the chat's longer lines; rooms' team lines).
     pub rooms: bool,
+    /// A drag weekend's pass (`net.pass`): each machine has its own tree and judges its own trucks, nobody hosts it. The
+    /// entrants are then in the order of the request's `drag`; vehicle 0 is the pace truck, this machine's alone.
+    pub pass: bool,
 }
 
 /// One truck of a network race (`startNetRace`'s `entrants`).
@@ -190,6 +193,8 @@ pub struct RaceResults {
     pub note: Option<String>,
     /// The Hall of Fame board and row it took, when it took one (`take_results`).
     pub hall: Option<HallFocus>,
+    /// The imported mutators it was driven with, by name: no Hall of Fame place then.
+    pub mutators: Vec<String>,
 }
 
 /// What a screen asks the app to do.
@@ -271,8 +276,11 @@ pub struct MenuContext<'a> {
     pub build: &'a str,
     /// The window fills the screen (the window button shows "restore").
     pub fullscreen: bool,
-    /// The installed game's build, when the exe could be read.
-    pub exe_version: Option<&'a str>,
+    /// What the mounted archives let the game offer.
+    pub features: omc_rules::mounts::GameFeatures,
+    /// The most trucks a race may have, by the settings, the player's truck and the track (none: any run from a grid):
+    /// eight, or more with an imported mutator that makes room (app/extensions.js `fieldSize`).
+    pub field_size: &'a dyn Fn(&omc_rules::settings::Settings, Option<&str>, Option<&omc_rules::catalog::CatalogTrack>) -> usize,
     /// The truck preview a screen wants drawn this frame.
     pub preview: Option<PreviewRequest>,
     /// A second one beside it (the Winner's Circle's second place, a "still").

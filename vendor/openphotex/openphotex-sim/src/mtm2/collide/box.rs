@@ -6,7 +6,7 @@
 
 use crate::cp4::coll_shape::CollShape;
 use crate::cp4::kf_shape::KfTracker;
-use crate::mtm2::math::{euler_matrix, hypot3, max, to_int32};
+use crate::mtm2::math::{euler_matrix, hypot3, max, min, to_int32};
 use crate::mtm2::world::wrap::wrap_coord;
 use crate::mtm2::RangeError;
 use serde::Deserialize;
@@ -60,6 +60,15 @@ pub struct SimBox {
     /// Community Patch 4: one of the level's surface boxes (a static model with a .SRF, CP4_EXE_ANALYSIS.md 5), as
     /// `cp4::surface_mesh::register_surface_boxes` marks them. A tire on one gets beta 0.54 hotfix 4's full support (21).
     pub surface_box: bool,
+    /// Under `Mtm2Rules::box_loops`: the sides of a flat box that face into a loop it is part of (`mark_box_loops`).
+    pub loop_sides: Option<crate::cp4::box_loops::LoopSides>,
+    /// Under `Mtm2Rules::sunk_props`: what of each corner's depth in the ground is left alone.
+    pub sunk: Sunk,
+    /// Under `Mtm2Rules::hit_spin`: where the model puts the prop's weight; whether a push has it turn about that point
+    /// in its next step; and how fast it still turns about the vertical, rad/s.
+    pub mass_point: Option<MassPoint>,
+    pub cog_on: bool,
+    pub spin: f64,
     /// The support cylinder's hold slots (11.5), by tire. The TS keeps them in a WeakMap keyed by the box and the
     /// tire object; here the box keeps them, keyed by the tire's address (see `cp4::truck_tri`).
     pub holds: Vec<(usize, Hold)>,
@@ -68,6 +77,25 @@ pub struct SimBox {
     /// The TS keeps them in WeakMaps keyed by the truck state and the box; here the box keeps them, keyed by the truck
     /// state's address, as `holds`.
     pub kf_trackers: Vec<(usize, Vec<(u32, KfTracker)>)>,
+}
+
+/// A prop's centre of gravity (box axes, ft from the centre) and the factor on its inertias.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MassPoint {
+    pub at: [f64; 3],
+    pub spin: f64,
+}
+
+/// A sunk prop's state (`Mtm2Rules::sunk_props`; the TS keeps `sunk` undefined, an object or null).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Sunk {
+    /// Not looked at yet: the box has had no post-step.
+    #[default]
+    Unknown,
+    /// How deep each corner may still stay in the ground, ft, and where it was after the last post-step (world).
+    Corners { allow: [f64; 8], at: [f64; 24] },
+    /// No corner is sunk.
+    Free,
 }
 
 /// The corner order of the game's box setup (§14.15).
@@ -110,6 +138,11 @@ pub fn create_box(pos: &[f64; 3], size: &[f64; 3], mass: f64, angles: &[f64; 3])
         shape: None,
         ground: false,
         surface_box: false,
+        loop_sides: None,
+        sunk: Sunk::Unknown,
+        mass_point: None,
+        cog_on: false,
+        spin: 0.0,
         holds: Vec::new(),
         kf_trackers: Vec::new(),
     }
@@ -136,6 +169,19 @@ pub struct LevelBoxSource {
     pub box_type: i32,
     #[serde(default)]
     pub priority: Option<f64>,
+    /// The model's MPHY record (`BinModel::physics`), if it has one.
+    #[serde(default)]
+    pub physics: Option<LevelBoxPhysics>,
+}
+
+/// A model's MPHY record: its centre of gravity in feet from the model's origin, and the factor on its inertias.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelBoxPhysics {
+    #[serde(default)]
+    pub center_ft: Option<[f64; 3]>,
+    #[serde(default)]
+    pub spin: Option<f64>,
 }
 
 /// A model's vertex bounds in feet, game frame.
@@ -162,6 +208,27 @@ pub fn listed_by_computer_truck(box_type: i32, has_model: bool, network_drivers:
     network_drivers >= 1.0 || (box_type != 11 && has_model)
 }
 
+/// How much of the box's half size its centre of gravity may be off the centre.
+const MASS_POINT_REACH: f64 = 0.95;
+
+/// Where a pushable box's model puts its weight (Community Patch 4 beta 0.56, 0x14031ad20): from the middle of the
+/// model's bounds, inside the box. None without a record or a model, for a box with no mass, and for types 10, 13
+/// and 14.
+fn mass_point_of(b: &LevelBoxSource, bounds: Option<&ModelBounds>, half: &[f64; 3]) -> Option<MassPoint> {
+    let (physics, bd) = (b.physics?, bounds?);
+    if !(b.mass > 0.0) || matches!(b.box_type, 10 | 13 | 14) {
+        return None;
+    }
+    let mut at = [0.0; 3];
+    if let Some(c) = physics.center_ft {
+        for k in 0..3 {
+            let reach = half[k] * MASS_POINT_REACH;
+            at[k] = max(-reach, min(c[k] - (bd.min[k] + bd.max[k]) * 0.5, reach));
+        }
+    }
+    Some(MassPoint { at, spin: physics.spin.unwrap_or(1.0) })
+}
+
 /// A level box as a collision object (§14.15): centred on its position, rotated by its angles, sized by its model's
 /// vertex bounds when it has a model (else the SIT's sizes). Camera-facing types 8 and 9 take the larger of length
 /// and width for both, halved. None without a position.
@@ -185,6 +252,7 @@ pub fn create_level_box(b: &LevelBoxSource, bounds: Option<&ModelBounds>) -> Opt
     }
     let mut out = create_box(&pos, &[width, height, length], b.mass, &[b.theta, b.phi, b.psi]);
     out.box_type = b.box_type;
+    out.mass_point = mass_point_of(b, bounds, &out.half);
     Some(out)
 }
 

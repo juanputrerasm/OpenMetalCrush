@@ -100,18 +100,17 @@ fn parse_call(text: &str) -> Option<EvoScriptCall> {
     Some(EvoScriptCall { name: name.to_string(), args })
 }
 
-/// A line with its `//` comment, outside quotes, removed. `stripComment`.
-fn strip_comment(line: &str) -> String {
-    let c: Vec<char> = line.chars().collect();
+/// Where `mark` first stands outside quotes, as a byte index. `indexOutsideQuotes`.
+fn find_outside_quotes(line: &str, mark: &str) -> Option<usize> {
     let mut quoted = false;
-    for i in 0..c.len().saturating_sub(1) {
-        if c[i] == '"' {
+    for (i, c) in line.char_indices() {
+        if c == '"' {
             quoted = !quoted;
-        } else if !quoted && c[i] == '/' && c[i + 1] == '/' {
-            return c[..i].iter().collect();
+        } else if !quoted && line[i..].starts_with(mark) {
+            return Some(i);
         }
     }
-    line.to_string()
+    None
 }
 
 /// Parse a track script. `parseEvoScript`.
@@ -119,12 +118,11 @@ pub fn parse_evo_script(bytes: &[u8], source_name: &str) -> EvoScript {
     let mut rules = Vec::new();
     let mut warnings = Vec::new();
     for (index, raw) in split_evo_lines(bytes).iter().enumerate() {
-        let stripped = strip_comment(raw);
-        let text = js_trim(&stripped);
+        let text = js_trim(&raw[..find_outside_quotes(raw, "//").unwrap_or(raw.len())]);
         if text.is_empty() {
             continue;
         }
-        let (left, right) = match text.find("->") {
+        let (left, right) = match find_outside_quotes(text, "->") {
             Some(a) => (&text[..a], &text[a + 2..]),
             None => ("", text),
         };

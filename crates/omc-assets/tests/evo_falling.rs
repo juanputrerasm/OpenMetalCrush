@@ -38,3 +38,42 @@ fn egypts_trucks_race_and_are_not_dropped_at_the_start() {
         assert!(away * 2 >= far.len() - 1, "{rules}: the field left the start {far:?}");
     }
 }
+
+/// A tree's trunk stops a truck, and the touch is told for the drawing (docs/EVO2_EXE_ANALYSIS.md 2.5).
+#[test]
+fn a_tree_stops_a_truck_and_is_touched() {
+    let Some(t) = common::ref_track("EGYPT") else { return };
+    let Some((vfs, sit)) = common::mount_track(&t) else {
+        eprintln!("no 4x4 Evolution 2 install");
+        return;
+    };
+    let build = build_track(&vfs, &sit, &BuildOptions { truck_files: t.vehicles.clone().unwrap_or_default(), ..Default::default() }).unwrap();
+    let trees: Vec<_> = build.sim.walls.iter().flatten().filter(|w| w.tree.is_some()).collect();
+    assert!(!trees.is_empty(), "the track has trees");
+    for w in &trees {
+        assert!(w.size.iter().all(|v| (0.1..40.0).contains(v)), "a trunk's size: {:?}", w.size);
+    }
+    eprintln!("{} trees, trunks {:?}", trees.len(), trees.iter().take(4).map(|w| w.size).collect::<Vec<_>>());
+    let init = session_init(&build, "omtm2", 1, &InitOptions { vehicles: t.vehicles.clone(), ..Default::default() }).unwrap();
+    let mut s = Session::new(init).unwrap();
+    let mut input = StepInput::default();
+    // The truck set down square before a tree on level ground, driven at it at 40 ft/s.
+    let level = |x: f64, z: f64| s.world.ap_height(x, z);
+    let tree = trees.iter().find(|w| {
+        let h = level(w.pos[0], w.pos[2]);
+        (-40..=40).step_by(10).all(|d| (level(w.pos[0], w.pos[2] + d as f64) - h).abs() < 1.5)
+    });
+    let Some(tree) = tree else { return };
+    let st = &mut s.trucks[0].state;
+    let ground = tree.foot.unwrap()[1];
+    st.pos = [tree.pos[0], ground + 6.0, tree.pos[2] - 30.0];
+    st.matrix = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    st.bvel = [0.0, 0.0, 40.0];
+    let mut touched = false;
+    for _ in 0..120 {
+        s.step(&mut input);
+        touched |= s.take_fallen().iter().any(|h| h.half > 0.0);
+    }
+    assert!(touched, "the tree is touched");
+    assert!(s.trucks[0].state.pos[2] < tree.pos[2], "the trunk stops the truck: {:?} tree {:?}", s.trucks[0].state.pos, tree.pos);
+}

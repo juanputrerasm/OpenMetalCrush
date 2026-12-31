@@ -13,7 +13,8 @@ struct Caster {
     turn: vec4<f32>,
     // x: 1 to leave the loose objects out (the kept copy); y: the cascade; z: 1 for the ground in every copy of the
     // world (Natural light: sun-shadows.js `enableSunShadows` `natural`), instance i its copy i, and w its instance; 2 for
-    // the trucks and the 3D cockpit, whose `info.y` is the mud's colour or the gear, not the flags above.
+    // the trucks and the 3D cockpit, whose `info.y` is the mud's colour or the gear, not the flags above. In the kept
+    // copy w is how far the eye may go before it is drawn afresh, feet (an f32's bits), for the vegetation's bands.
     mode: vec4<u32>,
     // The world's nine copies for the ground (x, z offset in scene feet; w 0 where the cascade cannot reach it).
     copies: array<vec4<f32>, 9>,
@@ -25,7 +26,8 @@ struct Caster {
 @group(1) @binding(1) var art_sampler: sampler;
 
 #ifdef VEG_SHADOW
-// Community Patch 4's vegetation casting (vegetation.rs, render/vegetation.js `fadeDepthMaterial`): the bands, each
+// Community Patch 4's vegetation casting (vegetation.rs, render/vegetation.js `fadeDepthMaterial`): the bands as drawn,
+// then as cast, each
 // chunk's shift to the copy of the world nearest the eye, and after the chunks the eye (scene feet) the bands are
 // measured from.
 @group(2) @binding(0) var<storage, read> veg_bands: array<vec4<f32>>;
@@ -76,12 +78,13 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     let shift = veg_shifts[inst.info.y].xy;
     let world = (inst.model * vec4<f32>(v.position, 1.0)).xyz + vec3<f32>(shift.x, 0.0, shift.y);
     let at = inst.model[3].xyz + vec3<f32>(shift.x, 0.0, shift.y);
-    let band = veg_bands[inst.info.w];
-    let dist = distance(at, veg_shifts[arrayLength(&veg_shifts) - 1u].xyz);
+    let band = veg_bands[arrayLength(&veg_bands) / 2u + inst.info.w];
+    let dist = max(distance(at, veg_shifts[arrayLength(&veg_shifts) - 1u].xyz) - bitcast<f32>(caster.mode.w), 0.0);
     let rise = select(step(band.x, dist), clamp((dist - band.x) / (band.y - band.x), 0.0, 1.0), band.y > band.x);
     let fall = select(1.0 - step(band.z, dist), 1.0 - clamp((dist - band.z) / (band.w - band.z), 0.0, 1.0), band.w > band.z);
-    out.veg_fade = rise * fall;
-    out.clip = select(caster.view_proj * vec4<f32>(world, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), out.veg_fade <= 0.0);
+    let shown = rise * fall;
+    out.veg_fade = select(shown, -shown, rise < 1.0);
+    out.clip = select(caster.view_proj * vec4<f32>(world, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), shown <= 0.0);
     return out;
 #else
     // A shadow shell's placement while the camera is inside one (shells.rs, sun-shadows.js `_updateShells`: info.y
@@ -103,9 +106,13 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) {
 #ifdef VEG_SHADOW
-    // A shadow is cast only where the eye draws the instance, at half its fade.
-    if in.veg_fade < 0.5 {
-        discard;
+    // A shadow is cast only where the eye draws the instance, fading with it: a dither over the map's texels (world.wgsl),
+    // which the shadow's filter smooths.
+    if abs(in.veg_fade) < 1.0 {
+        let noise = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+        if select(in.veg_fade <= noise, -in.veg_fade < 1.0 - noise, in.veg_fade < 0.0) {
+            discard;
+        }
     }
 #endif
     // A cut-out casts its shape: texels under its alpha test are left out (alphaTest: half, or MRGL_MATERIAL's ALPHAREF

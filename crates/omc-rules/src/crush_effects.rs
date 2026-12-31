@@ -4,8 +4,9 @@
 //! sparks and a crunch, and a flattened car steams from its hood for a while. A sight only: nothing hits the bits, and the
 //! simulation knows nothing of it. The figures are the ports' own.
 
-use crate::car_crush::{CarCrush, Tire};
+use crate::car_crush::{CarCrush, CrushMesh, Lost, Tire};
 use crate::extensions::combat_debris::{step_shard, Seeded, Shard};
+use crate::model_crush::ModelCrush;
 
 /// The figures (`CRUSH_EFFECTS`): feet, seconds, cubic feet of car lost.
 pub const MOST_SHARDS: usize = 500;
@@ -47,12 +48,61 @@ pub fn paint_colour(rgba: &[u8]) -> [u8; 3] {
     if n == 0 { [110; 3] } else { sum.map(|v| (v as f64 / n as f64 * 0.9 + 0.5).floor() as u8) }
 }
 
+/// How a car crushes: the port's own shape of a top-crush car, or as its model's record says.
+#[derive(Clone)]
+pub enum Shape {
+    Car(Box<CarCrush>),
+    Model(Box<ModelCrush>),
+}
+
+impl Shape {
+    /// Its two parts' meshes as they now are; a car with a record is all body.
+    pub fn parts(&self) -> [&[CrushMesh]; 2] {
+        match self {
+            Shape::Car(c) => [&c.body, &c.cab],
+            Shape::Model(m) => [&m.meshes, &[]],
+        }
+    }
+    fn press(&mut self, t: &Tire) {
+        match self {
+            Shape::Car(c) => c.press(t),
+            Shape::Model(m) => m.press(t),
+        }
+    }
+    fn update(&mut self, share: f64) -> Option<Lost> {
+        match self {
+            Shape::Car(c) => c.update(share),
+            Shape::Model(m) => m.update(share),
+        }
+    }
+    fn reset(&mut self) {
+        match self {
+            Shape::Car(c) => c.reset(),
+            Shape::Model(m) => m.reset(),
+        }
+    }
+    fn cab_lost(&self) -> f64 {
+        match self {
+            Shape::Car(c) => c.cab_lost(),
+            Shape::Model(m) => m.cab_lost(),
+        }
+    }
+    fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        match self {
+            Shape::Car(c) => c.bounds(),
+            Shape::Model(m) => m.bounds(),
+        }
+    }
+}
+
 /// A car of the track: its number in the simulation's crush, its shape, its body's matrix in the scene (column-major
-/// 4x4), its cab's place in the body's frame and its paint.
+/// 4x4), its cab's place in the body's frame and its paint. `bare`: it only dents and crunches; the bits, dust and steam
+/// are the option's.
 #[derive(Clone)]
 pub struct CarIn {
     pub crush_car: usize,
-    pub shape: CarCrush,
+    pub shape: Shape,
+    pub bare: bool,
     pub cab_offset: [f64; 3],
     pub matrix: [f32; 16],
     pub colour: [u8; 3],
@@ -76,6 +126,8 @@ pub struct Truck {
     pub hubs: [[f64; 3]; 4],
     pub radius: f64,
     pub width: f64,
+    /// Its hull points, for the cars with a record.
+    pub points: Option<[[f64; 3]; 12]>,
 }
 
 /// A bit in the air or on the ground: glass, metal or its car's paint (`shard.kind`), and how it is turned.
@@ -152,6 +204,7 @@ pub struct CrushedCars {
     pub puffs: Vec<Puff>,
     rand: Seeded,
     last_hubs: Vec<Option<[[f64; 3]; 4]>>,
+    last_points: Vec<Option<[[f64; 3]; 12]>>,
     world_ft: f64,
 }
 
@@ -182,7 +235,7 @@ impl CrushedCars {
             .into_iter()
             .map(|car| Car { car, glass_out: false, shards_due: 0.0, puffs_due: 0.0, since_crunch: f64::INFINITY, since_sparks: f64::INFINITY, steam: 0.0, since_steam: 0.0 })
             .collect();
-        CrushedCars { cars, shards: Vec::new(), puffs: Vec::new(), rand: Seeded::new(1), last_hubs: Vec::new(), world_ft }
+        CrushedCars { cars, shards: Vec::new(), puffs: Vec::new(), rand: Seeded::new(1), last_hubs: Vec::new(), last_points: Vec::new(), world_ft }
     }
 
     /// How many cars there are.
@@ -192,7 +245,7 @@ impl CrushedCars {
     }
 
     /// Car `i`'s shape, its meshes as they now are.
-    pub fn shape(&self, i: usize) -> &CarCrush {
+    pub fn shape(&self, i: usize) -> &Shape {
         &self.cars[i].car.shape
     }
 
@@ -206,6 +259,7 @@ impl CrushedCars {
         self.shards.clear();
         self.puffs.clear();
         self.last_hubs.clear();
+        self.last_points.clear();
     }
 
     fn puff(&mut self, p: Puff) {
@@ -239,6 +293,10 @@ impl CrushedCars {
         for i in 0..self.cars.len() {
             let c = &mut self.cars[i];
             let m = c.car.matrix;
+            // A vehicle the simulation keeps a solid box is not dented.
+            if matches!(c.car.shape, Shape::Model(_)) && f.shares.get(c.car.crush_car).is_none() {
+                continue;
+            }
             let from = |h: [f64; 3]| [wrap(h[0] - m[12] as f64), h[1] - m[13] as f64, wrap(h[2] + m[14] as f64)];
             let mut on: Option<(usize, f64)> = None;
             for (t, truck) in f.trucks.iter().enumerate() {
@@ -262,6 +320,14 @@ impl CrushedCars {
                         from: went(k).map(|g| into_car(&m, [d[0] - g[0], d[1] - g[1], d[2] - g[2]])),
                     });
                 }
+                if let (Shape::Model(shape), Some(points)) = (&mut c.car.shape, &truck.points) {
+                    let last = self.last_points.get(t).copied().flatten();
+                    for (k, p) in points.iter().enumerate() {
+                        let d = from(*p);
+                        let was = last.map(|l| into_car(&m, [d[0] - wrap(p[0] - l[k][0]), d[1] - (p[1] - l[k][1]), d[2] - wrap(p[2] - l[k][2])]));
+                        shape.press_point(into_car(&m, d), was);
+                    }
+                }
                 let speed = went(0).filter(|_| dt > 0.0).map_or(0.0, |g| length(g) / dt);
                 if on.is_none_or(|(_, s)| speed > s) {
                     on = Some((t, speed));
@@ -282,19 +348,20 @@ impl CrushedCars {
             c.since_crunch += dt;
             c.since_sparks += dt;
             let (min, max) = c.car.shape.bounds();
-            let (colour, middle) = (c.car.colour, c.car.cab_offset);
+            let (colour, middle, bare) = (c.car.colour, c.car.cab_offset, c.car.bare);
             if let Some(lost) = lost.filter(|l| l.volume > 1e-3) {
                 let (hard, glassy) = ((lost.volume / dt / HARD_RATE).min(1.0), lost.cab_volume / lost.volume);
                 let place = (f.near)(into_world(&m, lost.pos));
-                c.shards_due += lost.volume * SHARDS_PER_FT3 * (0.4 + 0.6 * hard);
+                let thrown = if bare { 0.0 } else { lost.volume };
+                c.shards_due += thrown * SHARDS_PER_FT3 * (0.4 + 0.6 * hard);
                 let bits = c.shards_due.floor();
                 c.shards_due -= bits;
-                c.puffs_due += lost.volume * PUFFS_PER_FT3;
+                c.puffs_due += thrown * PUFFS_PER_FT3;
                 let dust = c.puffs_due.floor();
                 c.puffs_due -= dust;
-                let burst = !c.glass_out && cab_lost >= GLASS_AT;
+                let burst = !bare && !c.glass_out && cab_lost >= GLASS_AT;
                 c.glass_out |= burst;
-                if let Some((truck, speed)) = on.filter(|(_, s)| *s > SPARK_SPEED && c.since_sparks >= SPARK_EVERY) {
+                if let Some((truck, speed)) = on.filter(|(_, s)| !bare && *s > SPARK_SPEED && c.since_sparks >= SPARK_EVERY) {
                     c.since_sparks = 0.0;
                     out.sparks.push(CrushSparks { truck, pos: place, steps: 1 + (4.0 * hard).round() as u32, force: 400.0 + 2000.0 * hard, speed });
                 }
@@ -302,7 +369,7 @@ impl CrushedCars {
                 if crunch {
                     c.since_crunch = 0.0;
                 }
-                if c.steam == 0.0 && cab_lost >= STEAM_AT {
+                if !bare && c.steam == 0.0 && cab_lost >= STEAM_AT {
                     c.steam = STEAM_S;
                 }
                 for _ in 0..(bits as usize).min(MOST_AT_ONCE) {
@@ -353,6 +420,7 @@ impl CrushedCars {
             }
         }
         self.last_hubs = f.trucks.iter().map(|t| t.map(|t| t.hubs)).collect();
+        self.last_points = f.trucks.iter().map(|t| t.and_then(|t| t.points)).collect();
         self.shards.retain_mut(|b| {
             let s = &mut b.shard;
             let floor = if s.still { 0.0 } else { (f.floor_at)(s.pos[0], s.pos[2], s.pos[1]) };
@@ -384,9 +452,9 @@ mod tests {
     fn fleet() -> CrushedCars {
         let mut parts = refine_car(&[vec![cuboid([-3.0, -1.0, -7.5], [3.0, 1.0, 7.5])], vec![cuboid([-2.5, 0.0, -3.0], [2.5, 1.6, 3.0])]], 1);
         let cab = parts.pop().unwrap();
-        let shape = CarCrush::new(parts.pop().unwrap(), cab, [0.0, 1.0, 0.0]).unwrap();
+        let shape = Shape::Car(Box::new(CarCrush::new(parts.pop().unwrap(), cab, [0.0, 1.0, 0.0]).unwrap()));
         let matrix = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 500.0, 1.0, -500.0, 1.0];
-        CrushedCars::new(vec![CarIn { crush_car: 0, shape, cab_offset: [0.0, 1.0, 0.0], matrix, colour: [90, 20, 20] }], 8192.0)
+        CrushedCars::new(vec![CarIn { crush_car: 0, shape, bare: false, cab_offset: [0.0, 1.0, 0.0], matrix, colour: [90, 20, 20] }], 8192.0)
     }
 
     fn run(cars: &mut CrushedCars, dt: f64, share: f64, trucks: &[Option<Truck>]) -> CrushOut {
@@ -394,7 +462,7 @@ mod tests {
     }
 
     fn truck(x: f64, y: f64, z: f64) -> Option<Truck> {
-        Some(Truck { hubs: [[x, y + 3.0, z + 4.0], [x, y + 3.0, z - 4.0], [x + 12.0, y + 3.0, z + 4.0], [x + 12.0, y + 3.0, z - 4.0]], radius: 3.0, width: 4.0 })
+        Some(Truck { hubs: [[x, y + 3.0, z + 4.0], [x, y + 3.0, z - 4.0], [x + 12.0, y + 3.0, z + 4.0], [x + 12.0, y + 3.0, z - 4.0]], radius: 3.0, width: 4.0, points: None })
     }
 
     #[test]
@@ -425,7 +493,7 @@ mod tests {
             assert_eq!(out.changed, [0]);
             assert_eq!(out.sparks.len(), 1);
             // The model's front (the scene's -z) lies toward the world's +x.
-            let top = |z: std::ops::Range<f32>| cars.shape(0).body[0].positions.as_chunks::<3>().0.iter().filter(|p| z.contains(&p[2]) && p[0].abs() < 1.0).map(|p| p[1]).fold(f32::MIN, f32::max);
+            let top = |z: std::ops::Range<f32>| cars.shape(0).parts()[0][0].positions.as_chunks::<3>().0.iter().filter(|p| z.contains(&p[2]) && p[0].abs() < 1.0).map(|p| p[1]).fold(f32::MIN, f32::max);
             assert!(top(-6.0..-5.0) < 0.95, "dented to {}", top(-6.0..-5.0));
             assert_eq!(top(5.0..6.0), 1.0);
         }
@@ -449,15 +517,15 @@ mod tests {
     #[test]
     fn paused_nothing_is_thrown_and_back_in_time_the_car_is_whole() {
         let mut cars = fleet();
-        let was = cars.shape(0).cab.clone();
+        let was = cars.shape(0).parts()[1].to_vec();
         run(&mut cars, 0.0, 1.0, &[]);
-        assert!(cars.shards.is_empty() && cars.shape(0).cab != was);
+        assert!(cars.shards.is_empty() && cars.shape(0).parts()[1] != was);
         run(&mut cars, 1.0 / 60.0, 0.0, &[]);
-        assert_eq!(cars.shape(0).cab, was);
+        assert_eq!(cars.shape(0).parts()[1], was);
         run(&mut cars, 1.0 / 60.0, 0.5, &[]);
         cars.reset();
         run(&mut cars, 0.0, 0.0, &[]);
-        assert_eq!(cars.shape(0).cab, was);
+        assert_eq!(cars.shape(0).parts()[1], was);
     }
 
     #[test]

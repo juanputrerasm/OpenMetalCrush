@@ -56,8 +56,12 @@ out while the mirror is drawn. The mirror is kept cheap:
   its lowest ground and the box of its wet part. The squares in view that the ground does not wholly hide, with a margin
   for the waves' turn, bound a scissor and a narrower view for the mirror (`Water::mirror_reach`); none in view, and no
   mirror is drawn at all. Water at the ground map's edge, which runs on past it, takes the whole picture.
-- **Less of the world in it.** The ground's chunks outside that view are not drawn (`Ground::chunks_seen`), those more
-  than 150 ft off are drawn coarse, and nothing casts a shadow in it.
+- **Not while the water is hidden.** The water's own draw is counted (an occlusion query, occlusion.rs `WaterWatch`), and
+  after two frames with none of it seen behind the land the mirror is not drawn until some shows. MTM2's own water
+  reflections gain by it too. On OOPSTERR (version 6, M5, 2560x1440) it took 1.5 ms off a frame of 14.6.
+- **Less of the world in it.** The ground's chunks, the placed models and the vegetation outside that view are not drawn
+  (`Ground::chunks_seen`, `Occlusion::seen_by`, vegetation.rs `VegView`), the ground more than 150 ft off is drawn coarse,
+  grass only within 150 ft, and nothing casts a shadow in it.
 
 Measured (`--bench 6`, 1600 x 900, RX 9070 XT, RADV, release; graphics Max with TAA, ray-traced shadows, reflections and
 ambient occlusion, screen-space reflections; GPU frame span, median, in ms):

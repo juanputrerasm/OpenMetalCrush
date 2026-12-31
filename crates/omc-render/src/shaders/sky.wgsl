@@ -4,7 +4,7 @@
 // Or the flat sky (track-scene.js `createFlatSky`): MTM1's ceiling a fixed height over the camera, or a Terminal Velocity,
 // Fury3 or Hellbender level's fixed in the world (which can be flown up to), its art fixed to the world so it slides past
 // overhead, fading into the horizon colour (`cap`) with distance.
-#import omc::view::view
+#import omc::view::{view, sky_turns}
 #ifdef VOLUMETRIC
 // Volumetric weather veils the dome and its cap by the fog along each way (render/atmosphere.js `veilSky`).
 #import omc::fog::fog_sky
@@ -62,7 +62,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // Not veiled by the fog as a volume: createFlatSky's material takes no `veilSky`.
         return vec4<f32>(mix(art_c, sky.cap.rgb, smoothstep(sky.radius.x * 0.4, sky.radius.x, in.distance)) * view.sky_light.w, 1.0);
     }
-    let c = textureSample(art, art_sampler, in.uv, 0u);
+    // The dome's uvs go four times round; the cap's (x below 0) stay below.
+    let c = textureSample(art, art_sampler, vec2<f32>(in.uv.x * 0.25 * sky_turns(textureDimensions(art)), in.uv.y), 0u);
 #ifdef VOLUMETRIC
     return vec4<f32>(fog_sky(select(c.rgb, sky.cap.rgb, in.uv.x < 0.0) * view.sky_light.w, in.world), 1.0);
 #else

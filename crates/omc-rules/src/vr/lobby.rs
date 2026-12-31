@@ -5,7 +5,7 @@ use crate::catalog::{CatalogTrack, CatalogTruck};
 use crate::menu_data::{race_length_label, race_type_name};
 use crate::settings::WeatherChoice;
 use crate::vr::menu::{cycle_index, VrMenu, VrMenuItem};
-use crate::weather::{allowed_weathers, weather_name};
+use crate::weather::{allowed_weathers, weather_allowed, weather_name_in, FIRST_PAIR};
 
 /// The race types the VR lobby offers (`LOBBY_RACE_TYPES`).
 pub const LOBBY_RACE_TYPES: [&str; 3] = ["circuit", "rally", "summit"];
@@ -104,7 +104,14 @@ impl LobbyState {
     fn weathers(&self) -> Vec<WeatherChoice> {
         let allowed = allowed_weathers(self.track().weather_mask);
         let mut list: Vec<WeatherChoice> = allowed.into_iter().map(|w| WeatherChoice::Fixed(w as u32)).collect();
-        if list.len() > 1 {
+        let one = list.len() == 1;
+        // With a weather at a time of its own among them once the Races screen chose one.
+        if let WeatherChoice::Fixed(w) = self.weather {
+            if w as i32 >= FIRST_PAIR && weather_allowed(w as i32, self.track().weather_mask) {
+                list.push(self.weather);
+            }
+        }
+        if !one {
             list.push(WeatherChoice::Random);
         }
         list
@@ -159,7 +166,7 @@ impl LobbyState {
         let most = MAX_OPPONENTS.min(self.trucks.len().saturating_sub(1));
         let weather_text = match self.weather {
             WeatherChoice::Random => tr("Random"),
-            WeatherChoice::Fixed(w) => tr(weather_name(w as i32)),
+            WeatherChoice::Fixed(w) => weather_name_in(w as i32, tr),
         };
         let items = vec![
             VrMenuItem::stepped("track", tr("Track"), track.name.clone()),

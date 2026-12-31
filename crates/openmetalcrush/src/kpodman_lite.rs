@@ -26,7 +26,7 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn contents(path: &Path) -> Option<PodContents> {
+pub fn contents(path: &Path) -> Option<PodContents> {
     let meta = std::fs::metadata(path).ok()?;
     let stamp = (meta.len(), meta.modified().ok());
     if let Some((len, time, c)) = cache().lock().ok()?.get(path) {

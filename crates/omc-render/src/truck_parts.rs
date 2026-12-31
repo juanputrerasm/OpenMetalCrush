@@ -7,6 +7,7 @@ use crate::renderer::{material_vertex, Draw, FrameInput, Instance, PipeKey, Vert
 use crate::scene::{TruckFlag, TruckRibbons};
 use crate::truck::TruckPose;
 use glam::{Mat4, Quat, Vec3};
+use omc_rules::evo_suspension::{evo_suspension_quads, quad_normal, EvoSuspension};
 use omc_rules::suspension::{ribbon_corners, ribbon_normal, suspension_parts, AxleNow, BAR_HALF_WIDTH_FT, SHOCK_HALF_WIDTH_FT};
 use std::collections::HashMap;
 
@@ -37,13 +38,20 @@ pub(crate) fn shaft_matrices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckRi
 }
 
 /// The bars' and shocks' ribbons in the body's scene frame, seen from `eye` (body game axes): six vertices a ribbon,
-/// the bars' then the shocks'.
-pub(crate) fn ribbon_vertices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckRibbons, eye: [f64; 3]) -> (Vec<Vertex>, Vec<Vertex>) {
+/// the bars' then the shocks'. A `lost` axle's (front, rear) are folded to nothing.
+pub(crate) fn ribbon_vertices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckRibbons, eye: [f64; 3], lost: [bool; 2]) -> (Vec<Vertex>, Vec<Vertex>) {
+    if let Some(evo) = &r.evo {
+        return evo_vertices(pose, hubs, r, evo, eye, lost);
+    }
     let parts = suspension_parts(&axles_now(pose, hubs), r.axlebar, r.driveshaft);
     const UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let strip = |list: &[[[f64; 3]; 2]], half: f64, mat: &crate::scene::Material| -> Vec<Vertex> {
         let mut out = Vec::with_capacity(list.len() * 6);
-        for &[a, b] in list {
+        // The parts come axle by axle, front first.
+        for (i, &[a, b]) in list.iter().enumerate() {
+            if lost[usize::from(i >= list.len() / 2)] {
+                continue;
+            }
             let c = ribbon_corners(a, b, half, eye);
             let n = ribbon_normal(a, b, eye);
             let normal = Some([n[0] as f32, n[1] as f32, -n[2] as f32]);
@@ -53,6 +61,24 @@ pub(crate) fn ribbon_vertices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckR
         out
     };
     (strip(&parts.bars, BAR_HALF_WIDTH_FT, &r.bar), strip(&parts.shocks, SHOCK_HALF_WIDTH_FT, &r.shock))
+}
+
+/// A 4x4 Evolution truck's suspension in the body's scene frame, as `ribbon_vertices` gives an MTM truck's: its bars'
+/// pieces, then all the others.
+fn evo_vertices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckRibbons, evo: &EvoSuspension, eye: [f64; 3], lost: [bool; 2]) -> (Vec<Vertex>, Vec<Vertex>) {
+    let (mut bars, mut rest) = (Vec::new(), Vec::new());
+    for q in evo_suspension_quads(evo, &axles_now(pose, hubs)) {
+        if q.axle.is_some_and(|k| lost[k]) {
+            continue;
+        }
+        let n = quad_normal(&q, eye);
+        let normal = Some([n[0] as f32, n[1] as f32, -n[2] as f32]);
+        let mat = if q.bar { &r.bar } else { &r.shock };
+        let v = |k: usize| material_vertex(mat, [q.corners[k][0] as f32, q.corners[k][1] as f32, -q.corners[k][2] as f32], q.uv[k], normal, [255; 4]);
+        let out = if q.bar { &mut bars } else { &mut rest };
+        out.extend([v(0), v(1), v(2), v(0), v(2), v(3)]);
+    }
+    (bars, rest)
 }
 
 /// The frame's flags (`RaceDraw::flags`; truck-flags.js) with the ribbons: each truck's in its body's frame, in an instance
@@ -210,9 +236,17 @@ mod tests {
     fn ribbons_and_shafts_of_a_truck_at_rest() {
         let pose = TruckPose { axles: [(0.0, -3.8), (0.0, -3.8)], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], ..Default::default() };
         let hubs = [[3.0, -3.8, 6.1], [-3.0, -3.8, 6.1], [3.0, -3.8, -5.5], [-3.0, -3.8, -5.5]];
-        let r = TruckRibbons { axlebar: [1.28125, -3.15625, -0.113281], driveshaft: [0.0, -2.45625, -0.113281], bar: Material::default(), shock: Material::default() };
-        let (bars, shocks) = ribbon_vertices(&pose, &hubs, &r, [0.0, 8.0, -30.0]);
+        let r = TruckRibbons { axlebar: [1.28125, -3.15625, -0.113281], driveshaft: [0.0, -2.45625, -0.113281], bar: Material::default(), shock: Material::default(), evo: None };
+        let (bars, shocks) = ribbon_vertices(&pose, &hubs, &r, [0.0, 8.0, -30.0], [false; 2]);
         assert_eq!((bars.len(), shocks.len()), (24, 48));
+        // Without its front axle, half of them.
+        let (bars, shocks) = ribbon_vertices(&pose, &hubs, &r, [0.0, 8.0, -30.0], [true, false]);
+        assert_eq!((bars.len(), shocks.len()), (12, 24));
+        // A 4x4 Evolution truck's own: all with the shock's texture.
+        let types = omc_rules::evo_suspension::SuspensionTypes::default();
+        let evo = TruckRibbons { evo: Some(omc_rules::evo_suspension::own_suspension(types, &hubs, 1.0, None)), ..r };
+        let (bars, rest) = ribbon_vertices(&pose, &hubs, &evo, [0.0, 8.0, -30.0], [false; 2]);
+        assert_eq!((bars.len(), rest.len()), (0, 29 * 6));
         let [front, _] = shaft_matrices(&pose, &hubs, &r);
         // The front shaft reaches from the transfer case to the axle: its middle between them, mirrored in z.
         let mid = front.transform_point3(Vec3::ZERO);

@@ -128,13 +128,13 @@ const SNOW: i32 = 5;
 pub fn track_visuals(settings: &Settings, weather: i32, weather_mask: Option<u32>) -> TrackVisuals {
     let on = visual_settings(settings);
     let allowed = allowed_weathers(weather_mask);
-    let puddles = on.puddles && (weather == RAIN || allowed.contains(&RAIN));
-    let falls = weather == RAIN || weather == SNOW || allowed.contains(&RAIN) || allowed.contains(&SNOW);
+    let puddles = on.puddles && (crate::weather::plain_weather(weather) == RAIN || allowed.contains(&RAIN));
+    let falls = crate::weather::plain_weather(weather) == RAIN || crate::weather::plain_weather(weather) == SNOW || allowed.contains(&RAIN) || allowed.contains(&SNOW);
     TrackVisuals {
         smoothing: on.smoothing,
         ground_map: on.water || on.weather || puddles,
         puddles,
-        snow: on.snow && weather == SNOW,
+        snow: on.snow && crate::weather::plain_weather(weather) == SNOW,
         cover: falls,
     }
 }

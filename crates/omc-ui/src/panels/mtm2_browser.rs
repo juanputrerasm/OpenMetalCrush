@@ -39,6 +39,8 @@ pub trait Mtm2Host {
     fn load_catalog(&mut self, kind: Kind, force: bool);
     /// Download `item`, check it, write its PODs into `root`'s download folder and add them to its `pod.ini`.
     fn install(&mut self, item: CatalogItem, root: String);
+    /// Stop the download under way (an `Mtm2Event::InstallFailed` follows), unless it is being written already.
+    fn cancel(&mut self) {}
     /// A thumbnail to fetch (an `Mtm2Event::Thumb` follows when it can be read).
     fn thumb(&mut self, url: &str);
     /// What happened since the last call.
@@ -85,6 +87,11 @@ impl Mtm2Browser {
             pending: 0,
             changed: false,
         }
+    }
+
+    /// The POD manager opens: the lobby may have installed something since.
+    pub fn opened(&mut self) {
+        self.installed = self.host.installed();
     }
 
     pub fn busy(&self) -> bool {

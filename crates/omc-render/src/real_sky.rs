@@ -72,6 +72,7 @@ struct SkyUniform {
     gather: [f32; 4],
     misc: [f32; 4],
     lights: [f32; 4],
+    track: [f32; 4],
 }
 
 /// The clouds' noises (sky_noise.wgsl), made once on the graphics card for the renderer and kept across races.
@@ -139,6 +140,21 @@ impl CloudNoise {
     }
 }
 
+/// A track's own sky (omc-rules `ambience`: its .TXV's colours and picture), which Clear weather's sky takes in place of
+/// the air: the painted sky's art, whose alpha is how much of it is the picture's.
+pub(crate) struct TrackSky {
+    pub view: wgpu::TextureView,
+    /// Its colours overhead and at the horizon, where it has colours of its own (`track_tones`): the lights', the
+    /// paint's and the clouds'. None: its picture alone, over the weather's air.
+    pub tones: Option<omc_rules::lighting::SkyTones>,
+}
+
+/// The tones of a track's own sky (lighting `sky_tones`, as the painted sky's), where its colours cover the whole of it:
+/// a picture alone leaves the air's.
+pub(crate) fn track_tones(sky: &crate::scene::Sky) -> Option<omc_rules::lighting::SkyTones> {
+    sky.track.filter(|t| t.colours).map(|_| omc_rules::lighting::sky_tones(Some((&sky.rgba, sky.width, sky.height))))
+}
+
 /// What the sky is drawn for this frame.
 pub(crate) struct SkyFrame {
     pub weather: i32,
@@ -202,6 +218,23 @@ fn race_roll() -> [f64; 2] {
     [next(), next()]
 }
 
+/// The group the sky's passes and its dome read (sky_model.wgsl): the uniform, the noises (shapes, detail), the samplers
+/// (repeating, clamped), and with `air` the air's picture and the track's own sky.
+fn base_group(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer, noises: &[wgpu::TextureView; 2], samplers: &[wgpu::Sampler; 2], air: Option<(&wgpu::TextureView, &wgpu::TextureView)>) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&noises[0]) },
+        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&noises[1]) },
+        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
+        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&samplers[1]) },
+    ];
+    if let Some((air, track)) = air {
+        entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(air) });
+        entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(track) });
+    }
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("realistic sky"), layout, entries: &entries })
+}
+
 /// The realistic sky of a loaded track.
 pub(crate) struct RealSky {
     quality: Option<CloudQuality>,
@@ -213,6 +246,14 @@ pub(crate) struct RealSky {
     uniform: SkyUniform,
     /// The sky's group with the air's picture, and without it for the pass that draws it.
     base: wgpu::BindGroup,
+    /// What `base` is made from again when the track's own sky changes (`set_track_sky`): its layout, the noises, the
+    /// two samplers.
+    base_layout: wgpu::BindGroupLayout,
+    noises: [wgpu::TextureView; 2],
+    samplers: [wgpu::Sampler; 2],
+    /// The track's own sky, and a clear texel in its place without one.
+    track: Option<TrackSky>,
+    no_track: wgpu::TextureView,
     base_air: wgpu::BindGroup,
     pass_layout: wgpu::BindGroupLayout,
     dome_layout: wgpu::BindGroupLayout,
@@ -305,6 +346,7 @@ impl RealSky {
             ];
             if air {
                 e.push(tex(5, wgpu::TextureViewDimension::D2));
+                e.push(tex(6, wgpu::TextureViewDimension::D2Array));
             }
             e
         };
@@ -341,21 +383,10 @@ impl RealSky {
             })
         };
         let (repeat, clamp) = (linear(wgpu::AddressMode::Repeat), linear(wgpu::AddressMode::ClampToEdge));
-        let base_group = |layout: &wgpu::BindGroupLayout, air: bool| {
-            let mut entries = vec![
-                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&noise.shape) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&noise.detail) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&repeat) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&clamp) },
-            ];
-            if air {
-                entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&air_view) });
-            }
-            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("realistic sky"), layout, entries: &entries })
-        };
-        let base = base_group(&base_layout, true);
-        let base_air = base_group(&base_air_layout, false);
+        let (noises, samplers) = ([noise.shape.clone(), noise.detail.clone()], [repeat, clamp]);
+        let no_track = picture(d, "no sky of the track's own", [1, 1], 1).create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let base = base_group(d, &base_layout, &buffer, &noises, &samplers, Some((&air_view, &no_track)));
+        let base_air = base_group(d, &base_air_layout, &buffer, &noises, &samplers, None);
         let pair = |layout: &wgpu::BindGroupLayout, a: &wgpu::TextureView, b: &wgpu::TextureView| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("realistic sky pass"),
@@ -427,6 +458,11 @@ impl RealSky {
             buffer,
             uniform: SkyUniform::default(),
             base,
+            base_layout,
+            noises,
+            samplers,
+            track: None,
+            no_track,
             base_air,
             pass_layout,
             dome_layout,
@@ -461,13 +497,22 @@ impl RealSky {
         })
     }
 
-    /// The sky's round picture as a one-layer array, mirrored in the painted sky's place (the water's `sky_along`, the
-    /// puddles', Community Patch 3's materials').
+    /// The track's own sky (its .TXV's), drawn in Clear weather in the air's place; None for a weather's or a level's.
+    pub fn set_track_sky(&mut self, d: &wgpu::Device, track: Option<TrackSky>) {
+        let view = track.as_ref().map_or(&self.no_track, |t| &t.view);
+        self.base = base_group(d, &self.base_layout, &self.buffer, &self.noises, &self.samplers, Some((&self.air_view, view)));
+        self.track = track;
+        // The light is worked out again for it.
+        self.lit_for = None;
+    }
+
     /// The texel of how much of the sun shows through the clouds (r), which dims the lens flare (sun_flare.rs).
     pub fn sun_seen_view(&self) -> &wgpu::TextureView {
         &self.sun_seen
     }
 
+    /// The sky's round picture as a one-layer array, mirrored in the painted sky's place (the water's `sky_along`, the
+    /// puddles', Community Patch 3's materials').
     pub fn round_view(&self) -> &wgpu::TextureView {
         &self.round_array
     }
@@ -524,18 +569,28 @@ impl RealSky {
         let to_sun = Vec3::new(sun[0] as f32, sun[1] as f32, sun[2] as f32);
         // The light is worked out again when the weather or the sun moves (a degree or so).
         let key = (f.weather, sun.map(|v| (v * 60.0).round() as i32));
+        // The track's own sky in Clear weather (omc-rules `ambience`), and its tones where it has colours.
+        let own = self.track.as_ref().filter(|_| f.weather == 0);
+        let track = [own.is_some() as u32 as f32, own.is_some_and(|t| t.tones.is_some()) as u32 as f32, 0.0, 0.0];
         if self.lit_for != Some(key) {
             self.lit_for = Some(key);
-            let light = cloud_light(f.weather, sun);
+            let mut light = cloud_light(f.weather, sun);
             // The lights and the paint take the tones as a painted sky holds them: at most white, the hue kept (the
             // sunset's horizon is far brighter than that toward the sun).
             let fit = |c: [f64; 3]| c.map(|v| v / c.iter().cloned().fold(1.0, f64::max));
             let (zenith, horizon) = sky_tones(f.weather, sun);
             self.tones = Some((fit(zenith), fit(horizon)));
+            // Under the track's own colours the lights and the paint take them, and the clouds the light of that sky and
+            // the haze of its horizon; the sun on them is the weather's.
+            if let Some(t) = own.and_then(|t| t.tones) {
+                self.tones = Some((t.zenith, t.horizon));
+                light.above = std::array::from_fn(|i| (t.zenith[i] + t.horizon[i]) * 0.5);
+                light.horizon = t.horizon;
+            }
             let c = look.clouds.shaped(cloud_shape(self.cloud_options, f.weather, self.cloud_roll));
             let v3 = |a: [f64; 3], w: f32| [a[0] as f32, a[1] as f32, a[2] as f32, w];
             let exposure = look.air.exposure;
-            let lit = sun_or_moon(look).map(|v| v * exposure);
+            let lit = sun_or_moon(&look).map(|v| v * exposure);
             let u = &mut self.uniform;
             u.sun_light = v3(lit, exposure as f32);
             u.layer = [c.base_ft as f32, c.top_ft as f32, c.coverage as f32, c.sheet as f32];
@@ -596,6 +651,7 @@ impl RealSky {
         // The weather's own heap size: the heaps' height is read against it, so bigger heaps spread wide, not tall.
         // w: the sky drawn darker at Dusk, Night and Pitch Black (`light_rig::real_sky_shade`).
         u.misc = [self.hdr as u32 as f32, MOON_PHASE, look.clouds.size_ft as f32, crate::light_rig::real_sky_shade(f.weather, f.night)];
+        u.track = track;
         u.lights = [crate::light_rig::real_sky_lights(f.weather), 0.0, 0.0, 0.0];
         q.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.uniform));
         if eye {

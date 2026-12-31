@@ -13,15 +13,15 @@ use crate::bitmap::menus::{modal_box, Nav, Route};
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui};
 use omc_rules::drag_event::{can_simulate, choose_lane, current_pairing, final_order, simulate_others, simulate_pairing, win_odds, DragEvent, FieldEntry, How, Last, Outcome, Phase, Strip};
-use omc_rules::drag_weekend::{next_pass, start_drag_weekend, DragWeekend, StartWeekend, LEFT, RIGHT};
+use omc_rules::drag_weekend::{next_pass, start_drag_weekend, StartWeekend, LEFT, RIGHT};
 use omc_rules::race_points::series_place_points;
 use omc_rules::tournament::{drag_event_points, DragDriver};
 
 /// Message tags.
-const LANES: [&str; 2] = ["left", "right"];
+pub(super) const LANES: [&str; 2] = ["left", "right"];
 
 /// `roundName` with the table in force: Final, Semi-final, Round of 8.
-fn round(ctx: &MenuContext, event: &DragEvent, round: usize) -> String {
+pub(super) fn round(ctx: &MenuContext, event: &DragEvent, round: usize) -> String {
     match event.bracket.len() - round {
         1 => ctx.tr("Final"),
         2 => ctx.tr("Semi-final"),
@@ -29,7 +29,7 @@ fn round(ctx: &MenuContext, event: &DragEvent, round: usize) -> String {
     }
 }
 
-fn seconds(v: Option<f64>) -> String {
+pub(super) fn seconds(v: Option<f64>) -> String {
     v.map(|v| format!("{v:.2}")).unwrap_or_default()
 }
 
@@ -163,6 +163,86 @@ fn last_note(ctx: &MenuContext, event: &DragEvent) -> String {
     ctx.t(tag, &[&which, &name(last.drivers[w]), &name(loser), &how])
 }
 
+/// The drivers in their order: seed, qualifying time, best pass, and where they stand. The player's row is lit.
+pub(super) fn drivers_table(ui: &mut Ui, ctx: &MenuContext, event: &DragEvent, mine: &dyn Fn(usize) -> bool, r: [f32; 4]) {
+    let cols = [24.0, 130.0, 150.0, 40.0, 56.0, 50.0];
+    let heads = ["", "Driver", "Truck", "Seed", "Qualify", "Best", ""];
+    let mut x = r[0] + 3.0;
+    for (h, cw) in heads.iter().zip(cols.iter().chain([&0.0])) {
+        let h = if h.is_empty() { String::new() } else { ctx.tr(h) };
+        ui.text(FontKind::Small, x, r[1], &h.to_uppercase(), colors::GOLD);
+        x += cw;
+    }
+    let order = final_order(event);
+    let rows: Vec<Vec<String>> = order
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| {
+            let d = &event.drivers[i];
+            let standing = if Some(i) == event.winner { ctx.tr("Winner") } else { d.out.map(|o| ctx.t("Out: <<1>>", &[&round(ctx, event, o)])).unwrap_or_default() };
+            vec![
+                (k + 1).to_string(),
+                d.name.clone(),
+                ctx.catalog.truck_name(&d.truck),
+                d.seed.map(|s| s.to_string()).unwrap_or_default(),
+                if d.qualify.is_none() { ctx.tr("no time") } else { seconds(d.qualify) },
+                seconds(d.best),
+                standing,
+            ]
+        })
+        .collect();
+    let lr = [r[0], r[1] + 13.0, r[2], r[3] - 13.0];
+    ui.panel(lr);
+    let me = order.iter().position(|&i| mine(i));
+    ui.list("drag.table", lr, &rows, &cols, me, true);
+}
+
+/// The bracket: a column a round, each pairing its two drivers with their seeds and times.
+/// `now` is the pairing to run next (its round and pair).
+pub(super) fn bracket_table(ui: &mut Ui, ctx: &MenuContext, event: &DragEvent, mine: &dyn Fn(usize) -> bool, now: Option<(usize, usize)>, r: [f32; 4]) {
+    let rounds = event.bracket.len();
+    let gap = 6.0;
+    let cw = (r[2] - gap * (rounds as f32 - 1.0)) / rounds as f32;
+    let head = ui.line_height(FontKind::Small) + 4.0;
+    // A line a driver, as tall as the first round leaves room for.
+    let first = event.bracket.first().map_or(1, Vec::len).max(1) as f32;
+    let lh = ((r[3] - head) / first - 4.0).div_euclid(2.0).min(ui.line_height(FontKind::Small) + 1.0);
+    let pair_h = lh * 2.0 + 3.0;
+    for (ri, entries) in event.bracket.iter().enumerate() {
+        let x = r[0] + ri as f32 * (cw + gap);
+        ui.text(FontKind::Small, x + 2.0, r[1], &round(ctx, event, ri).to_uppercase(), colors::GOLD);
+        let top = r[1] + head;
+        // The pairs spread down the column, a later round's between the two that feed it.
+        let step = ((r[3] - head) / entries.len() as f32).max(pair_h);
+        for (p, entry) in entries.iter().enumerate() {
+            let y = top + p as f32 * step + (step - pair_h) / 2.0;
+            let box_r = [x, y, cw, pair_h];
+            ui.fill(box_r, [10, 14, 24, 200]);
+            let current = now == Some((ri, p));
+            ui.frame_rect(box_r, if current { [0xf2, 0xa5, 0x16, 255] } else { [160, 180, 230, 70] });
+            for slot in 0..2 {
+                let driver = entry.drivers[slot];
+                let bye = entry.how == Some(How::Bye);
+                let label = match driver {
+                    Some(d) => format!("{}. {}", event.drivers[d].seed.unwrap_or(0), event.drivers[d].name),
+                    None if bye => ctx.tr("bye"),
+                    None => String::new(),
+                };
+                let time = if bye { String::new() } else if entry.dq[slot] { "DQ".into() } else { seconds(entry.times[slot]) };
+                let won = entry.over && entry.winner == Some(slot);
+                let player = driver.is_some_and(mine);
+                let color = if won { colors::GOLD } else if player { colors::WHITE } else if driver.is_none() { colors::MUTED } else { colors::TEXT };
+                let ly = y + 2.0 + slot as f32 * lh;
+                let tw = if time.is_empty() { 0.0 } else { ui.text_width(FontKind::Small, &time) + 6.0 };
+                ui.text_in(FontKind::Small, [x + 2.0, ly, cw - 4.0 - tw, lh], &label, color, Align::Left);
+                if !time.is_empty() {
+                    ui.text_in(FontKind::Small, [x + cw - tw - 2.0, ly, tw, lh], &time, color, Align::Right);
+                }
+            }
+        }
+    }
+}
+
 /// What a pairing's odds were worked out for: its round, its pair and the last pass.
 type OddsKey = (usize, usize, Option<Last>);
 
@@ -184,87 +264,6 @@ impl DragEventScreen {
             self.odds = Some((key, win_odds(event, ctx.random, 400)));
         }
         self.odds.as_ref().and_then(|o| o.1)
-    }
-
-    /// The drivers in their order: seed, qualifying time, best pass, and where they stand. The player's row is lit.
-    fn table(ui: &mut Ui, ctx: &MenuContext, w: &DragWeekend, r: [f32; 4]) {
-        let event = &w.event;
-        let cols = [24.0, 130.0, 150.0, 40.0, 56.0, 50.0];
-        let heads = ["", "Driver", "Truck", "Seed", "Qualify", "Best", ""];
-        let mut x = r[0] + 3.0;
-        for (h, cw) in heads.iter().zip(cols.iter().chain([&0.0])) {
-            let h = if h.is_empty() { String::new() } else { ctx.tr(h) };
-            ui.text(FontKind::Small, x, r[1], &h.to_uppercase(), colors::GOLD);
-            x += cw;
-        }
-        let order = final_order(event);
-        let rows: Vec<Vec<String>> = order
-            .iter()
-            .enumerate()
-            .map(|(k, &i)| {
-                let d = &event.drivers[i];
-                let standing = if Some(i) == event.winner { ctx.tr("Winner") } else { d.out.map(|o| ctx.t("Out: <<1>>", &[&round(ctx, event, o)])).unwrap_or_default() };
-                vec![
-                    (k + 1).to_string(),
-                    d.name.clone(),
-                    ctx.catalog.truck_name(&d.truck),
-                    d.seed.map(|s| s.to_string()).unwrap_or_default(),
-                    if d.qualify.is_none() { ctx.tr("no time") } else { seconds(d.qualify) },
-                    seconds(d.best),
-                    standing,
-                ]
-            })
-            .collect();
-        let lr = [r[0], r[1] + 13.0, r[2], r[3] - 13.0];
-        ui.panel(lr);
-        let me = order.iter().position(|&i| event.drivers[i].player);
-        ui.list("drag.table", lr, &rows, &cols, me, true);
-    }
-
-    /// The bracket: a column a round, each pairing its two drivers with their seeds and times.
-    fn bracket(ui: &mut Ui, ctx: &MenuContext, event: &DragEvent, r: [f32; 4]) {
-        let now = current_pairing(event);
-        let rounds = event.bracket.len();
-        let gap = 6.0;
-        let cw = (r[2] - gap * (rounds as f32 - 1.0)) / rounds as f32;
-        let head = ui.line_height(FontKind::Small) + 4.0;
-        // A line a driver, as tall as the first round leaves room for.
-        let first = event.bracket.first().map_or(1, Vec::len).max(1) as f32;
-        let lh = ((r[3] - head) / first - 4.0).div_euclid(2.0).min(ui.line_height(FontKind::Small) + 1.0);
-        let pair_h = lh * 2.0 + 3.0;
-        for (ri, entries) in event.bracket.iter().enumerate() {
-            let x = r[0] + ri as f32 * (cw + gap);
-            ui.text(FontKind::Small, x + 2.0, r[1], &round(ctx, event, ri).to_uppercase(), colors::GOLD);
-            let top = r[1] + head;
-            // The pairs spread down the column, a later round's between the two that feed it.
-            let step = ((r[3] - head) / entries.len() as f32).max(pair_h);
-            for (p, entry) in entries.iter().enumerate() {
-                let y = top + p as f32 * step + (step - pair_h) / 2.0;
-                let box_r = [x, y, cw, pair_h];
-                ui.fill(box_r, [10, 14, 24, 200]);
-                let current = now.as_ref().is_some_and(|n| n.round == ri && n.pair == p);
-                ui.frame_rect(box_r, if current { [0xf2, 0xa5, 0x16, 255] } else { [160, 180, 230, 70] });
-                for slot in 0..2 {
-                    let driver = entry.drivers[slot];
-                    let bye = entry.how == Some(How::Bye);
-                    let label = match driver {
-                        Some(d) => format!("{}. {}", event.drivers[d].seed.unwrap_or(0), event.drivers[d].name),
-                        None if bye => ctx.tr("bye"),
-                        None => String::new(),
-                    };
-                    let time = if bye { String::new() } else if entry.dq[slot] { "DQ".into() } else { seconds(entry.times[slot]) };
-                    let won = entry.over && entry.winner == Some(slot);
-                    let player = driver.is_some_and(|d| event.drivers[d].player);
-                    let color = if won { colors::GOLD } else if player { colors::WHITE } else if driver.is_none() { colors::MUTED } else { colors::TEXT };
-                    let ly = y + 2.0 + slot as f32 * lh;
-                    let tw = if time.is_empty() { 0.0 } else { ui.text_width(FontKind::Small, &time) + 6.0 };
-                    ui.text_in(FontKind::Small, [x + 2.0, ly, cw - 4.0 - tw, lh], &label, color, Align::Left);
-                    if !time.is_empty() {
-                        ui.text_in(FontKind::Small, [x + cw - tw - 2.0, ly, tw, lh], &time, color, Align::Right);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -322,8 +321,9 @@ impl Screen for DragEventScreen {
                 let bracket_h = rounds_h.min(205.0);
                 let table_top = p[1] + 44.0;
                 let bracket_top = by - 8.0 - bracket_h;
-                Self::table(ui, ctx, &w, [x, table_top, inner, bracket_top - 8.0 - table_top]);
-                Self::bracket(ui, ctx, event, [x, bracket_top, inner, bracket_h]);
+                let mine = |i: usize| event.drivers[i].player;
+                drivers_table(ui, ctx, event, &mine, [x, table_top, inner, bracket_top - 8.0 - table_top]);
+                bracket_table(ui, ctx, event, &mine, current_pairing(event).map(|p| (p.round, p.pair)), [x, bracket_top, inner, bracket_h]);
                 if event.phase == Phase::Done {
                     ui.text_in(FontKind::PxBold(15), head_r, &ctx.t("<<1>>: <<2>> wins the drag weekend", &[&event.strip.name, &event.winner.map(name).unwrap_or_default()]), colors::GOLD, Align::Left);
                     // A tournament's drag event: its points go to the tournament, which shows what is next.

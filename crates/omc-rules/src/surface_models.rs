@@ -5,6 +5,8 @@
 //! `src/game/surface-models.js`; its `surfaceModelsFromBuild`, the mesh of those models, is omc-assets
 //! `surface_models`, whose `segment_hit` is the `blocked` these take.
 
+use crate::line_ground::{LineGround, SURFACE_FT};
+use crate::race_line::LineSample;
 use crate::cameras::BlockedFn;
 use std::cmp::Ordering;
 
@@ -154,17 +156,36 @@ pub struct LineHeights<'a> {
     rules: RaceLineSurface,
     prev: f64,
     has: bool,
+    boxes: Option<LineGround>,
 }
 
 impl<'a> LineHeights<'a> {
     pub fn new(ground: &'a dyn Fn(f64, f64) -> f64, blocked: Option<BlockedFn<'a>>) -> LineHeights<'a> {
-        LineHeights { ground, blocked, rules: RACE_LINE_SURFACE, prev: 0.0, has: false }
+        LineHeights { ground, blocked, rules: RACE_LINE_SURFACE, prev: 0.0, has: false, boxes: None }
+    }
+
+    /// With the level's ground boxes and ramps as ground too (CP4 beta 0.56), or None.
+    pub fn on_boxes(mut self, boxes: Option<LineGround>) -> LineHeights<'a> {
+        self.boxes = boxes;
+        self
+    }
+
+    /// The sample at (x, z), `dist` feet from the one before: its height, and what it stands on where a gap between two
+    /// decks may be bridged (None with surface models, or without boxes).
+    pub fn sample(&mut self, x: f64, z: f64, c: f64, dist: f64) -> LineSample {
+        let height = self.find(x, z, c, dist);
+        LineSample { height, footing: if self.blocked.is_none() { self.boxes.as_ref().map(LineGround::footing) } else { None } }
     }
 
     /// The height at (x, z), `c` the line's own height there.
     pub fn height(&mut self, x: f64, z: f64, c: f64) -> f64 {
+        self.find(x, z, c, 0.0)
+    }
+
+    fn find(&mut self, x: f64, z: f64, c: f64, dist: f64) -> f64 {
         let t = self.rules;
-        let g = (self.ground)(x, z);
+        let terrain = (self.ground)(x, z);
+        let g = self.boxes.as_mut().map_or(terrain, |b| b.step(x, z, terrain, dist));
         let Some(blocked) = self.blocked else { return g };
         let surface = |top: f64, bottom: f64| blocked([x, top, z], [x, bottom, z]).map(|f| top + (bottom - top) * f);
         let (prev, has) = (self.prev, self.has);
@@ -180,6 +201,9 @@ impl<'a> LineHeights<'a> {
         };
         self.prev = r;
         self.has = true;
+        if let Some(b) = self.boxes.as_mut().filter(|_| r > g + SURFACE_FT) {
+            b.lift(r);
+        }
         r
     }
 }

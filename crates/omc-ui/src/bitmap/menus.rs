@@ -31,6 +31,8 @@ pub enum Route {
     Rooms { invite: Option<(String, String)> },
     /// The game this player is in (`multiplayer`).
     Multiplayer,
+    /// The room's drag weekend (`net-weekend`).
+    NetWeekend,
 }
 
 /// What a screen's frame leads to.
@@ -124,8 +126,15 @@ impl Menus {
     /// One frame of the menus.
     pub fn frame(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
         let modal = self.alert.is_some() || self.confirm.is_some() || self.quit_ask;
-        ui.blocked = modal;
+        // The screen under a box takes no input, its own dialogs' Escape neither.
+        let back = ui.back;
+        ui.held = modal;
+        ui.back = back && !modal;
         let nav = self.screen.ui(ui, ctx);
+        ui.held = false;
+        if modal {
+            ui.back = back;
+        }
         // The stage's X on any screen (OMC only): the question whether to quit.
         if std::mem::take(&mut ui.quit) && !modal {
             self.quit_ask = true;
@@ -394,10 +403,52 @@ mod tests {
             replay: false,
             note: None,
             hall: Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }),
+            mutators: Vec::new(),
         });
         let net = NetView::default();
         let mut menus = h.with(&net, |ctx| Menus::new(Route::Results, ctx)).0;
         h.with(&net, |ctx| menus.navigate(BarAction::Hall, ctx));
         assert_eq!(menus.route(), &Route::Hall { track: Some("TPARK.SIT".into()), selected: Some(4) });
+    }
+
+    /// The question whether to quit has every click, over the Races screen's picture and over the track's details.
+    #[test]
+    fn the_quit_question_comes_before_the_screens_own_dialogs() {
+        use crate::bitmap::draw::DrawList;
+        use crate::bitmap::ui::{Fonts, Input, Skin, StageMap, Ui, UiState};
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "a.sit".into(), name: "Farm Road".into(), game: "MTM2".into(), race_type: "circuit".into(), default_laps: 3, ..Default::default() });
+        let net = NetView::default();
+        let mut menus = h.with(&net, |ctx| Menus::new(Route::Races, ctx)).0;
+        let mut state = UiState::default();
+        let mut now = 1000.0;
+        let mut frame = |h: &mut Harness, menus: &mut Menus, click: Option<[f32; 2]>| {
+            now += 16.0;
+            let input = Input { pointer: click, pressed: click.is_some(), now_ms: now, ..Default::default() };
+            let (fonts, mut out) = (Fonts::default(), DrawList::default());
+            h.with(&net, |ctx| {
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Modern);
+                menus.frame(&mut ui, ctx);
+                ui.finish();
+            });
+            out.texts
+        };
+        let details = |texts: &[String]| texts.iter().any(|t| t == "Monster Truck Madness 2");
+        frame(&mut h, &mut menus, None);
+        menus.quit_ask = true;
+        frame(&mut h, &mut menus, None);
+        // Cancel lies over the track's picture: it closes the question and opens nothing.
+        frame(&mut h, &mut menus, Some([355.0, 303.0]));
+        assert!(!menus.quit_ask);
+        assert!(!details(&frame(&mut h, &mut menus, None)));
+        // The picture opens the details; over them the question still has the click, and they stay.
+        frame(&mut h, &mut menus, Some([400.0, 100.0]));
+        assert!(details(&frame(&mut h, &mut menus, None)));
+        menus.quit_ask = true;
+        frame(&mut h, &mut menus, None);
+        frame(&mut h, &mut menus, Some([500.0, 434.0])); // the details' Close
+        assert!(menus.quit_ask && details(&frame(&mut h, &mut menus, None)));
+        frame(&mut h, &mut menus, Some([355.0, 303.0]));
+        assert!(!menus.quit_ask && details(&frame(&mut h, &mut menus, None)));
     }
 }

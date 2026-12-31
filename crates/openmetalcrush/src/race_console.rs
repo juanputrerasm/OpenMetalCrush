@@ -195,15 +195,6 @@ pub fn weather_names() -> Vec<String> {
     WEATHER_NAMES.iter().map(|n| n.to_lowercase().replace(' ', "")).collect()
 }
 
-/// A weather by its number or the start of its name.
-pub fn weather_index(word: &str) -> Option<usize> {
-    if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
-        return word.parse::<usize>().ok().filter(|&i| i < WEATHER_NAMES.len());
-    }
-    let w = word.to_lowercase();
-    weather_names().iter().position(|n| !w.is_empty() && n.starts_with(&w))
-}
-
 /// A difficulty by its number (0 to 3) or the start of its name.
 pub fn skill_index(word: &str) -> Option<usize> {
     if word.len() == 1 && ('0'..='3').contains(&word.chars().next().unwrap_or('x')) {
@@ -293,7 +284,7 @@ impl Desk {
                 self.pos[0].round(),
                 self.pos[1].round(),
                 self.pos[2].round(),
-                WEATHER_NAMES.get(self.weather.max(0) as usize).copied().unwrap_or("Clear"),
+                omc_rules::weather::weather_name(self.weather),
                 said(self.backdrops),
                 self.bots().len()
             ),
@@ -540,7 +531,7 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
             if d.free_roam() {
                 return Ok(Some("Free roam has no opponents (freeroam 0 first).".into()));
             }
-            if d.entrants.len() >= d.grid_slots.min(8) {
+            if d.entrants.len() >= d.grid_slots {
                 return Ok(Some("The grid is full.".into()));
             }
             let Some(catalog) = d.catalog.clone() else { return Err("There is no truck list in this race.".into()) };
@@ -658,15 +649,14 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
     let help = format!("changes the weather: {}", names.iter().enumerate().map(|(i, n)| format!("{i} {n}")).collect::<Vec<_>>().join(", "));
     console.register(
         "weather",
-        Command::new(Some("weather <n|name>"), &help, move |_, args, _| {
+        Command::new(Some("weather <n|name> [dusk|night|pitchblack]"), &help, move |_, _, rest| {
             let mut d = d.borrow_mut();
-            let names = weather_names();
-            let Some(i) = args.first().and_then(|w| weather_index(w)) else {
-                let now = d.weather.max(0) as usize;
-                return Ok(Some(usage(&format!("weather <0-{}|{}>", names.len() - 1, names.join("|")), format!("{now} {}", names[now.min(names.len() - 1)]))));
+            let Some(w) = omc_rules::weather::weather_by_name(rest) else {
+                let now = omc_rules::weather::weather_name(d.weather).to_lowercase().replace(',', "");
+                return Ok(Some(usage(&format!("weather <0-{}|{}> [dusk|night|pitchblack]", omc_rules::weather::WEATHER_CODES - 1, weather_names().join("|")), format!("{} {now}", d.weather))));
             };
-            d.requests.push(DeskRequest::Weather(i as i32));
-            Ok(Some(format!("Weather: {}.", WEATHER_NAMES[i])))
+            d.requests.push(DeskRequest::Weather(w));
+            Ok(Some(format!("Weather: {}.", omc_rules::weather::weather_name(w))))
         })
         .with_complete(|_, _| weather_names()),
     );
@@ -808,9 +798,6 @@ mod tests {
         assert_eq!(on_off(Some(&"0")), Some(false));
         assert_eq!(on_off(Some(&"maybe")), None);
         assert_eq!(weather_names()[3], "densefog");
-        assert_eq!(weather_index("4"), Some(4));
-        assert_eq!(weather_index("dense"), Some(3));
-        assert_eq!(weather_index("9"), None);
         assert_eq!(skill_index("son"), Some(3));
         assert_eq!(skill_index("1"), Some(1));
         assert_eq!(skill_index("7"), None);

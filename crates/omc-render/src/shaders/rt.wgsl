@@ -21,10 +21,15 @@ struct RtGeom {
 // A geometry's flags (rt.rs): some of its texels are cut out; it is the ground.
 const RT_GEOM_CUTOUT: u32 = 1u;
 const RT_GEOM_GROUND: u32 = 4u;
-// The instances' masks (rt.rs `MASK_*`): the world, the camera-facing cards (turned to the sun), the trucks.
+// The instances' masks (rt.rs `MASK_*`): the world, the camera-facing cards (turned to the sun), the trucks, and the plants
+// and trees where they cast no shadow by rays, which only the reflections' rays meet (every ray that asks what stands in
+// the light's way leaves them out: `rt_blocked`, the ambient occlusion's, the bounced light's, the beams' maps'), and the
+// grass where it casts.
 const RT_MASK_WORLD: u32 = 1u;
 const RT_MASK_CARDS: u32 = 2u;
 const RT_MASK_TRUCKS: u32 = 4u;
+const RT_MASK_UNCAST: u32 = 8u;
+const RT_MASK_GRASS: u32 = 16u;
 const RT_MASK_ALL: u32 = 255u;
 // The words of a vertex (renderer.rs `Vertex`, 48 bytes): position 0 to 2, uv 3 and 4, colour 5, flags 6, normal 7 to 9.
 const RT_VERTEX_WORDS: u32 = 12u;
@@ -151,7 +156,7 @@ fn rt_blocked_in(moving: u32, origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mas
     // Not `desc`: naga's Metal output starts each rayQueryInitialize with a scope of its own that declares
     // `RayDesc desc = <ours>;`, which with ours named `desc` copies itself, so every ray went nowhere on a Mac (naga
     // 30's MSL backend; `ray`, `params`, `cull_mode`, `force_opacity`, `invalid_t` and the like are its too).
-    let along = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RT_T_MIN, t_max, origin, dir);
+    let along = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask & ~RT_MASK_UNCAST, RT_T_MIN, t_max, origin, dir);
     if moving == 0u {
         rayQueryInitialize(&rq, rt_static, along);
     } else {

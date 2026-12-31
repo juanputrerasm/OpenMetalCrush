@@ -14,6 +14,8 @@ pub struct HeldKeys {
     pub left: bool,
     pub right: bool,
     pub handbrake: bool,
+    /// Extension Action.
+    pub extra: bool,
     pub shift_up: bool,
     pub shift_down: bool,
     pub helicopter: bool,
@@ -70,7 +72,7 @@ impl KeyboardInput {
             return false;
         }
         let pulses = ["shiftUp", "shiftDown", "helicopter", "autoStage", "driveMode"].map(|a| (a, b.is(a, code)));
-        let drives = ["accelerate", "brake", "left", "right", "handbrake"].iter().any(|a| b.is(a, code));
+        let drives = ["accelerate", "brake", "left", "right", "handbrake", "extra"].iter().any(|a| b.is(a, code));
         for (action, pressed) in pulses { if pressed { self.press_action(action); } }
         drives
     }
@@ -136,6 +138,7 @@ impl KeyboardInput {
             left: self.held("left"),
             right: self.held("right"),
             handbrake: self.held("handbrake"),
+            extra: self.held("extra"),
             shift_up: self.shift_up,
             shift_down: self.shift_down,
             helicopter: self.helicopter,

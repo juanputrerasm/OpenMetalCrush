@@ -20,7 +20,7 @@ fn tpark() -> Option<SessionInit> {
 fn session(mut init: SessionInit, payload: Value, authority: Option<&str>) -> Session {
     init.extension = Some(payload);
     if let Some(a) = authority {
-        init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(a.into()) });
+        init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(a.into()), pass: false });
     }
     Session::new(init).expect("a Race & Rumble session")
 }
@@ -85,7 +85,12 @@ fn chase_in_the_session() {
     let view = owner.race_view().unwrap();
     assert_eq!(ext(&owner)["winner"], json!(1), "time up: the cops");
     assert_eq!(view.trucks[0].place as usize, n, "the suspect last");
-    assert_eq!(view.trucks[1].place, 1, "the cop with the busts first");
+    // The cops by their busts: which of them has the most is the minute's own race.
+    let score = busts(&owner);
+    let mut cops: Vec<usize> = (1..n).collect();
+    cops.sort_by_key(|&i| view.trucks[i].place);
+    assert_eq!(view.trucks[cops[0]].place, 1);
+    assert!(cops.windows(2).all(|w| score[w[0]] >= score[w[1]]), "the cops by their busts: {score:?}");
 }
 
 // docs/EXTENSIONS.md: a session through the generic payload, its public state and its finish; Race & Rumble's classic

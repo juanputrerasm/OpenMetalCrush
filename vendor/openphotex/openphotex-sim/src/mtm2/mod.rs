@@ -74,6 +74,8 @@ pub use truck::recovery::*;
 pub use truck::state::*;
 pub use truck::traffic::*;
 pub use truck::trick::*;
+pub use truck::driveline_hook::{DrivelineHook, DrivelineWheel, TruckDriveline};
+pub use truck::wheel_hook::{WheelDrive, WheelForce, WheelHook};
 pub use truck::water_drag::{fluid_areas, hull_face_water_area, wheel_water_areas, FluidAreas, SPLASH_SPEED};
 
 pub use collide::box_box::collide_boxes;
@@ -90,7 +92,7 @@ pub use collide::top_crush::{
 pub use collide::truck_box::{collide_truck_box, collide_truck_immovable_box, truck_box_separated, BoxTouch};
 pub use collide::truck_face::{collide_truck_face, create_face, SimFace, FACE_DEPTH_FT};
 pub use collide::truck_pair::ForceMoment;
-pub use collide::truck_truck::{collide_trucks, impact_velocity, TruckBody, TruckContact};
+pub use collide::truck_truck::{collide_trucks, contact_trucks, impact_velocity, TruckBody, TruckContact, TruckContactPoint};
 
 pub use race::race::*;
 pub use race::summit::*;

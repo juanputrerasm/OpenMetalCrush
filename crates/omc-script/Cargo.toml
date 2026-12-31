@@ -1,0 +1,11 @@
+[package]
+name = "omc-script"
+description = "The box an imported extension's MAIN.JS runs in: QuickJS, its limits and the wheel hooks. OpenMTM2 runs the same crate as WebAssembly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rquickjs.workspace = true

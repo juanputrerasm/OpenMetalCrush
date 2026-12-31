@@ -73,6 +73,9 @@ pub struct EvoVehicleSpec {
     pub axle_ratio: f64,
     pub xfr_low_ratio: f64,
     pub redline: f64,
+    /// The engine's rated power, hp (`eng.maxHP`, which the game only shows); None when the file gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated_hp: Option<f64>,
     pub upshift_rpm: f64,
     pub dnshift_rpm: f64,
     /// Torque at 0, 500, 1000 ... rpm, lb ft.
@@ -154,6 +157,7 @@ pub fn evo_spec_from_trk(trk: &EvoTrk) -> EvoVehicleSpec {
         axle_ratio: or(num(g("xm.axle_ratio"), 1.0), 1.0),
         xfr_low_ratio: or(num(g("xm.xfrLowRatio"), 1.0), 1.0),
         redline: num(g("eng.redline"), 5600.0),
+        rated_hp: Some(num(g("eng.maxHP"), 0.0)).filter(|hp| *hp > 0.0),
         upshift_rpm: num(g("eng.upshift_rpm"), 4500.0),
         dnshift_rpm: num(g("eng.dnshift_rpm"), 2000.0),
         torque_table: list(g("eng.torqueTable[]")),
@@ -435,6 +439,7 @@ pub fn evo_spec_from_mtm2(input: &Mtm2SpecInput) -> EvoVehicleSpec {
         axle_ratio: 1.0,
         xfr_low_ratio: 1.0,
         redline: ENGINE.max_rpm,
+        rated_hp: None,
         upshift_rpm: ENGINE.upshift_rpm,
         dnshift_rpm: ENGINE.downshift_rpm,
         torque_table,

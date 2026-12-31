@@ -43,12 +43,17 @@ const RIGS: [Rig; 9] = [
 /// A stadium has a roof and no sky: its floodlights light it whatever the weather (`FLOODLIT`).
 const FLOODLIT: Rig = rig([1.0, 0.98, 0.94], 1.9, 1.75, 0.0, 0.3, 0.55);
 
-fn rig_for(weather: i32, indoor: bool) -> &'static Rig {
+fn rig_for(weather: i32, indoor: bool) -> Rig {
+    use crate::weather::{dark_of, plain_weather, FIRST_PAIR};
     if indoor {
-        &FLOODLIT
-    } else {
-        RIGS.get(weather.max(0) as usize).unwrap_or(&RIGS[0])
+        return FLOODLIT;
     }
+    if weather >= FIRST_PAIR {
+        // At a time of day of its own the time's rig, its sun and shadow as weak as the weather's clouds leave them.
+        let (sky, time) = (plain_weather(weather), RIGS[dark_of(weather) as usize]);
+        return Rig { sun_strength: time.sun_strength * weather_look(sky).sun, shadow: time.shadow * RIGS[sky as usize].shadow, ..time };
+    }
+    RIGS.get(weather.max(0) as usize).copied().unwrap_or(RIGS[0])
 }
 
 /// The sky art's colours overhead and at the horizon (`skyTones`).

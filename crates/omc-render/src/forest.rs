@@ -44,6 +44,8 @@ pub struct ForestChunk {
     pub lod: ForestLod,
     pub centre: [f32; 2],
     pub matrices: Vec<[f32; 16]>,
+    /// Each instance's tree (the build's number), where it is one that leans when touched.
+    pub trees: Vec<Option<usize>>,
 }
 
 /// A track's forest as the renderer takes it.
@@ -63,17 +65,18 @@ impl ForestScene {
     }
 
     /// A tree, by chunk and model (`createForest`'s `add`): `model` (an index into `models`) and `matrix` the tree's,
-    /// `card` its far card's model and matrix.
-    pub fn add(&mut self, model: usize, matrix: [f32; 16], card: Option<(usize, [f32; 16])>) {
+    /// `card` its far card's model and matrix, `tree` its number where a touch leans it.
+    pub fn add(&mut self, model: usize, matrix: [f32; 16], card: Option<(usize, [f32; 16])>, tree: Option<usize>) {
         let key = [(matrix[12] / FOREST_CHUNK_FT).floor(), (-matrix[14] / FOREST_CHUNK_FT).floor()];
         let centre = [(key[0] + 0.5) * FOREST_CHUNK_FT, -(key[1] + 0.5) * FOREST_CHUNK_FT];
         let (chunks, index) = (&mut self.chunks, &mut self.index);
         let mut put = |model: usize, lod: ForestLod, matrix: [f32; 16]| {
             let k = *index.entry((model, lod, key.map(|v| v as i64))).or_insert_with(|| {
-                chunks.push(ForestChunk { model, lod, centre, matrices: Vec::new() });
+                chunks.push(ForestChunk { model, lod, centre, ..Default::default() });
                 chunks.len() - 1
             });
             chunks[k].matrices.push(matrix);
+            chunks[k].trees.push(tree);
         };
         match card {
             Some((c, m)) => {
@@ -111,6 +114,19 @@ pub struct ForestRun {
     pub centre: [f32; 2],
     pub first_instance: u32,
     pub count: u32,
+}
+
+/// Where each tree that leans is drawn as its model: its instance.
+pub fn tree_slots(scene: &ForestScene, runs: &[ForestRun]) -> std::collections::HashMap<usize, u32> {
+    let mut out = std::collections::HashMap::new();
+    for (c, run) in scene.chunks.iter().zip(runs).filter(|(c, _)| c.lod != ForestLod::Card) {
+        for (i, tree) in c.trees.iter().enumerate() {
+            if let Some(t) = tree {
+                out.insert(*t, run.first_instance + i as u32);
+            }
+        }
+    }
+    out
 }
 
 /// The chunks' instances (`push(matrix, facing, chunk)`, in order from instance `first`), and the runs they make.
@@ -151,11 +167,15 @@ pub struct Forest {
     /// How many of `pipelines` are the common ones (`pipe`); the rare keys' follow (`rare`).
     base: usize,
     rare: std::collections::HashMap<(bool, bool, bool, bool, bool), usize>,
+    /// The solid ones as the ray-traced sun's pass draws them before the world (sun_pass.rs), where it does.
+    sun: crate::sun_pass::PlantPipelines,
     group: wgpu::BindGroup,
     shifts: wgpu::Buffer,
     /// Each model's draws.
     draws: Vec<Vec<ForestDraw>>,
     runs: Vec<ForestRun>,
+    /// `tree_slots`.
+    trees: std::collections::HashMap<usize, u32>,
     /// Each chunk's shift now (scene x, z), whether it is drawn, and whether it was near.
     now: Vec<([f32; 2], bool, bool)>,
     world_ft: f32,
@@ -192,6 +212,8 @@ impl Forest {
         // CLEAN_EDGES variant for the draws with coverage, spread over the samples under MSAA.
         let clean_edges = defines.contains(&"NATURAL_LIGHT");
         let clean = if clean_edges { Some(shaders.module(d, crate::shader::WORLD, &defs.iter().copied().chain(["CLEAN_EDGES"]).collect::<Vec<_>>())?) } else { None };
+        // Where the ray-traced sun has a pass of its own, the solid parts read it, and are drawn before the world for it.
+        let rays = crate::sun_pass::PlantShaders::new(d, shaders, defines, &defs, clean_edges)?;
         let storage = |binding: u32| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("forest"), entries: &[storage(0), storage(1)] });
         // One band, open at both ends: every instance shown whole.
@@ -203,9 +225,9 @@ impl Forest {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: bands.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: shifts.as_entire_binding() }],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("forest"), bind_group_layouts: &[Some(view_layout), Some(art_layout), Some(&layout)], immediate_size: 0 });
-        let vb = [Some(vertex_layout)];
+        let vb = [Some(vertex_layout.clone())];
         let make = |double_sided: bool, blended: bool, coverage: bool, additive: bool, zflip: bool| {
-            let module = if coverage { clean.as_ref().unwrap_or(&module) } else { &module };
+            let module = rays.lit(coverage).filter(|_| !blended && !additive && !zflip).unwrap_or(if coverage { clean.as_ref().unwrap_or(&module) } else { &module });
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("forest"),
                 layout: Some(&pl),
@@ -236,6 +258,7 @@ impl Forest {
             .flat_map(|c| [(false, false), (false, true), (true, false), (true, true)].map(|(s, b)| (s, b, c)))
             .map(|(s, b, c)| make(s, b, c, false, false))
             .collect();
+        let sun = rays.pipelines(d, "forest, the sun's rays", &pl, vertex_layout);
         // The rare keys the draws take (ADDITIVE, NOZWRITE), after the common ones, built only where a draw has one.
         let base = pipelines.len();
         let mut pipelines = pipelines;
@@ -249,7 +272,9 @@ impl Forest {
         }
         let n = runs.len();
         Ok(Forest {
+            trees: tree_slots(scene, &runs),
             pipelines,
+            sun,
             base,
             rare,
             group,
@@ -285,13 +310,18 @@ impl Forest {
         moved
     }
 
+    /// Where tree `n` is drawn as its model: its instance.
+    pub fn tree(&self, n: usize) -> Option<u32> {
+        self.trees.get(&n).copied()
+    }
+
     /// Run `k`'s shift now (scene x, z), as `frame` left it (the rays' scene, rt.rs).
     pub fn run_shift(&self, k: usize) -> Option<[f32; 2]> {
         self.now.get(k).map(|n| n.0)
     }
 
     /// The chunks drawn this frame, after the ground. `vertices` and `indices` the track's, `arrays` its texture groups.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer, sun: bool) -> (u32, u64) {
         let (mut calls, mut tris) = (0u32, 0u64);
         pass.set_bind_group(0, group0, &[]);
         pass.set_bind_group(2, &self.group, &[]);
@@ -304,12 +334,19 @@ impl Forest {
                     continue;
                 }
                 for dr in self.draws[c.model].iter().filter(|d| d.blended == blended) {
-                    let p = match (dr.additive || dr.zflip).then(|| self.rare.get(&(dr.double_sided, dr.blended, dr.coverage && self.base > 4, dr.additive, dr.zflip))).flatten() {
-                        Some(&p) => p,
-                        None => pipe(dr.double_sided, dr.blended, dr.coverage, self.base),
+                    let (p, pipeline) = if sun {
+                        // What is seen through, and what adds its light or writes no depth, traces its own rays.
+                        let Some(found) = self.sun.get(dr.double_sided, dr.coverage).filter(|_| !dr.blended && !dr.additive && !dr.zflip) else { continue };
+                        found
+                    } else {
+                        let p = match (dr.additive || dr.zflip).then(|| self.rare.get(&(dr.double_sided, dr.blended, dr.coverage && self.base > 4, dr.additive, dr.zflip))).flatten() {
+                            Some(&p) => p,
+                            None => pipe(dr.double_sided, dr.blended, dr.coverage, self.base),
+                        };
+                        (p, &self.pipelines[p])
                     };
                     if last != Some((p, dr.array)) {
-                        pass.set_pipeline(&self.pipelines[p]);
+                        pass.set_pipeline(pipeline);
                         pass.set_bind_group(1, &arrays[dr.array], &[]);
                         last = Some((p, dr.array));
                     }
@@ -347,9 +384,9 @@ mod tests {
     #[test]
     fn trees_are_chunked_by_model_and_lod() {
         let mut s = ForestScene { models: vec![ForestModel::default(), ForestModel { card: true, ..Default::default() }], ..Default::default() };
-        s.add(0, at(10.0, -10.0), Some((1, at(10.0, -10.0))));
-        s.add(0, at(20.0, -30.0), Some((1, at(20.0, -30.0))));
-        s.add(0, at(1500.0, -10.0), None);
+        s.add(0, at(10.0, -10.0), Some((1, at(10.0, -10.0))), Some(4));
+        s.add(0, at(20.0, -30.0), Some((1, at(20.0, -30.0))), Some(5));
+        s.add(0, at(1500.0, -10.0), None, None);
         assert_eq!(s.chunks.len(), 3);
         assert_eq!((s.chunks[0].lod, s.chunks[0].matrices.len(), s.chunks[0].centre), (ForestLod::Model, 2, [512.0, -512.0]));
         assert_eq!(s.chunks[1].lod, ForestLod::Card);
@@ -357,6 +394,8 @@ mod tests {
         let mut got = Vec::new();
         let runs = chunk_runs(&s, 7, &mut |_, facing, chunk| got.push((facing, chunk)));
         assert_eq!((runs[1].first_instance, runs[1].count), (9, 2));
+        // A tree leans where it is drawn as its model, never as its card.
+        assert_eq!(tree_slots(&s, &runs), [(4, 7), (5, 8)].into());
         assert_eq!(got, vec![(false, 0), (false, 0), (true, 1), (true, 1), (false, 2)]);
     }
 

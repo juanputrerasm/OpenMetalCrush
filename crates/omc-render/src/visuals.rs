@@ -67,6 +67,8 @@ pub struct RenderVisuals {
     /// light_rig.rs `real_sky_shade`, `dark_glow`.
     pub night_sky: f32,
     pub night_glow: f32,
+    /// "Vegetation shadows": Community Patch 4's plants and 4x4 Evolution's trees cast in the shadow maps.
+    pub vegetation_shadows: bool,
     /// Custom Patch: lighting sliders captured for this race, including its replays.
     pub lighting: LightingSettings,
 }
@@ -79,7 +81,11 @@ pub struct RtSwitches {
     pub reflections: bool,
     pub ambient_occlusion: bool,
     pub gi: bool,
+    pub gi_quality: u8,
     pub lamp_shadows: bool,
+    /// "Ray-traced vegetation shadows": the plants and trees stand in the way of the sun's, the lamps', the bounced
+    /// light's and the ambient occlusion's rays. No part by itself (`any`); without it only the reflections see them.
+    pub vegetation: bool,
 }
 
 impl RtSwitches {
@@ -92,8 +98,15 @@ impl RtSwitches {
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, cloud_options: omc_rules::sky::CloudOptions::default(), pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false, night_sky: 1.0, night_glow: 1.0, lighting: LightingSettings::default() }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, cloud_options: omc_rules::sky::CloudOptions::default(), pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false, night_sky: 1.0, night_glow: 1.0, vegetation_shadows: true, lighting: LightingSettings::default() }
     }
+}
+
+/// The anti-aliasing a race with ray tracing (`rays`) is drawn with. On Apple's graphics chips (`apple`) rays traced from
+/// a multisampled picture take some 60 times as long: a third of a second a frame on an M5, until the system stops the
+/// work and the picture stays black. SMAA takes MSAA's place there; TAA, SMAA, FXAA and no anti-aliasing are not slowed.
+fn traced_aa(aa: AaChoice, rays: bool, apple: bool) -> AaChoice {
+    if apple && rays && matches!(aa, AaChoice::Msaa | AaChoice::Auto) { AaChoice::Smaa } else { aa }
 }
 
 impl RenderVisuals {
@@ -122,7 +135,9 @@ impl RenderVisuals {
                 reflections: settings.rt_reflections,
                 ambient_occlusion: settings.rt_ambient_occlusion,
                 gi: settings.rt_gi,
+                gi_quality: if settings.rt_gi { settings.rt_gi_quality.min(4) } else { 0 },
                 lamp_shadows: settings.rt_lamp_shadows,
+                vegetation: settings.rt_vegetation_shadows,
             },
             sky: settings.realistic_sky,
             clouds: omc_rules::sky::cloud_level(settings),
@@ -132,6 +147,7 @@ impl RenderVisuals {
             water_real: settings.realistic_water && on.water && enhanced,
             night_sky: settings.night_sky.clamp(omc_rules::settings::NIGHT_SKY_RANGE.0, omc_rules::settings::NIGHT_SKY_RANGE.1) as f32 / 100.0,
             night_glow: settings.night_glow.min(omc_rules::settings::NIGHT_GLOW_MAX) as f32 / 100.0,
+            vegetation_shadows: settings.cp4_vegetation_shadows,
             lighting: settings.lighting.clamped(),
         }
     }
@@ -145,6 +161,7 @@ impl RenderVisuals {
         if self.rt.reflections {
             self.ssr = false;
         }
+        self.aa = traced_aa(self.aa, self.rt.any(), cfg!(target_vendor = "apple"));
         self
     }
 
@@ -294,6 +311,33 @@ mod tests {
         assert!(dry.rt.reflections);
         let unlit = RenderVisuals::from_settings(&Settings { rt_lamp_shadows: true, ..Default::default() }, true).traced(true);
         assert!(unlit.rt.lamp_shadows && !unlit.defines().contains(&"RT_LAMP_SHADOWS"));
+    }
+
+    /// The vegetation casts unless its switches are off, one for the shadow maps and one for the rays; neither traces.
+    #[test]
+    fn vegetation_shadows_are_on_by_default_and_switch_apart() {
+        let v = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(v.vegetation_shadows && v.rt.vegetation && !v.rt.any());
+        let maps = RenderVisuals::from_settings(&Settings { cp4_vegetation_shadows: false, ..Default::default() }, true);
+        assert!(!maps.vegetation_shadows && maps.rt.vegetation);
+        let rays = RenderVisuals::from_settings(&Settings { rt_vegetation_shadows: false, rt_shadows: true, ..Default::default() }, true);
+        assert!(rays.vegetation_shadows && !rays.rt.vegetation && rays.rt.any());
+    }
+
+    /// MSAA and rays are never drawn together on a Mac, where they turn the picture black.
+    #[test]
+    fn msaa_gives_way_to_smaa_with_rays_on_apple_chips() {
+        assert_eq!(traced_aa(AaChoice::Msaa, true, true), AaChoice::Smaa);
+        assert_eq!(traced_aa(AaChoice::Msaa, false, true), AaChoice::Msaa);
+        assert_eq!(traced_aa(AaChoice::Msaa, true, false), AaChoice::Msaa);
+        for aa in [AaChoice::Off, AaChoice::Fxaa, AaChoice::Smaa, AaChoice::Taa] {
+            assert_eq!(traced_aa(aa, true, true), aa);
+        }
+        let v = RenderVisuals::from_settings(&Settings { aa: AaChoice::Msaa, rt_shadows: true, ..Default::default() }, true);
+        assert_eq!(v.traced(false).aa, AaChoice::Msaa, "a card that traces no rays keeps MSAA");
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(v.traced(true).aa, AaChoice::Smaa);
+        }
     }
 
     /// The realistic sky is off by default; on, it has the clouds' step the settings ask for, and what mirrors the sky

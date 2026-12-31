@@ -69,7 +69,12 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
         }
     }
     let mut out = TakenResults::default();
-    if let Some(me) = me.filter(|m| !m.left && !req.demo && !req.spectator && !extension && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
+    // Nor does one driven with an imported mutator on, and the screen says so.
+    let mutated = !results.mutators.is_empty();
+    if mutated && !extension {
+        out.note = Some(note_part("Raced with <<1>>: not entered in the Hall of Fame.", &[&results.mutators.join(", ")]));
+    }
+    if let Some(me) = me.filter(|m| !m.left && !req.demo && !req.spectator && !extension && !mutated && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
         let track = catalog.track(&req.track);
         let i = results.rows.iter().position(|r| std::ptr::eq(r, me)).unwrap_or(0);
         let entry = HallEntry {
@@ -335,6 +340,7 @@ mod tests {
             replay: false,
             note: None,
             hall: None,
+            mutators: Vec::new(),
         };
         let catalog = Catalog::default();
         let mut d = data();
@@ -348,5 +354,9 @@ mod tests {
         let taken = take_results(&mut d, &catalog, &results, "2026-12-18");
         assert_eq!(taken.hall, Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }));
         assert!(taken.note.is_some_and(|n| n.starts_with("Hall of Fame")));
+        let entries = d.hall.entries.len();
+        let taken = take_results(&mut d, &catalog, &RaceResults { mutators: vec!["MTM Drivetrain".into()], ..results }, "2026-12-18");
+        assert_eq!((taken.hall, d.hall.entries.len()), (None, entries), "a race with a mutator on takes no place");
+        assert!(taken.note.is_some_and(|n| n.starts_with("Raced with") && n.ends_with("MTM Drivetrain")));
     }
 }

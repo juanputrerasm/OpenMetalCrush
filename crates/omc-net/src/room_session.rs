@@ -24,6 +24,8 @@ use std::fmt;
 pub const ROOM_PING_MS: f64 = 5000.0;
 /// The Latency column changes when the round trip moves by more than this (`LATENCY_STEP_MS`).
 pub const LATENCY_STEP_MS: i64 = 40;
+/// The server's feature for drag weekends in its rooms (room-messages.js `WEEKEND_FEATURE`).
+pub const WEEKEND_FEATURE: &str = "dragWeekend/1";
 /// How long the race waits for the server's results before going on without them (`RESULTS_WAIT_MS`).
 pub const RESULTS_WAIT_MS: f64 = 35000.0;
 
@@ -122,6 +124,11 @@ pub struct RaceEntrant {
     pub local: bool,
 }
 
+/// A weather as a server and the classic game know it: the game's own numbers, a pair's weather without its time.
+pub(crate) fn sent_weather(weather: i32) -> i32 {
+    if weather >= omc_rules::weather::FIRST_PAIR { omc_rules::weather::plain_weather(weather) } else { weather }
+}
+
 /// `"start" { sit, track, laps, weather, mode, entrants, host }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartEvent {
@@ -133,6 +140,27 @@ pub struct StartEvent {
     pub entrants: Vec<RaceEntrant>,
     /// This player owns the room.
     pub host: bool,
+    /// A drag weekend's round: the room's `settings.weekend` it is run from.
+    pub weekend: Option<Value>,
+}
+
+/// What a vehicle made of its pass of a drag weekend (the race event `pass`): its elapsed time, its code from 95 up, its
+/// lane, and the pace truck's time beside it in qualifying.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pass {
+    pub vehicle: u32,
+    pub et: Option<f64>,
+    pub code: Option<u32>,
+    pub lane: Option<u32>,
+    pub pace: Option<f64>,
+}
+
+/// A computer truck of a round, driven by the machine of `owner` (`startRound`'s `computers`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoundComputer {
+    pub name: String,
+    pub truck: String,
+    pub owner: u32,
 }
 
 /// What the race link says (its "waiting" and "event", and the answers of `sync()` and `exchangeResults()`).
@@ -159,6 +187,8 @@ pub enum SessionEvent {
     /// "left" `{ reason }`: left, removed, closed or lost. The session is over.
     Left { reason: String },
     Race(RaceLinkEvent),
+    /// "roundOver" `{ id, passes }`: a drag weekend's round is over for everybody.
+    RoundOver { id: u32, passes: Vec<Pass> },
 }
 
 /// One row of the lobby (`state().players`).
@@ -171,6 +201,8 @@ pub struct LobbyPlayer {
     pub location: Option<i32>,
     pub ready: bool,
     pub team: Option<i32>,
+    /// The lane picked for the next pass of a drag weekend, -1 none.
+    pub lane: i32,
     pub version: u16,
     pub latency: Option<f64>,
     pub local: bool,
@@ -221,6 +253,11 @@ pub struct LobbyState {
     pub game: LobbyGame,
     pub room: LobbyRoom,
     pub players: Vec<LobbyPlayer>,
+    /// The room's drag weekend (`omc_rules::net_weekend`), whether the server knows them, and the vehicles done with the
+    /// round being run.
+    pub weekend: Option<Value>,
+    pub can_weekend: bool,
+    pub round: Option<Vec<u32>>,
     pub racing: bool,
     pub can_start: bool,
 }
@@ -262,6 +299,23 @@ struct Local {
     skill: i32,
     location: i32,
     ready: bool,
+    lane: i32,
+}
+
+/// A drag weekend's round being run: its vehicles, each one's pass and those that left.
+struct Round {
+    id: u32,
+    vehicles: Vec<u32>,
+    mine: Option<u32>,
+    passes: Vec<Pass>,
+    gone: Vec<u32>,
+    told: bool,
+}
+
+impl Round {
+    fn done(&self, v: u32) -> bool {
+        self.gone.contains(&v) || self.passes.iter().any(|p| p.vehicle == v)
+    }
 }
 
 enum CrcJob {
@@ -292,6 +346,9 @@ pub struct RoomSession {
     tracks: Box<dyn TrackLibrary>,
     closed: bool,
     race: Option<Link>,
+    round: Option<Round>,
+    /// A round's start, sent once the server has taken its settings: that request's id, and the start.
+    starting: Option<(u32, Value)>,
     last_ping: f64,
     ping_id: Option<u32>,
     sent_latency: Option<i64>,
@@ -316,10 +373,12 @@ impl RoomSession {
             events,
             my_name: me.name.clone(),
             snapshot: Room::default(),
-            local: Local { truck: me.truck.unwrap_or_default(), skill: me.skill.unwrap_or(1), location: location::MULTIPLAYER, ready: false },
+            local: Local { truck: me.truck.unwrap_or_default(), skill: me.skill.unwrap_or(1), location: location::MULTIPLAYER, ready: false, lane: -1 },
             tracks,
             closed: false,
             race: None,
+            round: None,
+            starting: None,
             last_ping: 0.0,
             ping_id: None,
             sent_latency: None,
@@ -389,6 +448,14 @@ impl RoomSession {
         self.jobs.push(CrcJob::Check { key, track: t });
     }
 
+    /// Archives changed: say so when we have the room's track now (`recheckTrack`).
+    pub fn recheck_track(&mut self) {
+        if !self.closed && self.settings().track.as_ref().is_some_and(|t| self.tracks.has_track(&t.sit)) {
+            self.checked_track = None;
+            self.check_track();
+        }
+    }
+
     /// What another member's track report says, once.
     fn content_notice(&mut self, before: Option<&Member>, m: &Member) {
         let Some(t) = self.settings().track.clone() else { return };
@@ -446,6 +513,11 @@ impl RoomSession {
     fn take(&mut self, e: ServerEvent, now: f64) {
         match e {
             ServerEvent::Reply { id, result } => {
+                if let Some((_, start)) = self.starting.take_if(|(at, _)| *at == id) {
+                    if result.is_ok() {
+                        self.request_noticed("start", start);
+                    }
+                }
                 if self.noticed.remove(&id) {
                     if let Err(err) = result {
                         self.notice("error", err.message, None);
@@ -527,6 +599,7 @@ impl RoomSession {
                 }
             }
             ServerMessage::Race { e, .. } => {
+                self.round_event(&e);
                 if self.race.is_some() {
                     if let Some(e) = NetEvent::from_room(&e) {
                         self.out.push(SessionEvent::Race(RaceLinkEvent::Event(e)));
@@ -539,6 +612,12 @@ impl RoomSession {
                         let map = results.into_iter().filter_map(|(v, x)| Some((v.parse::<u32>().ok()?, x))).collect();
                         self.out.push(SessionEvent::Race(RaceLinkEvent::Results(map)));
                     }
+                }
+                // The race is over for those who only watched it, or did not, too.
+                if let Some(over) = self.round.take() {
+                    self.race = None;
+                    self.out.push(SessionEvent::RoundOver { id: over.id, passes: over.passes });
+                    self.changed();
                 }
             }
             _ => {}
@@ -553,10 +632,12 @@ impl RoomSession {
         self.profile(json!({ "location": location }));
         self.changed();
     }
-    /// `setReady(ready)`.
-    pub fn set_ready(&mut self, ready: bool) {
+    /// `setReady(ready, lane)`: `lane` is what this player picks for their next pass of a drag weekend (0 left, 1 right),
+    /// -1 none.
+    pub fn set_ready(&mut self, ready: bool, lane: i32) {
         self.local.ready = ready;
-        self.profile(json!({ "ready": ready }));
+        self.local.lane = lane;
+        self.profile(if self.can_weekend() { json!({ "ready": ready, "lane": lane }) } else { json!({ "ready": ready }) });
         self.changed();
     }
     /// `setTruck(truck)`.
@@ -646,8 +727,29 @@ impl RoomSession {
     /// `setWeather(weather)`, -1 Random.
     pub fn set_weather(&mut self, weather: i32) -> Result<(), NotOwner> {
         self.require_host()?;
-        self.put_settings(json!({ "weather": weather }));
+        let mut fields = Map::new();
+        fields.insert("weather".into(), json!(sent_weather(weather)));
+        self.time_rule(weather, None, &mut fields);
+        self.put_settings(Value::Object(fields));
         Ok(())
+    }
+    /// The room's weather. A server knows the game's own numbers: a weather at a time of day (omc-rules `weather`) goes
+    /// as the weather, and its time among the owner's rules, which the server keeps as they are.
+    fn room_weather(&self, weather: i32) -> i32 {
+        use omc_rules::weather::{weather_code, SKY_COUNT};
+        let time = self.settings().rules.as_ref().and_then(|r| r.get("weatherTime")).and_then(Value::as_i64).unwrap_or(0);
+        if (1..SKY_COUNT).contains(&weather) && (1..=3).contains(&time) { weather_code(weather, time as i32) } else { weather }
+    }
+    /// The rules with this weather's time in them, or nothing where nothing changes.
+    fn time_rule(&self, weather: i32, rules: Option<Value>, fields: &mut Map<String, Value>) {
+        use omc_rules::weather::{time_of, FIRST_PAIR};
+        let time = if weather >= FIRST_PAIR && !self.snapshot.classic { time_of(weather) } else { 0 };
+        let given = rules.is_some();
+        let mut held = rules.or_else(|| self.settings().rules.clone()).and_then(|r| r.as_object().cloned()).unwrap_or_default();
+        if given || held.get("weatherTime").and_then(Value::as_i64).unwrap_or(0) != i64::from(time) {
+            held.insert("weatherTime".into(), json!(time));
+            fields.insert("rules".into(), Value::Object(held));
+        }
     }
     /// `setComputers(n)`.
     pub fn set_computers(&mut self, computers: i32) -> Result<(), NotOwner> {
@@ -660,6 +762,51 @@ impl RoomSession {
         self.require_host()?;
         self.put_settings(json!({ "mode": mode }));
         Ok(())
+    }
+    /// `canWeekend()`: whether the server runs drag weekends (OpenMTM2 Server's `dragWeekend/1`), in a room of OpenMTM2's
+    /// own races.
+    pub fn can_weekend(&self) -> bool {
+        !self.snapshot.classic && self.server.info().is_some_and(|i| i.has_feature(WEEKEND_FEATURE))
+    }
+    /// `setWeekend(weekend)`: the room's drag weekend, or `None` for none.
+    pub fn set_weekend(&mut self, weekend: Option<Value>) -> Result<(), NotOwner> {
+        self.require_host()?;
+        self.put_settings(json!({ "weekend": weekend.unwrap_or_else(|| json!({})) }));
+        Ok(())
+    }
+    /// `startRound(weekend, { racers, computers, weather, rules })`: run a weekend's round: its state with the round in
+    /// it, then the room's start with those who race.
+    pub fn start_round(&mut self, weekend: Value, racers: &[u32], computers: &[RoundComputer], weather: i32, rules: Option<Value>) -> Result<(), NotOwner> {
+        self.require_host()?;
+        let mut fields = Map::new();
+        fields.insert("weekend".into(), weekend);
+        self.time_rule(weather, rules, &mut fields);
+        let id = self.server.request("settings", Value::Object(fields));
+        self.noticed.insert(id);
+        let list: Vec<Value> = computers.iter().map(|c| json!({ "name": c.name, "truck": c.truck, "owner": c.owner })).collect();
+        self.starting = Some((id, json!({ "weather": sent_weather(weather), "racers": racers, "computers": list })));
+        Ok(())
+    }
+    /// What the round's vehicles made of it (`roundEvent`). Once all are in (or gone), a racer tells the server the race
+    /// is over for them.
+    fn round_event(&mut self, e: &Value) {
+        let Some(round) = &mut self.round else { return };
+        let u = |k: &str| e.get(k).and_then(Value::as_u64).map(|v| v as u32);
+        let Some(vehicle) = u("vehicle") else { return };
+        match e.get("kind").and_then(Value::as_str) {
+            Some("pass") => {
+                let f = |k: &str| e.get(k).and_then(Value::as_f64);
+                round.passes.retain(|p| p.vehicle != vehicle);
+                round.passes.push(Pass { vehicle, et: f("et"), code: u("code"), lane: u("lane"), pace: f("pace") });
+            }
+            Some("gone") => round.gone.push(vehicle),
+            _ => return,
+        }
+        if !round.told && round.mine.is_some_and(|m| round.done(m)) && round.vehicles.iter().all(|&v| round.done(v)) {
+            round.told = true;
+            self.server.send("result", json!({ "laps": 0, "total": 0, "best": 0, "lapsLed": 0 }));
+        }
+        self.changed();
     }
     /// `setTeamPlay()`, `removeComputer()`: the classic lobby's, nothing in a room; `addComputer()` adds none.
     pub fn set_team_play(&mut self, _on: bool) {}
@@ -685,16 +832,14 @@ impl RoomSession {
     /// rule and game rules, are put into the room's settings first so every player races by them.
     pub fn start(&mut self, resolve_weather: impl FnOnce() -> i32, computers: &[Computer], wheels: Option<WheelsRule>, rules: Option<Value>) -> Result<(), NotOwner> {
         self.require_host()?;
-        let w = self.settings().weather;
+        let w = self.room_weather(self.settings().weather);
         let weather = if w < 0 { resolve_weather() } else { w };
         let mut fields = Map::new();
         if let Some(wh) = wheels {
             fields.insert("wheels".into(), json!(wh.on));
             fields.insert("wheelsRepairS".into(), json!(wh.repair_s.unwrap_or(8.0).trunc().clamp(0.0, 600.0) as i64));
         }
-        if let Some(r) = rules {
-            fields.insert("rules".into(), r);
-        }
+        self.time_rule(weather, rules, &mut fields);
         if !fields.is_empty() {
             self.put_settings(Value::Object(fields));
         }
@@ -707,16 +852,29 @@ impl RoomSession {
                 None => json!({ "name": c.name, "truck": c.truck }),
             })
             .collect();
-        self.request_noticed("start", json!({ "weather": weather, "computers": list }));
+        self.request_noticed("start", json!({ "weather": sent_weather(weather), "computers": list }));
         Ok(())
     }
 
     // ---- The race ----
 
     fn start_race(&mut self, r: RaceStart) {
-        self.local.location = location::RACING;
-        self.local.ready = false;
         let me = self.me;
+        let weekend = self.settings().weekend.clone().filter(|w| w.get("heat").is_some_and(Value::is_object));
+        let seat = r.entrants.iter().find(|e| e.member == Some(me)).map(|e| e.vehicle);
+        self.round = weekend.as_ref().map(|w| Round {
+            id: w["heat"]["id"].as_u64().unwrap_or(0) as u32,
+            vehicles: r.entrants.iter().map(|e| e.vehicle).collect(),
+            mine: seat,
+            passes: Vec::new(),
+            gone: Vec::new(),
+            told: false,
+        });
+        // Who does not race in a weekend's round stays where they are, or watches.
+        if weekend.is_none() || seat.is_some() {
+            self.local.location = location::RACING;
+        }
+        self.local.ready = false;
         let entrants: Vec<RaceEntrant> = r
             .entrants
             .iter()
@@ -731,7 +889,7 @@ impl RoomSession {
             .collect();
         self.race = Some(Link { entrants: entrants.clone(), syncing: false, start_at: None, release_at: None, results_until: None, seq: 0 });
         let host = self.is_host();
-        self.out.push(SessionEvent::Start(StartEvent { sit: r.sit, track: r.track, laps: r.laps, weather: r.weather, mode: r.mode, entrants, host }));
+        self.out.push(SessionEvent::Start(StartEvent { sit: r.sit, track: r.track, laps: r.laps, weather: self.room_weather(r.weather), mode: r.mode, entrants, host, weekend }));
         self.changed();
     }
 
@@ -839,6 +997,7 @@ impl RoomSession {
                     location: if mine { Some(self.local.location) } else { m.location },
                     ready: if mine { self.local.ready } else { m.ready },
                     team: m.team,
+                    lane: if mine { self.local.lane } else { m.lane.unwrap_or(-1) },
                     version: MTM2_NET_VERSION,
                     latency: if mine { Some(self.own_latency.unwrap_or(0) as f64) } else { m.latency },
                     local: mine,
@@ -860,7 +1019,7 @@ impl RoomSession {
             game: LobbyGame {
                 track: t.map(|t| TrackRef { sit: t.sit.clone(), name: shown(t) }),
                 laps: s.laps,
-                weather: s.weather,
+                weather: self.room_weather(s.weather),
                 team_play: false,
                 crc: t.map(|t| t.crc),
                 computers: s.computers,
@@ -878,6 +1037,9 @@ impl RoomSession {
                 classic: self.snapshot.classic,
             },
             players,
+            weekend: s.weekend.clone().filter(|w| w.get("fill").is_some_and(Value::is_u64)),
+            can_weekend: self.can_weekend(),
+            round: self.round.as_ref().map(|r| r.passes.iter().map(|p| p.vehicle).chain(r.gone.iter().copied()).collect()),
             racing: self.race.is_some(),
             can_start: self.can_start(),
         }
@@ -972,6 +1134,22 @@ impl RaceLink<'_> {
         self.link().results_until = Some(now + RESULTS_WAIT_MS);
         self.s.server.send("result", json!({ "laps": result.laps, "total": result.total.max(0.0), "best": result.best, "lapsLed": result.laps_led }));
     }
+    /// `passes(list)`: a drag weekend's pass is over here: each truck this machine drove.
+    pub fn passes(&mut self, list: &[Pass]) {
+        for p in list {
+            let mut e = Map::new();
+            e.insert("kind".into(), json!("pass"));
+            e.insert("vehicle".into(), json!(p.vehicle));
+            for (k, v) in [("et", p.et.map(|v| json!(v))), ("code", p.code.map(|v| json!(v))), ("lane", p.lane.map(|v| json!(v))), ("pace", p.pace.map(|v| json!(v)))] {
+                if let Some(v) = v {
+                    e.insert(k.into(), v);
+                }
+            }
+            let e = Value::Object(e);
+            self.s.server.send("race", json!({ "e": e }));
+            self.s.round_event(&e);
+        }
+    }
     /// `leave()`: our truck is gone from the race.
     pub fn leave(&mut self) {
         if let Some(mine) = self.entrants().iter().find(|e| e.local).map(|e| e.vehicle) {
@@ -1014,9 +1192,12 @@ mod tests {
         }
     }
     fn server(you: u32) -> (RoomClient, FakeServer, Clock) {
+        server_with(you, &[])
+    }
+    fn server_with(you: u32, features: &[&str]) -> (RoomClient, FakeServer, Clock) {
         let t = Arc::new(Mutex::new(1000.0));
         let c = t.clone();
-        let (client, fake) = RoomClient::fake(json!({ "you": { "id": you }, "server": { "name": "Test", "motd": "" }, "limits": { "maxPlayers": 8 } }), &[], Arc::new(move || *c.lock().unwrap()));
+        let (client, fake) = RoomClient::fake(json!({ "you": { "id": you }, "server": { "name": "Test", "motd": "" }, "limits": { "maxPlayers": 8 }, "features": features }), &[], Arc::new(move || *c.lock().unwrap()));
         (client, fake, Clock(t))
     }
     fn session(client: &RoomClient, room: Room, me: RoomMe, tracks: Box<dyn TrackLibrary>) -> RoomSession {
@@ -1186,6 +1367,35 @@ mod tests {
     }
 
     #[test]
+    fn a_track_installed_during_the_lobby_is_told_to_the_room() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        struct Later(Arc<AtomicBool>);
+        impl TrackLibrary for Later {
+            fn has_track(&self, _: &str) -> bool {
+                self.0.load(Ordering::Relaxed)
+            }
+            fn track_crc(&mut self, _: &str) -> CrcAnswer {
+                CrcAnswer::Ready(0x1234)
+            }
+        }
+        let here = Arc::new(AtomicBool::new(false));
+        let (client, mut fake, _) = server(2);
+        let mut settings = room(json!({}));
+        settings.settings.track = serde_json::from_value(json!({ "sit": "TPARK.SIT", "name": "Farm Road 29", "crc": 0x1234 })).unwrap();
+        let mut s = session(&client, settings, RoomMe { name: "Ben".into(), truck: None, skill: None }, Box::new(Later(here.clone())));
+        s.update(1000.0);
+        let reported = |v: Option<Value>| v.is_some_and(|v| v["content"]["crc"] == json!(0x1234));
+        s.recheck_track();
+        s.update(1016.0);
+        assert!(!reported(fake.last_text()), "still not here");
+        here.store(true, Ordering::Relaxed);
+        s.recheck_track();
+        s.update(1032.0);
+        assert!(reported(fake.last_text()));
+    }
+
+    #[test]
     fn the_owner_cannot_start_while_a_member_reported_not_having_the_track() {
         let (client, mut fake, _) = server(1);
         let settings = json!({ "track": { "sit": "TPARK.SIT", "name": "Farm Road 29", "crc": 5 }, "laps": 3 });
@@ -1217,5 +1427,49 @@ mod tests {
         let texts = fake.texts();
         assert_eq!(no_id(texts[texts.len() - 2].clone()), json!({ "type": "settings", "wheels": true, "wheelsRepairS": 600 }));
         assert_eq!(no_id(texts[texts.len() - 1].clone()), json!({ "type": "start", "weather": 0, "computers": [] }));
+    }
+
+    // tests/net-weekend.test.mjs, "the session: a round's passes gathered, the race over when all are in, and the owner told"
+    #[test]
+    fn a_drag_weekends_round_is_started_its_passes_gathered_and_over_when_all_are_in() {
+        let (client, mut fake, _) = server_with(1, &[WEEKEND_FEATURE]);
+        let weekend = json!({ "fill": 4, "laps": 1, "n": 3, "event": {}, "members": [1, 2, null], "heat": { "id": 3, "kind": "pairing", "seats": [0, 1, 2], "pairs": [0, 1] } });
+        let members = json!([{ "id": 1, "name": "Ann" }, { "id": 2, "name": "Ben", "lane": 1 }]);
+        let mut s = session(&client, room(json!({ "members": members })), me("Ann"), Box::new(AnyTrack));
+        assert!(s.can_weekend());
+        s.set_ready(true, 1);
+        assert_eq!(fake.last_text().unwrap(), json!({ "type": "profile", "ready": true, "lane": 1 }));
+        // The start waits for the server to take the settings.
+        s.start_round(weekend.clone(), &[1, 2], &[RoundComputer { name: "Bob".into(), truck: "X.TRK".into(), owner: 2 }], 0, None).unwrap();
+        let sent = fake.last_text().unwrap();
+        assert_eq!(sent["type"], "settings");
+        fake.emit("room", json!({ "room": room(json!({ "members": members, "settings": { "track": null, "laps": 1, "weekend": weekend } })) }));
+        fake.text(&json!({ "type": "result", "id": sent["id"] }).to_string());
+        s.update(1000.0);
+        assert_eq!(no_id(fake.last_text().unwrap()), json!({ "type": "start", "weather": 0, "racers": [1, 2], "computers": [{ "name": "Bob", "truck": "X.TRK", "owner": 2 }] }));
+        assert_eq!(s.state().players[1].lane, 1);
+
+        fake.emit("starting", json!({ "race": { "id": 1, "sit": "DRAG.SIT", "laps": 1, "weather": 0, "mode": "", "entrants": [
+            { "vehicle": 1, "member": 1, "computer": false, "name": "Ann", "truck": "A.TRK", "owner": 1 },
+            { "vehicle": 2, "member": 2, "computer": false, "name": "Ben", "truck": "B.TRK", "owner": 2 },
+            { "vehicle": 3, "member": null, "computer": true, "name": "Bob", "truck": "X.TRK", "owner": 2 },
+        ] } }));
+        let ev = s.update(1000.0);
+        assert!(ev.iter().any(|e| matches!(e, SessionEvent::Start(x) if x.weekend.is_some())));
+        s.race_link().unwrap().passes(&[Pass { vehicle: 1, et: Some(8.5), lane: Some(0), ..Default::default() }]);
+        assert_eq!(fake.last_text().unwrap(), json!({ "type": "race", "e": { "kind": "pass", "vehicle": 1, "et": 8.5, "lane": 0 } }));
+        s.race_link().unwrap().finish();
+        fake.emit("race", json!({ "from": 2, "e": { "kind": "pass", "vehicle": 3, "et": 9 } }));
+        s.update(1000.0);
+        assert_eq!(s.state().round, Some(vec![1, 3]));
+        assert_ne!(fake.last_text().unwrap()["type"], "result", "Ben is still on the strip");
+        fake.emit("race", json!({ "from": 2, "e": { "kind": "gone", "vehicle": 2 } }));
+        s.update(1000.0);
+        assert_eq!(fake.last_text().unwrap()["type"], "result");
+        fake.emit("results", json!({ "results": {} }));
+        let ev = s.update(1000.0);
+        let over = ev.iter().find_map(|e| if let SessionEvent::RoundOver { id, passes } = e { Some((*id, passes.len())) } else { None });
+        assert_eq!(over, Some((3, 2)));
+        assert!(!s.state().racing && s.state().round.is_none());
     }
 }

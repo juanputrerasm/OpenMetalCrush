@@ -12,9 +12,14 @@
 //    neighbouring cells where their materials meet ("Where materials meet"), and the ground the tires pressed down in
 //    soft ground (the soft ground's map, "Ruts in soft ground").
 // Without the three switches this is the Off preset's ground.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_at}
+#ifdef SUN_PRE
+#import omc::view::sun_from
+#endif
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
+#else
+#import omc::view::sky_turns
 #endif
 #import omc::light::{lambert, tone}
 #ifdef VOLUMETRIC
@@ -325,8 +330,8 @@ fn sky_along(way: vec3<f32>, blur: f32) -> vec3<f32> {
     // Never the art's very last rows, which are the horizon's own line of haze: a hand above it.
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.07);
     let around = atan2(way.x, -way.z) / 6.2831853;
-    // Four turns of the picture around the horizon; its rows from the bottom at the horizon to the top at 67.5 degrees.
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    // Four turns of the picture around the horizon (`sky_turns`); its rows from the bottom at the horizon to the top at 67.5 degrees.
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(sky_art)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var shown = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, blur).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
     // Toward the horizon the sky is veiled as the land is: by the fog, or in the dark weathers by their darkness.
@@ -831,7 +836,7 @@ fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.06);
     let around = atan2(way.x, -way.z) / 6.2831853;
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(sky_art)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
     let sky_mean = textureSampleLevel(sky_art, sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(sky_art) - 1u)).rgb;
@@ -843,7 +848,11 @@ fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #endif
 
 @fragment
+#ifdef SUN_PRE
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
+#else
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+#endif
     // Derivatives first, in uniform control flow.
     let flat_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
     let wx = dpdx(in.world);
@@ -1103,7 +1112,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         var shadow = 1.0;
         if dot(n, view.sun.xyz) > 0.0 {
-            shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
+#ifdef SUN_PRE
+            // The sun's rays' start (sun_pass.wgsl).
+            return sun_from(normalize(in.normal), in.depth, false);
+#else
+            shadow = sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, false);
+#endif
         }
 #ifdef GROUND_PBR
         let pbr_dist = distance(view.eye.xyz, in.world);
@@ -1177,7 +1191,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let env_coat = ground_pbr_env(pbr_spec_dir(g_surf.coat_normal, view_dir, g_surf.clearcoat_roughness), g_surf.clearcoat_roughness);
         rgb = pbr_sun_light(g_surf, view_dir, shadow) + pbr_indirect_light(g_surf, view_dir, env_base, env_coat);
 #ifdef POOLS
-        rgb += pbr_pools_light(g_surf, in.world, view_dir);
+        rgb += pbr_pools_light(g_surf, in.world, view_dir, flat_n);
 #endif
         rgb *= rut_keep;
 #ifdef GROUND_WEATHER
@@ -1194,7 +1208,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #ifdef POOLS
         // The headlights' pools on the ground (weather-scene.js's spot lights, as world.wgsl).
-        rgb += albedo_lit * pools_light(in.world, n) / 3.14159265;
+        rgb += albedo_lit * pools_light(in.world, n, flat_n) / 3.14159265;
 #endif
 #endif
     } else {
@@ -1206,6 +1220,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb = rgb * (1.0 - mirrored_a) + emitted;
 #endif
     }
+#ifdef SUN_PRE
+    // Nothing here takes the sun: no ray.
+    return vec2<u32>(0u);
+#else
     rgb = tone(rgb);
 #ifdef VOLUMETRIC
 #ifdef FADE_SOLID
@@ -1216,5 +1234,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #else
     return vec4<f32>(fog_mix(rgb, in.depth), tex.a);
+#endif
 #endif
 }

@@ -93,10 +93,14 @@ impl RaceNet {
     /// `mode`: the extension the race plays, its state carried as race-loader.js's wire.
     pub fn new(net: Rc<RefCell<Net>>, params: NetRaceParams, entrants: Vec<NetEntrant>, sim: &SimHandle, mode: Option<&'static str>) -> RaceNet {
         let clock = Instant::now();
-        let list: Vec<RaceEntrant> = entrants.iter().map(|e| RaceEntrant { vehicle: e.vehicle, owned: e.owned }).collect();
+        // An online weekend's pace truck (vehicle 0) is this machine's alone: never sent.
+        let list: Vec<RaceEntrant> = entrants.iter().map(|e| RaceEntrant { vehicle: e.vehicle, owned: e.owned && e.vehicle > 0 }).collect();
         let mode = mode.filter(|_| params.rooms && params.policy != "cp4");
         let wire: Option<Box<dyn ModeWire>> = mode.map(|m| Box::new(ExtensionWire(m)) as Box<dyn ModeWire>);
         let mut race = NetRace::new(&list, params.rate_hz, wire, Box::new(move || clock.elapsed().as_secs_f64() * 1000.0));
+        if params.pass {
+            race = race.a_pass();
+        }
         // A CP4 room: a departed player's truck is the host's to drive, and a new host takes them over (race.js
         // `departed: cp4Room ? "host" : null`, `isHost: () => net.link.isHost()`). The flag follows the session each frame.
         let host_now = Arc::new(AtomicBool::new(params.host));

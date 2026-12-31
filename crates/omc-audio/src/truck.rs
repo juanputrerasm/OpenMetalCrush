@@ -18,7 +18,7 @@ const ENGINE_LOOPS: [&str; 3] = ["STARTIDL", "M1-2-M2", "ACCEL3B"];
 /// The rear tires (RR, RL): the only ones with skid voices.
 const REAR: [usize; 2] = [2, 3];
 /// Trucks farther than this from the listener get no skid voice, and their one-shots are skipped, feet.
-const AUDIBLE_FT: f64 = 900.0;
+pub const AUDIBLE_FT: f64 = 900.0;
 /// How long a hull impact's level lingers as the bar the next knock must clear.
 const IMPACT_FADE_S: f64 = 2.0;
 const PRELOAD: [&str; 25] = [
@@ -130,6 +130,8 @@ fn stop(m: &mut dyn Mixer, v: &mut Option<VoiceId>) {
 
 /// The trucks' sound (`createTruckAudio`).
 pub struct TruckAudio {
+    /// How loud each truck's engine is against its own (an imported mutator's `engineVolume`); 1 for one past the end.
+    pub engines: Vec<f64>,
     trucks: Vec<Truck>,
     player: usize,
     opts: TruckAudioOptions,
@@ -164,6 +166,7 @@ impl TruckAudio {
     /// is).
     pub fn new(count: usize, player: usize, opts: TruckAudioOptions, seed: u64) -> TruckAudio {
         TruckAudio {
+            engines: Vec::new(),
             trucks: (0..count).map(|_| Truck::new()).collect(),
             player,
             opts,
@@ -384,7 +387,7 @@ impl TruckAudio {
             let v = engine_voices(&EngineInput { rpm: s.rpm, throttle: s.throttle, airborne: s.airborne as f64, race_clock: clock, player, random: draw, ..Default::default() });
             for (k, lv) in [v.idle, v.mid, v.accel].into_iter().enumerate() {
                 let Some(id) = voices[k] else { continue };
-                m.set_gain(id, if near { lv.gain } else { 0.0 });
+                m.set_gain(id, if near { lv.gain * self.engines.get(i).copied().unwrap_or(1.0) } else { 0.0 });
                 m.set_rate(id, lv.rate * pitch);
                 if !player {
                     m.set_position(id, pos);

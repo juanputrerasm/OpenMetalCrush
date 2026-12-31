@@ -56,7 +56,15 @@ const CHECKPOINT_TYPE: f64 = 6.0;
 const GATE_MIN_WIDTH_FT: f64 = 120.0;
 const GATE_MIN_HEIGHT_FT: f64 = 60.0;
 const GATE_MIN_LENGTH_FT: f64 = 32.0;
+/// The trunk box of a tree that stands among the level's objects (Evo 1): its side in feet.
 const TRUNK_FT: f64 = 2.0;
+/// A tree's trunk as the game's collision box (`0x54ebf0`; docs/EVO2_EXE_ANALYSIS.md 2.5): the span of the model's
+/// vertices less than this over its foot, feet; the share of that span it is wide and deep; the share of the tree's
+/// height it is tall. The port keeps a trunk without a depth (a flat model) from being thinner than the last.
+const TRUNK_LOW_FT: f64 = 5.0;
+const TRUNK_WIDE: f64 = 0.65;
+const TRUNK_TALL: f64 = 0.3;
+const TRUNK_LEAST_FT: f64 = 0.2;
 const DIRT: i32 = 200;
 const COURSE_SAMPLE_FT: f64 = 8.0;
 const ROCKS: i32 = 1200;
@@ -165,7 +173,7 @@ fn load_evo_sky(vfs: &PodSet, lvl: &EvoLvl, weather: i32, textures: &mut Vec<Tex
         Some(Sky { name, texture: textures.len() - 1, flat_horizon: None, flat_ceiling_ft: None })
     };
     if let Some(mut hd) = load_art_texture(&mtm, &format!("{stem}.PNG"), None, ArtOptions { hd_only: true, ..Default::default() }) {
-        if weather == 1 {
+        if omc_rules::weather::plain_weather(weather) == 1 {
             for c in hd.rgba.as_chunks_mut::<4>().0 {
                 let g = ((c[0] as u32 + c[1] as u32 + c[2] as u32) / 3) as u8;
                 c[..3].fill(g);
@@ -325,7 +333,7 @@ pub(crate) fn build_evo_track(
         }
     }
     // Under a sun the .SDW swaps a cell's tile for its pre-shadowed copy; the simulation keeps the .CLR's surfaces.
-    let sunny = [0, 1, 6].contains(&opts.weather);
+    let sunny = omc_rules::weather::plain_weather(opts.weather) <= 1 && omc_rules::weather::dark_of(opts.weather) <= 6;
     let painted = sunny && !opts.sun_shadows;
     let sdw = if painted && !shadow.is_empty() { read(vfs, &format!("DATA\\{stem}.SDW")).and_then(|b| parse_evo_sdw(&b)) } else { None };
     let mut drawn_clr = clr.clone();
@@ -633,6 +641,7 @@ pub(crate) fn build_evo_track(
             matrix: to_scene_matrix(&rotation, &pos),
             billboard: is_facing(b),
             forest: false,
+            tree: None,
             moving,
             crush: None,
             frame_seconds,
@@ -862,6 +871,7 @@ pub(crate) fn build_evo_track(
             .clone()
     };
     let upright = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let mut trunks: HashMap<usize, TrunkBox> = HashMap::new();
     if let Some(v) = &veg_used {
         for tree in &trees {
             let names = &v.tree_models;
@@ -885,8 +895,11 @@ pub(crate) fn build_evo_track(
                 None => (sy, sy),
             };
             let base = tree.y + want.map_or(0.0, |w| w.bias_y);
-            let matrix = to_scene_matrix(&euler_matrix(0.0, 0.0, evo_tree_yaw(tree.value)), &[tree.x, base - min[1] * sy, tree.z]);
-            let id = format!("t{}", objects.len());
+            let turn = euler_matrix(0.0, 0.0, evo_tree_yaw(tree.value));
+            let trunk = *trunks.entry(slot).or_insert_with(|| evo_trunk_box(&models[&file], &bounds, [sx, sy, sz]));
+            let matrix = to_scene_matrix(&turn, &[tree.x, base - min[1] * sy, tree.z]);
+            let tree_number = objects.len();
+            let id = format!("t{tree_number}");
             let far = card_texture.as_ref().map(|_| (card_of(slot, width * sx, height * sy), to_scene_matrix(&upright, &[tree.x, base, tree.z])));
             objects.push((
                 file.clone(),
@@ -897,6 +910,7 @@ pub(crate) fn build_evo_track(
                     matrix: scaled(matrix, sx, sy, sz),
                     billboard: false,
                     forest: true,
+                    tree: Some(tree_number),
                     moving: false,
                     crush: None,
                     frame_seconds: None,
@@ -905,10 +919,11 @@ pub(crate) fn build_evo_track(
                 },
             ));
             statics.push(Wall {
-                pos: [tree.x, base + height * sy / 2.0, tree.z],
-                size: [TRUNK_FT, height * sy, TRUNK_FT],
-                psi: 0.0,
+                pos: [tree.x + turn[0] * trunk.x + turn[2] * trunk.z, base + trunk.size[1] / 2.0, tree.z + turn[6] * trunk.x + turn[8] * trunk.z],
+                size: trunk.size,
+                psi: evo_tree_yaw(tree.value),
                 tree: Some(id),
+                foot: Some([tree.x, base, tree.z]),
                 ..Default::default()
             });
         }
@@ -1089,6 +1104,37 @@ pub(crate) fn build_evo_track(
         ..Default::default()
     };
     Ok(TrackBuild { sim, render, problems, notices: Vec::new(), timings: clock.stages, sounds: Default::default(), replay: Default::default() })
+}
+
+/// A tree's trunk box: its middle across (game axes, from the model's origin) and its size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrunkBox {
+    x: f64,
+    z: f64,
+    size: [f64; 3],
+}
+
+/// The trunk box of a tree model scaled by `s` (`evoTrunkBox`).
+fn evo_trunk_box(model: &Model, bounds: &Bounds, s: [f64; 3]) -> TrunkBox {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in model.meshes.iter().flat_map(|m| m.positions.chunks_exact(3)) {
+        if (p[1] as f64 - bounds.min[1]) * s[1] < TRUNK_LOW_FT {
+            for (k, v) in [p[0] as f64, p[2] as f64].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+    }
+    if hi[0] < lo[0] {
+        (lo, hi) = ([0.0; 2], [0.0; 2]);
+    }
+    let wide = |k: usize, s: f64| ((hi[k] - lo[k]) * s * TRUNK_WIDE).max(TRUNK_LEAST_FT);
+    TrunkBox {
+        x: (lo[0] + hi[0]) / 2.0 * s[0],
+        // The model's meshes are in the scene's frame (z mirrored); back to the game's.
+        z: -(lo[1] + hi[1]) / 2.0 * s[2],
+        size: [wide(0, s[0]), (bounds.max[1] - bounds.min[1]) * s[1] * TRUNK_TALL, wide(1, s[2])],
+    }
 }
 
 /// A far card's model is named while the objects are made; its id is known once the models are in the table. The

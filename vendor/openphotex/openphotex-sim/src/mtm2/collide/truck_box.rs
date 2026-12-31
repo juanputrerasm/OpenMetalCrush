@@ -15,6 +15,8 @@ use crate::mtm2::collide::truck_pair::{
     last_hub, push_point, set_box_force, set_truck_force, touched, truck_mass, Pair, Touch, V3,
 };
 use crate::mtm2::constants::Mtm2Rules;
+use crate::cp4::box_loops::on_loop_side;
+use crate::cp4::hit_spin::share_hit_spin;
 use crate::cp4::truck_tri::{
     corner_near_triangles, triangle_box, tri_hull_points, tri_tire_wall, tri_wheel_support,
 };
@@ -108,6 +110,9 @@ pub fn collide_truck_box(
                 corner_against_wheel(s, p, b, c, i, &mut pair, dt);
             }
         }
+    }
+    if rules.is_some_and(|r| r.hit_spin == Some(true)) {
+        share_hit_spin(s, p, b, &mut pair, dt);
     }
     if let Some(fm) = pair.on_box {
         for k in 0..3 {
@@ -232,11 +237,14 @@ fn wheel_suspension(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, b: &SimBox, i: 
         return;
     }
     if pen > 0.0 {
+        // A loop's side holds the tire as a surface model's does, and nothing bottoms out on it (cp4/box_loops.rs).
+        let on_loop = on_loop_side(b, &out_world);
         let t = &mut s.tires[i];
         t.normal = out_world;
         t.on_ground = true;
         // Community Patch 4 records the prop for its bottoming rule (CP4_EXE_ANALYSIS.md 11.5); unused otherwise.
-        t.prop_height = b.half[1] * 2.0;
+        t.support_loop = on_loop;
+        t.prop_height = if on_loop { 0.0 } else { b.half[1] * 2.0 };
         t.support_source = Some(2);
         touched(touch, s, b, &out_world); // `0x4a5da0`
     }

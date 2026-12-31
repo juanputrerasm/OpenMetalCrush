@@ -11,7 +11,7 @@
 enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, t2, linear_sampler, scene_depth}
 #ifdef RTGI
-#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
+#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, rt_noise, RT_MASK_ALL, RT_MASK_CARDS, RT_MASK_UNCAST}
 #endif
 
 const RTGI_PI: f32 = 3.14159265;
@@ -155,7 +155,7 @@ fn fs_rtgi(q: Quad) -> GiOut {
     let dir = rt_hemisphere(n, u);
     // Not the cards: a camera-facing card's ray would hit its own tree, which stands turned to the sun in the scene
     // the rays see and crosses the drawn card down its middle, darkening one half of it.
-    let h = rt_nearest(origin, dir, RTGI_REACH_FT, RT_MASK_ALL & ~RT_MASK_CARDS);
+    let h = rt_nearest(origin, dir, RTGI_REACH_FT, RT_MASK_ALL & ~(RT_MASK_CARDS | RT_MASK_UNCAST));
     var sample_gi = vec3<f32>(0.0);
     if h.hit != 0u {
         let s = rt_surface(h);

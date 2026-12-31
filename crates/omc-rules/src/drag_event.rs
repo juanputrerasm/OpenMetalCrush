@@ -152,6 +152,8 @@ pub enum How {
     Driven,
     Watched,
     Simulated,
+    /// The other driver left the event (an online weekend's).
+    Forfeit,
 }
 
 /// A pairing of the bracket. `drivers` are indexes into the event's drivers; `lanes` each slot's lane; `launch` each
@@ -178,13 +180,19 @@ pub enum Phase {
     Done,
 }
 
-/// What a pass came to: settled, or run again.
+/// What a pass came to: settled, or run again. Written as OpenMTM2 writes it (a room's weekend is read by both games);
+/// the aliases are what this game's saved weekends had before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
+    #[serde(rename = "settled", alias = "Settled")]
     Settled,
+    #[serde(rename = "dead heat", alias = "DeadHeat")]
     DeadHeat,
+    #[serde(rename = "double dq", alias = "DoubleDq")]
     DoubleDq,
+    #[serde(rename = "rerun", alias = "Rerun")]
     Rerun,
+    #[serde(rename = "no result", alias = "NoResult")]
     NoResult,
 }
 
@@ -444,7 +452,7 @@ fn next_round(event: &mut DragEvent, random: &mut dyn FnMut() -> f64) {
 }
 
 /// The better seed of a pairing, as a slot.
-fn chooser_of(event: &DragEvent, entry: &PairEntry) -> usize {
+pub fn chooser_of(event: &DragEvent, entry: &PairEntry) -> usize {
     let seed = |slot: usize| entry.drivers[slot].and_then(|i| event.drivers[i].seed).unwrap_or(u32::MAX);
     if seed(0) <= seed(1) {
         0
@@ -525,8 +533,15 @@ pub fn current_pairing(event: &DragEvent) -> Option<Pairing> {
 /// The better seed's lane, when a player has the choice: the other driver takes what is left.
 pub fn choose_lane(event: &mut DragEvent, lane: usize) {
     let Some(p) = current_pairing(event) else { return };
+    choose_lane_of(event, lane, p.pair);
+}
+
+/// [`choose_lane`] for one of the round's pairings, when several are run at once (`net_weekend`).
+pub fn choose_lane_of(event: &mut DragEvent, lane: usize, pair: usize) {
     let lane = lane.min(1);
-    event.bracket[p.round][p.pair].lanes = Some(if p.chooser == 0 { [lane, 1 - lane] } else { [1 - lane, lane] });
+    let entry = &event.bracket[event.round][pair];
+    let lanes = if chooser_of(event, entry) == 0 { [lane, 1 - lane] } else { [1 - lane, lane] };
+    event.bracket[event.round][pair].lanes = Some(lanes);
 }
 
 /// What a driver made of a pass: its elapsed time and its code from 95 up, or `None` for a clean run.
@@ -547,16 +562,31 @@ struct Read {
 /// result, after which the whole pairing is run again (its times stay on show).
 pub fn record_pass(event: &mut DragEvent, results: [Option<PassTime>; 2], random: &mut dyn FnMut() -> f64, how: How) -> Option<Outcome> {
     let p = current_pairing(event)?;
+    record_pass_of(event, p.pair, results, random, how)
+}
+
+/// [`record_pass`] for one of the round's pairings, when several are run at once (`net_weekend`).
+pub fn record_pass_of(event: &mut DragEvent, pair: usize, results: [Option<PassTime>; 2], random: &mut dyn FnMut() -> f64, how: How) -> Option<Outcome> {
+    let round = event.round;
+    let entry = event.bracket.get(round)?.get(pair)?;
+    let drivers = [entry.drivers[0]?, entry.drivers[1]?];
+    let lanes = entry.lanes;
     let read = results.map(|r| Read {
         et: r.filter(|r| r.code.unwrap_or(0) == 0 && plausible(r.et)).and_then(|r| r.et).map(hundredths),
         dq: r.is_none_or(|r| r.code.unwrap_or(0) > RERUN),
         rerun: r.is_some_and(|r| r.code == Some(RERUN)),
     });
-    let lanes = event.bracket[p.round][p.pair].lanes;
     for (slot, r) in read.iter().enumerate() {
-        note_time(&mut event.drivers[p.drivers[slot]], r.et, lanes.map(|l| l[slot]));
+        note_time(&mut event.drivers[drivers[slot]], r.et, lanes.map(|l| l[slot]));
     }
-    Some(settle(event, p.round, p.pair, read, how, random))
+    Some(settle(event, round, pair, read, how, random))
+}
+
+/// A pairing whose player left the event: the driver in slot `winner` goes on without a pass.
+pub fn forfeit_pairing(event: &mut DragEvent, pair: usize, winner: usize, random: &mut dyn FnMut() -> f64) -> Outcome {
+    let round = event.round;
+    let read = [0, 1].map(|slot| Read { et: None, dq: slot != winner, rerun: false });
+    settle(event, round, pair, read, How::Forfeit, random)
 }
 
 /// Settle a pairing of two computer drivers without running it: each driver's own qualifying time is the base, then

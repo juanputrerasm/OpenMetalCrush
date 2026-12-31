@@ -109,6 +109,7 @@ pub fn apply_to_init(init: &mut SessionInit, s: &Settings, demo: bool, player: O
     init.steer_expo = Some(s.steer_expo as f64);
     init.steer_speed_sens = Some(s.steer_speed_sens as f64);
     init.cp4_substeps_offline = s.cp4_substeps_offline;
+    init.cp4_hit_spin = s.cp4_hit_spin;
     init.cp4_collision = Some(if s.cp4_collision == Cp4Collision::Classic { "classic" } else { "triangles" }.to_string());
     // A CP4 track's models and any other track's surface models collide by their triangles under the OpenMTM2 physics
     // unless CP4 collisions is Classic boxes (race.js `cp4TrackTriangles`, `surfaceTriangles`).

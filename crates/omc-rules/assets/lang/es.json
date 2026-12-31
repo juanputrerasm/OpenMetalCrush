@@ -988,14 +988,6 @@
   "text": "Esta carpeta no tiene POD.INI, el archivo que lista los archivos POD del juego. Para agregar archivos POD sueltos, usa el administrador de POD."
  },
  {
-  "tag": "OpenMTM2 needs <<1>> to run, and <<2>> is not there. Pick a Monster Truck Madness 2 folder whose POD.INI lists them all.",
-  "text": "OpenMTM2 necesita <<1>> para funcionar, y falta <<2>>. Elige una carpeta de Monster Truck Madness 2 cuyo POD.INI los incluya todos."
- },
- {
-  "tag": "OpenMTM2 needs <<1>> to run, and <<2>> are not there. Pick a Monster Truck Madness 2 folder whose POD.INI lists them all.",
-  "text": "OpenMTM2 necesita <<1>> para funcionar, y faltan <<2>>. Elige una carpeta de Monster Truck Madness 2 cuyo POD.INI los incluya todos."
- },
- {
   "tag": "Near",
   "text": "Cerca"
  },
@@ -1078,10 +1070,6 @@
  {
   "tag": "POD Manager",
   "text": "Gestor de POD"
- },
- {
-  "tag": "Select Track",
-  "text": "Elegir pista"
  },
  {
   "tag": "Saved in this browser.",
@@ -1192,18 +1180,6 @@
   "text": "versión comercial"
  },
  {
-  "tag": "beta",
-  "text": "beta"
- },
- {
-  "tag": "community patch",
-  "text": "parche de la comunidad"
- },
- {
-  "tag": "build not read",
-  "text": "versión no leída"
- },
- {
   "tag": "UI",
   "text": "Interfaz"
  },
@@ -1212,24 +1188,12 @@
   "text": "Menús"
  },
  {
-  "tag": "Automatic (classic)",
-  "text": "Automática (clásica)"
- },
- {
-  "tag": "Automatic (modern)",
-  "text": "Automática (moderna)"
- },
- {
   "tag": "Classic (game art)",
   "text": "Clásica (arte del juego)"
  },
  {
   "tag": "Modern",
   "text": "Moderna"
- },
- {
-  "tag": "(not found)",
-  "text": "(no encontrado)"
  },
  {
   "tag": "OK",
@@ -1660,16 +1624,16 @@
   "text": "El cielo plano de Monster Truck Madness 1 en todas las pistas: el propio en una pista de MTM1 y EARTHSKY en las demás, en los climas sin cielo propio. Requiere montar los archivos de cielo de MTM1 (EARTHSKY.ACT y ALIENSKY.RAW, en el GAME.POD de MTM1). Desde la próxima carrera"
  },
  {
-  "tag": "MTM2 Water reflections",
-  "text": "Reflejos en el agua de MTM2"
+  "tag": "MTM2 Classic water reflections",
+  "text": "Reflejos clásicos en el agua de MTM2"
  },
  {
   "tag": "MTM2's: the world mirrored in the game's water (\"Reflective water\" has its own). From the next race",
   "text": "Los de MTM2: el mundo reflejado en el agua del juego (\"Agua reflectante\" tiene los suyos). Desde la próxima carrera"
  },
  {
-  "tag": "MTM2 Truck reflections",
-  "text": "Reflejos de MTM2"
+  "tag": "MTM2 Classic truck reflections",
+  "text": "Reflejos clásicos en los camiones de MTM2"
  },
  {
   "tag": "MTM2's: the clouds mirrored on the trucks' bodies, or the sky in Rain, Dusk and Night; none in fog or Pitch Black. From the next race",
@@ -1684,24 +1648,24 @@
   "text": "El dirigible de MTM2 sobrevolando el recorrido en las pistas de Circuito y Rally con detalle Alto, con el zumbido de su motor. Desactivado, no aparece. Desde la próxima carrera"
  },
  {
-  "tag": "Circuit laps",
-  "text": "Vueltas de Circuito"
+  "tag": "Default Circuit laps",
+  "text": "Vueltas de Circuito predeterminadas"
  },
  {
   "tag": "On: every Circuit starts with this many laps on the Races screen, in place of the track's own count. Off: the track's own",
   "text": "Activado: todo Circuito empieza con estas vueltas en la pantalla de Carreras, en lugar de las de la pista. Desactivado: las de la pista"
  },
  {
-  "tag": "Rally laps",
-  "text": "Vueltas de Rally"
+  "tag": "Default Rally laps",
+  "text": "Vueltas de Rally predeterminadas"
  },
  {
   "tag": "On: every Rally starts with this many laps on the Races screen, in place of one. Off: one lap, as the game has it",
   "text": "Activado: todo Rally empieza con estas vueltas en la pantalla de Carreras, en lugar de una. Desactivado: una vuelta, como en el juego"
  },
  {
-  "tag": "Summit Rumble minutes",
-  "text": "Minutos de Summit Rumble"
+  "tag": "Default Summit rumble minutes",
+  "text": "Minutos de Summit Rumble predeterminados"
  },
  {
   "tag": "On: every Summit Rumble starts with this many minutes on the Races screen, in place of five. Off: five minutes, as the game has it",
@@ -1922,10 +1886,6 @@
  {
   "tag": "Add PODs",
   "text": "Agregar POD"
- },
- {
-  "tag": "Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it.",
-  "text": "Archivos montados, el primero montado primero: entre los archivos de un mismo juego, cada archivo interno se toma del primero que lo tenga."
  },
  {
   "tag": "Archive",
@@ -2356,14 +2316,6 @@
   "text": "Filtrar pistas"
  },
  {
-  "tag": "Selected",
-  "text": "Seleccionada"
- },
- {
-  "tag": "Track Name",
-  "text": "Nombre"
- },
- {
   "tag": "Track Type",
   "text": "Tipo"
  },
@@ -2410,6 +2362,10 @@
  {
   "tag": "You race against up to <<1>>. Pick <<2>> to watch them race instead.",
   "text": "Corres contra un máximo de <<1>>. Elige <<2>> para mirarlos correr."
+ },
+ {
+  "tag": "You race against up to <<1>>: <<2>> trucks with yours. Tick Spectator mode to watch <<2>> race instead.",
+  "text": "Corres contra un máximo de <<1>>: <<2>> camiones con el tuyo. Marca el modo espectador para ver competir a <<2>>."
  },
  {
   "tag": "Available trucks: <<1>>",
@@ -4340,8 +4296,8 @@
   "text": "Vuela la cámara libremente, como un espectador (B)"
  },
  {
-  "tag": "CPR skill level",
-  "text": "Nivel de habilidad CPR"
+  "tag": "CPR user skill level",
+  "text": "Nivel de habilidad del usuario en CPR"
  },
  {
   "tag": "Under the CART Precision Racing physics, how much the game helps the player's car, as its Driving Aids. Rookie: full grip, Auto-Brake, Stay on track, anti-lock brakes, traction control and Spin Correction. Intermediate: four fifths of the grip, with Stay on track, anti-lock brakes, traction control and Spin Correction. Professional: four fifths of the grip, less still on grass, dirt and rocks, and no aids",
@@ -4612,8 +4568,8 @@
   "text": "OpenMTM2: toca para pasarla, puntos por mantener la distancia"
  },
  {
-  "tag": "Monster Truck Madness 64: pass It within 25 ft, points for staying close",
-  "text": "Monster Truck Madness 64: pásala a menos de 25 pies, puntos por quedarte cerca"
+  "tag": "Monster Truck Madness 64: pass It within 25 ft, points for staying close, 5-minute rounds",
+  "text": "Monster Truck Madness 64: pásala a menos de 25 pies, puntos por quedarte cerca, rondas de 5 minutos"
  },
  {
   "tag": "Round length (OpenMTM2 rules)",
@@ -5160,10 +5116,6 @@
   "text": "Monster Truck Madness 2, versión desconocida"
  },
  {
-  "tag": "Monster Truck Madness 2, Version <<1>> (community patch)",
-  "text": "Monster Truck Madness 2, versión <<1>> (community patch)"
- },
- {
   "tag": "Monster Truck Madness 2, Version <<1>> (beta)",
   "text": "Monster Truck Madness 2, versión <<1>> (beta)"
  },
@@ -5176,16 +5128,8 @@
   "text": "Versión <<1>>"
  },
  {
-  "tag": "Installed version:",
-  "text": "Versión instalada:"
- },
- {
   "tag": "OpenMTM2 <<1>>",
   "text": "OpenMTM2 <<1>>"
- },
- {
-  "tag": "Installed version: <<1>>",
-  "text": "Versión instalada: <<1>>"
  },
  {
   "tag": "OpenMTM2 is an open-source reimplementation of Monster Truck Madness 2 that runs in your browser and plays from your own copy of the game. Apache License 2.0.",
@@ -6684,10 +6628,6 @@
   "text": "Nada que reparar"
  },
  {
-  "tag": "Community Patch 3's AI Speed: how fast the computer trucks drive, from 70 to 130 percent; 100 is the standard. A tournament keeps the value it started with",
-  "text": "La velocidad de la IA del Community Patch 3: qué tan rápido manejan los camiones de la computadora, de 70 a 130 por ciento; 100 es lo estándar. Un torneo conserva el valor con que empezó"
- },
- {
   "tag": "AI Speed",
   "text": "Velocidad de la IA"
  },
@@ -6732,8 +6672,8 @@
   "text": "Daño de ruedas"
  },
  {
-  "tag": "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), online or under MTM1 physics. From the next race",
-  "text": "Los golpes fuertes, los malos aterrizajes y los vuelcos desgastan las ruedas y abollan la carrocería; una rueda gastada o un choque violento la arranca, y uno enorme se lleva un eje entero. El camión sigue cojeando hasta que vuelven a su sitio, o pulsa X para el equipo de boxes (dos segundos detenido; también arregla la carrocería). La línea Ruedas del tablero muestra lo que queda antes de perder una rueda, y N muestra la de cada camión. Necesita el daño por choques. No en Combate (tiene las suyas), en línea ni con la física de MTM1. Desde la próxima carrera"
+  "tag": "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (standing still for that same time; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), online or under MTM1 physics. From the next race",
+  "text": "Los golpes fuertes, los malos aterrizajes y los vuelcos desgastan las ruedas y abollan la carrocería; una rueda gastada o un choque violento la arranca, y uno enorme se lleva un eje entero. El camión sigue cojeando hasta que vuelven a su sitio, o pulsa X para el equipo de boxes (ese mismo tiempo detenido; también arregla la carrocería). La línea Ruedas del tablero muestra lo que queda antes de perder una rueda, y N muestra la de cada camión. Necesita el daño por choques. No en Combate (tiene las suyas), en línea ni con la física de MTM1. Desde la próxima carrera"
  },
  {
   "tag": "Save keeps the whole replay as a .rpl file with OpenMTM2's extra detail, which Community Patch 3 plays as well. Save to classic MTM2 keeps only the last 2240 records, as much as Monster Truck Madness 2 itself plays back. Options, Instant Replay opens a saved one, the game's included.",
@@ -6752,8 +6692,8 @@
   "text": "El camión de la carrera guardada no está instalado."
  },
  {
-  "tag": "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race",
-  "text": "Los golpes fuertes, los malos aterrizajes y los vuelcos desgastan las ruedas y abollan la carrocería; una rueda gastada o un choque violento arranca una, uno enorme un eje entero. El camión sigue cojeando hasta que vuelven a su sitio, o pulsa X para el equipo de boxes (dos segundos quieto; también arregla la carrocería). La línea Ruedas del marcador muestra lo que queda antes de perder una rueda, y N muestra la de cada camión. Necesita Daños por choque. No en Combate (tiene las suyas), en una partida de red clásica ni con la física de MTM1. Las salas en línea corren con el ajuste del anfitrión. Desde la próxima carrera"
+  "tag": "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (standing still for that same time; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race",
+  "text": "Los golpes fuertes, los malos aterrizajes y los vuelcos desgastan las ruedas y abollan la carrocería; una rueda gastada o un choque violento arranca una, uno enorme un eje entero. El camión sigue cojeando hasta que vuelven a su sitio, o pulsa X para el equipo de boxes (ese mismo tiempo quieto; también arregla la carrocería). La línea Ruedas del marcador muestra lo que queda antes de perder una rueda, y N muestra la de cada camión. Necesita Daños por choque. No en Combate (tiene las suyas), en una partida de red clásica ni con la física de MTM1. Las salas en línea corren con el ajuste del anfitrión. Desde la próxima carrera"
  },
  {
   "tag": "The race could not be loaded: <<1>>",
@@ -7296,6 +7236,18 @@
   "text": "No hay otros jugadores en esta carrera."
  },
  {
+  "tag": "Combine roof lights",
+  "text": "Combinar las luces del techo"
+ },
+ {
+  "tag": "Use one shared light and ray at the center of each roof lamp bank instead of one for every lamp. This can improve ray-tracing performance, but shadows and narrow light patterns are less accurate. All roof sliders still apply. Individual lenses, headlights and beacons stay separate. From the next race",
+  "text": "Usa una sola luz y un solo rayo en el centro de cada barra de luces del techo, en lugar de uno por lámpara. Puede mejorar el rendimiento del trazado de rayos, pero las sombras y los haces estrechos son menos precisos. Todos los controles de las luces del techo siguen valiendo. Las lentes, los faros y las balizas siguen aparte. Desde la próxima carrera"
+ },
+ {
+  "tag": "Minimap",
+  "text": "Minimapa"
+ },
+ {
   "tag": "Course map",
   "text": "Mapa del recorrido"
  },
@@ -7560,14 +7512,6 @@
   "text": "CP4"
  },
  {
-  "tag": "3D cockpit",
-  "text": "Cabina 3D"
- },
- {
-  "tag": "Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race",
-  "text": "La cabina 3D de Community Patch 4 en la vista de cabina, si la instalación tiene su cockpit.pod: una cabina modelada con agujas, volante y palanca que se mueven, luces de marcha y un espejo retrovisor. Un camión la tiene si su TRK nombra una cabina o si su tablero es powerbig o richford; los demás conservan la cabina 2D. Desde la próxima carrera"
- },
- {
   "tag": "Smooth cockpit look",
   "text": "Mirada suave en la cabina"
  },
@@ -7636,6 +7580,14 @@
   "text": "La luz exterior de la beta 0.53 de Community Patch 4: con Texturas suavizadas, mientras la cámara está dentro de un gran edificio techado (500 pies o más de lado, con el techo cubriendo el 70% de él), el edificio no proyecta sombra del sol, así que los camiones y el suelo bajo él se iluminan como al aire libre. El edificio se sigue dibujando. Desde la próxima carrera"
  },
  {
+  "tag": "Vegetation shadows",
+  "text": "Sombras de la vegetación"
+ },
+ {
+  "tag": "Trees and grass cast the sun's shadow: a track's Community Patch 4 vegetation and the trees of 4x4 Evolution tracks. Off, they are drawn without shadows. With Ray-traced sun shadows, the switch on the Ray tracing page counts instead. From the next race",
+  "text": "Los árboles y la hierba proyectan la sombra del sol: la vegetación de Community Patch 4 de una pista y los árboles de las pistas de 4x4 Evolution. Desactivado, se dibujan sin sombras. Con Sombras del sol con trazado de rayos cuenta en su lugar el interruptor de la página Trazado de rayos. Desde la próxima carrera"
+ },
+ {
   "tag": "Picture size",
   "text": "Tamaño de la imagen"
  },
@@ -7648,20 +7600,12 @@
   "text": "Haz clic para copiar estas cifras"
  },
  {
-  "tag": "Auto uses MSAA, and FXAA where Lens effects is on, which is where MSAA costs most. Off draws each point once and is the fastest. MSAA is the hardware way: four samples a point, two when the picture is very large. FXAA, SMAA and TAA are passes over the picture. FXAA is the cheapest, SMAA keeps edges sharper, and TAA also steadies shimmer. A headset keeps its own sampling. Takes effect from the next race.",
-  "text": "Automático usa MSAA, y FXAA cuando los efectos de lente están activados, que es donde MSAA cuesta más. Desactivado dibuja cada punto una vez y es lo más rápido. MSAA es el método del hardware: cuatro muestras por punto, dos cuando la imagen es muy grande. FXAA, SMAA y TAA son pasadas sobre la imagen. FXAA es la más liviana, SMAA mantiene los bordes más nítidos y TAA además reduce el parpadeo. Un visor de VR usa su propio muestreo. Se aplica desde la próxima carrera."
+  "tag": "Auto uses MSAA, and FXAA where Lens effects is on, which is where MSAA costs most. Off draws each point once and is the fastest. MSAA is the hardware way: four samples a point, two when the picture is very large. FXAA, SMAA and TAA are passes over the picture. FXAA is the cheapest, SMAA keeps edges sharper, and TAA also steadies shimmer. On a Mac, SMAA takes MSAA's place while ray tracing is on. A headset keeps its own sampling. Takes effect from the next race.",
+  "text": "Automático usa MSAA, y FXAA cuando los efectos de lente están activados, que es donde MSAA cuesta más. Desactivado dibuja cada punto una vez y es lo más rápido. MSAA es el método del hardware: cuatro muestras por punto, dos cuando la imagen es muy grande. FXAA, SMAA y TAA son pasadas sobre la imagen. FXAA es la más liviana, SMAA mantiene los bordes más nítidos y TAA además reduce el parpadeo. En una Mac, SMAA reemplaza a MSAA mientras el trazado de rayos está activado. Un visor de VR usa su propio muestreo. Se aplica desde la próxima carrera."
  },
  {
   "tag": "Puddles, snow, paint, lamps and rich dust. No smoothed ground, reflective water, volumetric weather, ground detail, natural light or lens.",
   "text": "Los charcos, la nieve, la pintura, las luces y el polvo detallado. Sin terreno suavizado, agua reflectante, clima volumétrico, detalle del suelo, luz natural ni efectos de lente."
- },
- {
-  "tag": "Skip hidden scenery",
-  "text": "Omitir el escenario oculto"
- },
- {
-  "tag": "Do not draw buildings, objects and ground that are wholly behind something else. Faster on city tracks; turn it off if scenery appears late as you come round a corner. From the next race",
-  "text": "No dibuja los edificios, objetos y terreno que están completamente detrás de otra cosa. Más rápido en pistas de ciudad; desactívalo si el escenario aparece tarde al doblar una esquina. Desde la próxima carrera"
  },
  {
   "tag": "Waterfalls",
@@ -8240,14 +8184,6 @@
   "text": "Nombre de la lista:"
  },
  {
-  "tag": "MONSTER.EXE <<1>>",
-  "text": "MONSTER.EXE <<1>>"
- },
- {
-  "tag": "MONSTER.EXE version unknown",
-  "text": "Versión de MONSTER.EXE desconocida"
- },
- {
   "tag": "MTM/default additional system POD files:",
   "text": "Archivos POD adicionales del sistema (MTM/predeterminado):"
  },
@@ -8468,6 +8404,14 @@
   "text": "Los faros, el pórtico de salida y las luces de la pista proyectan sombras: su luz sobre lo que iluminan y los haces de los camiones en el aire se cortan donde algo se interpone, y los haces se ven en una ligera bruma incluso en una noche despejada. Necesita Luces de los camiones, o un clima que encienda las luces. Desde la próxima carrera"
  },
  {
+  "tag": "Ray-traced vegetation shadows",
+  "text": "Sombras de la vegetación con trazado de rayos"
+ },
+ {
+  "tag": "Trees and grass block the rays of the ray-traced shadows, ambient occlusion and global illumination. Off, those rays pass through them, which is faster on tracks with thick vegetation; ray-traced reflections still show them. From the next race",
+  "text": "Los árboles y la hierba bloquean los rayos de las sombras, la oclusión ambiental y la iluminación global con trazado de rayos. Desactivado, esos rayos los atraviesan, lo que es más rápido en pistas con vegetación espesa; los reflejos con trazado de rayos los siguen mostrando. Desde la próxima carrera"
+ },
+ {
   "tag": "Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12.",
   "text": "El trazado de rayos necesita una tarjeta gráfica y un controlador que tracen rayos por hardware, mediante Vulkan o DirectX 12."
  },
@@ -8496,8 +8440,12 @@
   "text": "Sala oculta"
  },
  {
-  "tag": "Version <<1>>, build <<2>>",
-  "text": "Versión <<1>>, compilación <<2>>"
+  "tag": "OpenMTM2 project",
+  "text": "Proyecto OpenMTM2"
+ },
+ {
+  "tag": "<<1>> <<2>> build <<3>>",
+  "text": "<<1>> <<2>> compilación <<3>>"
  },
  {
   "tag": "Hood",
@@ -8702,5 +8650,673 @@
  {
   "tag": "The steering wheel's controls are cleared.",
   "text": "Los controles del volante se borraron."
+ },
+ {
+  "tag": "Its EXT.JSON is not right: <<1>>.",
+  "text": "Su EXT.JSON tiene un error: <<1>>."
+ },
+ {
+  "tag": "Its EXT.JSON cannot be read.",
+  "text": "No se puede leer su EXT.JSON."
+ },
+ {
+  "tag": "Its id, <<1>>, belongs to a built-in extension.",
+  "text": "Su id, <<1>>, es el de una extensión incluida en el juego."
+ },
+ {
+  "tag": "It is made for a newer version of the game.",
+  "text": "Está hecha para una versión más nueva del juego."
+ },
+ {
+  "tag": "Another copy, in <<1>>, is used instead.",
+  "text": "Se usa en su lugar otra copia, la de <<1>>."
+ },
+ {
+  "tag": "Its author did not make it for this game.",
+  "text": "Su autor no la hizo para este juego."
+ },
+ {
+  "tag": "It needs version <<1>> of the game or later.",
+  "text": "Necesita la versión <<1>> del juego o una posterior."
+ },
+ {
+  "tag": "It works up to version <<1>> of the game.",
+  "text": "Funciona hasta la versión <<1>> del juego."
+ },
+ {
+  "tag": "This version of the game cannot play racing modes from PODs yet.",
+  "text": "Esta versión del juego aún no puede jugar modos de carrera que vengan en un POD."
+ },
+ {
+  "tag": "It has no code.",
+  "text": "No tiene código."
+ },
+ {
+  "tag": "Import...",
+  "text": "Importar..."
+ },
+ {
+  "tag": "Cannot be used",
+  "text": "No se puede usar"
+ },
+ {
+  "tag": "Mutators",
+  "text": "Mutadores"
+ },
+ {
+  "tag": "Version",
+  "text": "Versión"
+ },
+ {
+  "tag": "OpenMTM2 Project",
+  "text": "OpenMTM2 Project"
+ },
+ {
+  "tag": "Source",
+  "text": "Origen"
+ },
+ {
+  "tag": "Built into the game",
+  "text": "Incluida en el juego"
+ },
+ {
+  "tag": "Its author gave no game versions",
+  "text": "Su autor no indicó versiones del juego"
+ },
+ {
+  "tag": "<<1>>: no",
+  "text": "<<1>>: no"
+ },
+ {
+  "tag": "<<1>>: <<2>> to <<3>>",
+  "text": "<<1>>: de la <<2>> a la <<3>>"
+ },
+ {
+  "tag": "<<1>>: <<2>> and later",
+  "text": "<<1>>: <<2>> y posteriores"
+ },
+ {
+  "tag": "<<1>>: up to <<2>>",
+  "text": "<<1>>: hasta la <<2>>"
+ },
+ {
+  "tag": "<<1>>: every version",
+  "text": "<<1>>: todas las versiones"
+ },
+ {
+  "tag": "Works with",
+  "text": "Funciona con"
+ },
+ {
+  "tag": "Changes",
+  "text": "Cambia"
+ },
+ {
+  "tag": "Your truck",
+  "text": "Tu camión"
+ },
+ {
+  "tag": "The computer trucks",
+  "text": "Los camiones de la computadora"
+ },
+ {
+  "tag": "Every truck",
+  "text": "Todos los camiones"
+ },
+ {
+  "tag": "Does not run beside",
+  "text": "No funciona junto a"
+ },
+ {
+  "tag": "Mutators run in single races. They are off in online rooms, tournaments, drag weekends and the demo, and a race with one is not entered in the Hall of Fame.",
+  "text": "Los mutadores funcionan en carreras individuales. Se desactivan en las salas en línea, los torneos, los fines de semana de drag y la demostración, y una carrera con uno no entra en el Salón de la Fama."
+ },
+ {
+  "tag": "Export with my settings as its defaults",
+  "text": "Exportar con mis ajustes como valores iniciales"
+ },
+ {
+  "tag": "Export...",
+  "text": "Exportar..."
+ },
+ {
+  "tag": "Its POD is part of the install: the POD manager unmounts it",
+  "text": "Su POD es parte de la instalación: se desmonta en el administrador de POD"
+ },
+ {
+  "tag": "<<1>> holds no extension. Tracks and trucks are added in the POD manager.",
+  "text": "<<1>> no contiene ninguna extensión. Las pistas y los camiones se añaden en el administrador de POD."
+ },
+ {
+  "tag": "<<1>> <<2>> is already here, from <<3>>.\n\nReplace it with version <<4>>?",
+  "text": "<<1>> <<2>> ya está aquí, desde <<3>>.\n\n¿Reemplazarla por la versión <<4>>?"
+ },
+ {
+  "tag": "tracks: <<1>>",
+  "text": "pistas: <<1>>"
+ },
+ {
+  "tag": "trucks: <<1>>",
+  "text": "camiones: <<1>>"
+ },
+ {
+  "tag": "Raced with <<1>>: not entered in the Hall of Fame.",
+  "text": "Carrera con <<1>>: no entra en el Salón de la Fama."
+ },
+ {
+  "tag": "<<1>> could not start: <<2>>",
+  "text": "<<1>> no pudo iniciarse: <<2>>"
+ },
+ {
+  "tag": "<<1>> was turned off for this race: <<2>>",
+  "text": "<<1>> se desactivó en esta carrera: <<2>>"
+ },
+ {
+  "tag": "Its MAIN.JS is too large.",
+  "text": "Su MAIN.JS es demasiado grande."
+ },
+ {
+  "tag": "Add extensions from POD files",
+  "text": "Añade extensiones desde archivos POD"
+ },
+ {
+  "tag": "Take its POD out of the list: the file stays where it is",
+  "text": "Quita su POD de la lista: el archivo queda donde está"
+ },
+ {
+  "tag": "Remove <<1>>? Its archive, <<2>>, is taken out of the list. The file stays where it is.",
+  "text": "¿Quitar <<1>>? Su archivo, <<2>>, se quita de la lista. El archivo queda donde está."
+ },
+ {
+  "tag": "The archive also holds these, which go with it: <<1>>.",
+  "text": "El archivo también contiene lo siguiente, que se quita con él: <<1>>."
+ },
+ {
+  "tag": "Category",
+  "text": "Categoría"
+ },
+ {
+  "tag": "Racing mode",
+  "text": "Modo de carrera"
+ },
+ {
+  "tag": "Mutator",
+  "text": "Mutador"
+ },
+ {
+  "tag": "Enable",
+  "text": "Activar"
+ },
+ {
+  "tag": "Disable",
+  "text": "Desactivar"
+ },
+ {
+  "tag": "Circuit",
+  "text": "Circuito"
+ },
+ {
+  "tag": "Rally",
+  "text": "Rally"
+ },
+ {
+  "tag": "Rumble",
+  "text": "Rumble"
+ },
+ {
+  "tag": "Drag",
+  "text": "Arrancones"
+ },
+ {
+  "tag": "Format version",
+  "text": "Versión del formato"
+ },
+ {
+  "tag": "Made with",
+  "text": "Hecho con"
+ },
+ {
+  "tag": "Tool version",
+  "text": "Versión de la herramienta"
+ },
+ {
+  "tag": "Built",
+  "text": "Creado"
+ },
+ {
+  "tag": "World size",
+  "text": "Tamaño del mundo"
+ },
+ {
+  "tag": "Terrain grid",
+  "text": "Malla del terreno"
+ },
+ {
+  "tag": "Terrain heights",
+  "text": "Alturas del terreno"
+ },
+ {
+  "tag": "Height map",
+  "text": "Mapa de alturas"
+ },
+ {
+  "tag": "Height steps per foot",
+  "text": "Pasos de altura por pie"
+ },
+ {
+  "tag": "Lowest height",
+  "text": "Altura mínima"
+ },
+ {
+  "tag": "Fog volumes",
+  "text": "Volúmenes de niebla"
+ },
+ {
+  "tag": "Vegetation",
+  "text": "Vegetación"
+ },
+ {
+  "tag": "Trees",
+  "text": "Árboles"
+ },
+ {
+  "tag": "Grass clumps",
+  "text": "Matas de hierba"
+ },
+ {
+  "tag": "HD textures",
+  "text": "Texturas HD"
+ },
+ {
+  "tag": "Plays on older versions",
+  "text": "Funciona en versiones anteriores"
+ },
+ {
+  "tag": "Race rules",
+  "text": "Reglas de carrera"
+ },
+ {
+  "tag": "Small picture",
+  "text": "Imagen pequeña"
+ },
+ {
+  "tag": "Large picture",
+  "text": "Imagen grande"
+ },
+ {
+  "tag": "Logo",
+  "text": "Logo"
+ },
+ {
+  "tag": "No",
+  "text": "No"
+ },
+ {
+  "tag": "Ambient sound",
+  "text": "Sonido ambiental"
+ },
+ {
+  "tag": "The game's own menus, or OpenMTM2's",
+  "text": "Los menús propios del juego o los de OpenMTM2"
+ },
+ {
+  "tag": "The classic menus need the UI.POD of Monster Truck Madness 2, its official patches or its trial. The mounted archives have no such art",
+  "text": "Los menús clásicos necesitan el UI.POD de Monster Truck Madness 2, de sus parches oficiales o de su demo. Los archivos montados no tienen esas imágenes"
+ },
+ {
+  "tag": "Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it. Drag a row to move it.",
+  "text": "Archivos montados, el primero montado primero: entre los archivos de un mismo juego, cada archivo interno se toma del primero que lo tenga. Arrastra una fila para moverla."
+ },
+ {
+  "tag": "No track matches.",
+  "text": "Ninguna pista coincide."
+ },
+ {
+  "tag": "Track version file (.TXV)",
+  "text": "Archivo de versión de la pista (.TXV)"
+ },
+ {
+  "tag": "TXV6 Sky and fog settings",
+  "text": "Ajustes de cielo y niebla TXV6"
+ },
+ {
+  "tag": "Track sky colors",
+  "text": "Colores de cielo de la pista"
+ },
+ {
+  "tag": "Track sky image",
+  "text": "Imagen de cielo de la pista"
+ },
+ {
+  "tag": "Track fog",
+  "text": "Niebla de la pista"
+ },
+ {
+  "tag": "The colors a version 6 track's .TXV gives its sky (skyTopColor, skyBottomColor), in Clear weather. Off, the level's own sky is drawn, or the weather's with Realistic sky. From the next race",
+  "text": "Los colores que el .TXV de una pista de versión 6 da a su cielo (skyTopColor, skyBottomColor), con clima Despejado. Desactivado, se dibuja el cielo propio del nivel, o el del clima con Cielo realista. Desde la próxima carrera"
+ },
+ {
+  "tag": "The picture a version 6 track's .TXV puts round the horizon (skyImage), in Clear weather. From the next race",
+  "text": "La imagen que el .TXV de una pista de versión 6 pone alrededor del horizonte (skyImage), con clima Despejado. Desde la próxima carrera"
+ },
+ {
+  "tag": "The color and distances a version 6 track's .TXV gives the haze (fogColor, fogStartFt, fogEndFt), in Clear weather. Off, the haze is a clear day's. From the next race",
+  "text": "El color y las distancias que el .TXV de una pista de versión 6 da a la bruma (fogColor, fogStartFt, fogEndFt), con clima Despejado. Desactivado, la bruma es la de un día despejado. Desde la próxima carrera"
+ },
+ {
+  "tag": "Community Patch 3's AI Speed: how fast the computer trucks drive, from 50 to 130 percent; 100 is the standard. A tournament keeps the value it started with, and a track the one set for it in Computer Opponents",
+  "text": "La velocidad de la IA del Community Patch 3: qué tan rápido manejan los camiones de la computadora, de 50 a 130 por ciento; 100 es lo estándar. Un torneo conserva el valor con que empezó, y una pista el que se le dio en Oponentes (Bots)"
+ },
+ {
+  "tag": "AI Speed in drag races",
+  "text": "Velocidad de la IA en carreras de aceleración"
+ },
+ {
+  "tag": "The same for drag races. It follows AI Speed until it is changed",
+  "text": "Lo mismo para las carreras de aceleración. Sigue a Velocidad de la IA hasta que se cambia"
+ },
+ {
+  "tag": "AI Speed in Summit Rumbles",
+  "text": "Velocidad de la IA en Summit Rumble"
+ },
+ {
+  "tag": "The same for Summit Rumbles. It follows AI Speed until it is changed",
+  "text": "Lo mismo para Summit Rumble. Sigue a Velocidad de la IA hasta que se cambia"
+ },
+ {
+  "tag": "AI Speed on this track",
+  "text": "Velocidad de la IA en esta pista"
+ },
+ {
+  "tag": "How fast the computer trucks drive on this track. Once moved it is remembered for the track; the other tracks keep the one in Options, Game",
+  "text": "Qué tan rápido manejan los camiones de la computadora en esta pista. Una vez movida, se recuerda para la pista; las demás conservan la de Opciones, Juego"
+ },
+ {
+  "tag": "Hide",
+  "text": "Ocultar"
+ },
+ {
+  "tag": "Hide this bar (H); H shows it again",
+  "text": "Oculta esta barra (H); H la muestra de nuevo"
+ },
+ {
+  "tag": "Press H to show the controls",
+  "text": "Presiona H para mostrar los controles"
+ },
+ {
+  "tag": "Accurate hit spin",
+  "text": "Giro exacto al golpear"
+ },
+ {
+  "tag": "Community Patch 4 beta 0.56: a prop the truck hits off its center spins, and moves less for it; a prop whose model gives its own center of gravity turns about that. Under the OpenMTM2 and CommPatch4 physics, but not with Classic boxes under CommPatch4. The host decides online. From the next race",
+  "text": "Beta 0.56 de Community Patch 4: un objeto que el camión golpea fuera de su centro gira, y por eso se desplaza menos; si su modelo indica su propio centro de gravedad, gira en torno a él. Con la física de OpenMTM2 y de CommPatch4, pero no con Cajas clásicas en CommPatch4. En línea decide el anfitrión. Desde la próxima carrera"
+ },
+ {
+  "tag": "Looking on mtm2.com...",
+  "text": "Buscando en mtm2.com..."
+ },
+ {
+  "tag": "<<1>> - may be a different version",
+  "text": "<<1>> - puede ser otra versión"
+ },
+ {
+  "tag": "Not on mtm2.com",
+  "text": "No está en mtm2.com"
+ },
+ {
+  "tag": "Can't reach mtm2.com from here",
+  "text": "No se puede acceder a mtm2.com desde aquí"
+ },
+ {
+  "tag": "You have a different file with that name - use the POD manager",
+  "text": "Tienes otro archivo con ese nombre: usa el Administrador de PODs"
+ },
+ {
+  "tag": "Queued",
+  "text": "En cola"
+ },
+ {
+  "tag": "Downloading <<1>>%",
+  "text": "Descargando <<1>>%"
+ },
+ {
+  "tag": "Installing",
+  "text": "Instalando"
+ },
+ {
+  "tag": "You don't have",
+  "text": "No tienes"
+ },
+ {
+  "tag": "You don't have: <<1>>",
+  "text": "No tienes: <<1>>"
+ },
+ {
+  "tag": "Get them",
+  "text": "Obtener"
+ },
+ {
+  "tag": "Open mtm2.com",
+  "text": "Abrir mtm2.com"
+ },
+ {
+  "tag": "Retry",
+  "text": "Reintentar"
+ },
+ {
+  "tag": "Switch on",
+  "text": "Activar"
+ },
+ {
+  "tag": "You have it, but it is switched off",
+  "text": "Lo tienes, pero está desactivado"
+ },
+ {
+  "tag": "Checking the download",
+  "text": "Comprobando la descarga"
+ },
+ {
+  "tag": "Download",
+  "text": "Descargar"
+ },
+ {
+  "tag": "Open on mtm2.com",
+  "text": "Abrir en mtm2.com"
+ },
+ {
+  "tag": "Everybody runs one pass at the same time, alone, in the lane they like. The elapsed times are the seeding for the bracket.",
+  "text": "Todos corren una pasada a la vez, cada uno solo y en el carril que prefiera. Los tiempos definen el orden de las eliminatorias."
+ },
+ {
+  "tag": "Leave the room? You are then out of the drag weekend.",
+  "text": "¿Salir de la sala? Quedarás fuera del fin de semana de aceleración."
+ },
+ {
+  "tag": "End weekend",
+  "text": "Terminar el fin de semana"
+ },
+ {
+  "tag": "End the drag weekend for everyone?",
+  "text": "¿Terminar el fin de semana de aceleración para todos?"
+ },
+ {
+  "tag": "On the strip: <<1>>",
+  "text": "En la pista: <<1>>"
+ },
+ {
+  "tag": "You race <<1>>.",
+  "text": "Corres contra <<1>>."
+ },
+ {
+  "tag": "Your lane: <<1>>.",
+  "text": "Tu carril: <<1>>."
+ },
+ {
+  "tag": "Your rival picks the lane.",
+  "text": "Tu rival elige el carril."
+ },
+ {
+  "tag": "Your best pass: <<1>> s.",
+  "text": "Tu mejor pasada: <<1>> s."
+ },
+ {
+  "tag": "Not ready: <<1>>.",
+  "text": "Faltan por estar listos: <<1>>."
+ },
+ {
+  "tag": "Start: left lane",
+  "text": "Empezar: carril izquierdo"
+ },
+ {
+  "tag": "Start: right lane",
+  "text": "Empezar: carril derecho"
+ },
+ {
+  "tag": "Start the round",
+  "text": "Empezar la ronda"
+ },
+ {
+  "tag": "Ready: left lane",
+  "text": "Listo: carril izquierdo"
+ },
+ {
+  "tag": "Ready: right lane",
+  "text": "Listo: carril derecho"
+ },
+ {
+  "tag": "Watch nothing",
+  "text": "No mirar nada"
+ },
+ {
+  "tag": "Watch <<1>> against <<2>>",
+  "text": "Mirar a <<1>> contra <<2>>"
+ },
+ {
+  "tag": "people only",
+  "text": "solo personas"
+ },
+ {
+  "tag": "A drag weekend needs a drag strip.",
+  "text": "Un fin de semana de aceleración necesita una pista de aceleración."
+ },
+ {
+  "tag": "A drag weekend needs two trucks at least: wait for players or add computer trucks.",
+  "text": "Un fin de semana de aceleración necesita al menos dos camiones: espera a más jugadores o agrega camiones de la computadora."
+ },
+ {
+  "tag": "Global illumination",
+  "text": "Iluminación global"
+ },
+ {
+  "tag": "Original uses the existing renderer. V2 filters bounced light across surfaces and frames. Higher settings trace more rays. Takes effect next race.",
+  "text": "Original usa el método de siempre. V2 filtra la luz rebotada entre superficies y cuadros. Los niveles más altos trazan más rayos. Se aplica desde la próxima carrera."
+ },
+ {
+  "tag": "Time & Weather",
+  "text": "Hora y clima"
+ },
+ {
+  "tag": "Time of day",
+  "text": "Hora del día"
+ },
+ {
+  "tag": "Day",
+  "text": "Día"
+ },
+ {
+  "tag": "Custom...",
+  "text": "Personalizar..."
+ },
+ {
+  "tag": "Extension Action",
+  "text": "Acción de extensión"
+ },
+ {
+  "tag": "<<1>> could not place more trucks: <<2>>",
+  "text": "<<1>> no pudo ubicar más camiones: <<2>>"
+ },
+ {
+  "tag": "Extension Action (E) is for imported extensions: it does what the extension says, such as nitrous while it is held.",
+  "text": "Acción de extensión (E) es para las extensiones importadas: hace lo que la extensión indica, como óxido nitroso mientras se mantiene pulsada."
+ },
+ {
+  "tag": "Custom... at the end of the weather list picks the weather and the time of day apart, such as rain at night.",
+  "text": "Personalizar... al final de la lista del clima elige el clima y la hora del día por separado, como lluvia de noche."
+ },
+ {
+  "tag": "17th",
+  "text": "17.º"
+ },
+ {
+  "tag": "18th",
+  "text": "18.º"
+ },
+ {
+  "tag": "19th",
+  "text": "19.º"
+ },
+ {
+  "tag": "20th",
+  "text": "20.º"
+ },
+ {
+  "tag": "21st",
+  "text": "21.º"
+ },
+ {
+  "tag": "22nd",
+  "text": "22.º"
+ },
+ {
+  "tag": "23rd",
+  "text": "23.º"
+ },
+ {
+  "tag": "24th",
+  "text": "24.º"
+ },
+ {
+  "tag": "25th",
+  "text": "25.º"
+ },
+ {
+  "tag": "26th",
+  "text": "26.º"
+ },
+ {
+  "tag": "27th",
+  "text": "27.º"
+ },
+ {
+  "tag": "28th",
+  "text": "28.º"
+ },
+ {
+  "tag": "29th",
+  "text": "29.º"
+ },
+ {
+  "tag": "30th",
+  "text": "30.º"
+ },
+ {
+  "tag": "31st",
+  "text": "31.º"
+ },
+ {
+  "tag": "32nd",
+  "text": "32.º"
+ },
+ {
+  "tag": "Settings for",
+  "text": "Ajustes para"
+ },
+ {
+  "tag": "All trucks",
+  "text": "Todos los camiones"
+ },
+ {
+  "tag": "Use the setting for all trucks",
+  "text": "Usar el ajuste de todos los camiones"
  }
 ]

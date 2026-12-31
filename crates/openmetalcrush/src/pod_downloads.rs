@@ -32,13 +32,25 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 /// How long a kept catalog is trusted (CP4: "mtm2.com was asked recently - try again in a few minutes").
 pub const RECHECK: Duration = Duration::from_secs(5 * 60);
 /// Where a replaced POD is kept, inside the game folder (CP4's).
 pub const BACKUP_FOLDER: &str = "PodBackup";
+
+/// What a request that could not reach mtm2.com says, and an install that was cancelled.
+pub const UNREACHABLE: &str = "Can't reach mtm2.com - check your connection";
+pub const CANCELLED: &str = "cancelled";
+
+/// Held while an install, or the lobby (`lobby_missing`), writes archives, `pod.ini` or the installed list: the POD
+/// manager and the lobby each have a service of their own.
+pub fn write_lock() -> MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 enum Job {
     Catalog(Kind, bool),
@@ -50,19 +62,22 @@ pub struct PodDownloads {
     jobs: Sender<Job>,
     thumbs: Sender<String>,
     events: Receiver<Mtm2Event>,
-    installed: Arc<Mutex<HashMap<(Kind, i64), String>>>,
+    /// Where the installed list is kept.
+    dir: PathBuf,
+    /// Stop the download under way.
+    cancel: Arc<AtomicBool>,
 }
 
 impl PodDownloads {
     /// The two threads, over `dir` (OMC's settings folder).
     pub fn start(dir: PathBuf) -> PodDownloads {
         let dir = dir.join("podmgr");
-        let installed = Arc::new(Mutex::new(read_installed(&dir)));
+        let cancel = Arc::new(AtomicBool::new(false));
         let (jobs, job_rx) = unbounded::<Job>();
         let (thumbs, thumb_rx) = unbounded::<String>();
         let (tx, events) = unbounded::<Mtm2Event>();
         {
-            let (dir, tx, installed) = (dir.clone(), tx.clone(), installed.clone());
+            let (dir, tx, cancel) = (dir.clone(), tx.clone(), cancel.clone());
             let _ = std::thread::Builder::new().name("omc-mtm2".into()).spawn(move || {
                 let agent = agent();
                 for job in job_rx {
@@ -72,12 +87,9 @@ impl PodDownloads {
                         }
                         Job::Install(item, root) => {
                             let (kind, id) = (item.kind.unwrap_or(Kind::Track), item.id);
-                            let event = match install(&agent, &item, Path::new(&root), &tx) {
+                            let event = match install(&agent, &item, Path::new(&root), &tx, &cancel) {
                                 Ok(pods) => {
-                                    if let Ok(mut m) = installed.lock() {
-                                        m.insert((kind, id), item.sha256.clone());
-                                        let _ = write_installed(&dir, &m, &item, &pods);
-                                    }
+                                    let _ = write_installed(&dir, &item, &pods);
                                     // mtm2.com's download count, as CP4 keeps it; its answer is not needed.
                                     count_install(&agent, &dir, &item);
                                     Mtm2Event::Installed { kind, id, sha256: item.sha256.clone(), pods }
@@ -103,7 +115,7 @@ impl PodDownloads {
                 }
             });
         }
-        PodDownloads { jobs, thumbs, events, installed }
+        PodDownloads { jobs, thumbs, events, dir, cancel }
     }
 }
 
@@ -112,7 +124,11 @@ impl Mtm2Host for PodDownloads {
         let _ = self.jobs.send(Job::Catalog(kind, force));
     }
     fn install(&mut self, item: CatalogItem, root: String) {
+        self.cancel.store(false, Ordering::Relaxed);
         let _ = self.jobs.send(Job::Install(Box::new(item), root));
+    }
+    fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
     fn thumb(&mut self, url: &str) {
         let _ = self.thumbs.send(url.to_string());
@@ -121,7 +137,7 @@ impl Mtm2Host for PodDownloads {
         self.events.try_iter().collect()
     }
     fn installed(&self) -> HashMap<(Kind, i64), String> {
-        self.installed.lock().map(|m| m.clone()).unwrap_or_default()
+        read_installed(&self.dir)
     }
 }
 
@@ -187,7 +203,7 @@ fn get_text(agent: &ureq::Agent, url: &str, limit: u64) -> Result<String, String
 fn unreachable(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(code) => format!("mtm2.com answered {code}"),
-        _ => "Can't reach mtm2.com - check your connection".into(),
+        _ => UNREACHABLE.into(),
     }
 }
 
@@ -249,7 +265,7 @@ fn load_catalog(agent: &ureq::Agent, dir: &Path, kind: Kind, force: bool) -> Mtm
 }
 
 /// Download `item`, check it against the catalog, write its PODs and add them to `pod.ini`. Returns the PODs.
-fn install(agent: &ureq::Agent, item: &CatalogItem, root: &Path, tx: &Sender<Mtm2Event>) -> Result<Vec<String>, String> {
+fn install(agent: &ureq::Agent, item: &CatalogItem, root: &Path, tx: &Sender<Mtm2Event>, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     let (kind, id) = (item.kind.unwrap_or(Kind::Track), item.id);
     if !root.is_dir() {
         return Err("The game folder could not be found.".into());
@@ -264,6 +280,9 @@ fn install(agent: &ureq::Agent, item: &CatalogItem, root: &Path, tx: &Sender<Mtm
         let n = reader.read(&mut chunk).map_err(|_| "The download failed - try again.".to_string())?;
         if n == 0 {
             break;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
         }
         bytes.extend_from_slice(&chunk[..n]);
         if last.elapsed() > Duration::from_millis(100) {
@@ -290,6 +309,10 @@ fn install(agent: &ureq::Agent, item: &CatalogItem, root: &Path, tx: &Sender<Mtm
             return Err(format!("{} in this download is damaged or not a .POD file.", pod.name));
         }
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    let _writing = write_lock();
     let folder = root.join(DOWNLOAD_FOLDER);
     std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create the folder for {}: {e}", DOWNLOAD_FOLDER))?;
     for pod in &pods {
@@ -324,15 +347,10 @@ fn read_installed(dir: &Path) -> HashMap<(Kind, i64), String> {
         .collect()
 }
 
-fn write_installed(dir: &Path, all: &HashMap<(Kind, i64), String>, item: &CatalogItem, pods: &[String]) -> std::io::Result<()> {
-    let before: Map<String, Value> = std::fs::read_to_string(dir.join("installed.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let mut out = Map::new();
-    for ((kind, id), sha) in all {
-        let key = format!("{}:{id}", kind.as_str());
-        let mut v = before.get(&key).cloned().unwrap_or_else(|| json!({}));
-        v["sha256"] = json!(sha);
-        out.insert(key, v);
-    }
+/// `item` added to the installed list as it is on disk now (another service may have added to it).
+fn write_installed(dir: &Path, item: &CatalogItem, pods: &[String]) -> std::io::Result<()> {
+    let _writing = write_lock();
+    let mut out: Map<String, Value> = std::fs::read_to_string(dir.join("installed.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let key = format!("{}:{}", item.kind.map_or("track", Kind::as_str), item.id);
     out.insert(key, json!({ "sha256": item.sha256, "pods": pods, "name": item.name }));
     write_atomic(&dir.join("installed.json"), serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default().as_bytes())
@@ -392,10 +410,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let item = CatalogItem { id: 7, kind: Some(Kind::Truck), sha256: "ab".repeat(32), name: "T".into(), ..Default::default() };
-        let mut all = HashMap::new();
-        all.insert((Kind::Truck, 7), item.sha256.clone());
-        write_installed(&dir, &all, &item, &["T.POD".into()]).unwrap();
-        assert_eq!(read_installed(&dir).get(&(Kind::Truck, 7)), Some(&item.sha256));
+        write_installed(&dir, &item, &["T.POD".into()]).unwrap();
+        write_installed(&dir, &CatalogItem { id: 8, ..item.clone() }, &["U.POD".into()]).unwrap();
+        let read = read_installed(&dir);
+        assert_eq!((read.len(), read.get(&(Kind::Truck, 7))), (2, Some(&item.sha256)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -414,7 +432,7 @@ mod tests {
         let Mtm2Event::Catalog { catalog, .. } = load_catalog(&a, &dir, Kind::Truck, true) else { panic!("no catalog") };
         let item = catalog.items.iter().filter(|i| i.format == "zip" && install_verdict(i, SUPPORTED_MINBUILD).is_ok()).min_by_key(|i| i.size).unwrap().clone();
         let (tx, _rx) = unbounded();
-        let pods = install(&a, &item, &root, &tx).unwrap();
+        let pods = install(&a, &item, &root, &tx, &AtomicBool::new(false)).unwrap();
         let ini = std::fs::read_to_string(root.join("POD.INI")).unwrap();
         let entries = read_pod_ini(&ini);
         assert_eq!(entries[0], "GAME.POD");

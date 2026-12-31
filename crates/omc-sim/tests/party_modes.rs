@@ -33,7 +33,7 @@ fn session(mut init: SessionInit, payload: Value, keep: &[usize], authority: Opt
     }
     init.extension = Some(payload);
     if let Some(a) = authority {
-        init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(a.into()) });
+        init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(a.into()), pass: false });
     }
     Session::new(init).expect("a party mode's session")
 }

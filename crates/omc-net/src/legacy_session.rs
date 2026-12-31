@@ -841,6 +841,8 @@ impl LegacySession {
                     self.notice("trackVersion", text, None);
                 }
                 self.players[who].track_crc = Some(crc);
+                // A player who lacked the track has installed it since.
+                self.players[who].missing_track = false;
             }
             Packet::Laps { laps } => self.game.laps = laps,
             Packet::Weather { weather } => self.game.weather = weather,
@@ -1065,6 +1067,18 @@ impl LegacySession {
         self.changed();
         Ok(())
     }
+    /// Archives changed: a guest looks for the host's track again and says when it has it now, 0x25 (`recheckTrack`).
+    pub fn recheck_track(&mut self) {
+        let (Some(track), Some(host)) = (self.game.track.clone(), self.host_id) else { return };
+        if self.is_host() || self.game.crc.is_some() || !(self.has_track)(&track.sit) {
+            return;
+        }
+        if let Some(crc) = (self.track_crc)(&track.sit) {
+            self.game.crc = Some(crc);
+            self.send(Some(host), Packet::Checksum { sit: track.sit, name: track.name, crc });
+            self.changed();
+        }
+    }
     /// `setLaps(laps)`.
     pub fn set_laps(&mut self, laps: i16) -> Result<(), String> {
         self.require_host()?;
@@ -1076,6 +1090,8 @@ impl LegacySession {
     /// `setWeather(weather)`: -1 for Random.
     pub fn set_weather(&mut self, weather: i32) -> Result<(), String> {
         self.require_host()?;
+        // The game has a number for each weather and each time of day, not for both at once: the weather goes.
+        let weather = crate::room_session::sent_weather(weather);
         self.game.weather = weather;
         self.send(None, Packet::Weather { weather });
         self.changed();

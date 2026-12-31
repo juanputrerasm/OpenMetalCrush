@@ -46,6 +46,8 @@ pub struct CrushMesh {
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
     pub uvs: Vec<f32>,
+    /// Where each vertex is once the car is crushed, of a model that says so (`model_crush`); else empty.
+    pub crushed: Vec<f32>,
     pub indices: Vec<u32>,
 }
 
@@ -101,6 +103,12 @@ fn split(mesh: &CrushMesh, edge: f64) -> CrushMesh {
                         let t = (m.uvs[i * 2 + k] + m.uvs[j * 2 + k]) / 2.0;
                         m.uvs.push(t);
                     }
+                    if !m.crushed.is_empty() {
+                        for k in 0..3 {
+                            let c = ((m.crushed[i * 3 + k] as f64 + m.crushed[j * 3 + k] as f64) / 2.0) as f32;
+                            m.crushed.push(c);
+                        }
+                    }
                     (m.positions.len() / 3 - 1) as u32
                 })
             };
@@ -140,8 +148,13 @@ pub fn refine_meshes(meshes: &[CrushMesh], edge: f64) -> Vec<CrushMesh> {
 
 /// A car's parts (each a list of meshes) split as finely as `cars` cars on the track allow (`refineCar`).
 pub fn refine_car(parts: &[Vec<CrushMesh>], cars: usize) -> Vec<Vec<CrushMesh>> {
+    refine_car_to(parts, cars, EDGE)
+}
+
+/// `refine_car` with the longest edge to begin at.
+pub fn refine_car_to(parts: &[Vec<CrushMesh>], cars: usize, edge: f64) -> Vec<Vec<CrushMesh>> {
     let most = MOST_TRIANGLES.min(ALL_TRIANGLES / cars.max(1) as f64);
-    let mut edge = EDGE;
+    let mut edge = edge;
     loop {
         let out: Vec<Vec<CrushMesh>> = parts.iter().map(|m| refine_meshes(m, edge)).collect();
         let triangles: usize = out.iter().flatten().map(|m| m.indices.len() / 3).sum();
@@ -282,15 +295,51 @@ struct Place {
     out: [f64; 2],
 }
 
-/// A mesh's own vertices, which place each is, and which of the faces' directions at it.
+/// A mesh's own vertices, and which place each is.
 #[derive(Clone)]
 struct Dented {
     first: Vec<f32>,
-    first_normals: Vec<f32>,
     place: Vec<u32>,
+    turn: NormalTurner,
+}
+
+/// A mesh whose vertices are about to move, by the place each is at (vertices at one place move together): `turn` after
+/// they have rewrites its normals, each turned as the faces round it turned (`normalTurner`). Where nothing moved it is
+/// the model's own.
+#[derive(Clone)]
+pub(crate) struct NormalTurner {
+    first: Vec<f32>,
+    /// Which of the faces' directions at its place each vertex has, and how many there are.
     facing: Vec<u32>,
     facings: usize,
     flat: Vec<[f64; 3]>,
+}
+
+impl NormalTurner {
+    pub(crate) fn new(mesh: &CrushMesh, place: &[u32]) -> NormalTurner {
+        let mut facings: HashMap<(u32, [i64; 3]), u32> = HashMap::new();
+        let facing: Vec<u32> = place
+            .iter()
+            .zip(mesh.normals.as_chunks::<3>().0)
+            .map(|(&at, m)| {
+                let next = facings.len() as u32;
+                *facings.entry((at, m.map(|v| (v as f64 * 32.0 + 0.5).floor() as i64))).or_insert(next)
+            })
+            .collect();
+        let flat = face_normals(&mesh.positions, &mesh.indices, &facing, facings.len());
+        NormalTurner { first: mesh.normals.clone(), facing, facings: facings.len(), flat }
+    }
+
+    pub(crate) fn turn(&self, mesh: &mut CrushMesh) {
+        let now = face_normals(&mesh.positions, &mesh.indices, &self.facing, self.facings);
+        for (v, n) in mesh.normals.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let f = self.facing[v] as usize;
+            let own: [f32; 3] = std::array::from_fn(|k| self.first[v * 3 + k]);
+            let t: [f64; 3] = std::array::from_fn(|k| own[k] as f64 + now[f][k] - self.flat[f][k]);
+            let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            *n = if l > 1e-6 { t.map(|v| (v / l) as f32) } else { own };
+        }
+    }
 }
 
 fn face_normals(positions: &[f32], indices: &[u32], facing: &[u32], facings: usize) -> Vec<[f64; 3]> {
@@ -393,8 +442,7 @@ impl CarCrush {
             let mut dented = Vec::new();
             for mesh in meshes {
                 let n = mesh.positions.len() / 3;
-                let (mut place, mut facing) = (Vec::with_capacity(n), Vec::with_capacity(n));
-                let mut facings: HashMap<(u32, [i64; 3]), u32> = HashMap::new();
+                let mut place = Vec::with_capacity(n);
                 for (p, m) in mesh.positions.as_chunks::<3>().0.iter().zip(mesh.normals.as_chunks::<3>().0) {
                     let key = p.map(|v| (v as f64 * 512.0 + 0.5).floor() as i64);
                     let at = *known.entry(key).or_insert_with(|| {
@@ -405,11 +453,9 @@ impl CarCrush {
                     let o = &mut places[at as usize].out;
                     o[0] += m[0] as f64;
                     o[1] += m[2] as f64;
-                    let next = facings.len() as u32;
-                    facing.push(*facings.entry((at, m.map(|v| (v as f64 * 32.0 + 0.5).floor() as i64))).or_insert(next));
                 }
-                let flat = face_normals(&mesh.positions, &mesh.indices, &facing, facings.len());
-                dented.push(Dented { first: mesh.positions.clone(), first_normals: mesh.normals.clone(), place, facing, facings: facings.len(), flat });
+                let turn = NormalTurner::new(mesh, &place);
+                dented.push(Dented { first: mesh.positions.clone(), place, turn });
             }
             for p in &mut places {
                 let l = p.out[0].hypot(p.out[1]);
@@ -658,15 +704,7 @@ impl CarCrush {
                     let m = moved[d.place[v] as usize];
                     *p = std::array::from_fn(|k| (d.first[v * 3 + k] as f64 + m[k]) as f32);
                 }
-                let now = face_normals(&mesh.positions, &mesh.indices, &d.facing, d.facings);
-                for (v, n) in mesh.normals.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    // Turned as the faces round it turned: where nothing moved it is the model's own.
-                    let f = d.facing[v] as usize;
-                    let own: [f32; 3] = std::array::from_fn(|k| d.first_normals[v * 3 + k]);
-                    let t: [f64; 3] = std::array::from_fn(|k| own[k] as f64 + now[f][k] - d.flat[f][k]);
-                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-                    *n = if l > 1e-6 { t.map(|v| (v / l) as f32) } else { own };
-                }
+                d.turn.turn(mesh);
             }
         }
         self.cab_lost = if lost_of > 0.0 { (lost_now / lost_of).clamp(0.0, 1.0) } else { 0.0 };

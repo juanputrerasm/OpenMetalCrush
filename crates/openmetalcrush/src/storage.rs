@@ -134,6 +134,7 @@ impl Storage {
         let mut settings = read_options_file(&text)?;
         settings.mounts = current.mounts.clone();
         settings.options_window_height = current.options_window_height;
+        settings.pod_window_height = current.pod_window_height;
         Ok(settings)
     }
 

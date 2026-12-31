@@ -19,6 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # The extension modes' pure rules (game/extensions/*.js).
 omc-rules = { path = "../omc-rules" }
+# The box the imported extensions' code runs in (`imported_mutators`).
+omc-script = { path = "../omc-script" }
 base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]

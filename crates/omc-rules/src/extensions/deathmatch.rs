@@ -347,11 +347,17 @@ pub fn start_spots(spots: &[Spot], count: usize, first: Option<[f64; 3]>) -> Vec
         used.push(best);
         chosen.push(spots[best]);
     }
-    // More slots than spots: the rest stand beside the spots already taken, 30 ft over.
+    // More slots than spots: the rest stand beside the spots already taken, 30 ft over; farther, to either side, where
+    // that is on another's.
     let mut k = 0;
     while chosen.len() < count {
         let s = chosen[k % spots.len()];
-        chosen.push(Spot { pos: [s.pos[0] + 30.0 * s.heading.cos(), s.pos[1], s.pos[2] - 30.0 * s.heading.sin()], heading: s.heading });
+        let beside = |n: i32| {
+            let d = f64::from(30 * if n % 2 != 0 { -(n + 1) / 2 } else { n / 2 + 1 });
+            [s.pos[0] + d * s.heading.cos(), s.pos[1], s.pos[2] - d * s.heading.sin()]
+        };
+        let clear = (0..16).find(|&n| chosen.iter().all(|c| dist(&c.pos, &beside(n)) >= 18.0)).unwrap_or(0);
+        chosen.push(Spot { pos: beside(clear), heading: s.heading });
         k += 1;
     }
     let n = chosen.len() as f64;

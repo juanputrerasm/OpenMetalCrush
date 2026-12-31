@@ -115,6 +115,30 @@ pub struct Mtm2Rules {
     /// A small prop is shorter than this times the tire radius (11.1).
     #[serde(default)]
     pub small_prop_ratio: Option<f64>,
+    /// What the automatic gearbox leaves of a human driver's torque. None: 0.9, the retail game's; Community Patch 4
+    /// beta 0.56 hotfix 1 dropped it (1).
+    #[serde(default)]
+    pub auto_shift_torque: Option<f64>,
+    /// In Reverse, while a wheel still rolls forward, the engine gives at least its torque at this rpm (Community
+    /// Patch 4 beta 0.56 hotfix 1: 800), so the truck stops and backs up. None: the retail game's.
+    #[serde(default)]
+    pub reverse_torque_rpm: Option<f64>,
+    /// A pushed prop that stands sunk in the ground comes out of it as it travels, not at once (Community Patch 4
+    /// beta 0.56).
+    #[serde(default)]
+    pub sunk_props: Option<bool>,
+    /// Accurate Hit Spin (Community Patch 4 beta 0.56's `[Game] hitSpin`, off unless asked): a pushed prop turns as
+    /// where it was hit says, about its model's own centre of gravity when it gives one (`SimBox::mass_point`).
+    /// cp4/hit_spin.rs.
+    pub hit_spin: Option<bool>,
+    /// Loops built of flat boxes with no model hold a truck (Community Patch 4 beta 0.56's `[Collision] boxLoops`). The
+    /// host marks them when it builds the level's boxes (`cp4::box_loops::mark_box_loops`); the wheels read the marks.
+    #[serde(default)]
+    pub box_loops: Option<bool>,
+    /// The most an obstacle's edge moves a wheel out of its way in one step, either way, in tire radii (Community Patch 4
+    /// beta 0.56: 2); the host gives it to the edge tests (`EdgeContext::max_depth_radii`).
+    #[serde(default)]
+    pub edge_depth_radii: Option<f64>,
     /// Box models off their vertical centre shift the collision box (10.6); the host builds the boxes.
     #[serde(default)]
     pub off_centre_collision: Option<bool>,
@@ -201,7 +225,7 @@ const fn base_rules(
         tick_s: None, substep_s: None, susp_vel_max_ft_per_sec: None, terrain_compr_max_ft: None,
         rest_needs_contacts: None, surface_at_point: None, ai_grip: None, drag_cpu_grip: None,
         drag_cpu_steer_slew: None, sonic_tire_cf: None, sonic_straight_brake: None, sonic_curve_speed: None,
-        impulse_cap: None, bottom_prop_share: None, small_prop_ratio: None, off_centre_collision: None,
+        impulse_cap: None, bottom_prop_share: None, small_prop_ratio: None, off_centre_collision: None, auto_shift_torque: None, reverse_torque_rpm: None, sunk_props: None, hit_spin: None, box_loops: None, edge_depth_radii: None,
         collision_mode: None, triangles: None,
     }
 }

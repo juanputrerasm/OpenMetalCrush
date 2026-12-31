@@ -64,12 +64,106 @@ fn thousands(n: i64) -> String {
     }
 }
 
-/// `trackInfoRows`: what the Races screen shows of a track that has no preview picture, `(label, value)` rows, the
+/// The Races screen's tabs, `(id, label, games)`: the games whose tracks are listed together (`TRACK_GROUPS`).
+pub const TRACK_GROUPS: [(&str, &str, &[&str]); 5] =
+    [("MTM2", "MTM2", &["MTM2", "MTM1"]), ("EVO", "EVO", &["EVO1", "EVO2"]), ("CPR", "CPR", &["CPR"]), ("TV", "TV/F3", &["TV"]), ("HB", "HB", &["HB"])];
+
+/// The tab a track is listed under (`trackGroup`).
+pub fn track_group(track: &CatalogTrack) -> &'static str {
+    TRACK_GROUPS.iter().find(|(_, _, games)| games.contains(&track.game.as_str())).map_or(TRACK_GROUPS[0].0, |g| g.0)
+}
+
+/// The tabs with a track to list among `tracks`, `(id, label)` (`trackGroups`).
+pub fn track_groups(tracks: &[CatalogTrack]) -> Vec<(&'static str, &'static str)> {
+    TRACK_GROUPS.iter().filter(|g| tracks.iter().any(|t| track_group(t) == g.0)).map(|g| (g.0, g.1)).collect()
+}
+
+/// A track's type in a word, without its game: "Circuit", "Short Oval", "Mission" (`trackTypeText`).
+pub fn track_type_text(track: &CatalogTrack, t: &dyn Fn(&str) -> String) -> String {
+    if let Some(own) = track.type_label.as_deref() {
+        let own = own.trim_end();
+        return t(own.strip_suffix(')').and_then(|s| s.rfind('(').map(|i| s[..i].trim_end())).unwrap_or(own));
+    }
+    t(match track.race_type.as_str() {
+        "circuit" => "Circuit",
+        "rally" => "Rally",
+        "summit" => "Rumble",
+        "drag" => "Drag",
+        other => race_type_name(other),
+    })
+}
+
+/// The situation file an MTM track comes from, which is its format's version: "SIT", "SI2" or "SI3"; none for another
+/// game's (`trackVersion`).
+pub fn track_version(track: &CatalogTrack) -> Option<&'static str> {
+    if !matches!(track.game.as_str(), "MTM1" | "MTM2") {
+        return None;
+    }
+    let file = if track.path.is_empty() { &track.file } else { &track.path }.to_uppercase();
+    ["SIT", "SI2", "SI3"].into_iter().find(|v| file.ends_with(&format!(".{v}")))
+}
+
+/// The picture's Type line: the track's type, then its game and version, "Circuit (MTM2, SI2)" (`trackTypeLine`).
+pub fn track_type_line(track: &CatalogTrack, t: &dyn Fn(&str) -> String) -> String {
+    let game = if track.game == "TV" { "TV/F3" } else { track.game.as_str() };
+    let kind = track_type_text(track, t);
+    let from: Vec<&str> = [Some(game).filter(|g| !g.is_empty()), track_version(track)].into_iter().flatten().collect();
+    match (kind.is_empty(), from.is_empty()) {
+        (_, true) => kind,
+        (true, _) => from.join(", "),
+        _ => format!("{kind} ({})", from.join(", ")),
+    }
+}
+
+/// What a `.TXV`'s keys are called, by the key in lower case (`TXV_LABELS`).
+const TXV_LABELS: [(&str, &str); 21] = [
+    ("formatversion", "Format version"),
+    ("tool", "Made with"),
+    ("toolversion", "Tool version"),
+    ("built", "Built"),
+    ("worldcells", "World size"),
+    ("terraingrid", "Terrain grid"),
+    ("terrainheights", "Terrain heights"),
+    ("terrainheightmap", "Height map"),
+    ("terrainheightstep", "Height steps per foot"),
+    ("terrainheightbase", "Lowest height"),
+    ("fogvolumes", "Fog volumes"),
+    ("vegetation", "Vegetation"),
+    ("vegtrees", "Trees"),
+    ("vegclumps", "Grass clumps"),
+    ("waterfalls", "Waterfalls"),
+    ("hdtextures", "HD textures"),
+    ("legacyfallback", "Plays on older versions"),
+    ("racerules", "Race rules"),
+    ("uismall", "Small picture"),
+    ("uilarge", "Large picture"),
+    ("logo", "Logo"),
+];
+
+/// A track's `.TXV` as `(label, value)` rows, in the file's order; none without one (`txvRows`). The labels are
+/// translated by `t`; a key not known is shown by its own name.
+pub fn txv_rows(track: &CatalogTrack, t: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
+    let row = |(key, value): &(String, String)| {
+        let (lower, value) = (key.to_lowercase(), value.trim());
+        let number = value.parse::<i64>().ok();
+        let text = match (lower.as_str(), number) {
+            ("legacyfallback" | "hdtextures" | "vegetation", Some(n)) => t(if n != 0 { "Yes" } else { "No" }),
+            ("worldcells", Some(n)) => format!("{n} x {n} ({:.2} mi)", n as f64 * 32.0 / 5280.0),
+            ("terrainheightbase", Some(n)) => format!("{n} ft"),
+            _ => value.to_string(),
+        };
+        (TXV_LABELS.iter().find(|(k, _)| *k == lower).map_or_else(|| key.clone(), |(_, label)| t(label)), text)
+    };
+    track.txv.iter().map(row).filter(|(_, v)| !v.is_empty()).collect()
+}
+
+/// `trackInfoRows`: what a track's SIT (or level) says of it, for the track's details, `(label, value)` rows, the
 /// empty ones left out. `type_label` is the type as the list shows it; `t` translates the values that are words.
 pub fn track_info_rows(track: &CatalogTrack, type_label: &str, units: &str, t: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
     let mut rows: Vec<(&'static str, String)> = vec![
         ("Type", type_label.to_string()),
         ("Game", track_game_name(&track.game).to_string()),
+        ("Version", track_version(track).unwrap_or_default().to_string()),
         ("Location", track.locale.trim().to_string()),
         ("Author", track.author.clone().unwrap_or_default()),
     ];
@@ -95,7 +189,9 @@ pub fn track_info_rows(track: &CatalogTrack, type_label: &str, units: &str, t: &
         rows.push(("Weather", names.join(", ")));
     }
     rows.push(("Level", track.level.clone()));
-    rows.push(("File", if track.pod.is_empty() { track.file.clone() } else { format!("{} ({})", track.file, track.pod) }));
+    rows.push(("Ambient sound", track.ambient_sound.map(|n| n.to_string()).unwrap_or_default()));
+    rows.push(("File", track.file.clone()));
+    rows.push(("Pod", track.pod.clone()));
     rows.retain(|(_, v)| !v.trim().is_empty());
     rows
 }
@@ -172,7 +268,9 @@ mod tests {
         assert_eq!(get("Length").as_deref(), Some("10,560 ft (2.00 mi)"));
         assert_eq!(get("Laps").as_deref(), Some("2"));
         assert_eq!(get("Weather").as_deref(), Some("Clear, Cloudy"));
-        assert_eq!(get("File").as_deref(), Some("MUD.SIT (MUD.POD)"));
+        assert_eq!(get("File").as_deref(), Some("MUD.SIT"));
+        assert_eq!(get("Pod").as_deref(), Some("MUD.POD"));
+        assert_eq!(get("Version"), None);
     }
 
     #[test]
@@ -198,5 +296,36 @@ mod tests {
         assert_eq!(evo_slider_reading("springs", None), "Stock");
         assert_eq!(evo_slider_reading("axleRatio", Some(0.5)), "x1.00");
         assert_eq!(evo_slider_reading("brakeBalance", Some(0.3)), "F70/30R");
+    }
+
+    #[test]
+    fn a_tab_per_game_with_a_track_to_list() {
+        let of = |game: &str| CatalogTrack { game: game.into(), ..Default::default() };
+        let tracks = [of("HB"), of("EVO2"), of("MTM1"), of("EVO1")];
+        assert_eq!(tracks.iter().map(track_group).collect::<Vec<_>>(), ["HB", "EVO", "MTM2", "EVO"]);
+        assert_eq!(track_groups(&tracks).iter().map(|g| g.1).collect::<Vec<_>>(), ["MTM2", "EVO", "HB"]);
+        assert!(track_groups(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_tracks_type_line() {
+        let line = |race_type: &str, label: Option<&str>, game: &str, path: &str| {
+            let t = CatalogTrack { race_type: race_type.into(), type_label: label.map(String::from), game: game.into(), path: path.into(), ..Default::default() };
+            track_type_line(&t, &|s| s.to_string())
+        };
+        assert_eq!(line("circuit", None, "MTM2", "WORLD\\X.SI2"), "Circuit (MTM2, SI2)");
+        assert_eq!(line("rally", None, "MTM1", "WORLD\\X.SIT"), "Rally (MTM1, SIT)");
+        assert_eq!(line("circuit", Some("Short Oval (CPR)"), "CPR", "WORLD\\X.SIT"), "Short Oval (CPR)");
+        assert_eq!(line("freeroam", Some("Level (TV/F3)"), "TV", ""), "Level (TV/F3)");
+        assert_eq!(line("circuit", Some("Circuit, Lite (EVO1)"), "EVO1", ""), "Circuit, Lite (EVO1)");
+    }
+
+    #[test]
+    fn a_txvs_keys_in_words() {
+        let txv = [("formatVersion", "6"), ("worldCells", "512"), ("hdTextures", "0"), ("terrainHeightBase", "150"), ("newKey", "x"), ("logo", "")];
+        let track = CatalogTrack { txv: txv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() };
+        let rows = txv_rows(&track, &|s| s.to_string());
+        let want = [("Format version", "6"), ("World size", "512 x 512 (3.10 mi)"), ("HD textures", "No"), ("Lowest height", "150 ft"), ("newKey", "x")];
+        assert_eq!(rows.iter().map(|(l, v)| (l.as_str(), v.as_str())).collect::<Vec<_>>(), want);
     }
 }

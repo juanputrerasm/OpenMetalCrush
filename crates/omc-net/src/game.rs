@@ -40,6 +40,8 @@ pub struct GamePlayer {
     pub is_host: bool,
     pub missing_track: bool,
     pub other_version: bool,
+    /// The lane picked for the next pass of a drag weekend, -1 none (rooms).
+    pub lane: i32,
     /// Playing the original game through the server's gateway (rooms).
     pub classic_client: bool,
 }
@@ -71,6 +73,8 @@ pub struct GameSettings {
     pub rules: Option<Value>,
     /// The host's CP4 Original Physics (packet 0x2a); classic only.
     pub original_physics: bool,
+    /// The host's checksum of the archive that holds its track, once it has said it (`hostTrackCrc`).
+    pub host_track_crc: Option<u32>,
 }
 
 /// `state()` of either session.
@@ -83,6 +87,10 @@ pub struct GameState {
     pub game: GameSettings,
     pub room: Option<GameRoom>,
     pub players: Vec<GamePlayer>,
+    /// The room's drag weekend, whether the server knows them, and the vehicles done with the round being run.
+    pub weekend: Option<Value>,
+    pub can_weekend: bool,
+    pub round: Option<Vec<u32>>,
     pub racing: bool,
     pub can_start: bool,
 }
@@ -121,6 +129,8 @@ pub struct GameStart {
     pub mode: String,
     pub entrants: Vec<GameEntrant>,
     pub host: bool,
+    /// A drag weekend's round: the weekend it is run from.
+    pub weekend: Option<Value>,
 }
 
 /// One machine's results (`exchangeResults`' answer by vehicle number).
@@ -164,6 +174,8 @@ pub enum GameEvent {
     /// `"penalty"`: a Parallel race's running total for a vehicle (0x2b).
     Penalty { truck: i32, total_ms: u32 },
     Race(RaceNews),
+    /// `"roundOver"`: a drag weekend's round is over for everybody.
+    RoundOver { id: u32, passes: Vec<room_session::Pass> },
 }
 
 impl NetGame {
@@ -173,6 +185,14 @@ impl NetGame {
         match self {
             NetGame::Rooms(s) => s.update(now).into_iter().filter_map(room_event).collect(),
             NetGame::Classic(s) => s.update().into_iter().filter_map(classic_event).collect(),
+        }
+    }
+
+    /// The archives changed: a guest who lacked the track says when it is here now (`recheckTrack`).
+    pub fn recheck_track(&mut self) {
+        match self {
+            NetGame::Rooms(s) => s.recheck_track(),
+            NetGame::Classic(s) => s.recheck_track(),
         }
     }
 
@@ -202,6 +222,7 @@ impl NetGame {
                         wheels_repair_s: st.game.wheels_repair_s,
                         rules: st.game.rules,
                         original_physics: false,
+                        host_track_crc: st.game.crc.and_then(|c| u32::try_from(c).ok()),
                     },
                     room: Some(GameRoom { code: st.room.code, name: st.room.name, locked: st.room.locked, classic: st.room.classic }),
                     players: st
@@ -221,9 +242,13 @@ impl NetGame {
                             is_host: p.is_host,
                             missing_track: p.missing_track,
                             other_version: p.other_version,
+                            lane: p.lane,
                             classic_client: p.classic_client,
                         })
                         .collect(),
+                    weekend: st.weekend,
+                    can_weekend: st.can_weekend,
+                    round: st.round,
                     racing: st.racing,
                     can_start: st.can_start,
                 }
@@ -244,6 +269,7 @@ impl NetGame {
                         wheels_repair_s: 8,
                         rules: None,
                         original_physics: st.game.original_physics,
+                        host_track_crc: st.players.iter().find(|p| p.is_host && !p.local).and_then(|p| p.track_crc).filter(|c| *c != u32::MAX),
                     },
                     room: None,
                     players: st
@@ -265,9 +291,13 @@ impl NetGame {
                             // The classic session marks no other version of the track (its 0x25 checksum is shown by the
                             // host's check alone).
                             other_version: false,
+                            lane: -1,
                             classic_client: false,
                         })
                         .collect(),
+                    weekend: None,
+                    can_weekend: false,
+                    round: None,
                     racing: st.racing,
                     can_start: st.can_start,
                 }
@@ -282,8 +312,12 @@ impl NetGame {
         }
     }
     pub fn set_ready(&mut self, ready: bool) {
+        self.set_ready_in(ready, -1);
+    }
+    /// `setReady(ready, lane)`: with the lane picked for the next pass of a drag weekend (rooms).
+    pub fn set_ready_in(&mut self, ready: bool, lane: i32) {
         match self {
-            NetGame::Rooms(s) => s.set_ready(ready),
+            NetGame::Rooms(s) => s.set_ready(ready, lane),
             NetGame::Classic(s) => s.set_ready(ready),
         }
     }
@@ -362,6 +396,28 @@ impl NetGame {
         match self {
             NetGame::Rooms(s) => s.set_computers(n).map_err(|e| e.to_string()),
             NetGame::Classic(_) => Ok(()),
+        }
+    }
+    /// `setWeekend(weekend)`: rooms only.
+    pub fn set_weekend(&mut self, weekend: Option<Value>) -> Result<(), String> {
+        match self {
+            NetGame::Rooms(s) => s.set_weekend(weekend).map_err(|e| e.to_string()),
+            NetGame::Classic(_) => Ok(()),
+        }
+    }
+    /// `startRound(weekend, ...)`: rooms only.
+    pub fn start_round(&mut self, weekend: Value, racers: &[u32], computers: &[room_session::RoundComputer], weather: i32, rules: Option<Value>) -> Result<(), String> {
+        match self {
+            NetGame::Rooms(s) => s.start_round(weekend, racers, computers, weather, rules).map_err(|e| e.to_string()),
+            NetGame::Classic(_) => Ok(()),
+        }
+    }
+    /// `link.passes(list)`: a drag weekend's pass is over here (rooms).
+    pub fn race_passes(&mut self, list: &[room_session::Pass]) {
+        if let NetGame::Rooms(s) = self {
+            if let Some(mut l) = s.race_link() {
+                l.passes(list);
+            }
         }
     }
     /// `setOriginalPhysics?.(on)`: a session that speaks CP4's layouts (the classic one).
@@ -522,7 +578,9 @@ fn room_event(e: SessionEvent) -> Option<GameEvent> {
             mode: s.mode,
             entrants: s.entrants.into_iter().map(|e| GameEntrant { dpid: e.dpid, vehicle: e.vehicle, name: e.name, truck: e.truck, computer: e.computer, local: e.local }).collect(),
             host: s.host,
+            weekend: s.weekend,
         }),
+        SessionEvent::RoundOver { id, passes } => GameEvent::RoundOver { id, passes },
         SessionEvent::Left { reason } => GameEvent::Left { reason },
         SessionEvent::Race(r) => GameEvent::Race(match r {
             RaceLinkEvent::Waiting { left } => RaceNews::Waiting { left },
@@ -549,6 +607,7 @@ fn classic_event(e: LegacyEvent) -> Option<GameEvent> {
             mode: String::new(),
             entrants: s.entrants.into_iter().map(|e| GameEntrant { dpid: e.dpid, vehicle: e.vehicle, name: e.name, truck: e.truck, computer: e.computer, local: e.local }).collect(),
             host: s.host,
+            weekend: None,
         }),
         // Sounds outside a race are not played by OpenMTM2's app either.
         LegacyEvent::Sound(_) => return None,

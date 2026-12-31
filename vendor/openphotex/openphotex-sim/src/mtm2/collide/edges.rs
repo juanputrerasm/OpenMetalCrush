@@ -8,7 +8,7 @@
 //! car edge's, or zero) and the effective mass and mover class (set by box, top-crush and truck pairs).
 
 use crate::mtm2::collide::truck_pair::ForceMoment;
-use crate::mtm2::math::{add, cross, dot, hypot2, hypot3, max, scale, sub, to_body_v, to_world_v, unit};
+use crate::mtm2::math::{add, cross, dot, hypot2, hypot3, max, min, scale, sub, to_body_v, to_world_v, unit};
 use crate::mtm2::truck::params::Mtm2TruckParams;
 use crate::mtm2::truck::recovery::truck_radius;
 use crate::mtm2::truck::state::{set_contact_vel, set_support_vel, Mtm2TruckState};
@@ -63,6 +63,8 @@ pub struct EdgeContext<'a> {
     /// The ground normal under (x, z) for an edge acting as ground (`0x550460`).
     pub ground_normal: &'a dyn Fn(f64, f64) -> V3,
     pub dt: f64,
+    /// `Mtm2Rules::edge_depth_radii`: the most an edge moves a wheel in one step, tire radii; no limit when None.
+    pub max_depth_radii: Option<f64>,
 }
 
 /// A truck body point's velocity, `bvel + omega x r` with omega = (q, r, p) on (x, y, z).
@@ -218,7 +220,11 @@ fn edge_against_tire(
     let d_r = r - len(&rad);
     let t_r = d_r / len(&vrad);
     let nn_dir = unit(&vperp);
-    let depth = if kk / v_d.abs() > t_r { d_r / dot(&unit(&rad), &nn_dir) } else { kk / dot(&nn_dir, &dd).abs() };
+    let mut depth = if kk / v_d.abs() > t_r { d_r / dot(&unit(&rad), &nn_dir) } else { kk / dot(&nn_dir, &dd).abs() };
+    // An edge crossed at a glancing angle asks for a push of any length.
+    if let Some(most) = ctx.max_depth_radii {
+        depth = max(-most * r, min(depth, most * r));
+    }
     // The response: back along the motion across the edge.
     let nn = scale(&nn_dir, -1.0);
     let cc = sub(&pp, &scale(&nn, depth));

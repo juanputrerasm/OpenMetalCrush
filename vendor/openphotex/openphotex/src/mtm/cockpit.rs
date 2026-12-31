@@ -173,7 +173,7 @@ pub fn parse_cockpit_layout_text(text: &str) -> Option<MtmCockpitLayout> {
     let mut mirrors = Vec::new();
     let mut m = 0.0;
     while m < mirror_count {
-        // Once past the end the result is None whatever follows, so a huge count stops here (TS would loop on).
+        // Once past the end the result is None whatever follows, so a huge count stops here.
         if r.i > r.values.len() {
             return None;
         }

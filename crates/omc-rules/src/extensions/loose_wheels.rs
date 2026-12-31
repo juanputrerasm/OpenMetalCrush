@@ -10,7 +10,7 @@
 //! - A lost wheel is thrown as a loose object, and the truck limps on the bare axle end.
 //! - Getting them back: `repair_s` seconds after the last wheel came off (the computer trucks always, at `repair_s` or,
 //!   when the player's is off, at `CPU_REPAIR_S`); or the pit crew (the Crash Damage key, X): the truck is held still for
-//!   `PIT_S` seconds, then restored, worn wheels and the body's dents too.
+//!   as long (`pit_hold_s`; `PIT_S` when that is never), then restored, worn wheels and the body's dents too.
 //! - The body: a hit that counts dents the struck corner's hull zones (`dents_of`).
 //!
 //! The runtime is `omc-sim`'s `extensions::loose_wheels_session`.
@@ -26,9 +26,14 @@ pub const WHEEL: f64 = COMBAT_HP.wheel;
 /// A hit this big takes the struck wheel off at once; this big, the struck end's axle.
 pub const POP_AT: f64 = 150.0;
 pub const AXLE_AT: f64 = 260.0;
-/// The pit crew's hold, and the computer trucks' wait when the player's auto-repair is off, seconds.
+/// The pit crew's hold and the computer trucks' wait when the player's auto-repair is off, seconds.
 pub const PIT_S: f64 = 2.0;
 pub const CPU_REPAIR_S: f64 = 8.0;
+/// How long the pit crew holds a truck: as long as the wait for the wheels, `repair_s` (Options, "Wheels back on
+/// after"), or `PIT_S` when they never come back by themselves (`looseWheelRules`).
+pub fn pit_hold_s(repair_s: f64) -> f64 {
+    if repair_s > 0.0 { repair_s } else { PIT_S }
+}
 /// The Auto-repair choices (Options, Game), seconds; 0 is never (the pit crew only).
 pub const REPAIR_CHOICES: [u32; 4] = [5, 8, 12, 0];
 pub const DEFAULT_REPAIR_S: f64 = 8.0;
@@ -71,7 +76,7 @@ pub struct WheelsOff {
 
 /// A hit (`impact_of`, its amount already scaled for a hit between trucks) on a truck's wheels (`wheelHit`); `now`
 /// starts the auto-repair's clock.
-pub fn wheel_hit(t: &mut WheelState, impact: &Impact, now: f64) -> WheelsOff {
+pub fn wheel_hit(t: &mut WheelState, impact: &Impact, now: f64, pit_s: f64) -> WheelsOff {
     let mut out = WheelsOff { off: Vec::new(), axle: -1 };
     let amount = impact.amount;
     if !(amount >= IMPACT.least) {
@@ -150,7 +155,7 @@ pub fn wheel_hit(t: &mut WheelState, impact: &Impact, now: f64) -> WheelsOff {
     if !out.off.is_empty() {
         t.down_since = Some(now);
         if t.pit_until.is_some() {
-            t.pit_until = Some(now + PIT_S);
+            t.pit_until = Some(now + pit_s);
         }
     }
     out
@@ -196,13 +201,13 @@ pub fn dents_of(scrape_points: &[[f64; 3]], impact: &Impact) -> Vec<Dent> {
     picked.into_iter().take(2).map(|(zone, _)| Dent { zone, steps, force }).collect()
 }
 
-/// The pit crew called at `now` (`callPit`): held for `PIT_S`; false with nothing to fix (`body`
+/// The pit crew called at `now` (`callPit`): held for `pit_s`; false with nothing to fix (`body`
 /// says a part of a destructible truck's is off or hanging) or the crew already on it.
-pub fn call_pit(t: &mut WheelState, now: f64, body: bool) -> bool {
+pub fn call_pit(t: &mut WheelState, now: f64, pit_s: f64, body: bool) -> bool {
     if t.pit_until.is_some() || !(body || needs_repair(t, WHEEL)) {
         return false;
     }
-    t.pit_until = Some(now + PIT_S);
+    t.pit_until = Some(now + pit_s);
     true
 }
 
@@ -302,12 +307,12 @@ mod tests {
     #[test]
     fn wear_by_combats_shares() {
         let mut t = create_wheel_state(FULL);
-        assert!(wheel_hit(&mut t, &front(IMPACT.least - 1.0), 0.0).off.is_empty());
+        assert!(wheel_hit(&mut t, &front(IMPACT.least - 1.0), 0.0, PIT_S).off.is_empty());
         assert_eq!(t.wheels, [FULL; 4]);
-        wheel_hit(&mut t, &front(100.0), 0.0);
+        wheel_hit(&mut t, &front(100.0), 0.0, PIT_S);
         assert_eq!(t.wheels[1], FULL - 60.0, "near: 0.6");
         assert_eq!(t.wheels[0], FULL - 20.0, "far: 0.2");
-        wheel_hit(&mut t, &front(140.0), 0.0);
+        wheel_hit(&mut t, &front(140.0), 0.0, PIT_S);
         assert_eq!(t.wheels[1], FULL - 60.0 - FULL * WHEEL_CAP, "capped");
     }
 
@@ -315,19 +320,19 @@ mod tests {
     fn a_worn_out_wheel_struck_again_comes_off() {
         let mut t = create_wheel_state(FULL);
         t.wheels[1] = 0.0;
-        assert_eq!(wheel_hit(&mut t, &front(50.0), 12.0).off, vec![1]);
+        assert_eq!(wheel_hit(&mut t, &front(50.0), 12.0, PIT_S).off, vec![1]);
         assert!(t.lost[1]);
         assert_eq!(t.down_since, Some(12.0));
-        assert!(wheel_hit(&mut t, &front(50.0), 13.0).off.is_empty(), "already off");
+        assert!(wheel_hit(&mut t, &front(50.0), 13.0, PIT_S).off.is_empty(), "already off");
         assert_eq!(t.down_since, Some(12.0));
     }
 
     #[test]
     fn a_violent_hit_pops_a_wheel_a_huge_one_an_axle() {
         let mut t = create_wheel_state(FULL);
-        assert_eq!(wheel_hit(&mut t, &front(POP_AT), 0.0).off, vec![1]);
+        assert_eq!(wheel_hit(&mut t, &front(POP_AT), 0.0, PIT_S).off, vec![1]);
         let mut u = create_wheel_state(FULL);
-        let mut out = wheel_hit(&mut u, &Impact { kind: "rear", amount: AXLE_AT, side: 1.0, end: -1.0 }, 0.0);
+        let mut out = wheel_hit(&mut u, &Impact { kind: "rear", amount: AXLE_AT, side: 1.0, end: -1.0 }, 0.0, PIT_S);
         out.off.sort();
         assert_eq!(out.off, vec![2, 3]);
         assert_eq!(out.axle, 1);
@@ -338,21 +343,21 @@ mod tests {
     fn a_roll_wears_all_four_a_landing_only_off_when_hard() {
         let mut t = create_wheel_state(FULL);
         t.wheels = [0.0; 4];
-        assert!(wheel_hit(&mut t, &Impact { kind: "roll", amount: 40.0, side: 1.0, end: 1.0 }, 0.0).off.is_empty());
+        assert!(wheel_hit(&mut t, &Impact { kind: "roll", amount: 40.0, side: 1.0, end: 1.0 }, 0.0, PIT_S).off.is_empty());
         let mut u = create_wheel_state(FULL);
-        wheel_hit(&mut u, &Impact { kind: "landing", amount: 100.0, side: 1.0, end: -1.0 }, 0.0);
+        wheel_hit(&mut u, &Impact { kind: "landing", amount: 100.0, side: 1.0, end: -1.0 }, 0.0, PIT_S);
         assert_eq!(u.wheels, [FULL - 10.0; 4]);
-        assert_eq!(wheel_hit(&mut u, &Impact { kind: "landing", amount: POP_AT, side: 1.0, end: -1.0 }, 0.0).off, vec![2]);
+        assert_eq!(wheel_hit(&mut u, &Impact { kind: "landing", amount: POP_AT, side: 1.0, end: -1.0 }, 0.0, PIT_S).off, vec![2]);
     }
 
     #[test]
     fn the_pit_crew() {
         let mut t = create_wheel_state(FULL);
         assert!(!needs_repair(&t, FULL));
-        assert!(!call_pit(&mut t, 5.0, false));
-        wheel_hit(&mut t, &front(AXLE_AT), 5.0);
-        assert!(call_pit(&mut t, 6.0, false));
-        assert!(!call_pit(&mut t, 6.5, false), "already on it");
+        assert!(!call_pit(&mut t, 5.0, PIT_S, false));
+        wheel_hit(&mut t, &front(AXLE_AT), 5.0, PIT_S);
+        assert!(call_pit(&mut t, 6.0, PIT_S, false));
+        assert!(!call_pit(&mut t, 6.5, PIT_S, false), "already on it");
         assert!(!repair_due(&t, 7.9, 0.0));
         assert!(repair_due(&t, 8.0, 0.0));
         restore_wheels(&mut t, FULL, true);
@@ -362,7 +367,7 @@ mod tests {
     #[test]
     fn the_wait() {
         let mut t = create_wheel_state(FULL);
-        wheel_hit(&mut t, &front(POP_AT), 10.0);
+        wheel_hit(&mut t, &front(POP_AT), 10.0, PIT_S);
         assert!(!repair_due(&t, 17.9, 8.0));
         assert!(repair_due(&t, 18.0, 8.0));
         assert!(!repair_due(&t, 1000.0, 0.0));
@@ -376,29 +381,29 @@ mod tests {
     fn the_boards_damage() {
         let mut t = create_wheel_state(FULL);
         assert_eq!(damage_percent(Some(&wheel_view(&t, 0.0, 8.0, FULL))), 100);
-        wheel_hit(&mut t, &front(100.0), 0.0);
+        wheel_hit(&mut t, &front(100.0), 0.0, PIT_S);
         assert_eq!(damage_percent(Some(&wheel_view(&t, 0.0, 8.0, FULL))), 76, "the front left: 250 - 60");
         t.wheels[1] = 0.0;
         assert_eq!(damage_percent(Some(&wheel_view(&t, 0.0, 8.0, FULL))), 1, "worn to nothing but still on");
         assert_eq!(t.down_since, None, "no wait while every wheel is on");
-        wheel_hit(&mut t, &front(50.0), 10.0);
+        wheel_hit(&mut t, &front(50.0), 10.0, PIT_S);
         assert_eq!(damage_text(Some(&wheel_view(&t, 12.5, 8.0, FULL))), DamageText { percent: 0, extra: Some(6.0), pit: false });
-        call_pit(&mut t, 13.0, false);
+        call_pit(&mut t, 13.0, PIT_S, false);
         assert_eq!(damage_text(Some(&wheel_view(&t, 13.5, 8.0, FULL))), DamageText { percent: 0, extra: Some(2.0), pit: true });
     }
 
     #[test]
     fn another_wheel_lost_while_waiting_starts_the_wait_again() {
         let mut t = create_wheel_state(FULL);
-        wheel_hit(&mut t, &front(POP_AT), 0.0);
+        wheel_hit(&mut t, &front(POP_AT), 0.0, PIT_S);
         assert!(!repair_due(&t, 7.0, 8.0));
-        wheel_hit(&mut t, &Impact { kind: "rear", amount: POP_AT, side: 1.0, end: -1.0 }, 7.0);
+        wheel_hit(&mut t, &Impact { kind: "rear", amount: POP_AT, side: 1.0, end: -1.0 }, 7.0, PIT_S);
         assert!(!repair_due(&t, 8.5, 8.0), "not 1 s after the second wheel");
         assert!(repair_due(&t, 15.0, 8.0));
         let mut u = create_wheel_state(FULL);
-        wheel_hit(&mut u, &front(POP_AT), 0.0);
-        call_pit(&mut u, 1.0, false);
-        wheel_hit(&mut u, &Impact { kind: "rear", amount: POP_AT, side: 1.0, end: -1.0 }, 2.5);
+        wheel_hit(&mut u, &front(POP_AT), 0.0, PIT_S);
+        call_pit(&mut u, 1.0, PIT_S, false);
+        wheel_hit(&mut u, &Impact { kind: "rear", amount: POP_AT, side: 1.0, end: -1.0 }, 2.5, PIT_S);
         assert!(!repair_due(&u, 3.1, 0.0));
         assert!(repair_due(&u, 4.5, 0.0));
     }

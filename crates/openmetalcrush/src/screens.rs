@@ -455,8 +455,7 @@ impl Game {
             eprintln!("{p}");
         }
         self.fonts = load_fonts(&vfs);
-        // What Options and the skin "auto" read of the install: the game the menus just mounted, the default folder
-        // too (OpenMTM2's `context.exeVersion`).
+        // What the menus and Options go by: what the archives just mounted hold (OpenMTM2's `context.features`).
         let info = crate::panels::InstallInfo::of_install(Some(&install_folder(&panels.settings)), &vfs);
         if let Some(ui) = self.panels.as_mut().and_then(|p| p.ui.as_mut()) {
             ui.info = info;
@@ -490,7 +489,7 @@ impl Game {
             }
         }
         self.art = Some(ArtCache::new(vfs.clone()));
-        self.net.borrow_mut().set_archives(Some(vfs.clone()));
+        self.net.borrow_mut().set_archives(Some(vfs.clone()), &self.catalog);
         if let Some(m) = self.menu_sound.as_mut() {
             m.reload(&vfs, &self.catalog);
         }
@@ -556,12 +555,14 @@ impl Game {
         self.catalog.keep_mtm1_apart(panels.settings.mtm1_trucks_apart);
         let data = self.data.as_mut().expect("the player's data");
         data.settings = std::mem::take(&mut panels.settings);
-        let exe = panels.ui.as_ref().and_then(|u| u.info.exe_version.clone());
+        let features = panels.ui.as_ref().map(|u| u.info.features).unwrap_or_default();
         let today = crate::storage::iso_now()[..10].to_string();
         let mut rng = self.rng;
         let mut random = move || xorshift(&mut rng);
         let art = self.art.as_mut().expect("the art");
         let strings = panels.strings();
+        let vfs = self.vfs.as_ref();
+        let field_size = |settings: &omc_rules::settings::Settings, truck: Option<&str>, track: Option<&omc_rules::catalog::CatalogTrack>| vfs.map_or(8, |v| menu_race::field_size(v, settings, truck, track));
         let mut ctx = MenuContext {
             art,
             catalog: &self.catalog,
@@ -571,7 +572,8 @@ impl Game {
             product: (crate::product::NAME, crate::product::VERSION),
             build: crate::product::BUILD,
             fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
-            exe_version: exe.as_deref(),
+            features,
+            field_size: &field_size,
             preview: None,
             preview_second: None,
             actions: Vec::new(),
@@ -733,9 +735,9 @@ impl Game {
             ui.finish();
         } else {
             let skin = {
-                let s = self.panels.as_ref().map(|p| p.settings.skin.as_str()).unwrap_or("auto");
-                let exe = self.panels.as_ref().and_then(|p| p.ui.as_ref()).and_then(|u| u.info.exe_version.clone());
-                if omc_rules::about::resolve_skin(s, exe.as_deref()) == "classic" {
+                let panels = self.panels.as_ref();
+                let features = panels.and_then(|p| p.ui.as_ref()).map(|u| u.info.features).unwrap_or_default();
+                if features.classic_menus(panels.map(|p| p.settings.skin).unwrap_or_default()) {
                     Skin::Classic
                 } else {
                     Skin::Modern
@@ -1073,6 +1075,9 @@ impl Game {
             let mut env = crate::net::Env { settings: &panels.settings, driver: &driver, catalog: &self.catalog, race_config: self.race_config.as_ref(), t: &t, random: &mut random };
             let mut n = self.net.borrow_mut();
             n.update(&mut env);
+            if matches!(self.phase, Phase::Menus) {
+                n.missing_frame(&env);
+            }
             n.fill_view(&env);
             self.net_view = n.view.clone();
         }
@@ -1082,6 +1087,11 @@ impl Game {
                 self.net.borrow_mut().set_location(l);
             }
             self.net_route = route;
+        }
+        // The room's drag weekend is under way: everybody goes to its screen (net-weekend.js `followWeekend`).
+        let follow = self.net_view.game.as_ref().and_then(|g| g.weekend.as_ref()).is_some_and(|w| w.follow);
+        if follow && matches!(self.phase, Phase::Menus) && matches!(self.net_route, Some(Route::Multiplayer | Route::Races | Route::Drivers)) {
+            self.go_screen(Route::NetWeekend);
         }
         self.net_outs();
         if let Some(mut test) = self.net_test.take() {
@@ -1165,6 +1175,11 @@ impl Game {
             match o {
                 crate::net::NetOut::Go(route) => self.go_screen(route),
                 crate::net::NetOut::Alert(text) => self.alert(&text),
+                crate::net::NetOut::Remount => {
+                    if let Err(e) = self.remount() {
+                        self.alert(&e);
+                    }
+                }
                 crate::net::NetOut::StartRace(req) => {
                     if let Some(t) = self.net_test.as_mut() {
                         t.raced();
@@ -1376,13 +1391,16 @@ impl Game {
         let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
         // race.js `showRaceInfo`: each value worded with `t`, and the labels.
         let tr = |tag: &str| strings.tr(tag);
+        let physics = omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str();
+        // "Default + MTM Drivetrain": the imported mutators it runs.
+        let mode = std::iter::once(tr(if req.free_roam { "Free Roam" } else { "Default" })).chain(self.vfs.as_ref().map(|v| menu_race::mutators_of(v, &panels.settings, &req, physics)).unwrap_or_default().into_iter().map(|m| m.name)).collect::<Vec<_>>().join(" + ");
         let info = race_info_lines(
             &RaceInfo {
                 track: track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
                 track_type: track.as_ref().map(|t| t.type_label.clone().unwrap_or_else(|| tr(race_type_name(&t.race_type)))).unwrap_or_default(),
                 truck: truck_name,
-                mode: tr(if req.free_roam { "Free Roam" } else { "Default" }),
-                physics: tr(omc_rules::settings::physics_model(omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str()).label),
+                mode,
+                physics: tr(omc_rules::settings::physics_model(physics).label),
                 ai: tr(panels.settings.ai_behaviour.label()),
                 cameras: panels.settings.camera_system_id().to_uppercase(),
             },
@@ -1439,6 +1457,7 @@ impl Game {
             }
             Err(e) => {
                 self.phase = Phase::Menus;
+                self.side.fly_by = None;
                 eprintln!("{}: {e}", crate::product::NAME);
                 self.alert(&e);
             }
@@ -1514,7 +1533,7 @@ impl Game {
         Ok((app, built))
     }
 
-    /// A race built at once (a fly-by, a replay): its GPU side loaded as it starts.
+    /// A race built at once (a replay): its GPU side loaded as it starts.
     fn start_race_now(&mut self, race: Race, times: LoadTimes, built: Built, request: RaceRequest) {
         match self.race_app(race, times, &built, &request) {
             Ok(app) => self.start_race(app, built, request),
@@ -1632,13 +1651,21 @@ impl Game {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.ui_state.reset();
-        if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some()) {
+        let pass = r.request.net.as_ref().is_some_and(|n| n.pass);
+        if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some(), pass) {
             return;
         }
         let demo = r.request.demo;
         // A drag weekend's pass goes back to the weekend's screen, not to the Winner's Circle (`race.js` `eventPass`).
         if let Some(pass) = r.request.drag.clone() {
             let got = results.as_ref().map(|view| crate::drag_pass::pass_results(view, &r.built, &pass));
+            // An online weekend's: what this machine's trucks made of it goes to the room, and its screen shows the rest.
+            if let Some(n) = r.request.net.as_ref() {
+                self.net.borrow_mut().weekend_pass_over(n, &pass, got.as_deref());
+                self.go_screen(if self.net.borrow().game.is_some() { Route::NetWeekend } else { Route::NetConnect });
+                self.net_outs();
+                return;
+            }
             self.run_menus(|menus, _, ctx| {
                 if let (Some(w), Some(got)) = (ctx.data.drag_weekend.as_mut(), got) {
                     omc_rules::drag_weekend::take_pass(w, pass.kind, pass.number, &got, &mut *ctx.random);
@@ -1672,7 +1699,7 @@ impl Game {
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
                 }
-                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
+                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None, mutators: r.built.mutators.clone() };
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
                     let taken = take_results(data, &self.catalog, &res, &today);
@@ -1815,7 +1842,7 @@ struct RaceSide {
 
 impl Game {
     /// A race left another way than its end (race.js `leave`, `restart`, `tourney`); true when it was.
-    fn race_exit(&mut self, exit: Option<crate::app::RaceExit>, tournament: bool, net: bool) -> bool {
+    fn race_exit(&mut self, exit: Option<crate::app::RaceExit>, tournament: bool, net: bool, pass: bool) -> bool {
         use crate::app::RaceExit;
         let Some(exit) = exit else { return false };
         match exit {
@@ -1825,7 +1852,7 @@ impl Game {
             }
             RaceExit::Leave if net => {
                 // Out of a network race, back to the game's screen (race.js `leave`); Connect when the game is over.
-                let route = if self.net.borrow().game.is_some() { Route::Multiplayer } else { Route::NetConnect };
+                let route = if self.net.borrow().game.is_none() { Route::NetConnect } else if pass { Route::NetWeekend } else { Route::Multiplayer };
                 self.go_screen(route);
                 self.net_outs();
             }
@@ -1867,36 +1894,40 @@ impl Game {
         self.prepare_graphics(Some(weather));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::fly_by::build(&vfs, &settings, &t, weather, overlap) {
-            Ok((race, times)) => {
-                if let Some(r) = self.renderer.as_mut() {
-                    r.unload_track();
-                }
-                self.preview.forget();
-                self.side.fly_by = Some(t.key().to_string());
-                let request = RaceRequest {
-                    track: t.key().to_string(),
-                    mode: t.race_type.clone(),
-                    laps: 1,
-                    difficulty: 1,
-                    opponents: Vec::new(),
-                    weather: Some(weather.max(0) as u32),
-                    free_roam: true,
-                    truck: String::new(),
-                    setup: None,
-                    demo: false,
-                    spectator: false,
-                    tournament: false,
-                    ai_speed: None,
-                    drag: None,
-                    net: None,
-                    game_mode: String::new(),
-                };
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
-                self.start_race_now(race, times, built, request);
-            }
-            Err(e) => self.alert(&e),
+        let request = RaceRequest {
+            track: t.key().to_string(),
+            mode: t.race_type.clone(),
+            laps: 1,
+            difficulty: 1,
+            opponents: Vec::new(),
+            weather: Some(weather.max(0) as u32),
+            free_roam: true,
+            truck: String::new(),
+            setup: None,
+            demo: false,
+            spectator: false,
+            tournament: false,
+            ai_speed: None,
+            drag: None,
+            net: None,
+            game_mode: String::new(),
+        };
+        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
+        // Built on a worker thread behind the loading board, as a race; a fly-by has no skill.
+        let strings = panels.strings();
+        let (race, _) = race_and_skill(&t.name, -1, &|tag, args| strings.t(tag, args));
+        let board = Board { info: Vec::new(), race, skill: String::new(), bar: Some((1, LOAD_STEPS)), message: strings.tr(LOAD_MESSAGES[0]) };
+        let art = ui_art::loading_screen(&vfs, &t.race_type).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
+        self.side.fly_by = Some(t.key().to_string());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::fly_by::build(&vfs, &settings, &t, weather, overlap).map(|(race, times)| (race, times, built)));
+        });
+        if let Some(r) = self.renderer.as_mut() {
+            r.unload_track();
         }
+        self.preview.forget();
+        self.phase = Phase::Loading(Box::new(Loading { request, rx, board, art, began: Instant::now(), race: None, syncing: false }));
     }
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
@@ -1934,7 +1965,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

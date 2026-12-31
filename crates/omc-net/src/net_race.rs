@@ -197,6 +197,10 @@ impl NetEvent {
                     m.insert("hanging".into(), json!(p.hanging));
                 }
             }
+            NetEvent::Progress { segments, total, .. } => {
+                m.insert("segments".into(), json!(segments));
+                m.insert("total".into(), json!(total));
+            }
             NetEvent::Lights { lamps, .. } => {
                 m.insert("lamps".into(), json!(lamps));
             }
@@ -382,6 +386,8 @@ pub struct NetRace {
     pending: Vec<NetCommand>,
     shown: Vec<Effect>,
     started: bool,
+    /// A drag weekend's pass (`pass`).
+    pass: bool,
     sent_damage: Vec<u32>,
     sent_parts: Vec<PartsState>,
     sent_next: Vec<Option<(u32, usize)>>,
@@ -423,6 +429,7 @@ impl NetRace {
             pending: Vec::new(),
             shown: Vec::new(),
             started: false,
+            pass: false,
             sent_damage: vec![0; n],
             sent_parts: vec![PartsState::default(); n],
             sent_next: vec![None; n],
@@ -451,6 +458,13 @@ impl NetRace {
     pub fn departed_to_host(mut self, is_host: Box<dyn Fn() -> bool + Send>) -> NetRace {
         self.host_drives = true;
         self.is_host = is_host;
+        self
+    }
+
+    /// `pass`: a drag weekend's pass, one of several run at once in the room: each machine has its own tree, so no GO is
+    /// sent or taken.
+    pub fn a_pass(mut self) -> NetRace {
+        self.pass = true;
         self
     }
 
@@ -541,7 +555,7 @@ impl NetRace {
                 true
             }
             NetEvent::Go => {
-                if self.started {
+                if self.started || self.pass {
                     return false;
                 }
                 self.started = true;
@@ -610,7 +624,9 @@ impl NetRace {
         if let Some(r) = race {
             if !self.started && r.started {
                 self.started = true;
-                out.push(NetEvent::Go);
+                if !self.pass {
+                    out.push(NetEvent::Go);
+                }
             }
         }
         if let Some(net) = &reply.net {
@@ -718,7 +734,7 @@ impl NetRace {
                 out.push(NetEvent::Damage { vehicle: self.vehicle_of[i], code, parts });
             }
         }
-        // A CP4 room: each owned truck's progress, after its split (0x0b then 0x26, as CP4 sends them), and the hits
+        // A CP4 room, or a drag weekend's pass: each owned truck's progress, after its split (0x0b then 0x26, as CP4 sends them), and the hits
         // this machine's trucks dealt the others' copies.
         for p in &reply.net_progress {
             if self.owned.get(p.truck).copied().unwrap_or(false) && !self.gone.contains(&p.truck) {

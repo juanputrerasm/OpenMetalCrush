@@ -57,8 +57,12 @@ const OUT_OVER_FT: f64 = 200.0;
 /// A puck hanging still is one that moved under STUCK_MOVE_FT while more than STUCK_RISE_FT over its face-off height.
 const STUCK_MOVE_FT: f64 = 1.0;
 const STUCK_RISE_FT: f64 = 3.0;
-/// A team's face-off spots, (along toward its own goal, across), feet from the centre.
-const SPOTS: [[f64; 2]; 4] = [[40.0, 28.0], [40.0, -28.0], [95.0, 55.0], [95.0, -55.0]];
+/// A team's face-off spots, (along toward its own goal, across), feet from the centre; past the fourth for more than
+/// eight trucks.
+const SPOTS: [[f64; 2]; 16] = [
+    [40.0, 28.0], [40.0, -28.0], [95.0, 55.0], [95.0, -55.0], [95.0, 0.0], [40.0, 84.0], [40.0, -84.0], [95.0, 110.0], [95.0, -110.0],
+    [135.0, 28.0], [135.0, -28.0], [135.0, 84.0], [135.0, -84.0], [67.0, 0.0], [67.0, 56.0], [67.0, -56.0],
+];
 const STAND_FT: f64 = 14.0;
 const DEFEND_FT: f64 = 60.0;
 /// Lined up behind the puck: the cosine to start driving through it, and to keep on; and facing it.
@@ -391,7 +395,10 @@ pub struct Spot {
 pub fn hockey_spot(rink: &Rink, teams: &[u32], i: usize) -> Spot {
     let team = teams[i];
     let nth = teams[..i].iter().filter(|&&t| t == team).count();
-    let [back, across] = SPOTS.get(nth).copied().unwrap_or([150.0, (nth as f64 - SPOTS.len() as f64) * 30.0 - 30.0]);
+    let [back, across] = SPOTS.get(nth).copied().unwrap_or_else(|| {
+        let past = nth - SPOTS.len();
+        [165.0 + 30.0 * (past / 10) as f64, ((past % 10) as f64 - 4.5) * 28.0]
+    });
     let own = &rink.goals[team as usize];
     // Toward its own goal is `own.out` along the rink.
     let [x, z] = to_world(&rink.frame, own.out * back, across);

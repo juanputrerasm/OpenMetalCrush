@@ -23,6 +23,12 @@ spread wide, not tall: their height is still read against the weather's own size
 
 For a run only: `--realistic-sky`, or `--clouds <0-3>`, which turns the sky on too (not stored).
 
+A version 6 track with a sky of its own (its `.TXV`'s `skyTopColor`, `skyBottomColor`, `skyImage`) shows it in Clear:
+its colours take the air's place, the clouds and the lights take their tones from them, and its picture stands on the
+horizon in front of the clouds, the sun and the stars. The texture's alpha tells the shader where the picture is
+(`ambience.rs` `ambient_sky`, sky_model.wgsl `track_seen`). Options, Advanced, OMTM2, "TXV6 Sky and fog settings"
+switches the colours, the picture and the haze off one by one.
+
 A track with a flat sky (MTM1's ceiling, a level's fixed in the world) or none keeps its own, and so does the world in
 the menus' 2D screens. The headset (VR) draws the sky too, its clouds marched once for both eyes (below).
 
@@ -70,7 +76,9 @@ place in the lights and the paint (`SkyTones`), at most white as a painted sky's
   billows. The layer curves with the earth. Along each pixel's way through it, the march takes the weather's steps
   (Low 40, Medium 56, High 96), and from each point in a cloud a few steps toward the sun; the light is scattered by
   two lobes (forward and back), in three octaves for the light scattered many times, with the sky's light from above
-  and the ground's from below, and a storm's dark underside. Far clouds fade into the sky behind them.
+  and the ground's from below, and a storm's dark underside. Far clouds fade into the sky behind them. The heaps' noise
+  is at most 1, so where the layer's profile is under the weather's cut no noise is read (`cloud_density`); the picture
+  is the same.
 - **At a fraction of the size.** The clouds are marched at a quarter (Low) or half (Medium, High) of the scene's
   width and height, each frame from a point of its own along the way, and gathered over the frames: last frame's
   picture taken to where the clouds now are and held to this frame's neighbours. A cut (the eye moving 300 ft in a

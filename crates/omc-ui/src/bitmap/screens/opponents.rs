@@ -9,11 +9,14 @@
 //! when the dialog closes, not when it is cancelled (`.opponent-teams`, `.opponent-team-swatch` in styles/screens.css).
 
 use crate::bitmap::context::MenuContext;
+use crate::bitmap::screens::drivers::truck_kind;
 use crate::bitmap::ui::{colors, ButtonStyle, FontKind, Ui};
 use omc_rules::extensions::{TeamPicker, PLAYER_PICK};
-use omc_rules::race_setup::{ordinal, START_PLACES};
+use omc_rules::options_lists::{AI_SPEED_MAX, AI_SPEED_MIN, AI_SPEED_STEP};
+use omc_rules::race_setup::{ordinal, start_places};
 use omc_rules::strings::Strings;
 use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap};
 
 pub struct Opponents {
     pub selected: Vec<String>,
@@ -22,12 +25,16 @@ pub struct Opponents {
     full: usize,
     player: String,
     filter: String,
+    /// The kind of vehicle listed (`truck_kind`); none lists all.
+    truck_type: Option<String>,
     avail_at: Option<usize>,
     sel_at: Option<usize>,
     /// A team mode's id, its picker and the picks being made (by `PLAYER_PICK` or a truck's file).
     team: Option<(String, TeamPicker, Map<String, Value>)>,
     /// The first row of the teams' panel shown (`.opponent-teams-scroll`: it scrolls past what fits).
     teams_top: usize,
+    /// The track's key and race type, whose AI Speed is set here.
+    track: Option<(String, String)>,
 }
 
 /// The dialog's answer.
@@ -38,12 +45,18 @@ pub enum Closed {
 
 impl Opponents {
     pub fn new(initial: Vec<String>, spectator: bool, full: usize, player: String) -> Opponents {
-        Opponents { before: (initial.clone(), spectator), selected: initial, spectator, full, player, filter: String::new(), avail_at: None, sel_at: None, team: None, teams_top: 0 }
+        Opponents { before: (initial.clone(), spectator), selected: initial, spectator, full, player, filter: String::new(), truck_type: None, avail_at: None, sel_at: None, team: None, teams_top: 0, track: None }
     }
 
     /// The team mode's picks (`team`: `{ id, picker }` and the stored picks).
     pub fn with_team(mut self, team: Option<(String, TeamPicker, Map<String, Value>)>) -> Opponents {
         self.team = team;
+        self
+    }
+
+    /// The track the race is on, for its AI Speed.
+    pub fn on_track(mut self, key: &str, race_type: &str) -> Opponents {
+        self.track = Some((key.into(), race_type.into()));
         self
     }
 
@@ -116,6 +129,11 @@ impl Opponents {
         ui.paragraph(FontKind::Small, [r[0], top + shown.min(rows.len()) as f32 * row_h + 2.0, r[2], 28.0], &strings.tr("Auto leaves the choice to the mode, which evens the teams out."), colors::MUTED);
     }
 
+    /// An extension's larger field: Spectator mode is only ever ticked by hand, so the player's truck always counts in it.
+    fn large(&self) -> bool {
+        self.full > 8
+    }
+
     fn limit(&self) -> usize {
         if self.spectator {
             self.full
@@ -126,7 +144,7 @@ impl Opponents {
 
     fn add(&mut self, file: &str) {
         // The truck that fills the grid leaves no place for the player: the race is one to watch.
-        if !self.spectator && self.selected.len() == self.full - 1 && !self.selected.iter().any(|f| f == file) {
+        if !self.large() && !self.spectator && self.selected.len() == self.full - 1 && !self.selected.iter().any(|f| f == file) {
             self.spectator = true;
         }
         if self.selected.len() < self.limit() && !self.selected.iter().any(|f| f == file) {
@@ -136,7 +154,7 @@ impl Opponents {
 
     /// A full grid of watched trucks that loses one is a race to drive again, unless the player's own truck is in it.
     fn after_remove(&mut self, was_full: bool) {
-        if self.spectator && was_full && self.selected.len() < self.full && !self.selected.contains(&self.player) {
+        if !self.large() && self.spectator && was_full && self.selected.len() < self.full && !self.selected.contains(&self.player) {
             self.spectator = false;
         }
     }
@@ -148,18 +166,31 @@ impl Opponents {
         ui.fill(r, [0x17, 0x1c, 0x21, 250]);
         ui.frame_rect(r, [0x2a, 0x32, 0x3a, 255]);
         ui.text(FontKind::DialogTitle, r[0] + 14.0, r[1] + 8.0, &ctx.tr("Computer Opponents"), colors::WHITE);
-        let shown: Vec<(String, String)> = ctx.trucks_shown().iter().map(|t| (t.file.clone(), t.name.clone())).collect();
+        let trucks = ctx.trucks_shown();
+        let shown: Vec<(String, String)> = trucks.iter().map(|t| (t.file.clone(), t.name.clone())).collect();
+        let kind_of: HashMap<String, String> = trucks.iter().map(|t| (t.file.clone(), truck_kind(t))).collect();
+        let kinds: Vec<String> = kind_of.values().cloned().collect::<BTreeSet<_>>().into_iter().collect();
         let name_of = |f: &str| shown.iter().find(|t| t.0 == f).map(|t| t.1.clone()).unwrap_or_else(|| f.to_string());
         let words = self.filter.trim().to_lowercase();
         let available: Vec<(String, String)> = shown
             .iter()
+            .filter(|(f, _)| self.truck_type.as_ref().is_none_or(|k| kind_of.get(f) == Some(k)))
             .filter(|(f, n)| (self.spectator || *f != self.player) && !self.selected.contains(f) && (words.is_empty() || n.to_lowercase().contains(&words) || f.to_lowercase().contains(&words)))
             .cloned()
             .collect();
         let (lx, rx, top, w, h) = (r[0] + 14.0, r[0] + 346.0, r[1] + 52.0, 220.0, 200.0);
         ui.text(FontKind::Body, lx, top - 16.0, &ctx.t("Available trucks: <<1>>", &[&available.len().to_string()]), colors::GOLD);
-        ui.text(FontKind::Body, rx, top - 16.0, &ctx.t("Selected opponents: <<1>>/<<2>>", &[&self.selected.len().to_string(), &self.full.to_string()]), colors::GOLD);
-        ui.text_field("opp.filter", [lx, top, w, 20.0], &mut self.filter, 40);
+        ui.text(FontKind::Body, rx, top - 16.0, &ctx.t("Selected opponents: <<1>>/<<2>>", &[&self.selected.len().to_string(), &if self.large() { self.limit() } else { self.full }.to_string()]), colors::GOLD);
+        // Type at the filter's end, as in Driver Check-in: one kind of vehicle.
+        let caption = ctx.tr("Type");
+        let type_w = (ui.text_width(FontKind::Body, &caption) + 26.0).max(52.0);
+        let options: Vec<String> = std::iter::once(ctx.tr("All")).chain(kinds.iter().cloned()).collect();
+        let mut ti = self.truck_type.as_ref().and_then(|k| kinds.iter().position(|x| x == k)).map_or(0, |i| i + 1);
+        if ui.select_captioned("opp.type", [lx + w - type_w, top, type_w, 20.0], &options, &mut ti, !kinds.is_empty(), Some((&caption, self.truck_type.is_some()))) {
+            self.truck_type = (ti > 0).then(|| kinds[ti - 1].clone());
+            self.avail_at = None;
+        }
+        ui.text_field("opp.filter", [lx, top, w - type_w, 20.0], &mut self.filter, 40);
         if self.filter.is_empty() && ui.editing_text("opp.filter").is_none_or(str::is_empty) {
             ui.text(FontKind::Small, lx + 5.0, top + 4.0, &ctx.tr("Filter"), colors::MUTED);
         }
@@ -207,25 +238,43 @@ impl Opponents {
             while self.selected.len() < want && !pool.is_empty() {
                 let k = (((ctx.random)() * pool.len() as f64).floor() as usize).min(pool.len() - 1);
                 self.selected.push(pool.remove(k));
+                // A field larger than the game's may ask for more trucks than there are: they come round again.
+                if pool.is_empty() && self.full > 8 {
+                    pool.extend(shown.iter().filter(|t| self.spectator || t.0 != self.player).map(|t| t.0.clone()));
+                }
             }
         }
         let mut y = top + h + 12.0;
         ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("Default computer opponents"), colors::TEXT);
-        let counts: Vec<String> = (0..=7).map(|n: u32| n.to_string()).collect();
-        let mut c = (ctx.data.settings.default_opponents as usize).min(7);
+        let field = self.full.max(8);
+        let counts: Vec<String> = (0..field).map(|n| n.to_string()).collect();
+        let mut c = (ctx.data.settings.default_opponents as usize).min(field - 1);
         if ui.select("opp.default", [lx + 200.0, y, 60.0, 22.0], &counts, &mut c, true) {
             ctx.data.settings.default_opponents = c as u32;
             ctx.data.dirty.settings = true;
         }
         y += 28.0;
         ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("Start position"), colors::TEXT);
-        let places: Vec<String> = START_PLACES.iter().map(|&n| if n == 0 { ctx.tr("Random") } else { ctx.tr(&ordinal(n)) }).collect();
-        let mut p = (ctx.data.settings.start_place as usize).min(8);
+        let places: Vec<String> = start_places(field).into_iter().map(|n| if n == 0 { ctx.tr("Random") } else { ctx.tr(&ordinal(n)) }).collect();
+        let mut p = (ctx.data.settings.start_place as usize).min(field);
         if ui.select("opp.start", [lx + 200.0, y, 90.0, 22.0], &places, &mut p, !self.spectator) {
             ctx.data.settings.start_place = p as u32;
             ctx.data.dirty.settings = true;
         }
         y += 28.0;
+        // AI Speed on this track (`trackAiSpeed`): Options' until it is moved here, then remembered for the track.
+        if let Some((key, race_type)) = &self.track {
+            ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("AI Speed on this track"), colors::TEXT);
+            let before = ctx.data.settings.track_ai_speed(race_type, key);
+            let mut v = f64::from(before);
+            ui.slider("opp.aispeed", [lx + 200.0, y, 60.0, 22.0], f64::from(AI_SPEED_MIN), f64::from(AI_SPEED_MAX), f64::from(AI_SPEED_STEP), &mut v, true);
+            ui.text(FontKind::Body, lx + 266.0, y + 4.0, &format!("{}%", v as u32), colors::GOLD);
+            if v as u32 != before {
+                ctx.data.settings.track_ai_speeds.insert(key.clone(), v as u32);
+                ctx.data.dirty.settings = true;
+            }
+            y += 26.0;
+        }
         let mut sp = self.spectator;
         if ui.checkbox("opp.spectator", [lx, y, 200.0, 22.0], &ctx.tr("Spectator mode"), &mut sp, true) {
             self.spectator = sp;
@@ -243,6 +292,8 @@ impl Opponents {
             } else {
                 ctx.t("Spectator mode: these trucks race and you watch. Up to <<1>>.", &[&self.full.to_string()])
             }
+        } else if self.large() {
+            ctx.t("You race against up to <<1>>: <<2>> trucks with yours. Tick Spectator mode to watch <<2>> race instead.", &[&(self.full - 1).to_string(), &self.full.to_string()])
         } else {
             ctx.t("You race against up to <<1>>. Pick <<2>> to watch them race instead.", &[&(self.full - 1).to_string(), &self.full.to_string()])
         };
@@ -274,6 +325,21 @@ impl Opponents {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_larger_field_counts_the_players_truck_until_spectator_mode_is_ticked() {
+        let picked = |n: usize| (0..n).map(|i| format!("T{i}.TRK")).collect::<Vec<_>>();
+        let mut d = Opponents::new(picked(31), false, 32, "MINE.TRK".into());
+        d.add("NEW.TRK");
+        assert_eq!((d.selected.len(), d.spectator), (31, false));
+        d.spectator = true;
+        d.add("NEW.TRK");
+        assert_eq!((d.selected.len(), d.spectator), (32, true));
+        // The game's own grid of eight: the truck that fills it makes the race one to watch.
+        let mut d = Opponents::new(picked(7), false, 8, "MINE.TRK".into());
+        d.add("NEW.TRK");
+        assert_eq!((d.selected.len(), d.spectator), (8, true));
+    }
 
     // race-select.js `setPick`: a field set or cleared, an empty pick dropped.
     #[test]

@@ -59,11 +59,11 @@ pub fn cp3_intro_group(summit: bool, sit: &str, weather: i32, random: &mut dyn F
     if file.eq_ignore_ascii_case("snake.sit") && coin() {
         return "introSnake";
     }
-    if CP3_INTRO_WEATHERS.contains(&weather) && coin() {
-        if DARK_WEATHERS.contains(&weather) && coin() {
+    if (CP3_INTRO_WEATHERS.contains(&crate::weather::plain_weather(weather)) || CP3_INTRO_WEATHERS.contains(&crate::weather::dark_of(weather))) && coin() {
+        if DARK_WEATHERS.contains(&crate::weather::dark_of(weather)) && coin() {
             return "introNight";
         }
-        if weather == SNOW_WEATHER && coin() {
+        if crate::weather::plain_weather(weather) == SNOW_WEATHER && coin() {
             return "introSnow";
         }
         return "introFog";
@@ -567,7 +567,7 @@ impl CommentaryWatcher {
             self.memory(i).finished = rt.finished;
 
             // Driving with no lamps in the dark (0x41bbd0).
-            let dark = DARK_WEATHERS.contains(&frame.weather) && frame.lamps.get(i) == Some(&0);
+            let dark = DARK_WEATHERS.contains(&crate::weather::dark_of(frame.weather)) && frame.lamps.get(i) == Some(&0);
             if dark && !self.memory(i).stealth {
                 out.plain("stealth", &[i]);
             }

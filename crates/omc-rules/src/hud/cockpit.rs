@@ -78,7 +78,8 @@ pub const SHADE_ROWS: usize = 32;
 
 /// The shade level for a weather (none for Clear or a weather past Pitch Black).
 pub fn cockpit_shade_level(weather: i32) -> Option<usize> {
-    usize::try_from(weather).ok().and_then(|w| COCKPIT_SHADE.get(w).copied().flatten())
+    // At a time of day of its own the darker of the two rows, the lower.
+    [crate::weather::plain_weather(weather), crate::weather::dark_of(weather)].into_iter().filter_map(|w| COCKPIT_SHADE[w as usize]).min()
 }
 
 /// `shadeRow`: the 256 indices a shade level maps a colour to, from the table's bytes; `None` for a table shorter
@@ -309,7 +310,7 @@ mod tests {
         // A table whose row r maps index i to (i + r) % 256, so the row a level reads is plain to see.
         let lte: Vec<u8> = (0..SHADE_ROWS * 256).map(|k| ((k % 256 + k / 256) % 256) as u8).collect();
         let raw = [0u8, 1, 100, 255];
-        let want: [(i32, Option<[u8; 4]>); 10] = [
+        let want: [(i32, Option<[u8; 4]>); 11] = [
             (0, None),
             (1, Some([0, 13, 112, 11])),
             (2, Some([0, 14, 113, 12])),
@@ -319,7 +320,8 @@ mod tests {
             (6, Some([0, 11, 110, 9])),
             (7, Some([0, 8, 107, 6])),
             (8, Some([0, 5, 104, 3])),
-            (9, None),
+            (9, Some([0, 11, 110, 9])),
+            (24, None),
         ];
         for (weather, px) in want {
             let row = cockpit_shade_level(weather).and_then(|l| shade_row(&lte, l));

@@ -34,6 +34,20 @@ pub fn truck_kind(t: &omc_rules::catalog::CatalogTruck) -> String {
     }
 }
 
+/// The vehicle's game with, for Monster Truck Madness 2's, the truck format it is written in: "MTM2 (Classic)",
+/// "MTM2 (2.1)", "MTM2 (2.2)". A truck in MTM1's format says MTM1 (`truckTypeText`).
+pub fn truck_type_text(truck: &omc_rules::catalog::CatalogTruck, t: &dyn Fn(&str) -> String) -> String {
+    let kind = truck_kind(truck);
+    if kind != "MTM2" {
+        return kind;
+    }
+    match truck.dialect.as_deref() {
+        Some("MTM1") => "MTM1".into(),
+        Some(d) if d.starts_with("MTM2.") => format!("MTM2 ({})", &d[3..]),
+        _ => format!("MTM2 ({})", t("Classic")),
+    }
+}
+
 impl Drivers {
     pub fn new(ctx: &mut MenuContext) -> Drivers {
         // A driver with no truck takes the first one shown.
@@ -175,7 +189,7 @@ impl Screen for Drivers {
             // In the garage's bottom corner: the vehicle's game and its POD, on a dark plate as the Races screen's place
             // name is.
             if let (Some(foot), Some(truck)) = (l.foot, ctx.catalog.truck(file)) {
-                let lines = [format!("{}: {}", ctx.tr("Type"), truck_kind(truck)), format!("{}: {}", ctx.tr("Pod"), short_pod_path(&truck.pod))];
+                let lines = [format!("{}: {}", ctx.tr("Type"), truck_type_text(truck, &|s| ctx.tr(s))), format!("{}: {}", ctx.tr("Pod"), short_pod_path(&truck.pod))];
                 let font = FontKind::Px(12);
                 let w = lines.iter().map(|t| ui.text_width(font, t)).fold(0.0f32, f32::max).min(foot[2] - 20.0) + 20.0;
                 let plate = [foot[0], foot[1], w, foot[3]];
@@ -207,6 +221,18 @@ mod tests {
         for want in ["REGISTRO DE CONDUCTOR", "NOMBRE DEL JUGADOR", "HABILIDAD"] {
             assert!(h.texts.iter().any(|t| t == want), "{want}: {:?}", h.texts);
         }
+    }
+
+    #[test]
+    fn the_type_says_which_format_an_mtm2_truck_is_in() {
+        let of = |dialect: &str, game: Option<&str>| {
+            truck_type_text(&omc_rules::catalog::CatalogTruck { dialect: Some(dialect.into()), game: game.map(String::from), ..Default::default() }, &|s| s.to_string())
+        };
+        assert_eq!(of("MTM2", None), "MTM2 (Classic)");
+        assert_eq!(of("MTM2.1", Some("MTM")), "MTM2 (2.1)");
+        assert_eq!(of("MTM2.2", None), "MTM2 (2.2)");
+        assert_eq!(of("MTM1", None), "MTM1");
+        assert_eq!(of("EVO2", Some("EVO2")), "EVO2");
     }
 
     #[test]

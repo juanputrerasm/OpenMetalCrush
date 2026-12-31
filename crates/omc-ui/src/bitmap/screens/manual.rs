@@ -103,7 +103,7 @@ impl Screen for Manual {
         let topic = found.or_else(|| chapters.first().map(|c| c["topics"][0].clone())).unwrap_or(Value::Null);
         // The topic, scrolled by the wheel as far as its text runs past the box, measured when it was last drawn.
         let art = [r[0] + 196.0, r[1] + 6.0, r[2] - 206.0, r[3] - 12.0];
-        let over = ui.input.pointer.map(|p| ui.map.to_stage(p)).is_some_and(|p| crate::bitmap::ui::inside(art, p));
+        let over = ui.input.pointer.map(|p| ui.map.to_stage(p)).is_some_and(|p| crate::bitmap::ui::inside(art, p)) && !ui.shut();
         if over {
             self.scroll = (self.scroll + ui.input.wheel * 20.0).clamp(0.0, self.max_scroll);
         }

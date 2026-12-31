@@ -173,6 +173,8 @@ pub enum RumbleSend {
 pub struct PadSample {
     pub joystick: JoystickInput,
     pub handbrake: bool,
+    /// Extension Action.
+    pub extra: bool,
 }
 
 /// `createGamepadInput`: the shift edges and the rumble's last send.
@@ -206,6 +208,7 @@ impl GamepadInput {
         Some(PadSample {
             joystick: JoystickInput { x: pad.wheel.map_or(pad.axes[0], |w| w.steer), y, dead_zone: Some(pad.wheel.map_or(dead_zone, |w| w.dead_zone)), shift_up, shift_down },
             handbrake: pad_held(&pad.pressed, bindings.buttons("handbrake")),
+            extra: pad_held(&pad.pressed, bindings.buttons("extra")),
         })
     }
 

@@ -10,7 +10,6 @@
 use super::context::{MenuContext, MenuAction};
 use super::draw::Image;
 use super::ui::{colors, ButtonStyle, FontKind, Skin, Ui};
-use omc_rules::about::resolve_skin;
 use std::sync::OnceLock;
 
 /// Baked button rectangles `[x, y, w, h]` on the 640 x 480 art (`BUTTONS`).
@@ -112,10 +111,9 @@ pub struct FrameOut {
     pub back: bool,
 }
 
-/// The skin in force: the player's choice, or the build's default (`resolveSkin`).
+/// The skin in force (`GameFeatures::classic_menus`).
 pub fn skin_of(ctx: &MenuContext) -> Skin {
-    let choice = serde_json::to_value(ctx.data.settings.skin).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    if resolve_skin(&choice, ctx.exe_version) == "classic" {
+    if ctx.features.classic_menus(ctx.data.settings.skin) {
         Skin::Classic
     } else {
         Skin::Modern

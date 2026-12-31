@@ -13,8 +13,10 @@ use crate::product;
 use crate::storage::Storage;
 use omc_assets::addons::{file_game, inspect_game_folder, inspect_install, mount_all};
 use omc_render::{Hud, Renderer};
+use omc_assets::extension_store;
+use omc_rules::extensions::format::{manifest_with_defaults, ExtensionPod, InstalledExtension};
 use omc_rules::graphics::Hardware;
-use omc_rules::mounts::Mounts;
+use omc_rules::mounts::{GameFeatures, Mounts};
 use omc_rules::settings::Settings;
 use omc_rules::strings::{Strings, StringsStore};
 use omc_ui::panels::console::{register_settings_commands, Console, ConsoleSettings};
@@ -31,30 +33,30 @@ use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, Window};
 
-/// What the install holds that Options shows: MONSTER.EXE's version, the `.LOC` files, whether there are videos.
+/// What the mounted archives and the install hold that the menus and Options go by: what they let the game offer
+/// (`GameFeatures`), the `.LOC` files, whether there are videos.
 #[derive(Debug, Clone, Default)]
 pub struct InstallInfo {
-    pub exe_version: Option<String>,
+    pub features: GameFeatures,
     pub loc_files: Vec<String>,
     pub has_videos: bool,
 }
 
 impl InstallInfo {
-    /// Read from the mounts: the install folder's EXE and VIDEOS folder, the archives' `.LOC` files.
+    /// Read from the mounts: the install folder's VIDEOS folder, the archives' own files.
     pub fn of(mounts: &Mounts) -> InstallInfo {
         InstallInfo::of_install(mounts.folder.as_deref().map(Path::new), &mount_all(mounts).pods)
     }
 
-    /// Read from the game the menus mounted (`screens::install_folder`, the default folder too, and its archives),
-    /// as OpenMTM2 reads `context.exeVersion` from the install in use.
+    /// Read from the game the menus mounted (`screens::install_folder`, the default folder too, and its archives).
     pub fn of_install(folder: Option<&Path>, pods: &omc_assets::pod_set::PodSet) -> InstallInfo {
-        let exe_version = folder.and_then(|f| inspect_install(f).exe_version);
+        let features = GameFeatures::of(|path| pods.find(path).is_some());
         let has_videos = folder
             .and_then(|f| omc_assets::install::find_case_insensitive(f, "VIDEOS"))
             .and_then(|v| std::fs::read_dir(v).ok())
             .is_some_and(|mut d| d.any(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().eq_ignore_ascii_case("EXTRAS.INI"))));
         let loc_files = pods.list(&[".LOC"]).iter().map(|h| h.path.clone()).collect();
-        InstallInfo { exe_version, loc_files, has_videos }
+        InstallInfo { features, loc_files, has_videos }
     }
 }
 
@@ -106,8 +108,8 @@ pub fn graphics_hardware(window: &Window, adapter: &str) -> Hardware {
 }
 
 impl PanelHost for DesktopHost<'_> {
-    fn exe_version(&self) -> Option<String> {
-        self.info.exe_version.clone()
+    fn features(&self) -> GameFeatures {
+        self.info.features
     }
     fn loc_files(&self) -> Vec<String> {
         self.info.loc_files.clone()
@@ -189,6 +191,28 @@ impl PanelHost for DesktopHost<'_> {
             })
             .collect()
     }
+    fn extensions(&mut self, mounts: &Mounts) -> Vec<InstalledExtension> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        extension_store::installed_extensions(mounted.pods.all_mounts().zip(&mounted.infos).map(|(m, i)| {
+            // One of the install's is the POD manager's to unmount.
+            (m, ExtensionPod { key: i.key.clone(), name: i.name.clone(), removable: i.removable && !i.install })
+        }))
+    }
+    fn trucks(&mut self, mounts: &Mounts) -> Vec<(String, String)> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        omc_assets::catalog::build_catalog(&mounted.pods).trucks.into_iter().filter(|t| !t.hidden).map(|t| (t.file, t.name)).collect()
+    }
+    fn inspect_extension_file(&mut self, path: &Path) -> Result<Vec<InstalledExtension>, String> {
+        extension_store::inspect_extension_file(path)
+    }
+    fn export_extension(&mut self, mounts: &Mounts, extension: &InstalledExtension, settings: Option<&serde_json::Value>, to: &Path) -> Result<(), String> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        let from = mounted.pods.all_mounts().zip(&mounted.infos).find(|(_, i)| i.key == extension.pod.key).map(|(m, _)| m);
+        let (Some(from), Some(manifest)) = (from, &extension.manifest) else { return Err(format!("{} is not mounted.", extension.pod.name)) };
+        let with = |source: &str| settings.and_then(|s| manifest_with_defaults(source, &manifest.settings, Some(s)));
+        let bytes = extension_store::export_extension(from, &extension.folder, manifest, with)?;
+        std::fs::write(to, bytes).map_err(|e| format!("{}: {e}", to.display()))
+    }
     fn kpodman(&mut self) -> Option<&mut dyn KpodmanHost> {
         Some(self)
     }
@@ -245,7 +269,6 @@ impl UiPanels {
     /// Over the renderer's egui context (the HUD's), for this window.
     pub fn new(window: &Window, renderer: &Renderer, storage: Storage, settings: &Settings, strings: Arc<Strings>) -> UiPanels {
         let ctx = renderer.egui_context().clone();
-        OptionsPanel::install_fonts(&ctx);
         let state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), window.theme(), None);
         UiPanels {
             state,
@@ -366,11 +389,12 @@ impl UiPanels {
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
-            "pod-manager" => self.pods.open(&mounts, &mut host),
+            "pod-manager" => self.pods.open_at_height(settings.pod_window_height, &mounts, &mut host),
             "kpodman-lite" => {
-                self.kpodman.open(&mounts, self.info.exe_version.clone(), &self.strings, &mut host);
+                self.kpodman.open(&mounts, &self.strings, &mut host);
                 self.kpodman.open_view(view, &mut host);
             }
+            "extensions" => self.options.open(settings, &mut host, Some("Extensions"), Some(view).filter(|v| !v.is_empty())),
             _ => eprintln!("--panel: no panel {name}"),
         }
     }
@@ -389,7 +413,7 @@ impl UiPanels {
         &mut self, window: &Window, renderer: &mut Renderer, pads: &mut Pads, hud: &Hud, settings: &mut Settings, mut extra: impl FnMut(&egui::Context),
     ) -> Vec<PanelAction> {
         for e in take_reports() {
-            let rows = debug_rows(settings, renderer, window, self.info.exe_version.as_deref());
+            let rows = debug_rows(settings, renderer, window);
             self.errors.report(e, product::NAME, &local_stamp(), &rows);
         }
         // In the headset the panels hang on the pane: drawn larger, to read there as on the monitor (`vr_pane::pane_zoom`).
@@ -408,7 +432,6 @@ impl UiPanels {
         // Files dropped on the menus go to the POD manager (`installPodDrop`): not in a race, not on Setup.
         let dropped: Vec<PathBuf> = if race_frame || self.install.is_open() { Vec::new() } else { input.dropped_files.iter().map(|f| f.path().to_path_buf()).collect() };
         let platform = {
-            let exe = self.info.exe_version.clone();
             let kpodman = &mut self.kpodman;
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
             let vr_available = self.vr_available;
@@ -420,7 +443,7 @@ impl UiPanels {
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::PodManager) {
                     actions.remove(i);
                     // The folder the menus mounted, the one Options keeps or the one found (`game_folder`).
-                    pods.open(&crate::game_folder::effective_mounts(&live.mounts), &mut host);
+                    pods.open_at_height(live.pod_window_height, &crate::game_folder::effective_mounts(&live.mounts), &mut host);
                 }
                 if !dropped.is_empty() {
                     pods.add_dropped(&dropped, &crate::game_folder::effective_mounts(&live.mounts), strings, &mut host);
@@ -430,12 +453,12 @@ impl UiPanels {
                 // opens again, on the mounts as they then are.
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::KpodmanLite) {
                     actions.remove(i);
-                    kpodman.open(&latest_mounts(&actions, &live), exe.clone(), strings, &mut host);
+                    kpodman.open(&latest_mounts(&actions, &live), strings, &mut host);
                 }
                 actions.extend(kpodman.show(ctx, strings, &mut host));
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::PodManager) {
                     actions.remove(i);
-                    pods.open(&latest_mounts(&actions, &live), &mut host);
+                    pods.open_at_height(live.pod_window_height, &latest_mounts(&actions, &live), &mut host);
                 }
                 // Options' Jukebox button (ui/jukebox-dialog.js `openJukebox`), over Options.
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::Jukebox) {
@@ -461,6 +484,11 @@ impl UiPanels {
                     }
                     self.save(settings);
                     rest.push(PanelAction::Use(Box::new(settings.clone())));
+                }
+                PanelAction::SetPodHeight(height) => {
+                    settings.pod_window_height = height;
+                    self.options.pod_height_changed(height);
+                    self.save(settings);
                 }
                 PanelAction::SetOptionsHeight(height) => {
                     settings.options_window_height = height;
@@ -679,10 +707,10 @@ fn wording_messages(settings: &Settings, path: &str) -> Vec<(String, String)> {
 }
 
 /// What the report says the game knew (`addDebugInfo("app", ...)`).
-fn debug_rows(settings: &Settings, renderer: &Renderer, window: &Window, exe: Option<&str>) -> Vec<(String, String)> {
+fn debug_rows(settings: &Settings, renderer: &Renderer, window: &Window) -> Vec<(String, String)> {
     let size = window.inner_size();
     vec![
-        ("Version".into(), format!("{}{}", product::watermark(), exe.map(|v| format!(", MONSTER.EXE {v}")).unwrap_or_default())),
+        ("Version".into(), product::watermark().to_string()),
         ("Graphics".into(), settings.graphics.to_string()),
         ("GPU".into(), renderer.adapter()),
         ("Backend".into(), renderer.backend()),
@@ -788,7 +816,7 @@ mod tests {
     #[test]
     fn install_info_reads_nothing_without_a_folder() {
         let info = InstallInfo::of(&Mounts::default());
-        assert!(info.exe_version.is_none() && info.loc_files.is_empty() && !info.has_videos);
+        assert!(info.features == GameFeatures::default() && info.loc_files.is_empty() && !info.has_videos);
     }
 
     #[test]

@@ -279,8 +279,9 @@ keeps the art's places wherever the art has the control.
   `ui_art::evo_track_picture`, `Art::evo_track_picture`; test `evo_track_picture.rs`).
 - **Races: Computer Opponents centred over the picture.** OpenMTM2: `screens.css` (`.stage-panel-opponents`). OMC:
   the modern stage centres the button on the picture's middle (`races.rs` `opp_r`).
-- **Races: a "SELECT TRACK" heading** over "Selected: <track>", in the gold capitals of Driver Check-in's "SELECT
-  TRUCK" (`races.rs` frame labels).
+- **Races: a "SELECT TRACK" heading** over "Selected: <track>". Gone since both games' Races screens were redone
+  alike (2026-12-26: tabs by game, the large picture, the details dialog, one row of controls); the Type button and
+  Computer Opponents' place above are the same in both now.
 - **Garage: one box per game, each setting in its own box.** OpenMTM2: `src/ui/screens/garage.js` (the rings at the
   art's places, the names centred in 80 px boxes, which on the plain stage look scattered, "TIRE CUT" and "SHALLOW"
   under Options; an Evolution or CPR vehicle's settings in a second panel beside them). OMC, modern stage
@@ -310,12 +311,11 @@ keeps the art's places wherever the art has the control.
   TCP/IP. OpenMTM2: `src/ui/screens/net-connect.js` (`.net-columns`, unboxed).
 - **Multiplayer: the same gap above the bottom buttons as Races.** The connect page and Online rooms end at y 376
   (`net_connect.rs` `MODERN_REGION`), the in-room page's message row too (`multiplayer.rs` `MODERN`).
-- **About: the build on one line with the version; the installed version on up to two lines; the versions said
-  once.** OpenMTM2: `src/ui/screens/about.js` (`aboutText`: the product and version, then the installed version, in
+- **About: the build on one line with the version; the versions said once.** (Since 2026-12-26 neither game shows an
+  installed version.) OpenMTM2: `src/ui/screens/about.js` (`aboutText`: the product and version, then the installed version, in
   the info box and again at the top of the text box). OMC: "OpenMetalCrush  Version 0.7.5, build b10+16" on one line
   (`product::BUILD`, which build.rs reads from the newest `v<version>_b<n>` tag, with the commits since it; "dev"
-  outside git), the installed version under its caption on up to two lines, the text box starting with the
-  product's sentence. `omc_rules::about::about_text` (the untranslated port, used by its test only) is unchanged.
+  outside git), the text box starting with the product's sentence.
   OpenMTM2's build number: its own (`src/app/version.js`).
 - **Spanish** for each new label (`es.json`: "Windowed", "Pod", "Hidden room", "Version <<1>>, build <<2>>",
   "Hood", "POD Manager", "Select Track", "<<1>> setup"; "Fullscreen", "Type" and "All" were there).
@@ -439,8 +439,27 @@ keeps the art's places wherever the art has the control.
 - **OpenMTM2:** none; `src/render/sun-shadows.js` casts each chunk by the level it shows.
 - **What happened in OMC:** with Natural light only the ground's plain level (the game's facets) cast, so smoothed hills
   threw faceted shadows with hard edges over their rounded shape.
-- **OMC:** fixed (2026-12-05): `renderer.rs` casts the copy the camera is in by the fine level where it covers every
-  chunk (the static cascades are recorded once, so not chunk by chunk), the other copies by the facets.
+- **OMC:** fixed (2026-12-05), and chunk by chunk as OpenMTM2 since 2026-12-30: `ground.rs` `Ground::casts` takes each
+  chunk by the level it may show before the cascade's kept copy is drawn again.
+
+### Every shadow copy drawn again as plants come into reach
+
+- **OpenMTM2:** `src/render/vegetation.js` `update` told `src/render/track-scene.js` to draw every cascade's kept copy
+  again (`bumpShadowStatic`) in each frame that a chunk of Community Patch 4's plants moved, came into its band or left it.
+- **What happened:** driving on a track with thick vegetation, the kept copies were drawn afresh all the time, with all
+  of the track's plants in them.
+- **Both:** fixed (2026-12-30). A copy holds the plants as far past their bands as the eye goes before it is drawn again,
+  only those its light meets, and only a caster that goes to another copy of the world has it drawn again.
+
+### Trees see-through between model and card, and far ones gone at once
+
+- **OpenMTM2:** `src/render/vegetation.js`: a model fading out and its card fading in were dithered with the same noise, so
+  halfway both left the same half of the pixels open; and a chunk went to the copy of the world on its other side at once,
+  half a world off, which a long view has in sight.
+- **What happened:** a coarse pattern of holes in every tree between 900 and 1,000 ft, and squares of far trees that came
+  and went.
+- **Both:** fixed (2026-12-30). The card takes the pixels the model leaves, the noise moves by the frame under TAA, and a
+  chunk fades over 400 ft before it goes to the other side.
 
 ### The blimp flies through raised drivable surfaces
 

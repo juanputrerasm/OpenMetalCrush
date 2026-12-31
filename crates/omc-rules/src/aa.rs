@@ -38,7 +38,7 @@ impl AaChoice {
 pub const DEFAULT_AA: AaChoice = AaChoice::Msaa;
 
 /// Shown on the Options screen's Display page.
-pub const AA_HINT: &str = "Auto uses MSAA, and FXAA where Lens effects is on, which is where MSAA costs most. Off draws each point once and is the fastest. MSAA is the hardware way: four samples a point, two when the picture is very large. FXAA, SMAA and TAA are passes over the picture. FXAA is the cheapest, SMAA keeps edges sharper, and TAA also steadies shimmer. A headset keeps its own sampling. Takes effect from the next race.";
+pub const AA_HINT: &str = "Auto uses MSAA, and FXAA where Lens effects is on, which is where MSAA costs most. Off draws each point once and is the fastest. MSAA is the hardware way: four samples a point, two when the picture is very large. FXAA, SMAA and TAA are passes over the picture. FXAA is the cheapest, SMAA keeps edges sharper, and TAA also steadies shimmer. On a Mac, SMAA takes MSAA's place while ray tracing is on. A headset keeps its own sampling. Takes effect from the next race.";
 
 /// Above this many points MSAA takes two samples a point instead of four.
 pub const MSAA_MANY_POINTS: f64 = 5e6;

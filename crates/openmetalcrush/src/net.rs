@@ -16,6 +16,7 @@
 //!
 //! The client name in the room server's hello is the product's (`product::NAME`), where OpenMTM2 sends "OpenMTM2".
 
+use crate::lobby_missing::LobbyMissing;
 use omc_assets::pod_set::PodSet;
 use omc_net::classic::{ClassicNet, ClassicOptions, ClassicTransport, Pending, SessionInfo};
 use omc_net::game::{GameEvent, GameState, NetGame, RaceNews};
@@ -26,15 +27,16 @@ use omc_net::room_transport::{connect_rooms, parse_room, parse_rooms, CreateRoom
 use omc_net::transport::{PeerId, Transport, TransportEvent};
 use omc_rules::catalog::Catalog;
 use omc_rules::chat::{chat_settings, is_muted, set_muted, ChatLine};
+use omc_rules::lobby_missing::{missing_content, Seat};
 use omc_rules::settings::{NetSettings, Settings};
 use omc_rules::truck_files::listed_truck;
 use omc_ui::bitmap::context::{NetEntrant, NetRaceParams, RaceRequest};
 use omc_ui::bitmap::menus::Route;
 use omc_ui::bitmap::net::{FoundGame, LobbyView, NetRequest, NetView, PlayerRow, RoomInfo, RoomRow};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The chat pane keeps this many lines (the game's in-race buffer holds 20) (`LOG_LINES`).
 pub const LOG_LINES: usize = 60;
@@ -103,7 +105,7 @@ pub struct Problem {
 /// Why the host cannot start yet, or `None` (`startProblem`). In order: no track; a player without the track; a
 /// player whose truck is not installed on the host's machine, unless Options, Multiplayer allows that; a mode that needs
 /// more trucks; a player not Ready.
-pub fn start_problem(st: &GameState, has_truck: &dyn Fn(&str) -> bool, allow_missing_trucks: bool) -> Option<Problem> {
+pub fn start_problem(st: &GameState, has_truck: &dyn Fn(&str) -> bool, allow_missing_trucks: bool, drag: bool) -> Option<Problem> {
     if st.game.track.is_none() {
         return Some(Problem { text: "Choose a track on the Races screen first.", args: vec![] });
     }
@@ -117,6 +119,16 @@ pub fn start_problem(st: &GameState, has_truck: &dyn Fn(&str) -> bool, allow_mis
         if !odd.is_empty() {
             return Some(Problem { text: "Trucks not installed here: <<1>>. They must choose another, or Options, Multiplayer can allow it.", args: vec![Arg::Text(odd.join(", "))] });
         }
+    }
+    // A drag weekend chosen for the room (`net_weekend`); `drag`: its track is a drag strip.
+    if let Some(w) = st.weekend.as_ref().and_then(omc_rules::net_weekend::NetWeekend::from_value) {
+        if !drag {
+            return Some(Problem { text: "A drag weekend needs a drag strip.", args: vec![] });
+        }
+        if omc_rules::net_weekend::weekend_field(st.players.len(), w.fill) < 2 {
+            return Some(Problem { text: "A drag weekend needs two trucks at least: wait for players or add computer trucks.", args: vec![] });
+        }
+        return (!st.can_start).then(|| Problem { text: "Every player must be Ready.", args: vec![] });
     }
     // A mode that needs more trucks (Tag, Hockey: two at least) waits for players or computer trucks, as offline.
     if let Some(min) = min_entrants(&st.game.mode) {
@@ -177,18 +189,52 @@ enum Sum {
     Done(Option<u32>),
 }
 
-/// Each archive's checksum, worked out once on a thread of its own and kept by the archive's name (`trackChecksums`).
-#[derive(Clone)]
-pub struct TrackSums {
+/// The archives as they are mounted now: the tracks in them, and each archive's checksum, worked out once on a thread of
+/// its own and kept by the archive's name (`trackChecksums`).
+#[derive(Default)]
+struct Archives {
     vfs: Option<PodSet>,
-    sums: Arc<Mutex<HashMap<String, Sum>>>,
+    /// The catalogue's track files, upper case.
+    tracks: HashSet<String>,
+    sums: Mutex<HashMap<String, Sum>>,
 }
 
+/// The archives, shared with the session, which goes on when they are mounted again (`set`).
+#[derive(Clone, Default)]
+pub struct TrackSums(Arc<RwLock<Arc<Archives>>>);
+
 impl TrackSums {
-    pub fn new(vfs: Option<PodSet>) -> TrackSums {
-        TrackSums { vfs, sums: Arc::new(Mutex::new(HashMap::new())) }
+    fn set(&self, vfs: Option<PodSet>, catalog: &Catalog) {
+        let tracks = catalog.tracks.iter().map(|t| t.file.to_uppercase()).collect();
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Archives { vfs, tracks, sums: Default::default() });
     }
 
+    fn now(&self) -> Arc<Archives> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn has_track(&self, sit: &str) -> bool {
+        self.now().tracks.contains(&sit.to_uppercase())
+    }
+
+    /// `Archives::answer` of the archives mounted now.
+    pub fn answer(&self, sit: &str) -> CrcAnswer {
+        self.now().answer(sit)
+    }
+
+    /// The same, waited for (the classic session's `trackCrc`, which this port calls plainly).
+    pub fn wait(&self, sit: &str) -> Option<u32> {
+        loop {
+            match self.answer(sit) {
+                CrcAnswer::Ready(c) => return Some(c as u32),
+                CrcAnswer::Failed => return None,
+                CrcAnswer::Pending => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+    }
+}
+
+impl Archives {
     /// The archive that holds `WORLD\<sit>`, and whether it can be read whole.
     fn mount_of(&self, sit: &str) -> Option<String> {
         let hit = self.vfs.as_ref()?.find(&format!("WORLD\\{}", sit.to_uppercase()))?;
@@ -205,7 +251,7 @@ impl TrackSums {
 
     /// The checksum of the POD that holds the track, `Pending` while it is worked out on another thread; `Failed` when
     /// the track is not mounted from a file (-1 in OpenMTM2).
-    pub fn answer(&self, sit: &str) -> CrcAnswer {
+    fn answer(self: &Arc<Self>, sit: &str) -> CrcAnswer {
         let Some(mount) = self.mount_of(sit) else { return CrcAnswer::Ready(-1) };
         let mut sums = self.sums.lock().unwrap_or_else(|e| e.into_inner());
         match sums.get(&mount).cloned() {
@@ -223,32 +269,17 @@ impl TrackSums {
             }
         }
     }
-
-    /// The same, waited for (the classic session's `trackCrc`, which this port calls plainly).
-    pub fn wait(&self, sit: &str) -> Option<u32> {
-        loop {
-            match self.answer(sit) {
-                CrcAnswer::Ready(c) => return Some(c as u32),
-                CrcAnswer::Failed => return None,
-                CrcAnswer::Pending => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        }
-    }
 }
 
 /// The room session's `hasTrack` and `trackCrc`.
-struct Library {
-    tracks: Vec<String>,
-    sums: TrackSums,
-}
+struct Library(TrackSums);
 
 impl TrackLibrary for Library {
     fn has_track(&self, sit: &str) -> bool {
-        let up = sit.to_uppercase();
-        self.tracks.contains(&up)
+        self.0.has_track(sit)
     }
     fn track_crc(&mut self, sit: &str) -> CrcAnswer {
-        self.sums.answer(sit)
+        self.0.answer(sit)
     }
 }
 
@@ -322,6 +353,8 @@ pub enum NetOut {
     Alert(String),
     /// The race the host started (`startNetRace`'s `router.go("race", ...)`).
     StartRace(Box<RaceRequest>),
+    /// `pod.ini` changed: the archives and the catalogue read again.
+    Remount,
     /// Text for the clipboard (the invite link), with the notice to add when it is there.
     Copy(String),
 }
@@ -348,6 +381,8 @@ pub struct GameCtx {
     /// Parallel race's penalties (`"penalty"`).
     pub race_news: Vec<RaceNews>,
     pub penalties: Vec<(i32, u32)>,
+    /// The room's drag weekend here (`net_weekend`).
+    pub(crate) weekend: crate::net_weekend::Following,
 }
 
 impl GameCtx {
@@ -420,6 +455,8 @@ pub struct Net {
     pub view: NetView,
     out: Vec<NetOut>,
     sums: TrackSums,
+    /// The track and trucks of the game that are not here (lobby-missing.js).
+    missing: LobbyMissing,
     /// The rooms screen is waiting to connect (`await roomServer`), then to list, or to join an invite's code.
     pending_invite: Option<String>,
     listing_after_connect: bool,
@@ -427,7 +464,7 @@ pub struct Net {
 
 impl Default for Net {
     fn default() -> Self {
-        Net::new(None)
+        Net::new()
     }
 }
 
@@ -438,7 +475,7 @@ pub fn now_ms() -> f64 {
 
 impl Net {
     /// `OMC_SHOT_NET_CLASSIC` (a dev switch for the hidden menu pictures) opens Multiplayer on Classic TCP/IP.
-    pub fn new(vfs: Option<PodSet>) -> Net {
+    pub fn new() -> Net {
         Net {
             stats: NetStats::default(),
             game: None,
@@ -447,15 +484,34 @@ impl Net {
             ops: Vec::new(),
             view: NetView { classic_view: std::env::var_os("OMC_SHOT_NET_CLASSIC").is_some(), ..NetView::default() },
             out: Vec::new(),
-            sums: TrackSums::new(vfs),
+            sums: TrackSums::default(),
+            missing: LobbyMissing::default(),
             pending_invite: None,
             listing_after_connect: false,
         }
     }
 
-    /// The archives changed (the POD manager): the checksums are worked out again.
-    pub fn set_archives(&mut self, vfs: Option<PodSet>) {
-        self.sums = TrackSums::new(vfs);
+    /// The archives were mounted (at start, after the POD manager, after the lobby installed something): the checksums
+    /// are worked out again, and a guest who lacked the track says when it is here now.
+    pub fn set_archives(&mut self, vfs: Option<PodSet>, catalog: &Catalog) {
+        self.sums.set(vfs, catalog);
+        self.missing.archives_changed();
+        if let Some(g) = self.game.as_mut() {
+            g.session.recheck_track();
+        }
+    }
+
+    /// The menus' turn at the files this game lacks (`net.missing`): what is missing now, and the downloads.
+    pub fn missing_frame(&mut self, env: &Env) {
+        let missing = self.game.as_ref().map(|g| {
+            let st = g.session.state();
+            let seats: Vec<Seat> = st.players.iter().map(|p| Seat { name: &p.name, truck: &p.truck, local: p.local, computer: p.computer }).collect();
+            let track = st.game.track.as_ref().map(|(sit, name)| (sit.as_str(), name.as_str(), st.game.host_track_crc));
+            missing_content(track, &seats, &|sit| self.sums.has_track(sit), &|file| catalog_has_truck(env.catalog, file))
+        });
+        if self.missing.frame(missing.unwrap_or_default(), &crate::game_folder::game_folder(&env.settings.mounts)) {
+            self.out.push(NetOut::Remount);
+        }
     }
 
     /// What the app must do now.
@@ -616,9 +672,41 @@ impl Net {
                     g.say(ChatLine::notice((env.t)(if on { "<<1>> is muted." } else { "<<1>> is no longer muted." }, &[name])));
                 }
             }
+            NetRequest::Missing { key, action } => self.missing.act(&key, &action, &crate::game_folder::game_folder(&settings.mounts)),
             NetRequest::SetComputers(n) => {
                 if let Some(g) = self.game.as_mut() {
                     let _ = g.session.set_computers(n);
+                }
+            }
+            NetRequest::SetWeekend(fill) => {
+                if let Some(g) = self.game.as_mut() {
+                    let _ = g.session.set_weekend(fill.map(|n| omc_rules::net_weekend::NetWeekend::chosen(n).to_value()));
+                }
+            }
+            NetRequest::WeekendReady { ready, lane } => {
+                if let Some(g) = self.game.as_mut() {
+                    g.session.set_ready_in(ready, lane);
+                }
+            }
+            NetRequest::WeekendStart { lane } => {
+                if let Some(g) = self.game.as_mut() {
+                    g.session.set_ready_in(true, lane);
+                    crate::net_weekend::start_round(g, env);
+                }
+            }
+            NetRequest::WeekendEnd => {
+                if let Some(g) = self.game.as_mut() {
+                    let _ = g.session.set_weekend(None);
+                }
+            }
+            NetRequest::WeekendWatch(pair) => {
+                if let Some(g) = self.game.as_mut() {
+                    g.weekend.watch = Some(pair);
+                }
+            }
+            NetRequest::WeekendSeen => {
+                if let Some(g) = self.game.as_mut() {
+                    g.weekend.seen = true;
                 }
             }
             NetRequest::CopyInvite => {
@@ -720,14 +808,13 @@ impl Net {
 
     /// `attachRoom`: a CP4 relay room plays the game's own lobby and race protocol inside the relay in CP4's layouts;
     /// an ordinary room the room protocol.
-    fn attach_room(&mut self, room: omc_net::room_transport::Room, events: Subscription, me: Me, env: &Env) {
+    fn attach_room(&mut self, room: omc_net::room_transport::Room, events: Subscription, me: Me) {
         self.leave_net();
         let Some(h) = &self.rooms else { return };
         let server = h.server.clone();
-        let tracks: Vec<String> = env.catalog.tracks.iter().map(|t| t.file.to_uppercase()).collect();
         if room.relay {
             let relay = RelayTransport::new(server.clone(), events, &room);
-            let session = self.classic_session(Box::new(LeavingRelay { relay, server }), &me, env, Some(mtmnet::packets::Profile::Cp4));
+            let session = self.classic_session(Box::new(LeavingRelay { relay, server }), &me, Some(mtmnet::packets::Profile::Cp4));
             self.attach(true, NetGame::Classic(Box::new(session)), room.name.clone());
             if let Some(g) = self.game.as_mut() {
                 g.cp4 = true;
@@ -735,16 +822,15 @@ impl Net {
             }
             return;
         }
-        let lib = Library { tracks, sums: self.sums.clone() };
+        let lib = Library(self.sums.clone());
         let session = RoomSession::new(server, events, room.clone(), RoomMe { name: me.name, truck: Some(me.truck), skill: Some(me.skill) }, Box::new(lib));
         self.attach(true, NetGame::Rooms(Box::new(session)), room.name);
     }
 
-    fn classic_session(&self, transport: Box<dyn Transport>, me: &Me, env: &Env, profile: Option<mtmnet::packets::Profile>) -> LegacySession {
-        let tracks: Vec<String> = env.catalog.tracks.iter().map(|t| t.file.to_uppercase()).collect();
-        let sums = self.sums.clone();
+    fn classic_session(&self, transport: Box<dyn Transport>, me: &Me, profile: Option<mtmnet::packets::Profile>) -> LegacySession {
+        let (known, sums) = (self.sums.clone(), self.sums.clone());
         let mut o = LegacyOptions::new(legacy_session::Me { name: me.name.clone(), truck: me.truck.clone(), skill: me.skill.max(0) as u32 });
-        o.has_track = Box::new(move |sit| tracks.contains(&sit.to_uppercase()));
+        o.has_track = Box::new(move |sit| known.has_track(sit));
         o.track_crc = Box::new(move |sit| sums.wait(sit));
         o.profile = profile;
         LegacySession::new(transport, o)
@@ -752,7 +838,7 @@ impl Net {
 
     /// `attach(context, kind, session, transport, me)`.
     fn attach(&mut self, rooms: bool, session: NetGame, name: String) {
-        self.game = Some(GameCtx { rooms, session, log: Vec::new(), lines_added: 0, name, last_private: None, cp4: false, relay_room: None, race_news: Vec::new(), penalties: Vec::new() });
+        self.game = Some(GameCtx { rooms, session, log: Vec::new(), lines_added: 0, name, last_private: None, cp4: false, relay_room: None, race_news: Vec::new(), penalties: Vec::new(), weekend: Default::default() });
         self.say("", false);
         self.out.push(NetOut::Go(Route::Multiplayer));
     }
@@ -826,12 +912,16 @@ impl Net {
             return None;
         }
         let catalog = env.catalog;
-        if let Some(p) = start_problem(&st, &|f| catalog_has_truck(catalog, f), env.settings.net.allow_missing_trucks) {
+        if let Some(p) = start_problem(&st, &|f| catalog_has_truck(catalog, f), env.settings.net.allow_missing_trucks, crate::net_weekend::drag_strip(&st, catalog)) {
             return Some(problem_text(env.t, &p));
+        }
+        if st.weekend.is_some() {
+            return crate::net_weekend::begin(g, env).err();
         }
         // Community Patch 4 2.0.52.4's Original Physics (packet 0x2a): the host's "CP4 collisions: Classic boxes".
         g.session.set_original_physics(env.settings.cp4_collision.as_str() == "classic");
-        let mask = st.game.track.as_ref().and_then(|(sit, name)| omc_rules::catalog::track_by_title(&env.catalog.tracks, sit, name)).and_then(|t| t.weather_mask);
+        let track = st.game.track.as_ref().and_then(|(sit, name)| omc_rules::catalog::track_by_title(&env.catalog.tracks, sit, name));
+        let mask = track.and_then(|t| t.weather_mask);
         let allowed = omc_rules::weather::allowed_weathers(mask);
         let w = allowed[((( env.random)() * allowed.len() as f64).floor() as usize).min(allowed.len() - 1)];
         let rooms = g.rooms;
@@ -842,7 +932,7 @@ impl Net {
         // The owner's game rules for everyone (game/host-rules.js).
         let classic_room = st.room.as_ref().is_some_and(|r| r.classic);
         let mode = (!st.game.mode.is_empty()).then_some(st.game.mode.as_str());
-        let rules = (rooms && !classic_room).then(|| Value::Object(omc_rules::host_rules::host_rules(s, mode)));
+        let rules = (rooms && !classic_room).then(|| Value::Object(omc_rules::host_rules::host_rules(s, mode, track.map(|t| (t.key(), t.race_type.as_str())))));
         if let Err(e) = g.session.start(|| w, &computers, wheels, rules) {
             return Some(e);
         }
@@ -858,6 +948,13 @@ impl Net {
             g.session.race_leave();
             return;
         };
+        // A drag weekend's round: this machine's own pass of it, the one it watches, or nothing.
+        if let Some(w) = e.weekend.as_ref() {
+            let req = crate::net_weekend::race(g, w, e.weather, track, env);
+            g.weekend.idle = req.is_none();
+            self.out.extend(req.map(|r| NetOut::StartRace(Box::new(r))));
+            return;
+        }
         let trucks: Vec<&str> = env.catalog.trucks.iter().filter(|t| !t.hidden).map(|t| t.file.as_str()).collect();
         let known = |f: &str| listed_truck(env.catalog.trucks.iter().filter(|t| !t.hidden), f).map(|t| t.file.clone());
         let st = g.session.state();
@@ -902,6 +999,7 @@ impl Net {
             rules,
             penalties: g.session.has_penalties(),
             rooms,
+            pass: false,
         };
         let req = RaceRequest {
             track: track.key().to_string(),
@@ -924,6 +1022,17 @@ impl Net {
             game_mode: if rooms && !cp4 { omc_rules::extensions::room_mode(&e.mode, track).filter(|m| omc_rules::extensions::is_ported(m)).unwrap_or("").to_string() } else { String::new() },
         };
         self.out.push(NetOut::StartRace(Box::new(req)));
+    }
+
+    /// A drag weekend's pass is over here (race.js's end, `net.link.passes`): what this machine's trucks made of it, with
+    /// the pace truck's time in qualifying. `got` is `None` when it was left without an end.
+    pub fn weekend_pass_over(&mut self, params: &NetRaceParams, pass: &omc_rules::drag_weekend::DragPass, got: Option<&[omc_rules::drag_weekend::PassResult]>) {
+        let Some(g) = self.game.as_mut() else { return };
+        match got {
+            Some(got) => g.session.race_passes(&crate::net_weekend::passes(params, pass, got)),
+            None => g.session.race_leave(),
+        }
+        g.session.race_finish();
     }
 
     // ---- Each frame ----
@@ -953,12 +1062,24 @@ impl Net {
                 }
                 // `code` and `who` let the race announce a player leaving once.
                 GameEvent::Notice { code, text, name } => g.say(ChatLine { text, notice: true, code: Some(code.to_string()), who: name, ..Default::default() }),
-                GameEvent::Start(s) => start = Some(s),
+                GameEvent::Start(s) => {
+                    // What was left of the race before is not this one's.
+                    g.race_news.clear();
+                    g.weekend.idle = false;
+                    start = Some(s);
+                }
+                GameEvent::RoundOver { id, passes } => g.weekend.over = Some((id, passes)),
                 GameEvent::Left { reason } => ended = Some(reason),
                 GameEvent::Penalty { truck, total_ms } => g.penalties.push((truck, total_ms)),
-                GameEvent::Race(r) => g.race_news.push(r),
+                // One who neither races in a drag weekend's round nor watches it has no race to give them to.
+                GameEvent::Race(r) => {
+                    if !g.weekend.idle {
+                        g.race_news.push(r);
+                    }
+                }
             }
         }
+        crate::net_weekend::follow(g, env);
         if let Some(s) = start {
             self.start_net_race(s, env);
         }
@@ -1069,7 +1190,7 @@ impl Net {
                     None => self.ops.push(Op::Classic { pending, me }),
                     Some(Ok(t)) => {
                         let name = t.name().to_string();
-                        let session = self.classic_session(Box::new(t), &me, env, None);
+                        let session = self.classic_session(Box::new(t), &me, None);
                         self.leave_net();
                         self.attach(false, NetGame::Classic(Box::new(session)), name);
                     }
@@ -1095,7 +1216,7 @@ impl Net {
                 Op::Enter { id, mut events, me, invite } => match events.poll_reply(id) {
                     None => self.ops.push(Op::Enter { id, events, me, invite }),
                     Some(Ok(v)) => match parse_room(&v) {
-                        Some(room) => self.attach_room(room, events, me, env),
+                        Some(room) => self.attach_room(room, events, me),
                         None => self.say((env.t)("The server's answer has no room.", &[]), true),
                     },
                     Some(Err(e)) => {
@@ -1124,7 +1245,7 @@ impl Net {
     /// The view the screens read this frame, filled from the session.
     pub fn fill_view(&mut self, env: &Env) {
         self.view.servers = room_server_list(&env.settings.net);
-        self.view.game = self.game.as_ref().map(|g| lobby_view(g, env));
+        self.view.game = self.game.as_ref().map(|g| LobbyView { missing: self.missing.view(env.t), ..lobby_view(g, env) });
     }
 }
 
@@ -1182,7 +1303,7 @@ fn lobby_view(g: &GameCtx, env: &Env) -> LobbyView {
         })
         .collect();
     let catalog = env.catalog;
-    let go_problem = if st.is_host { start_problem(&st, &|f| catalog_has_truck(catalog, f), env.settings.net.allow_missing_trucks).map(|p| problem_text(t, &p)) } else { None };
+    let go_problem = if st.is_host { start_problem(&st, &|f| catalog_has_truck(catalog, f), env.settings.net.allow_missing_trucks, crate::net_weekend::drag_strip(&st, catalog)).map(|p| problem_text(t, &p)) } else { None };
     let mode = if st.game.mode.is_empty() { String::new() } else { omc_rules::extension_settings::extension_by_id(&st.game.mode).map_or(st.game.mode.clone(), |e| e.name.to_string()) };
     LobbyView {
         rooms: st.rooms,
@@ -1202,6 +1323,10 @@ fn lobby_view(g: &GameCtx, env: &Env) -> LobbyView {
         log: g.log.clone(),
         go_problem,
         ready: st.players.iter().find(|p| p.local).is_some_and(|p| p.ready),
+        missing: Vec::new(),
+        can_weekend: st.can_weekend,
+        drag_strip: crate::net_weekend::drag_strip(&st, catalog),
+        weekend: crate::net_weekend::view(g, &st),
     }
 }
 
@@ -1213,7 +1338,7 @@ pub fn location_of(route: &Route) -> Option<i32> {
         Route::Drivers => 2,
         Route::Races | Route::Tournament | Route::DragEvent => 3,
         Route::Garage => 4,
-        Route::NetConnect | Route::Rooms { .. } | Route::Multiplayer => 5,
+        Route::NetConnect | Route::Rooms { .. } | Route::Multiplayer | Route::NetWeekend => 5,
         Route::Hall { .. } => 6,
         Route::Results => 7,
         _ => return None,
@@ -1277,16 +1402,16 @@ mod tests {
             ..Default::default()
         };
         let has = |f: &str| f != "CUSTOM.TRK";
-        assert_eq!(start_problem(&st(players.clone(), false, true), &has, false).unwrap().text, "Choose a track on the Races screen first.");
+        assert_eq!(start_problem(&st(players.clone(), false, true), &has, false, true).unwrap().text, "Choose a track on the Races screen first.");
         let mut lacking = players.clone();
         lacking[1].missing_track = true;
-        let p = start_problem(&st(vec![players[0].clone(), lacking[1].clone()], true, true), &has, false).unwrap();
+        let p = start_problem(&st(vec![players[0].clone(), lacking[1].clone()], true, true), &has, false, true).unwrap();
         assert_eq!(p.args, vec![Arg::Text("Ben".into())]);
         assert!(p.text.starts_with("Without the track"));
-        let p = start_problem(&st(players.clone(), true, true), &has, false).unwrap();
+        let p = start_problem(&st(players.clone(), true, true), &has, false, true).unwrap();
         assert_eq!(p.args, vec![Arg::Text("Ben (CUSTOM.TRK)".into())]);
-        assert_eq!(start_problem(&st(players.clone(), true, true), &has, true), None);
-        assert_eq!(start_problem(&st(players, true, false), &has, true).unwrap().text, "Every player must be Ready.");
+        assert_eq!(start_problem(&st(players.clone(), true, true), &has, true, true), None);
+        assert_eq!(start_problem(&st(players, true, false), &has, true, true).unwrap().text, "Every player must be Ready.");
     }
 
     #[test]
@@ -1299,13 +1424,29 @@ mod tests {
             ..Default::default()
         };
         let any = |_: &str| true;
-        let alone = start_problem(&st("tag", 0, vec![me.clone()]), &any, false).unwrap();
+        let alone = start_problem(&st("tag", 0, vec![me.clone()]), &any, false, true).unwrap();
         assert!(alone.text.contains("needs <<2>> trucks at least"));
         let tr = |tag: &str, a: &[String]| if tag == "Tag" { "Etiqueta".to_string() } else { t(tag, a) };
         assert_eq!(problem_text(&tr, &alone), "Etiqueta needs 2 trucks at least: wait for players or add computer trucks.");
-        assert_eq!(start_problem(&st("tag", 1, vec![me.clone()]), &any, false), None, "a computer truck makes two");
-        assert_eq!(start_problem(&st("tag", 0, vec![me.clone(), GamePlayer { ready: true, ..player("Ben") }]), &any, false), None);
-        assert_eq!(start_problem(&st("", 0, vec![me]), &any, false), None, "a race needs no second truck");
+        assert_eq!(start_problem(&st("tag", 1, vec![me.clone()]), &any, false, true), None, "a computer truck makes two");
+        assert_eq!(start_problem(&st("tag", 0, vec![me.clone(), GamePlayer { ready: true, ..player("Ben") }]), &any, false, true), None);
+        assert_eq!(start_problem(&st("", 0, vec![me]), &any, false, true), None, "a race needs no second truck");
+    }
+
+    // tests/net-weekend.test.mjs "why a weekend cannot begin"
+    #[test]
+    fn why_a_drag_weekend_cannot_begin() {
+        let st = |fill: u32| GameState {
+            game: GameSettings { track: Some(("DRAG.SIT".into(), "The Strip".into())), ..Default::default() },
+            players: vec![GamePlayer { local: true, ..player("Ann") }],
+            weekend: Some(serde_json::json!({ "fill": fill })),
+            can_start: true,
+            ..Default::default()
+        };
+        let any = |_: &str| true;
+        assert_eq!(start_problem(&st(0), &any, false, false).unwrap().text, "A drag weekend needs a drag strip.");
+        assert!(start_problem(&st(0), &any, false, true).unwrap().text.contains("two trucks"));
+        assert_eq!(start_problem(&st(8), &any, false, true), None);
     }
 
     #[test]

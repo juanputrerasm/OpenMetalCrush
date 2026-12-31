@@ -121,7 +121,7 @@ pub fn sun_glint(weather: i32) -> (f32, f32) {
 pub const DARK_GLOW: f32 = 2.0 / 3.0;
 /// The share of the lens's glow cut in `weather`, 0 none.
 pub fn glow_cut(weather: i32, amount: f32) -> f32 {
-    match weather {
+    match omc_rules::weather::dark_of(weather) {
         6..=8 => (1.0 - DARK_GLOW * amount.max(0.0)).max(-1.0),
         _ => 0.0,
     }
@@ -135,7 +135,7 @@ pub fn model_glow(amount: f32) -> f32 {
 /// the trucks, the sun's and the sky's light on them and the lamps' (their pools and beams), 30% darker than the
 /// weather's own light, which read as too bright for a night (user 2026-12-18). The sky is `dark_sky`'s.
 pub fn night_scene(weather: i32) -> f32 {
-    if weather == 7 {
+    if omc_rules::weather::dark_of(weather) == 7 {
         0.7
     } else {
         1.0
@@ -145,7 +145,7 @@ pub fn night_scene(weather: i32) -> f32 {
 /// How much darker the sky is drawn at Dusk, Night and Pitch Black, painted or realistic (OMC only; a quarter darker,
 /// user 2026-12-17).
 pub fn dark_sky(weather: i32) -> f32 {
-    match weather {
+    match omc_rules::weather::dark_of(weather) {
         6..=8 => 0.75,
         _ => 1.0,
     }
@@ -157,19 +157,24 @@ pub fn dark_sky(weather: i32) -> f32 {
 /// The stars and the moon keep `real_sky_lights`.
 pub const NIGHT_SKY: f32 = 0.1;
 pub fn real_sky_shade(weather: i32, amount: f32) -> f32 {
-    let night = if matches!(weather, 7 | 8) { NIGHT_SKY * amount.max(0.0) } else { 1.0 };
+    let night = if matches!(omc_rules::weather::dark_of(weather), 7 | 8) { NIGHT_SKY * amount.max(0.0) } else { 1.0 };
     real_sky_lights(weather) * night
 }
 /// How bright the realistic sky's stars and sun or moon are drawn: `dark_sky`, and at Dusk and Night a quarter darker
 /// again, not Night's tenth (`real_sky_shade`), which would put them out.
 pub fn real_sky_lights(weather: i32) -> f32 {
-    dark_sky(weather) * if matches!(weather, 6 | 7) { 0.75 } else { 1.0 }
+    dark_sky(weather) * if matches!(omc_rules::weather::dark_of(weather), 6 | 7) { 0.75 } else { 1.0 }
 }
 
 /// How bright the sky dome is drawn in a weather (OMC only): Night's art darkened, the rest as painted, and Dusk, Night
 /// and Pitch Black a quarter darker again (`dark_sky`).
 pub fn sky_shade(weather: i32) -> f32 {
-    let art = match weather {
+    // An overcast sky at a time of day keeps its day's art, so that is drawn as dark as the time.
+    let own = weather >= omc_rules::weather::FIRST_PAIR;
+    let art = match omc_rules::weather::dark_of(weather) {
+        6 if own => 0.5,
+        7 if own => 0.2,
+        8 if own => 0.06,
         7 => 0.35,
         _ => 1.0,
     };
@@ -183,7 +188,8 @@ pub fn sky_shade(weather: i32) -> f32 {
 /// 0.2 grey), so the far hills and the backdrop read as one; without this an unlit backdrop stays in full daylight under
 /// a rainy or cloudy sky.
 pub fn backdrop_look(weather: i32) -> ([f32; 3], f32) {
-    match weather {
+    // At a time of day of its own the time's.
+    match if weather >= omc_rules::weather::FIRST_PAIR { omc_rules::weather::dark_of(weather) } else { weather } {
         6 => ([0.06, 0.045, 0.04], 1.0),
         7 => ([0.06, 0.06, 0.06], 1.0),
         w => {

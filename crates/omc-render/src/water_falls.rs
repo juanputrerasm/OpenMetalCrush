@@ -259,7 +259,7 @@ impl Waterfalls {
     pub fn frame(&mut self, q: &wgpu::Queue, eye: [f64; 3], dt: f64, weather: i32, sun: [f32; 3], sun_way: [f32; 3], sky: [f32; 3], ground: [f32; 3], range_ft: f64, water: &FallWater) {
         self.seconds += dt;
         // The ripple holds still in Snow (12.8.1): 1..8 then 7..2, a quarter second each.
-        if weather != 5 {
+        if omc_rules::weather::plain_weather(weather) != 5 {
             self.ripple_seconds += dt;
         }
         // The track's animations run on (12.8.2).
@@ -285,7 +285,7 @@ impl Waterfalls {
                 continue;
             }
             // A fall's look (`waterfallLook`): the ice in Snow on a FREEZE fall, else look 0.
-            let ice = weather == 5 && f.flags & 1 != 0;
+            let ice = omc_rules::weather::plain_weather(weather) == 5 && f.flags & 1 != 0;
             let enhanced = !ice && self.water_pipeline.is_some();
             let v4 = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
             let rough = waterfall_rough(f.rough_from as f64);

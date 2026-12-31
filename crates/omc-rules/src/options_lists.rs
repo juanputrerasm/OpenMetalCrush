@@ -102,8 +102,8 @@ pub fn name_transparency(v: f64) -> f64 {
     }
 }
 
-/// Community Patch 3's AI Speed, percent (`game/ai-speed.js` `AI_SPEED`).
-pub const AI_SPEED_MIN: u32 = 70;
+/// Community Patch 3's AI Speed, percent, with Community Patch 4 beta 0.56's range (`game/ai-speed.js` `AI_SPEED`).
+pub const AI_SPEED_MIN: u32 = 50;
 pub const AI_SPEED_MAX: u32 = 130;
 pub const AI_SPEED_STEP: u32 = 5;
 pub const AI_SPEED_DEFAULT: u32 = 100;

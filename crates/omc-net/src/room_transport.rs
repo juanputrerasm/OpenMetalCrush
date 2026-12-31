@@ -196,6 +196,8 @@ pub struct Member {
     pub location: Option<i32>,
     pub ready: bool,
     pub team: Option<i32>,
+    /// The lane picked for the next pass of a drag weekend: 0 left, 1 right, -1 none.
+    pub lane: Option<i32>,
     pub latency: Option<f64>,
     pub content: Option<Content>,
     pub classic: bool,
@@ -226,6 +228,8 @@ pub struct Settings {
     /// Kept as sent: the session takes it only when it is a whole number (`Number.isInteger`).
     pub wheels_repair_s: Option<Value>,
     pub rules: Option<Value>,
+    /// The room's drag weekend (`omc_rules::net_weekend`), `{}` for none.
+    pub weekend: Option<Value>,
 }
 
 impl Default for Settings {
@@ -242,6 +246,7 @@ impl Default for Settings {
             wheels: false,
             wheels_repair_s: Some(json!(8)),
             rules: Some(json!({})),
+            weekend: Some(json!({})),
         }
     }
 }

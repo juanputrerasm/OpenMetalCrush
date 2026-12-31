@@ -25,10 +25,13 @@ use std::collections::HashMap;
 /// takes a smaller side (`Texels::side`).
 const TEXEL_SIDE: u32 = 256;
 const TEXEL_BUDGET: u64 = 96 << 20;
-/// The instances' masks (rt.wgsl `RT_MASK_*`): the world, the camera-facing cards, the trucks.
+/// The instances' masks (rt.wgsl `RT_MASK_*`): the world, the camera-facing cards, the trucks, with "Ray-traced
+/// vegetation shadows" off the plants and trees, which only the reflections' rays then meet, and the grass that casts.
 pub const MASK_WORLD: u8 = 1;
 pub const MASK_CARDS: u8 = 2;
 pub const MASK_TRUCKS: u8 = 4;
+pub const MASK_UNCAST: u8 = 8;
+pub const MASK_GRASS: u8 = 16;
 /// A geometry's flags (rt.wgsl `RT_GEOM_*`): some of its texels are cut out; it is the ground.
 pub const GEOM_CUTOUT: u32 = 1;
 pub const GEOM_GROUND: u32 = 4;
@@ -76,6 +79,11 @@ const COPIES: usize = 9;
 const BUILD_BATCH_TRIANGLES: u64 = 2_000_000;
 /// The bytes a triangle's structure takes, about: for the video memory the race reports.
 const BYTES_A_TRIANGLE: u64 = 64;
+/// How far the eye goes before the plants about it are chosen again, feet, and so how far past their reach they stand in
+/// the scene.
+const PLANTS_STEP_FT: f32 = 160.0;
+/// The squares the eye may be in for which the plants in reach are counted (`plants_room`), feet.
+const PLANTS_ROOM_FT: f32 = 512.0;
 /// How far the sun turns before the cards turned to it are turned again, radians.
 const SUN_TURN_RAD: f32 = 0.02;
 
@@ -240,6 +248,48 @@ struct StillKey {
     copies: [[f32; 4]; 9],
     sun: Vec3,
     loose: usize,
+    /// The eye the plants were chosen about.
+    eye: Vec3,
+}
+
+/// A chunk of Community Patch 4's plants (vegetation.rs `VegChunk`): its model, how far from the eye it is in the scene,
+/// grass or trees, the rectangle it stands in and each plant's transform (`rows`) in the world's first copy.
+struct Plants {
+    chunk: usize,
+    model: usize,
+    reach: f32,
+    grass: bool,
+    stands: [f32; 2],
+    half: [f32; 2],
+    rows: Vec<[f32; 12]>,
+}
+
+/// The most plants in reach at once, wherever the eye is in a world `world_ft` across: for each square the eye may be in,
+/// those of the chunks whose reach meets it (the world repeating round it).
+fn plants_room(plants: &[Plants], world_ft: f32) -> usize {
+    let side = ((world_ft / PLANTS_ROOM_FT).ceil() as usize).max(1);
+    let mut near = vec![0usize; side * side];
+    let half = PLANTS_ROOM_FT / 2.0;
+    for p in plants {
+        let reach = p.reach + PLANTS_STEP_FT;
+        // How far the chunk's reach goes round its middle, in squares.
+        let span = |k: usize| ((reach + p.half[k]) / PLANTS_ROOM_FT).ceil() + 1.0;
+        if span(0) * 2.0 + 1.0 >= side as f32 || span(1) * 2.0 + 1.0 >= side as f32 {
+            near.iter_mut().for_each(|n| *n += p.rows.len());
+            continue;
+        }
+        let at = [0, 1].map(|k| (p.stands[k] / PLANTS_ROOM_FT).floor() as i64);
+        for i in -(span(0) as i64)..=span(0) as i64 {
+            for j in -(span(1) as i64)..=span(1) as i64 {
+                let gap = |k: usize, c: i64| (((at[k] + c) as f32 * PLANTS_ROOM_FT + half - p.stands[k]).abs() - half - p.half[k]).max(0.0);
+                if gap(0, i).hypot(gap(1, j)) <= reach {
+                    let cell = |v: i64| v.rem_euclid(side as i64) as usize;
+                    near[cell(at[1] + j) * side + cell(at[0] + i)] += p.rows.len();
+                }
+            }
+        }
+    }
+    near.into_iter().max().unwrap_or(0)
 }
 
 /// The track's models as the rays see them, made as it loads (`RtBuilder::finish`).
@@ -252,7 +302,9 @@ pub(crate) struct RtBuilder<'a> {
     objects: Vec<(usize, Mat4, u32, bool)>,
     movable: HashMap<u32, (usize, bool)>,
     keyframed: Vec<usize>,
-    veg: Vec<(usize, usize, Vec<Mat4>)>,
+    plants: Vec<Plants>,
+    plants_cast: bool,
+    world_ft: f32,
     forest: Vec<(usize, usize, bool, Vec<Mat4>)>,
     trucks: Vec<TruckModels>,
     heli: Option<usize>,
@@ -260,8 +312,9 @@ pub(crate) struct RtBuilder<'a> {
 }
 
 impl<'a> RtBuilder<'a> {
-    /// A builder over the track's vertices and indices as uploaded.
-    pub(crate) fn new(vertices: &'a [crate::renderer::Vertex], indices: &'a [u32]) -> RtBuilder<'a> {
+    /// A builder over the track's vertices and indices as uploaded, of a world `world_ft` across; `plants_cast` whether
+    /// the plants and trees cast shadows by rays ("Ray-traced vegetation shadows").
+    pub(crate) fn new(vertices: &'a [crate::renderer::Vertex], indices: &'a [u32], world_ft: f32, plants_cast: bool) -> RtBuilder<'a> {
         RtBuilder {
             vertices,
             indices,
@@ -271,7 +324,9 @@ impl<'a> RtBuilder<'a> {
             objects: Vec::new(),
             movable: HashMap::new(),
             keyframed: Vec::new(),
-            veg: Vec::new(),
+            plants: Vec::new(),
+            plants_cast,
+            world_ft,
             forest: Vec::new(),
             trucks: Vec::new(),
             heli: None,
@@ -347,10 +402,11 @@ impl<'a> RtBuilder<'a> {
         }
     }
 
-    /// Community Patch 4's casting plants: a layer's chunk `chunk` (vegetation.rs), its instances' matrices.
-    pub fn veg_chunk(&mut self, model: Option<usize>, chunk: usize, matrices: Vec<Mat4>) {
+    /// Community Patch 4's casting plants: a layer's chunk `k` (vegetation.rs), in the scene out to `reach` feet from the
+    /// eye, `grass` or trees, its instances' matrices.
+    pub fn veg_chunk(&mut self, model: Option<usize>, k: usize, c: &crate::vegetation::VegChunk, reach: f32, grass: bool, matrices: impl Iterator<Item = Mat4>) {
         if let Some(model) = model {
-            self.veg.push((chunk, model, matrices));
+            self.plants.push(Plants { chunk: k, model, reach, grass, stands: c.stands, half: c.half, rows: matrices.map(|m| rows(&m)).collect() });
         }
     }
 
@@ -417,7 +473,7 @@ impl<'a> RtBuilder<'a> {
         }
         let still_room = self.terrain.map_or(0, |_| COPIES)
             + self.objects.len() * COPIES
-            + self.veg.iter().map(|v| v.2.len()).sum::<usize>()
+            + plants_room(&self.plants, self.world_ft)
             + self.forest.iter().map(|f| f.3.len()).sum::<usize>();
         let limit = d.limits().max_tlas_instance_count as usize;
         let tlas = |label: &str, room: usize| {
@@ -447,7 +503,7 @@ impl<'a> RtBuilder<'a> {
         let beam_records = d.create_buffer(&wgpu::BufferDescriptor { label: Some("rays: beams"), size: (BEAM_MAX * std::mem::size_of::<BeamFrame>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let triangles: u64 = models.iter().map(|m| m.triangles).sum();
         let summary = format!(
-            "{} models of {} triangles, {} instances standing still and room for {} moving, art at {} texels",
+            "{} models of {} triangles, room for {} instances standing still and {} moving, art at {} texels",
             models.len(),
             triangles,
             still_room,
@@ -472,7 +528,8 @@ impl<'a> RtBuilder<'a> {
             objects: self.objects,
             movable: self.movable,
             keyframed: self.keyframed,
-            veg: self.veg,
+            plants: self.plants,
+            plants_cast: self.plants_cast,
             forest: self.forest,
             trucks: self.trucks,
             heli: self.heli,
@@ -679,6 +736,11 @@ impl RtEmpty {
         RtEmpty { tlas, records: buf("rays: no records", 16), vertices: buf("rays: no vertices", VERTEX_BYTES), indices: buf("rays: no indices", 12), atlas, atlas_sampler, beam_map, beam_records }
     }
 
+    /// A buffer for a storage binding nothing reads where a race traces none.
+    pub fn unread(&self) -> &wgpu::Buffer {
+        &self.records
+    }
+
     /// The rays' entries for it (`layout_entries`).
     pub fn entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
         entries(&self.tlas, &self.tlas, &self.records, &self.vertices, &self.indices, &self.atlas, &self.atlas_sampler)
@@ -709,8 +771,9 @@ pub struct RtScene {
     /// The slots that may move (come loose, or keyframed): their model and whether it faces the camera.
     movable: HashMap<u32, (usize, bool)>,
     keyframed: Vec<usize>,
-    /// The casting plants: chunk, model, instances.
-    veg: Vec<(usize, usize, Vec<Mat4>)>,
+    /// The casting plants, and whether they and the trees cast by rays (else only the reflections' rays meet them).
+    plants: Vec<Plants>,
+    plants_cast: bool,
     /// The trees: run, model, card, instances.
     forest: Vec<(usize, usize, bool, Vec<Mat4>)>,
     trucks: Vec<TruckModels>,
@@ -755,8 +818,10 @@ pub struct RtFrame<'a> {
     pub dent_gens: &'a HashMap<usize, u64>,
     /// A keyframed model's pose changed.
     pub keyframes_moved: bool,
-    /// A plants' or trees' chunk moved or turned on or off.
+    /// A trees' chunk moved or turned on or off.
     pub chunks_moved: bool,
+    /// The race camera (scene), which the plants are chosen about.
+    pub eye: Vec3,
     pub veg: Option<&'a crate::vegetation::Vegetation>,
     pub forest: Option<&'a crate::forest::Forest>,
 }
@@ -837,10 +902,13 @@ impl RtScene {
     /// This frame's scenes into `encoder`, before the passes that read them: what moves always, what stands still where
     /// it changed; a keyframed model's structure again as its pose changed, a dented body's as it was dented.
     pub fn frame(&mut self, d: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, f: &RtFrame) {
-        let key = StillKey { copies: *f.copies, sun: f.sun, loose: f.loose.len() };
+        let key = StillKey { copies: *f.copies, sun: f.sun, loose: f.loose.len(), eye: f.eye };
         let still_changed = match &self.still_key {
             None => true,
-            Some(k) => k.copies != key.copies || k.loose != key.loose || k.sun.angle_between(key.sun) > SUN_TURN_RAD || f.chunks_moved,
+            Some(k) => {
+                let went = !self.plants.is_empty() && (k.eye.x - f.eye.x).hypot(k.eye.z - f.eye.z) > PLANTS_STEP_FT;
+                k.copies != key.copies || k.loose != key.loose || k.sun.angle_between(key.sun) > SUN_TURN_RAD || f.chunks_moved || went
+            }
         };
         if still_changed {
             self.fill_still(&key, f);
@@ -929,28 +997,34 @@ impl RtScene {
                 }
             }
         }
-        if let Some(v) = f.veg {
-            for (chunk, model, matrices) in &self.veg {
-                let Some((shift, shown)) = v.chunk_now(*chunk) else { continue };
-                if !shown || !shift.iter().all(|s| s.is_finite()) {
-                    continue;
-                }
-                let shift = Mat4::from_translation(Vec3::new(shift[0], 0.0, shift[1]));
-                for m in matrices {
-                    put(*model, shift * *m, MASK_WORLD);
-                }
-            }
-        }
         if let Some(fo) = f.forest {
             for (run, model, card, matrices) in &self.forest {
                 let shift = fo.run_shift(*run).filter(|s| s.iter().all(|v| v.is_finite())).unwrap_or([0.0; 2]);
                 let shift = Mat4::from_translation(Vec3::new(shift[0], 0.0, shift[1]));
                 for m in matrices {
+                    let cast = |mask: u8| if self.plants_cast { mask } else { MASK_UNCAST };
                     if *card {
-                        put(*model, shift * *m * facing, MASK_CARDS);
+                        put(*model, shift * *m * facing, cast(MASK_CARDS));
                     } else {
-                        put(*model, shift * *m, MASK_WORLD);
+                        put(*model, shift * *m, cast(MASK_WORLD));
                     }
+                }
+            }
+        }
+        if let Some(v) = f.veg {
+            for p in &self.plants {
+                let mask = if !self.plants_cast { MASK_UNCAST } else if p.grass { MASK_GRASS } else { MASK_WORLD };
+                let Some((shift, _)) = v.chunk_now(p.chunk).filter(|(s, edge)| *edge <= p.reach + PLANTS_STEP_FT && s[0].is_finite()) else { continue };
+                let md = &models[p.model];
+                for r in &p.rows {
+                    if n >= room {
+                        break;
+                    }
+                    let mut r = *r;
+                    r[3] += shift[0];
+                    r[11] += shift[1];
+                    still[n] = Some(wgpu::TlasInstance::new(&md.blas, r, md.record, mask));
+                    n += 1;
                 }
             }
         }
@@ -1036,6 +1110,27 @@ mod tests {
         assert!((m.transform_vector3(v) - faced).length() < 1e-5);
         // The sun overhead leaves it as placed.
         assert_eq!(sun_facing(Vec3::Y), Mat4::IDENTITY);
+    }
+
+    /// The room for the plants is the most in reach of any one place, not all the track's.
+    #[test]
+    fn the_masks_are_the_shaders() {
+        let wgsl = include_str!("shaders/rt.wgsl");
+        for (name, mask) in [("WORLD", MASK_WORLD), ("CARDS", MASK_CARDS), ("TRUCKS", MASK_TRUCKS), ("UNCAST", MASK_UNCAST), ("GRASS", MASK_GRASS)] {
+            assert!(wgsl.contains(&format!("const RT_MASK_{name}: u32 = {mask}u;")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_plants_room_is_what_one_place_reaches() {
+        let at = |x: f32, z: f32, count: usize, reach: f32| Plants { chunk: 0, model: 0, reach, grass: false, stands: [x, z], half: [100.0, 100.0], rows: vec![[0.0; 12]; count] };
+        // Two thickets a world's half apart, never in reach together; two by one another are.
+        assert_eq!(plants_room(&[at(100.0, -100.0, 5, 500.0), at(4200.0, -4200.0, 7, 500.0)], 8192.0), 7);
+        assert_eq!(plants_room(&[at(100.0, -100.0, 5, 500.0), at(400.0, -100.0, 7, 500.0)], 8192.0), 12);
+        // Across the world's edge, where it repeats; and with no end to its reach, always.
+        assert_eq!(plants_room(&[at(100.0, -100.0, 5, 500.0), at(8100.0, -8100.0, 7, 500.0)], 8192.0), 12);
+        assert_eq!(plants_room(&[at(100.0, -100.0, 5, 500.0), at(4200.0, -4200.0, 7, 1e9)], 8192.0), 12);
+        assert_eq!(plants_room(&[], 8192.0), 0);
     }
 
     /// An instance's transform is the matrix's top three rows.

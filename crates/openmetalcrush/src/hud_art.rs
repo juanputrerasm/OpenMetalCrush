@@ -236,7 +236,28 @@ fn race_colours(vfs: &PodSet, sit_path: &str) -> Option<RaceColours> {
     palette_set(vfs, &act_stem)
 }
 
-/// `loadCockpit`: the 2D cockpit and the finder, or the finder alone without a 2D cockpit; None without either.
+/// The finder's part `key` for an install without its art (`ART\\FI480*`, in the game's own COCKPIT.POD alone; Community
+/// Patch 4 beta 0.56's cockpit.pod, put in its place, has none): the ring, an arrow up or a dot, plain shapes of the
+/// same size, as dark as the weather's shade `level` makes the art (cockpit-art.js `finderStandIn`).
+fn finder_stand_in(key: &str, level: Option<i32>) -> SpriteImage {
+    let (ring, arrow) = (key == "ring", key.starts_with("arrow"));
+    let (w, h) = if ring { (60, 60) } else if arrow { (12, 6) } else { (6, 6) };
+    let color = if ring { [0, 0, 128] } else if key.ends_with("Green") { [0, 128, 0] } else { [255, 0, 0] };
+    let [r, g, b] = color.map(|v: i32| (v * level.unwrap_or(16) / 16) as u8);
+    let mut rgba = vec![0u8; w * h * 4];
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let dx = (x as f64 + 0.5 - w as f64 / 2.0).abs();
+        let d = dx.hypot(y as f64 + 0.5 - h as f64 / 2.0);
+        if if ring { (22.0..=30.0).contains(&d) } else if arrow { dx < y as f64 + 1.0 } else { d < 3.0 } {
+            px.copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    SpriteImage { id: next_id(), width: w as u32, height: h as u32, rgba: Arc::new(rgba) }
+}
+
+/// `loadCockpit`: the 2D cockpit and the finder, or the finder alone without a 2D cockpit. The finder is always there, in
+/// plain shapes where its art is missing (`finder_stand_in`).
 /// In a weather other than Clear the panels, wheel, shifter and finder are darkened as the game darkens them
 /// (MONSTER_EXE_ANALYSIS.md 11, "Which palette the cockpit art is in"): each bitmap moved into the race's palette (its
 /// own .ACT's colours through the level's RGB555 lookup), then each index through the light table the race builds from
@@ -294,10 +315,10 @@ fn cockpit(vfs: &PodSet, weather: i32, sit: Option<(&PodSet, &str)>) -> Option<C
     let finder: HashMap<&'static str, SpriteImage> =
         [("ring", "FI480", 60.0, 60.0), ("arrowGreen", "FI480GA", 12.0, 6.0), ("arrowRed", "FI480RA", 12.0, 6.0), ("dotGreen", "FI480GD", 6.0, 6.0), ("dotRed", "FI480RD", 6.0, 6.0)]
             .into_iter()
-            .filter_map(|(k, stem, w, h)| sprite(stem, w, h, true).map(|i| (k, i)))
+            .map(|(k, stem, w, h)| (k, sprite(stem, w, h, true).unwrap_or_else(|| finder_stand_in(k, level.map(|l| l as i32)))))
             .collect();
     let Some(layout) = layout else {
-        return finder.contains_key("ring").then(|| CockpitArt {
+        return Some(CockpitArt {
             layout: None,
             panels: HashMap::new(),
             wheel: HashMap::new(),
@@ -342,6 +363,25 @@ mod tests {
         let vfs = omc_assets::install::mount_install(&dir).unwrap().pods;
         let art = cockpit(&vfs, 0, None).expect("the finder");
         assert!(art.layout.is_none());
+    }
+
+    /// Community Patch 4 beta 0.56's cockpit.pod in the place of the game's own has no finder art: plain shapes, darker
+    /// in the weather (tests/cockpit-art.test.mjs "the finder without its art").
+    #[test]
+    fn the_finder_is_drawn_without_its_art() {
+        let vfs = PodSet::new(Vec::new());
+        let day = cockpit(&vfs, 0, None).expect("the finder");
+        let night = cockpit(&vfs, 7, None).expect("the finder");
+        assert!(day.layout.is_none());
+        let at = |art: &CockpitArt, key: &str, x: usize, y: usize| {
+            let img = &art.finder[key];
+            let o = (y * img.width as usize + x) * 4;
+            img.rgba[o..o + 4].to_vec()
+        };
+        assert_eq!((at(&day, "ring", 30, 4), at(&day, "ring", 30, 30)), (vec![0, 0, 128, 255], vec![0; 4]));
+        assert_eq!((at(&day, "arrowGreen", 5, 0), at(&day, "arrowGreen", 0, 0)), (vec![0, 128, 0, 255], vec![0; 4]));
+        assert_eq!((at(&day, "dotRed", 3, 3), at(&day, "dotRed", 0, 0)), (vec![255, 0, 0, 255], vec![0; 4]));
+        assert_eq!(at(&night, "ring", 30, 4), vec![0, 0, 64, 255]);
     }
 
     #[test]

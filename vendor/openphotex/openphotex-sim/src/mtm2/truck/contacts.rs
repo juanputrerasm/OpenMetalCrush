@@ -34,6 +34,11 @@ pub trait ContactBody {
     fn contact_vel(&self) -> Option<&[f64]> {
         None
     }
+    /// A prop turning about its own centre of gravity (`Mtm2Rules::hit_spin`): two contacts share the weight by the
+    /// lever rule.
+    fn cog_on(&self) -> bool {
+        false
+    }
 }
 
 impl ContactBody for Mtm2TruckState {
@@ -103,6 +108,9 @@ impl ContactBody for SimBox {
     fn set_impact_force(&mut self, f: f64) {
         self.impact_force = f;
     }
+    fn cog_on(&self) -> bool {
+        self.cog_on
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -112,6 +120,8 @@ pub struct ContactResult {
     pub moment: [f64; 3],
     /// Contacts in this step's list (before keeping four).
     pub count: u32,
+    /// The surface friction coefficient under the last contact in use (0 with none).
+    pub mu: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -241,6 +251,9 @@ pub fn solve_hull_contacts<B: ContactBody + ?Sized>(
             shares[0] = a / (a + b);
             shares[1] = b / (a + b);
         }
+        if s.cog_on() {
+            shares.swap(0, 1);
+        }
     } else if k >= 3 {
         let (c2, c3) = (used[1], used[2]);
         let q = origin_on_plane(&pos, &c1.world, &plane_n);
@@ -367,10 +380,17 @@ pub fn solve_hull_contacts<B: ContactBody + ?Sized>(
         let u = add(&vt, &v);
         // The game samples the surface at the truck position plus the unrotated body point.
         let t = surface_type(ground.surface(pos[0] + c.body[0], pos[1] + c.body[1], pos[2] + c.body[2]));
-        let mut limit = match friction {
-            Some(f) => n[i] * f.factor * (f.mu)(t) * weather,
-            None => n[i] * 0.5 * surface_mu(t) * weather,
+        let factor = match friction {
+            Some(f) => {
+                out.mu = (f.mu)(t);
+                f.factor
+            }
+            None => {
+                out.mu = surface_mu(t);
+                0.5
+            }
         };
+        let mut limit = n[i] * factor * out.mu * weather;
         if limit < 0.0 {
             limit = 0.0;
         }

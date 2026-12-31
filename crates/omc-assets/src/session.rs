@@ -98,6 +98,12 @@ fn collision_box(b: &CollisionBox) -> Value {
         "hitSound": b.hit_sound, "modelName": b.model_name,
     });
     let m = o.as_object_mut().unwrap();
+    if let Some(p) = b.physics {
+        m.insert("physics".into(), json!(p));
+    }
+    if let Some((car, sink)) = b.crush {
+        m.insert("crush".into(), json!({ "car": car, "sinkFt": sink }));
+    }
     if b.checkpoint_pole {
         m.insert("checkpointPole".into(), true.into());
     }
@@ -124,6 +130,9 @@ fn wall(w: &Wall) -> Value {
     }
     if let Some(t) = &w.tree {
         m.insert("tree".into(), t.clone().into());
+        if let Some(f) = w.foot {
+            m.insert("foot".into(), json!(f));
+        }
     }
     if w.cp4_tree {
         m.insert("cp4Tree".into(), true.into());

@@ -187,9 +187,13 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, id: &str, label: &str, value: &m
 pub fn combo<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, choices: &[(T, String)]) -> bool {
     let shown = choices.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone()).unwrap_or_default();
     let mut changed = false;
-    // At most the 220 points it had, fitting the row's control (`.opt-control select { width: 100% }`).
-    let width = ui.available_width().clamp(96.0, 220.0);
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, |ui| {
+    // 220 points, more for a longer choice, never past the row's control (`.opt-control select { width: 100% }`): a choice
+    // with no room is cut short, not drawn over the row's name.
+    let text = ui.painter().layout_no_wrap(shown.clone(), egui::TextStyle::Button.resolve(ui.style()), egui::Color32::WHITE).size().x;
+    let spacing = ui.spacing();
+    let wanted = (text + spacing.icon_width + spacing.icon_spacing + 2.0 * spacing.button_padding.x + 2.0).max(220.0);
+    let width = ui.available_width().min(wanted).max(96.0);
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
         for (v, name) in choices {
             if ui.selectable_label(*v == *value, name.as_str()).clicked() && *v != *value {
                 *value = *v;

@@ -15,7 +15,7 @@ use std::f64::consts::PI;
 pub const WATER_BOB_FT: f64 = 0.25;
 pub const WATER_BOB_SECONDS: f64 = 8.0;
 pub fn water_offset_ft(time: f64, weather: i32) -> f64 {
-    if weather == SNOW {
+    if crate::weather::plain_weather(weather) == SNOW {
         0.0
     } else {
         WATER_BOB_FT * (2.0 * PI * time / WATER_BOB_SECONDS).sin()
@@ -26,7 +26,7 @@ pub fn water_offset_ft(time: f64, weather: i32) -> f64 {
 pub const UNDERWATER_FOG_FT: f64 = 320.0;
 /// The eye under the water: below its level, never in Snow, where the water is ice (`isUnderwater`).
 pub fn is_underwater(camera_y_ft: f64, water_level_ft: Option<f64>, weather: i32) -> bool {
-    weather != SNOW && water_level_ft.is_some_and(|w| camera_y_ft < w)
+    crate::weather::plain_weather(weather) != SNOW && water_level_ft.is_some_and(|w| camera_y_ft < w)
 }
 
 /// The water surface (0x5043e0): eight `RIPPL` frames played 1 2 3 4 5 6 7 8 7 6 5 4 3 2, one step every quarter
@@ -36,7 +36,7 @@ pub const WATER_FRAME_SECONDS: f64 = 16384.0 / 65536.0;
 /// Its translucency by weather: 0xc000 / 65536 in the clear, 0x8000 in Rain, 0x4000 at Dusk and Night, 0x1000 in Pitch
 /// Black and 0xf000 in Snow (`waterOpacity`).
 pub fn water_opacity(weather: i32) -> f64 {
-    (match weather {
+    (match if crate::weather::plain_weather(weather) >= 4 { crate::weather::plain_weather(weather) } else { crate::weather::dark_of(weather) } {
         4 => 0x8000,
         5 => 0xf000,
         6 | 7 => 0x4000,
@@ -122,7 +122,7 @@ pub fn crack_plane(away_ft: f64, closing_ft: f64, depth_ft: f64) -> Option<f64> 
 /// What something over ground at `floor_ft` stands on: the ice in Snow over ground under the level (`standOnFt`).
 pub fn stand_on_ft(floor_ft: f64, weather: i32, level_ft: Option<f64>) -> f64 {
     match level_ft {
-        Some(l) if weather == SNOW && floor_ft < l => l,
+        Some(l) if crate::weather::plain_weather(weather) == SNOW && floor_ft < l => l,
         _ => floor_ft,
     }
 }

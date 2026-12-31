@@ -2,7 +2,7 @@
 // (`fs_air`), the sky's round picture that the water, the puddles and the paint mirror (`fs_round`, its smaller
 // pictures by `fs_halve`), and the clouds marched at a fraction of the scene's size (`fs_clouds`), gathered over the
 // frames (`fs_gather`).
-#import omc::sky_model::{sky, SkyParams, air, air_dir, air_seen, march_clouds, march_noise, clamp_sampler, reach, PI}
+#import omc::sky_model::{sky, SkyParams, air, air_dir, air_seen, past_picture, march_clouds, march_noise, clamp_sampler, reach, PI}
 
 struct FullOut {
     @builtin(position) clip: vec4<f32>,
@@ -47,7 +47,9 @@ fn fs_round(in: FullOut) -> @location(0) vec4<f32> {
     let behind = air_seen(dir);
     let steps = i32(sky.gather.z);
     let c = march_clouds(dir, steps, 3, 0.5, false);
-    return vec4<f32>(behind * c.through + c.light, c.through);
+    // The track's picture before the clouds, the disc and the stars.
+    let past = past_picture(dir);
+    return vec4<f32>(behind * mix(1.0, c.through, past) + c.light * past, c.through * past);
 }
 
 // How much of the sun shows through the clouds, for the lens flare (sun_flare.rs): one texel, marched as the eye's
@@ -56,7 +58,7 @@ fn fs_round(in: FullOut) -> @location(0) vec4<f32> {
 fn fs_sun_seen(in: FullOut) -> @location(0) vec4<f32> {
     let steps = max(max(i32(sky.march.x), i32(sky.gather.z)), 8);
     let c = march_clouds(sky.sun.xyz, steps, 0, 0.5, sky.march.z > 0.5);
-    return vec4<f32>(c.through);
+    return vec4<f32>(c.through * past_picture(sky.sun.xyz));
 }
 
 // A smaller picture of the round one: the mean of four texels.

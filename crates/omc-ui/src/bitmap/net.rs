@@ -112,6 +112,53 @@ pub struct LobbyView {
     pub go_problem: Option<String>,
     /// This player is Ready (a guest's GO says Not Ready then).
     pub ready: bool,
+    /// The track and trucks of this game that are not here (`net.missing`).
+    pub missing: Vec<MissingRow>,
+    /// The server runs drag weekends in this room (`canWeekend`), and the room's track is a drag strip.
+    pub can_weekend: bool,
+    pub drag_strip: bool,
+    /// The room's drag weekend, chosen or under way.
+    pub weekend: Option<WeekendView>,
+}
+
+/// The room's drag weekend as its screen and the lobby show it (net-weekend.js).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeekendView {
+    pub weekend: omc_rules::net_weekend::NetWeekend,
+    /// This player's member id.
+    pub me: u32,
+    /// A round is being run: the vehicles done with it.
+    pub round: Option<Vec<u32>>,
+    /// Who races next and is not ready (`waitingFor`).
+    pub waiting: Vec<String>,
+    /// The pairing watched by one who does not race (`watchedPairing`).
+    pub watch: Option<usize>,
+    /// Under way, and its end not looked at yet: the menus go to its screen (`followWeekend`).
+    pub follow: bool,
+}
+
+/// A track or truck this install lacks, and what can be done about it (missing-dialog.js).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MissingRow {
+    pub key: String,
+    pub name: String,
+    /// Who drives the truck, empty for a track.
+    pub who: String,
+    /// "Track" or "Truck", translated.
+    pub kind: String,
+    pub status: String,
+    pub actions: Vec<MissingAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissingAction {
+    Download,
+    Retry,
+    Cancel,
+    /// Add a POD of the game folder to `pod.ini`.
+    SwitchOn,
+    /// A page of mtm2.com in the browser.
+    Open(String),
 }
 
 /// The room's line on the Multiplayer screen.
@@ -192,8 +239,24 @@ pub enum NetRequest {
     Disconnect,
     Kick { dpid: u32 },
     Mute { name: String, on: bool },
+    /// A button of a missing file's row (`MissingRow`).
+    Missing { key: String, action: MissingAction },
     /// The owner's computer opponents (`setComputers`).
     SetComputers(i32),
+    /// The owner's drag weekend for the room: the field it is filled to, or `None` for none (`setWeekend`).
+    SetWeekend(Option<usize>),
+
+    // ---- The room's drag weekend (net-weekend.js) ----
+    /// Ready for the next pass or not, with the lane picked (0 left, 1 right, -1 none).
+    WeekendReady { ready: bool, lane: i32 },
+    /// The owner starts the round (`startWeekendRound`).
+    WeekendStart { lane: i32 },
+    /// The owner ends the weekend: back to the lobby for everybody.
+    WeekendEnd,
+    /// The pairing to watch, `None` for nothing (`net.watch`).
+    WeekendWatch(Option<usize>),
+    /// The final order was looked at (`net.weekendSeen`).
+    WeekendSeen,
     /// The invite link copied (`inviteLink`), or shown when the clipboard cannot take it.
     CopyInvite,
 }

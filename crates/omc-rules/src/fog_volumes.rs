@@ -14,7 +14,7 @@ const TILE_FT: f64 = 32.0;
 /// The light factor on a fog volume's colour in `weather` (`fogVolumeLight`, the engine's `FUN_1403e6370`), floored
 /// at 0.05.
 pub fn fog_volume_light(weather: i32) -> f64 {
-    let l = match weather {
+    let l = |w: i32| match w {
         1 => 0.7,
         4 => 0.3,
         6 => 0.375,
@@ -22,7 +22,7 @@ pub fn fog_volume_light(weather: i32) -> f64 {
         8 => 0.0,
         _ => 1.0,
     };
-    f64::max(0.05, l)
+    f64::max(0.05, l(crate::weather::plain_weather(weather)) * l(crate::weather::dark_of(weather)))
 }
 
 /// One volume as the shader takes it (`fogVolumeOf`): game feet, `centre` the box's middle, `half` its half extents
@@ -55,7 +55,12 @@ pub struct FogVolume {
 
 /// Whether a volume's wmask lets it be drawn in `weather` (`fogVolumeInWeather`).
 pub fn fog_volume_in_weather(v: &FogVolume, weather: i32) -> bool {
-    (0..32).contains(&weather) && v.wmask & (1 << weather) != 0
+    // By its weather, or its time of day under a clear sky.
+    let bit = match crate::weather::plain_weather(weather) {
+        0 => crate::weather::dark_of(weather),
+        sky => sky,
+    };
+    v.wmask & (1 << bit) != 0
 }
 
 /// JavaScript's `x >>> 0` for a field read as a number.

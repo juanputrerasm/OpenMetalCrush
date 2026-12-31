@@ -210,17 +210,9 @@ pub fn parse_hb_nav_points(bytes: &[u8], grid_size: f64) -> Vec<HbNavPoint> {
         i += 1;
         let pay = |k: usize| payload.get(k).copied();
         let pay_int = |k: usize| or_zero(pay(k).map_or(f64::NAN, parse_int));
+        // `listed` placement indices from line `first` on, fewer where the payload ends.
         let list = |first: usize, listed: f64| -> Vec<f64> {
-            if listed > u32::MAX as f64 {
-                return Vec::new();
-            }
-            let mut out = Vec::new();
-            let mut k = 0.0;
-            while k < listed {
-                out.push(pay_int(first + k as usize));
-                k += 1.0;
-            }
-            out
+            (first..payload.len()).take(listed.max(0.0) as usize).map(pay_int).collect()
         };
 
         let auto_added = nav_type == HBNAV_SYNC_POINT && description.to_ascii_lowercase().contains("auto added");

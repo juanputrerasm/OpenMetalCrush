@@ -53,7 +53,7 @@ pub fn pad_button_label(i: usize) -> String {
 }
 
 /// The actions read by the driving input itself (gamepad.rs), not as keys.
-pub const PAD_DRIVE_ACTIONS: [&str; 5] = ["shiftUp", "shiftDown", "handbrake", "zoomIn", "zoomOut"];
+pub const PAD_DRIVE_ACTIONS: [&str; 6] = ["shiftUp", "shiftDown", "handbrake", "extra", "zoomIn", "zoomOut"];
 
 /// The app reads these directly so that pad camera buttons work independently of keyboard assignments.
 pub const PAD_CAMERA_ACTIONS: [&str; 9] = [

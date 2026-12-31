@@ -85,8 +85,8 @@ pub struct Race {
     pub sky_source: Option<omc_assets::render_data::SkySource>,
     /// 4x4 Evolution's grass and AI life's birds (`evo_scenery`).
     pub evo: Option<crate::evo_scenery::EvoScenery>,
-    /// GOLD's collision boxes and ramps (`track_scene::collision_boxes`), drawn once Ctrl+B asks.
-    pub collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    /// GOLD's collision boxes and ramps (`track_scene::collision_overlay_boxes`), drawn once Ctrl+B asks.
+    pub collision_boxes: crate::track_scene::CollisionBoxes,
     /// The fixed objects that hide a truck's name tag (`name_sight`).
     pub sight_boxes: crate::name_sight::SightBoxes,
     /// What the extension mode draws (`extensionDress`) in a `--game-mode` race; the menus' races keep theirs in
@@ -103,6 +103,9 @@ pub struct Race {
     /// loop of them, and the racing line lies on them.
     pub surface_boxes: Vec<usize>,
     pub surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
+    /// The flat boxes with no model that make loops (CP4 beta 0.56; also in `surface_boxes`): the chase cameras follow a
+    /// truck round them too.
+    pub loop_plates: std::sync::Arc<Vec<openphotex_sim::mtm2::SimBox>>,
     /// MTM2's blimp flies this race (race.js `hasBlimp`, and OMC's Options, Advanced, MTM2 "Blimp"): its model is in
     /// `scene.blimp`.
     pub blimp: bool,
@@ -145,6 +148,7 @@ pub struct App {
     rig: CameraRig,
     keyboard: KeyboardInput,
     /// The pad's buttons last frame, and the keys its race buttons hold down (`pad_race_keys`).
+    pad_gate: crate::pads::RacePadGate,
     pad_prev: Vec<bool>,
     // Chat owns the stick until it is centred again, avoiding accidental camera actions on release.
     pad_camera_stick_blocked: bool,
@@ -199,6 +203,7 @@ pub struct App {
     /// The race's surface models (`Race::surface_boxes`, `Race::surface_models`; CP4 beta 0.54 hotfix 4).
     surface_boxes: Vec<usize>,
     surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
+    loop_plates: std::sync::Arc<Vec<openphotex_sim::mtm2::SimBox>>,
     terrain: Option<Mtm2Terrain>,
     ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     seats: Vec<crate::race_ground::Seat>,
@@ -210,7 +215,7 @@ pub struct App {
     /// 4x4 Evolution's grass and AI life's birds this race (`evo_scenery`).
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
-    collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    collision_boxes: crate::track_scene::CollisionBoxes,
     /// The fixed objects that hide a truck's name tag (`name_sight`), this race's.
     sight_boxes: crate::name_sight::SightBoxes,
     camera_decks: crate::race_ground::CameraDecks,
@@ -319,6 +324,8 @@ pub struct App {
     mode_action: Option<String>,
     /// Wheels damage's news for the player (race.js `looseWheelsFrame`).
     wheels_news: crate::race_mode::WheelsNews,
+    /// How many of the imported mutators' messages the player was told (`SimFrame::extension_messages`).
+    extension_messages_seen: usize,
     prompt: Option<String>,
     shot: Option<String>,
     overlay: Vec<String>,
@@ -374,6 +381,7 @@ impl App {
             pacer: FramePacer::default(),
             rig,
             keyboard: KeyboardInput::new(None),
+            pad_gate: Default::default(),
             pad_prev: Vec::new(),
             pad_camera_stick_blocked: false,
             pad_held_keys: Vec::new(),
@@ -411,9 +419,10 @@ impl App {
             blimp: None,
             surface_boxes: race.surface_boxes.clone(),
             surface_models: race.surface_models.clone(),
+            loop_plates: race.loop_plates.clone(),
             terrain: race.terrain.clone(),
             evo: None,
-            collision_boxes: Vec::new(),
+            collision_boxes: Default::default(),
             sight_boxes: Default::default(),
             camera_decks: crate::race_ground::CameraDecks::new(race.sound.cover.clone(), &race.session.level_boxes, race.session.evo_static_scenery(), race.world_ft),
             ground: race.ground.clone(),
@@ -489,6 +498,7 @@ impl App {
             watched_over: false,
             mode_action: None,
             wheels_news: Default::default(),
+            extension_messages_seen: 0,
             prompt: None,
             shot: None,
             overlay: Vec::new(),
@@ -546,13 +556,18 @@ impl App {
                 ghost.as_deref(),
             )
         });
-        self.names_mode = self.mode.as_ref().filter(|m| crate::race_mode::RaceMode::names_on(m.manifest, &self.shell.settings.extensions)).map(|_| omc_rules::names::NAMES_DRIVERS as u32);
+        self.names_mode = self.mode.as_ref().filter(|m| m.manifest.names).map(|_| omc_rules::names::NAMES_DRIVERS as u32);
         self.menu_race = Some(MenuRace { catalog, built });
     }
 
     /// The race plays an extension mode that does not keep the track's race (race.js `gameMode && !keepsRace`).
     fn own_race_mode(&self) -> bool {
         self.mode.as_ref().is_some_and(|m| !m.manifest.keeps_race)
+    }
+
+    /// The race runs an imported mutator: it takes no record.
+    fn mutated(&self) -> bool {
+        self.menu_race.as_ref().is_some_and(|m| !m.built.mutators.is_empty())
     }
 
     /// The player left the race to the autopilot (Leave and watch): its row is shown, not counted.
@@ -737,6 +752,7 @@ impl App {
             return;
         }
         self.paused = on;
+        if on { self.pad_gate = Default::default(); }
         self.pause_menu.reset();
         // A network race does not stop for anyone: the menu opens over the running race (race.js `setPaused`).
         if self.net.is_some() {
@@ -1230,9 +1246,8 @@ impl App {
             scene: std::mem::take(&mut race.scene),
             trucks: std::mem::take(&mut race.trucks),
             visuals,
-            // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`,
-            // Options' "Skip hidden scenery").
-            occlusion: self.shell.settings.occlusion_culling,
+            // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`).
+            occlusion: true,
             particles: fx_on,
             tread: race.effects.tread.clone(),
             classic: classic_on.then(|| crate::classic_effects::art_of(&race.effects, self.shell.settings.grey_dust).to_owned_art()),
@@ -1350,6 +1365,7 @@ impl App {
         self.loose_parts = Default::default();
         self.truck_flags = Default::default();
         self.wheels_news = Default::default();
+        self.extension_messages_seen = 0;
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
@@ -1545,6 +1561,7 @@ impl App {
         }
         if let (true, Some(run)) = (self.audio.video_playing(), self.run.as_mut()) {
             self.pads.update();
+            self.pad_gate = Default::default();
             let pad_down = self.pads.pad().is_some_and(|p| p.pressed.iter().any(|b| *b));
             if self.audio.video_frame(&mut run.renderer, pad_down, &run.sim) {
                 return;
@@ -1554,6 +1571,7 @@ impl App {
         self.net_frame(event_loop);
         self.solo_chat_frame();
         if self.replay_frame(dt, (began - first).as_secs_f64(), event_loop) {
+            self.pad_gate = Default::default();
             return;
         }
         // The bench's timeline: settle, (freeze,) measure, report.
@@ -1674,9 +1692,16 @@ impl App {
         } else {
             self.pad_camera_stick_blocked = false;
         }
-        self.pad_race_keys(driving_pad, event_loop);
+        let race_pad = self.pad_gate.sample(self.pads.pad(), driving_pad);
+        let race_buttons = race_pad.as_deref().map(|p| {
+            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
+        });
+        // Keep only a filtered copy across dispatch. In normal driving the raw pad suffices.
+        let masked = match race_pad { Some(std::borrow::Cow::Owned(p)) => Some(p), _ => None };
+        self.pad_race_keys(race_buttons, event_loop);
+        let driving_pad = driving_pad && self.pad_driving();
         let ps = &self.pad_settings;
-        let pad = self.pads.pad().filter(|_| driving_pad);
+        let pad = masked.as_ref().or_else(|| self.pads.pad()).filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
         let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
         let masked_pad = pad.filter(|_| self.pad_camera_stick_blocked).map(|p| p.without_right_stick());
@@ -1785,6 +1810,7 @@ impl App {
                     drive_mode: k.drive_mode,
                     auto_stage: k.auto_stage,
                     handbrake: k.handbrake,
+                    extra: k.extra,
                 }),
                 joystick: drive.joystick,
                 joystick_handbrake: drive.joystick_handbrake,
@@ -1891,6 +1917,7 @@ impl App {
                 }
             }
             // The extension's HUD, messages and sounds, and Time Attack's laps (race.js `showExtension`, `timeAttackFrame`).
+            let mutated = self.menu_race.as_ref().is_some_and(|m| !m.built.mutators.is_empty());
             if let (Some(m), Some(r)) = (self.mode.as_mut(), frame.race.as_ref()) {
                 let strings = self.shell.strings();
                 let t = |tag: &str, args: &[&str]| strings.t(tag, args);
@@ -1924,10 +1951,16 @@ impl App {
                 }
                 // A beaten lap's ghost kept with the player's data (`saveUserData`; its key is refused there, as in
                 // OpenMTM2: docs/OPENMTM2_BUGS.md).
-                if let Some((key, text)) = news.save_ghost {
+                // Not one driven with an imported mutator on.
+                if let Some((key, text)) = news.save_ghost.filter(|_| !mutated) {
                     let _ = crate::user_data::UserData::new(&crate::storage::config_dir()).write(&key, &serde_json::Value::String(text));
                 }
             }
+            // What became of an imported mutator (race.js `r.messages`).
+            for message in frame.extension_messages.iter().skip(self.extension_messages_seen) {
+                race_message(&mut self.chat, &mut self.caption, &self.shell.settings, message.say(&self.shell.strings()), 4.0);
+            }
+            self.extension_messages_seen = self.extension_messages_seen.max(frame.extension_messages.len());
             // Wheels damage's news (`looseWheelsFrame`), as the caption's.
             if let Some(w) = &frame.wheels {
                 let strings = self.shell.strings();
@@ -2034,13 +2067,14 @@ impl App {
                 b.update(dt, &blimp_ground);
             }
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
-            let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let (loops, loop_world) = (self.loop_plates.as_slice(), self.world_ft);
+            let sight = (surfaces.is_some() || !loops.is_empty()).then_some(|a: [f64; 3], b: [f64; 3]| omc_assets::surface_models::camera_hit(surfaces, loops, loop_world, a, b));
             let decks = &self.camera_decks;
             let deck = |x, z, ceiling| decks.below(x, z, ceiling, surfaces);
             let world = CameraWorld { deck: Some(&deck), height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
             // The 2D cockpit's art over the view (the dashboard drawn: no 3D cockpit for the truck), where the mouse
             // does not look round (user 2026-12-17).
-            let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
+            let has_3d = self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
             self.rig.cockpit_art = self.rig.view == 0 && dash_mode == 0 && self.full_cockpit && !has_3d && !vr_active;
             let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
             if !self.frozen && keys.zoom_in != keys.zoom_out && !self.flyer.as_ref().is_some_and(|f| f.enabled()) {
@@ -2063,7 +2097,7 @@ impl App {
             } else {
                 self.rig.view == 0 && dash_mode == 0
             };
-            let cockpit = (in_cab_view && !flying && self.shell.settings.cockpit3d)
+            let cockpit = (in_cab_view && !flying)
                 .then(|| self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()))
                 .flatten()
                 .filter(|k| *k < self.looks.cockpit_layouts.len());
@@ -2225,7 +2259,7 @@ impl App {
         // on the ground as drawn with its snow, or in Snow on the ice over the water. The renderer draws it with Natural light.
         let contact: Vec<omc_render::ground::ContactPatch> = if self.enhanced {
             let down = self.ground_clock.down;
-            let ice = self.terrain.as_ref().and_then(|t| t.water_level_ft).filter(|_| self.weather == 5);
+            let ice = self.terrain.as_ref().and_then(|t| t.water_level_ft).filter(|_| omc_rules::weather::plain_weather(self.weather) == 5);
             let laid = |x: f64, z: f64| {
                 let h = match self.ground.as_deref() {
                     Some(g) => g.surface_at(x, z, down),
@@ -2420,6 +2454,7 @@ impl App {
             overlay: &self.overlay,
             zoom_readout: if self.paused { None } else { self.zoom_readout.visible(self.launched.elapsed().as_secs_f64()) },
             cockpit3d: looks.cockpit3d,
+            extensions: if fly_by || self.watching { &[] } else { &frame.hud },
             mirror: looks.hud_mirror,
         });
         if let (Some(preview), Some(player)) = (&frame.heli_preview, shown.first()) {
@@ -2551,7 +2586,8 @@ impl App {
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.
         run.renderer.draw_offscreen = self.args.hidden() || (self.args.shot.is_some() && self.args.bench.is_some_and(|secs| since_first >= settle + secs));
         // The panels' egui pass, drawn over the HUD; their actions are the screen flow's.
-        let hide_cursor = !self.paused && self.replay.is_none() && self.prompt.is_none() && !self.shell.blocks_game_input();
+        let driving = !self.paused && self.replay.is_none() && self.prompt.is_none() && !self.shell.blocks_game_input();
+        let hide_cursor = hides_cursor(driving, cfg!(target_os = "macos"), self.modifiers.super_key());
         let (pause_menu, prompt, strings) = (&mut self.pause_menu, &mut self.prompt, self.shell.strings());
         let show_pause = self.paused && self.replay.is_none() && !self.shell.console.is_open();
         let mut picked = None;
@@ -2640,7 +2676,7 @@ impl App {
             }
             run.renderer.upload_particles(&fx.pool);
             // The ploughed snow's map is drawn about the eye (tire-effects.js `ruts.update`'s `eye: listener`).
-            run.renderer.update_ruts(&mut fx.ring, self.weather == 5, camera.position, fx_dt);
+            run.renderer.update_ruts(&mut fx.ring, omc_rules::weather::plain_weather(self.weather) == 5, camera.position, fx_dt);
             run.renderer.mark_ice(&fx.ice_strikes, &fx.ice_drags);
         }
         if let Some(fx) = self.classic.as_mut().filter(|_| !fly_by) {
@@ -2700,6 +2736,7 @@ impl App {
             };
             let at: Vec<[f64; 3]> = shown.iter().map(|p| p.pos).collect();
             let presses: Vec<f64> = (0..shown.len()).map(|i| self.slot_models.get(i).and_then(|&m| self.seats.get(m)).map_or(0.0, crate::evo_scenery::presses)).collect();
+            evo.lean_trees(&mut run.renderer, &frame.tree_hits, if self.paused || self.frozen { 0.0 } else { dt });
             evo.frame(&mut run.renderer, &input.camera, if self.paused { 0.0 } else { dt }, terrain, &stand, &at, &presses);
         }
         // The recovery helicopters (race.js `helicopters.update`), each at the copy nearest the watched truck.
@@ -2720,11 +2757,15 @@ impl App {
         run.renderer.advance_keyframes(world_dt, if fly_by { None } else { frame.keyframe_clock.map(|c| c + draw_ahead_s) }, crush);
         // A replay is drawn whole (OpenMTM2's replay screen culls nothing).
         run.renderer.set_occlusion_active(self.replay.is_none());
+        // GOLD's collision boxes follow the simulation's moving and moved boxes. Updated before the first Ctrl+B too,
+        // so a box moved while the overlay was off is in its current place when it is turned on.
+        self.collision_boxes.update(&moved, w, input.camera.position);
+        run.renderer.update_collision_overlay(self.collision_boxes.boxes());
         // The harness's collision boxes (`OMC_SHOT_BOXES=1` wireframe, `2` solid, with --bench only): GOLD's Ctrl+B.
         if let (false, Some(n)) = (self.boxes_shot, self.bench.as_ref().and(std::env::var("OMC_SHOT_BOXES").ok()).and_then(|n| n.parse::<u32>().ok())) {
             self.boxes_shot = true;
             for _ in 0..n {
-                run.renderer.cycle_collision_overlay(&self.collision_boxes);
+                run.renderer.cycle_collision_overlay(self.collision_boxes.boxes());
             }
         }
         let render_began = Instant::now();
@@ -3376,7 +3417,9 @@ impl App {
         let mode = self.request().and_then(|r| omc_rules::extensions::extension_by_id(&r.game_mode)).map(|e| e.id);
         let rn = crate::race_net::RaceNet::new(net.clone(), params, entrants, &run.sim, mode);
         let summit = self.request().is_some_and(|r| r.mode == "summit") || self.own_race_mode();
-        self.race_end = RaceEnd::new(summit, false, rn.remote_humans());
+        // A drag weekend's pass may be one this player only watches.
+        let watching = self.request().is_some_and(|r| r.spectator);
+        self.race_end = RaceEnd::new(summit, watching, rn.remote_humans());
         self.gold = crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE);
         let chat_entrants = rn.entrants.iter().map(|e| crate::race_chat::ChatEntrant { member: (!e.computer).then_some(e.dpid) }).collect();
         // The session's own limit, not the game's kind: a CP4 relay room runs the classic session, which cuts a line to
@@ -3487,7 +3530,10 @@ impl App {
         }
         // The results barrier: every machine's own times for its players (0x18), then the others' put in.
         if self.finish_sent && self.net_results.is_none() {
-            if let Some(view) = run.frame.results.clone() {
+            if let Some(view) = run.frame.results.clone().filter(|_| rn.params.pass) {
+                // A drag weekend's pass has no results to exchange: the menus tell the room what it came to.
+                self.net_results = Some(view);
+            } else if let Some(view) = run.frame.results.clone() {
                 if !rn.results_asked {
                     rn.exchange_results(&view, summit);
                     self.caption = Some((format!("{}…", strings.tr("Synchronizing scores")), Instant::now(), 3.0));
@@ -3656,6 +3702,7 @@ impl App {
             seats: &self.seats,
             straights: &self.straights,
             surfaces: self.surface_models.as_deref(),
+            loop_plates: &self.loop_plates,
             weather: self.weather,
             sky_average: self.sky_average,
             ambience: self.ambience.as_ref(),
@@ -3782,26 +3829,22 @@ impl App {
     /// The race is driven, for the pad (race.js `padDriving`): not paused, no replay, no menu or chat over it.
     fn pad_driving(&self) -> bool {
         !self.paused && self.replay.is_none() && !self.shell.blocks_game_input()
+            && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing)
+            && !self.shell.ui.as_ref().is_some_and(|u| u.pad_captured())
     }
 
     /// The race's buttons as its keys (ui/gamepad-nav.js, the `driving()` loop): while the race is driven, each bound
     /// button presses and lets go of its action's first key (Y Helicopter, X Camera, A Dashboard, B Map, Start Pause,
     /// D-pad up Drive Mode by default). Otherwise the keys it holds are let go, and on the instant replay B is Escape.
-    fn pad_race_keys(&mut self, driving: bool, event_loop: &ActiveEventLoop) {
+    fn pad_race_keys(&mut self, race_pad: Option<Vec<bool>>, event_loop: &ActiveEventLoop) {
         use omc_rules::input::pad_bindings::{pad, pad_key_changes, PAD_CAMERA_ACTIONS};
         let captured = self.shell.ui.as_ref().is_some_and(|u| u.pad_captured());
-        let Some(now) = self.pads.pad().map(|p| {
-            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
-        }) else {
-            self.pad_prev.clear();
-            return;
-        };
-        if captured {
-            self.pad_prev = now;
-            return;
-        }
+        let replay_pad = self.pads.pad().filter(|_| self.replay.is_some() && !captured);
+        let driving = race_pad.is_some();
+        let now = race_pad.or_else(|| replay_pad.map(|p| p.binding_buttons())).unwrap_or_default();
         if driving {
             for (action, down) in pad_key_changes(&self.pad_settings.bindings, &self.pad_prev, &now) {
+                if down && !self.pad_driving() { continue; }
                 if PAD_CAMERA_ACTIONS.contains(&action) {
                     // Continuous controls are read from the pad each frame. Only the discrete actions need edges.
                     if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
@@ -3969,8 +4012,10 @@ impl App {
     fn exit(&mut self, e: RaceExit) {
         self.set_paused(false);
         // Time Attack: leaving banks the best lap driven to the Hall of Fame (race.js `leave`, `bankTimeAttack`).
+        let mutated = self.mutated();
         if let (RaceExit::Leave, Some(m)) = (&e, self.mode.as_mut()) {
-            self.banked = m.bank(&crate::storage::iso_now()[..10]);
+            // A lap driven with an imported mutator on is no record.
+            self.banked = m.bank(&crate::storage::iso_now()[..10]).filter(|_| !mutated);
         }
         // Leaving a network race (race.js `leave`): our truck goes to the autopilot everywhere, then the lobby.
         if let (RaceExit::Leave, Some(n)) = (&e, self.net.as_mut()) {
@@ -4093,7 +4138,7 @@ impl App {
                 GoldAct::LoadSit => self.prompt = Some(self.desk.borrow().track_file.clone()),
                 GoldAct::Screenshot => self.shot = Some(self.gold.next_shot()),
                 GoldAct::CollisionBoxes => {
-                    if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(&self.collision_boxes)) {
+                    if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(self.collision_boxes.boxes())) {
                         self.flash(format!("Collision boxes: {mode}"));
                     }
                 }
@@ -4111,7 +4156,7 @@ impl App {
         // The weather's sky art, and the haze of its colour (race.js `updateSky`).
         if let (Some((vfs, source)), Some(r)) = (self.sky_source.as_ref(), self.run.as_mut()) {
             if let Some(t) = omc_assets::track::weather_sky(vfs, source, w) {
-                let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), rgba: t.rgba, flat: None };
+                let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                 self.sky_average = omc_render::fog::sky_average(&sky.rgba);
                 r.renderer.set_sky(&sky);
             }
@@ -4243,7 +4288,7 @@ impl App {
         if self.weather != self.load_weather {
             if let Some((vfs, source)) = self.sky_source.as_ref() {
                 if let Some(t) = omc_assets::track::weather_sky(vfs, source, self.weather) {
-                    let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), rgba: t.rgba, flat: None };
+                    let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                     run.renderer.set_sky(&sky);
                 }
             }
@@ -4521,6 +4566,13 @@ fn race_key_combination(code: &str, control: bool, alt: bool, super_key: bool, g
     alt || super_key || (control && gold.is_some_and(|g| g.claims_chord(code)))
 }
 
+/// Whether the race hides the mouse pointer: while it is driven, but on a Mac not while Command is held. The pointer is
+/// the crosshair of macOS's screenshot of an area (Cmd+Shift+4), which has the keyboard until an area is picked or Escape
+/// is pressed: unseen, the truck only stopped answering. Until then the game is told Command is still down.
+fn hides_cursor(driving: bool, mac: bool, command: bool) -> bool {
+    driving && !(mac && command)
+}
+
 /// A physical key as the bindings name it: the W3C `KeyboardEvent.code` (game/input/bindings.js), which winit's
 /// `KeyCode` variants follow ("KeyW", "ArrowUp", "PageUp").
 pub(crate) fn key_code_name(code: KeyCode) -> String {
@@ -4570,6 +4622,14 @@ mod key_tests {
         assert!(race_key_combination("KeyA", false, false, true, Some(&gold)));
     }
 
+
+    #[test]
+    fn the_pointer_shows_for_a_macs_screenshot() {
+        assert!(hides_cursor(true, true, false));
+        assert!(!hides_cursor(true, true, true));
+        assert!(hides_cursor(true, false, true), "the Windows key is no screenshot");
+        assert!(!hides_cursor(false, true, false));
+    }
 
     #[test]
     fn the_first_window_is_a_share_of_the_screen_in_points() {

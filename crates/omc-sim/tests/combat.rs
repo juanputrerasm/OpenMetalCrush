@@ -127,7 +127,7 @@ fn machine(authority: &str, rules: Value) -> Option<Session> {
         payload[k] = v.clone();
     }
     init.extension = Some(payload);
-    init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(authority.into()) });
+    init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(authority.into()), pass: false });
     Some(Session::new(init).expect("a Combat session"))
 }
 
@@ -302,11 +302,13 @@ fn wheels_damage_in_the_session() {
     assert_eq!(v["loose"].as_array().unwrap().len(), 1);
     assert!(v["log"].as_array().unwrap().iter().any(|e| e["kind"] == "wheel" && e["truck"] == 0 && e["wheel"] == 0));
     assert_eq!(s.loose_boxes().count(), 1, "every truck meets it");
-    // The pit crew: held still, then everything back.
+    // The pit crew: held still as long as the wheels take by themselves (`repairS`), then everything back.
     s.step(&mut StepInput { mode_action: Some("pit".into()), ..Default::default() });
     assert!(wheels(&mut s).wheels[0].pit_until.is_some());
     let at = s.now();
-    run_to(&mut s, at + 2.1);
+    run_to(&mut s, at + 7.9);
+    assert!(wheels(&mut s).wheels[0].pit_until.is_some(), "still held");
+    run_to(&mut s, at + 8.1);
     assert!(!wheels(&mut s).wheels[0].lost.iter().any(|x| *x), "back on");
     assert_eq!(wheels(&mut s).wheels[0].pits, 1);
     // Online: another machine shows this machine's wheels.

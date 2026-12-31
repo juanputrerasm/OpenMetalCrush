@@ -284,6 +284,14 @@ pub struct SurfacePass {
     pub bytes: u64,
 }
 
+/// The weather whose waves a number has: its own, or its time of day's under a clear sky.
+fn wave_weather(weather: i32) -> i32 {
+    match omc_rules::weather::plain_weather(weather) {
+        0 => omc_rules::weather::dark_of(weather),
+        sky => sky,
+    }
+}
+
 impl SurfacePass {
     #[allow(clippy::too_many_arguments)]
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut crate::shader::Shaders, lakes: &[LakeSheet], level_ft: Option<f32>, inputs: &SurfaceInputs, fields: &FieldViews, view_layout: &wgpu::BindGroupLayout, target: Target, defines: &[&'static str]) -> Result<SurfacePass, String> {
@@ -575,7 +583,7 @@ impl SurfacePass {
     #[allow(clippy::too_many_arguments)]
     pub fn frame(&mut self, q: &wgpu::Queue, dt: f64, weather: i32, lit: &FrameLight, natural: bool, ambient: f32, flash: f32, sky_on: bool, horizon: [f32; 3], plane: [f32; 4], land_on: bool, ripple_at: [f32; 4]) {
         let look = weather_look(weather);
-        let frozen = weather == rules::SNOW;
+        let frozen = omc_rules::weather::plain_weather(weather) == rules::SNOW;
         if !frozen {
             self.clock = (self.clock + dt) % CLOCK_SECONDS;
             // Normal-Water's layers drift on a clock that wraps at a whole number of each layer's repeats.
@@ -616,10 +624,10 @@ impl SurfacePass {
             self.clock as f32,
             light,
             if frozen { (rules::snow_down(self.snow_seconds, self.snow_start) * rules::ICE_SNOW_SHARE) as f32 } else { 0.0 },
-            (weather == rules::RAIN) as u32 as f32,
+            (omc_rules::weather::plain_weather(weather) == rules::RAIN) as u32 as f32,
         ];
         // The waves: each size through its loop, the gusts running on with the wind.
-        let wind = WATER_WAVE_LAYOUT.weather.get(weather as usize).copied().unwrap_or(1.0);
+        let wind = WATER_WAVE_LAYOUT.weather.get(wave_weather(weather) as usize).copied().unwrap_or(1.0);
         let [wx, wz] = WATER_WAVE_LAYOUT.wind_way;
         if !frozen {
             for (i, size) in WATER_WAVE_LAYOUT.sizes_ft.iter().enumerate() {
@@ -654,19 +662,14 @@ impl SurfacePass {
         u.sun_glint = [glint[0], glint[1], glint[2], 0.0];
         u.daylight = [day[0], day[1], day[2], 0.0];
         // Stirred and silted in Rain.
-        let silt = if weather == rules::RAIN { rules::WATER_SILT } else { 0.0 };
+        let silt = if omc_rules::weather::plain_weather(weather) == rules::RAIN { rules::WATER_SILT } else { 0.0 };
         let scatter = [0, 1, 2].map(|i| (rules::WATER_SCATTER[i] + (rules::WATER_SILT_TONE[i] - rules::WATER_SCATTER[i]) * silt) as f32);
         u.scatter = [scatter[0], scatter[1], scatter[2], 0.0];
         // The sky it mirrors (water-common.js `mirrorSky`): without a sky to show the horizon stands for it, as bright as
         // the weather's light; the dark weathers darken its horizon.
         let k = if sky_on { 1.0 } else { light };
         u.horizon = [horizon[0] * k, horizon[1] * k, horizon[2] * k, 0.0];
-        let dark = match weather {
-            6 => 0.62,
-            7 => 0.84,
-            8 => 1.0,
-            _ => 0.0,
-        };
+        let dark = omc_rules::atmosphere::backdrop_dark(weather).unwrap_or(0.0) as f32;
         u.sky = [sky_on as u32 as f32, dark, sun_share, 0.0];
         u.plane = plane;
         u.land = [land_on as u32 as f32, 0.0, 0.0, 0.0];
@@ -740,7 +743,7 @@ impl SurfacePass {
         let down = (-sun * eta + glam::Vec3::Y * (eta * cos_in - k.sqrt())).normalize_or(-glam::Vec3::Y);
         let (light, _) = self.shafting(weather);
         let clear = (light.iter().copied().fold(0.0f32, f32::max) / self.u.sun_glint[..3].iter().copied().fold(1e-6f32, f32::max)).clamp(0.0, 1.0);
-        let wind = WATER_WAVE_LAYOUT.weather.get(weather as usize).copied().unwrap_or(1.0) as f32;
+        let wind = WATER_WAVE_LAYOUT.weather.get(wave_weather(weather) as usize).copied().unwrap_or(1.0) as f32;
         let falls = if sun.y > 0.0 { clear * (0.9 * wind).clamp(0.3, 1.0) * (sun.y * 4.0).min(1.0) } else { 0.0 };
         [laid(3), laid(2), [down.x, down.y, down.z, falls]]
     }
@@ -767,7 +770,7 @@ impl SurfacePass {
     pub fn shafting(&self, weather: i32) -> ([f32; 3], [f32; 3]) {
         let look = weather_look(weather);
         let clear = ((look.sun - 0.45) / 0.45).clamp(0.0, 1.0) as f32;
-        let k = if weather == rules::SNOW { 0.0 } else { clear * clear * (3.0 - 2.0 * clear) };
+        let k = if omc_rules::weather::plain_weather(weather) == rules::SNOW { 0.0 } else { clear * clear * (3.0 - 2.0 * clear) };
         ([self.u.sun_glint[0] * k, self.u.sun_glint[1] * k, self.u.sun_glint[2] * k], [self.u.sun[0], self.u.sun[1], self.u.sun[2]])
     }
 

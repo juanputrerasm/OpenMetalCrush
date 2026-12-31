@@ -12,10 +12,12 @@ use crate::settings::Settings;
 use serde_json::{Map, Value};
 
 /// The settings the owner decides for the room (`HOST_RULE_KEYS`).
-pub const HOST_RULE_KEYS: [&str; 15] = [
+pub const HOST_RULE_KEYS: [&str; 16] = [
     "physics", "aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks", "shiftInAuto", "checkpointHeli", "difficulty", "cp4Collision",
     // Community Patch 4 beta 0.55's race rules (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24).
     "cp4DragNoHeli", "cp4DragStayCrashed", "cp4DragSidewaysDq", "cp4HeliSegmentStart", "cp4CpuSelfRight", "cp4LowSpeedNeutral",
+    // Beta 0.56's Accurate Hit Spin (OpenMTM2 docs/CP4_056_FEATURES.md 5.2, 8.2).
+    "cp4HitSpin",
 ];
 
 /// A value a rule may carry (`ruleValue`): a boolean, a string or a finite number.
@@ -34,14 +36,18 @@ fn stored(settings: &Settings) -> Map<String, Value> {
     }
 }
 
-/// The owner's rules from their settings, with the chosen extension's settings (`hostRules(settings, extensionId)`).
-pub fn host_rules(settings: &Settings, extension_id: Option<&str>) -> Map<String, Value> {
+/// The owner's rules from their settings, with the chosen extension's settings and the AI Speed they have for the
+/// room's `track`, its key and race type (`hostRules(settings, extensionId, track)`).
+pub fn host_rules(settings: &Settings, extension_id: Option<&str>, track: Option<(&str, &str)>) -> Map<String, Value> {
     let s = stored(settings);
     let mut out = Map::new();
     for key in HOST_RULE_KEYS {
         if let Some(v) = s.get(key).and_then(rule_value) {
             out.insert(key.into(), v);
         }
+    }
+    if let Some((key, race_type)) = track {
+        out.insert("aiSpeed".into(), Value::from(settings.track_ai_speed(race_type, key)));
     }
     if let Some(e) = extension_id.and_then(extension_by_id) {
         for (key, value) in settings_for_extension(&settings.extensions, e.id) {
@@ -106,7 +112,7 @@ mod tests {
     #[test]
     fn the_owner_s_rules_and_a_player_s_race_by_them() {
         let owner = Settings { difficulty: 2, sonic_trucks: true, ..Default::default() };
-        let rules = host_rules(&owner, Some("hockey"));
+        let rules = host_rules(&owner, Some("hockey"), None);
         assert_eq!(rules["difficulty"], json!(2));
         assert_eq!(rules["sonicTrucks"], json!(true));
         assert_eq!(rules["ext.hockey.goals"].as_f64(), Some(3.0));

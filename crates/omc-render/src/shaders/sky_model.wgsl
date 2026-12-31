@@ -51,6 +51,9 @@ struct SkyParams {
     // x how bright the stars and the sun's or the moon's disc are drawn (light_rig.rs `real_sky_lights`: Night's sky
     // is darker than its stars, `real_sky_shade`).
     lights: vec4<f32>,
+    // The track's own sky (omc-rules `ambience`): x 1 where it is drawn, in Clear weather; y 1 where it has colours of
+    // its own, 0 where its picture alone lies over the air.
+    track: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> sky: SkyParams;
@@ -63,6 +66,10 @@ struct SkyParams {
 // The air's colour for every way (sky_passes.wgsl `fs_air`), worked out each frame. Not in the group the air's own pass
 // binds (it draws this picture), which reads none of it.
 @group(1) @binding(5) var air_map: texture_2d<f32>;
+
+// The track's own sky (omc-rules `ambience::ambient_sky`): its colours and its picture, a how much of each texel is the
+// picture's.
+@group(1) @binding(6) var track_sky: texture_2d_array<f32>;
 
 const PI: f32 = 3.14159265;
 // The air, as omc-rules `sky` (per kilometre).
@@ -172,9 +179,33 @@ fn air_dir(uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(sin(a) * cos(e), sin(e), -cos(a) * cos(e));
 }
 
-// The sky's light along `dir`, as drawn: the air's picture.
+// The track's own sky along `dir` (its rows from the horizon to 67.5 degrees up, as the painted dome's: sky.wgsl); a how
+// much of it is the picture's.
+fn track_seen(dir: vec3<f32>) -> vec4<f32> {
+    let around = atan2(dir.x, -dir.z) / (2.0 * PI);
+    let up = clamp(asin(clamp(dir.y, -1.0, 1.0)) / 1.1780972, 0.0, 1.0);
+    // Four times round, or once (view.wgsl `sky_turns`).
+    let size = textureDimensions(track_sky);
+    let uv = vec2<f32>(around * select(4.0, 1.0, size.x > size.y), (254.0 - 252.0 * up) / 256.0);
+    return textureSampleLevel(track_sky, repeat_sampler, uv, 0, 0.0);
+}
+
+// The sky's light along `dir`, as drawn: the air's picture, or the track's own sky in its place.
 fn air_seen(dir: vec3<f32>) -> vec3<f32> {
-    return textureSampleLevel(air_map, clamp_sampler, air_uv(dir), 0.0).rgb;
+    let air_c = textureSampleLevel(air_map, clamp_sampler, air_uv(dir), 0.0).rgb;
+    if sky.track.x < 0.5 {
+        return air_c;
+    }
+    let own = track_seen(dir);
+    return mix(air_c, own.rgb, max(own.a, sky.track.y));
+}
+
+// How much of the sky along `dir` is not behind the track's picture: the clouds, the sun's disc and the stars are.
+fn past_picture(dir: vec3<f32>) -> f32 {
+    if sky.track.x < 0.5 {
+        return 1.0;
+    }
+    return 1.0 - track_seen(dir).a;
 }
 
 // --- The clouds ---
@@ -227,8 +258,17 @@ fn cloud_density(p: vec3<f32>, h: f32, fine: bool) -> f32 {
     // Where the heaps gather: the broad noise read flat, very large, moves the share covered about the weather's (less
     // so the nearer the sky is to all clear or all covered), so they come in groups with clear sky between.
     let coverage = sky.layer.z;
+    // The heaps' noise is at most 1, so where the layer's profile is under the cut there is no cloud whatever it reads:
+    // tried with the most the broad noise can give, then with what it gives, before each of the noises is read.
+    let fills = profile(h, sky.layer.w);
+    if fills <= 1.0 - (coverage + 0.9 * min(coverage, 1.0 - coverage)) {
+        return 0.0;
+    }
     let gathered = textureSampleLevel(shape_noise, repeat_sampler, vec3<f32>(q.xz / (size * 7.0), 0.37).xzy, 0.0).g;
     let cover = clamp(coverage + (gathered - 0.5) * 1.8 * min(coverage, 1.0 - coverage), 0.0, 1.0);
+    if fills <= 1.0 - cover {
+        return 0.0;
+    }
     // The heaps: the noise (even from 0 to 1) over the cut at 1 - cover, the share of the sky the cover asks, rounded by
     // the layer's profile; a deck's edges softer.
     // Their height against the weather's own size (sky.misc.z): a race's bigger heaps (Cloud size, Random clouds) spread
@@ -236,7 +276,7 @@ fn cloud_density(p: vec3<f32>, h: f32, fine: bool) -> f32 {
     let tall = select(size, sky.misc.z, sky.misc.z > 0.0);
     let heaps = textureSampleLevel(shape_noise, repeat_sampler, q / vec3<f32>(size, tall * 0.5, size), 0.0).r;
     let band = mix(0.18, 0.35, sky.layer.w);
-    var d = clamp((heaps * profile(h, sky.layer.w) - (1.0 - cover)) / band, 0.0, 1.0);
+    var d = clamp((heaps * fills - (1.0 - cover)) / band, 0.0, 1.0);
     if d <= 0.0 {
         return 0.0;
     }

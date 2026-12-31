@@ -3,7 +3,7 @@
 enable wgpu_ray_query;
 #define_import_path omc::pbr
 #import omc::view::view
-#import omc::light::{sun_light, ambient_light, model_pools, pool_spot}
+#import omc::light::{sun_light, ambient_light, ambient_at, model_pools, pool_spot}
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
 #import omc::light::owner_exit
@@ -187,13 +187,18 @@ fn pbr_direct_light(s: PbrSurface, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f3
 // Indirect hemisphere diffuse + split-sum specular IBL (base + clearcoat).
 // `env_base` and `env_coat` are the pre-blurred sky/ground/RT reflection colors along `reflect(-v, n)`.
 fn pbr_indirect_light(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat: vec3<f32>) -> vec3<f32> {
+    return pbr_indirect_light_at(s, v, env_base, env_coat, false);
+}
+
+// `pbr_indirect_light`, inside the 3D cockpit where `cab` (light.wgsl `ambient_at`).
+fn pbr_indirect_light_at(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat: vec3<f32>, cab: bool) -> vec3<f32> {
     let ndv = max(dot(s.normal, v), 1e-4);
     let r = clamp(s.roughness, 0.04, 1.0);
     let f0 = mix(vec3<f32>(s.f0_dielectric), s.albedo, s.metallic);
 
     let f_ibl = pbr_f_schlick_rough(ndv, f0, r);
     let kd = (vec3<f32>(1.0) - f_ibl) * (1.0 - s.metallic);
-    let diffuse_ibl = kd * s.albedo * (ambient_light(s.normal) / PBR_PI) * s.ao;
+    let diffuse_ibl = kd * s.albedo * (ambient_at(s.normal, cab) / PBR_PI) * s.ao;
 
     // Specular occlusion derived from AO and roughness (Lagarde horizon specular AO).
     let spec_ao = clamp(pow(ndv + s.ao, exp2(-16.0 * r - 1.0)) - 1.0 + s.ao, 0.0, 1.0);
@@ -218,12 +223,12 @@ fn pbr_sun_light(s: PbrSurface, v: vec3<f32>, shadow: f32) -> vec3<f32> {
 
 #ifdef POOLS
 // Evaluates all active spot lights (truck headlights, start gantry, CP3 track lights) with full PBR specular.
-fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    return pbr_pools_light_of(s, world, v, false, false, false);
+fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, plane: vec3<f32>) -> vec3<f32> {
+    return pbr_pools_light_of(s, world, v, false, false, false, plane);
 }
 
 // `pbr_pools_light` on a model or a camera-facing card (`model`, `card`; light.wgsl `pools_light_of`).
-fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
+fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool, cockpit: bool, plane: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
@@ -264,7 +269,7 @@ fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool,
 #ifdef RT_LAMP_SHADOWS
     // The trucks' lamps as lights (lamps.wgsl), diffuse: with PBR materials on they lit nothing, the trucks and the
     // PBR ground dark in a lamp's light (user, 2026-12-17).
-    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model, cockpit) / PBR_PI;
+    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model, cockpit, plane) / PBR_PI;
 #endif
     return sum;
 }

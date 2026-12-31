@@ -10,6 +10,42 @@ use omc_rules::input::pad_bindings::pad;
 use omc_rules::input::wheel::{extra_button, wheel_sample, WheelReading, WheelSample, WheelSettings};
 use std::collections::{BTreeMap, HashMap};
 
+/// A new race has no button history. Consume inputs held across a menu
+/// boundary until each is released, before both bindings and direct sampling.
+#[derive(Default)]
+pub(crate) struct RacePadGate {
+    active: bool,
+    buttons: Vec<bool>,
+    sticks: [bool; 2],
+}
+
+impl RacePadGate {
+    pub fn sample<'a>(&mut self, raw: Option<&'a PadState>, driving: bool) -> Option<std::borrow::Cow<'a, PadState>> {
+        let Some(p) = raw.filter(|_| driving) else {
+            self.active = false;
+            return None;
+        };
+        if !self.active {
+            self.buttons.clone_from(&p.pressed);
+            self.sticks = [true; 2];
+            self.active = true;
+        }
+        let mut out = std::borrow::Cow::Borrowed(p);
+        for (i, held) in self.buttons.iter_mut().enumerate() {
+            *held &= p.pressed.get(i).copied().unwrap_or(false);
+            if *held {
+                out.to_mut().pressed[i] = false;
+                // Analog pedal pressure remains live for standing starts.
+            }
+        }
+        for (held, i) in self.sticks.iter_mut().zip([0, 2]) {
+            *held &= p.axes[i].abs().max(p.axes[i + 1].abs()) > 0.25;
+            if *held { out.to_mut().axes[i..i + 2].fill(0.0); }
+        }
+        Some(out)
+    }
+}
+
 /// The standard mapping's buttons, by index.
 const BUTTONS: [Button; 17] = [
     Button::South,
@@ -281,6 +317,57 @@ impl Pads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_accept_is_never_a_dashboard_press() {
+        use omc_ui::bitmap::nav::{NavPress, PadNav};
+        use omc_rules::input::pad_bindings::{merge_pad_bindings, pad_key_changes};
+        let bindings = merge_pad_bindings(None);
+        for count in 1..=8 {
+            let mut nav = PadNav::default();
+            let mut gate = RacePadGate::default();
+            let mut p = PadState { standard: true, connected: true, pressed: vec![false; 17], ..Default::default() };
+            for i in 0..count {
+                p.pressed[pad::A] = true;
+                assert_eq!(nav.poll(&p.pressed, [0.0; 2], i as f64 * 100.0), vec![NavPress::Accept]);
+                if i + 1 < count {
+                    p.pressed[pad::A] = false;
+                    nav.poll(&p.pressed, [0.0; 2], i as f64 * 100.0 + 50.0);
+                }
+            }
+            let mut prev = vec![];
+            for (frame, held) in [true, true, false, true].into_iter().enumerate() {
+                p.pressed[pad::A] = held;
+                let now = gate.sample(Some(&p), true).unwrap().binding_buttons();
+                let changes = pad_key_changes(&bindings, &prev, &now);
+                if frame == 3 {
+                    assert_eq!(changes, vec![("dashboard", true)]);
+                } else { assert!(changes.is_empty()); }
+                prev = now;
+            }
+        }
+    }
+
+    #[test]
+    fn resume_blocks_only_held_controls_until_release() {
+        let mut gate = RacePadGate::default();
+        let mut p = PadState { standard: true, pressed: vec![false; 17], ..Default::default() };
+        gate.sample(Some(&p), true);
+        for i in [pad::B, pad::START, pad::RB, pad::DOWN] { p.pressed[i] = true; }
+        p.axes[1] = -1.0;
+        assert!(gate.sample(Some(&p), false).is_none());
+        let first = gate.sample(Some(&p), true).unwrap();
+        assert!(!first.pressed.iter().any(|b| *b));
+        assert_eq!(first.axes[1], 0.0);
+        p.pressed[pad::A] = true;
+        assert!(gate.sample(Some(&p), true).unwrap().pressed[pad::A]);
+        p.pressed.fill(false);
+        p.axes[1] = 0.0;
+        gate.sample(Some(&p), true);
+        p.pressed[pad::RB] = true;
+        p.axes[1] = 1.0;
+        assert_eq!(gate.sample(Some(&p), true).unwrap().as_ref(), &p);
+    }
 
     #[test]
     fn buttons_take_the_standard_mapping_numbers() {

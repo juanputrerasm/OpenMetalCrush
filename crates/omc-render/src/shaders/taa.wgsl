@@ -1,9 +1,9 @@
 // TAA and TAAU (OpenMTM2 src/render/aa.js `TAA`, game/aa.js, plus desktop TAAU):
-//  - Standard TAA: one jittered sample this frame blended with the previous steady picture using static
+//  - Native temporal pass: fixed grid followed by SMAA, with vehicle motion and static
 //    depth reprojection and 3x3 YCoCg neighbourhood clipping.
 //  - TAAU (`#ifdef TAAU`): native-resolution history accumulation from a scaled scene picture, 3x3 closest-depth
 //    per-object motion vector dilation (`t2`), 5-tap Catmull-Rom bicubic history sampling, and YCoCg variance clipping.
-// t0 is the scene's picture, t1 the steady picture before, t2 the dynamic motion vectors (under TAAU);
+// t0 is the scene's picture, t1 the steady picture before, t2 motion plus previous and current linear depth;
 // the depth is the scene's. TAA_OUT (no lens): the same colour also goes to the screen or RCAS input.
 // TAA_AO: the ambient occlusion (t3, gtao.wgsl's half-resolution picture) is laid on here instead of by a pass of its
 // own over the whole picture (post.rs `Chain::ao_in_taa`, an OpenMetalCrush desktop change for speed). Its filter is
@@ -68,6 +68,29 @@ fn before(world: vec3<f32>, sky: bool) -> vec4<f32> {
     return post.prev_view_proj * vec4<f32>(world, 1.0);
 }
 
+// Reject a motion sample from a different visible layer, even when the
+// nonlinear depth test in the motion pass cannot separate distant surfaces.
+fn matching_depth(expected: f32, actual: f32) -> bool {
+    return expected > 0.0 && actual > 0.0 &&
+        abs(expected - actual) <= max(post.taa.x, expected * post.taa.y);
+}
+
+fn valid_motion(m: vec4<f32>, depth: f32) -> bool {
+    return all(abs(m.xy) < vec2<f32>(2.0)) && m.z > 0.0 && matching_depth(depth, m.w);
+}
+
+fn stable_uv(uv: vec2<f32>, prev: vec2<f32>) -> vec2<f32> {
+    let delta = (prev - uv) * vec2<f32>(textureDimensions(t1));
+    return select(prev, uv, all(abs(delta) < vec2<f32>(0.015625)));
+}
+
+fn history_matches(uv: vec2<f32>, expected: f32) -> bool {
+    if !all(uv >= vec2<f32>(0.0)) || !all(uv < vec2<f32>(1.0)) { return false; }
+    let size = vec2<i32>(textureDimensions(t1));
+    let p = min(vec2<i32>(uv * vec2<f32>(size)), size - 1);
+    return matching_depth(expected, textureLoad(t1, p, 0).a);
+}
+
 #ifdef TAAU
 // 5-tap Catmull-Rom bicubic filter over the native-resolution history texture to preserve sharpness across frames.
 fn sample_history_catmull_rom(uv: vec2<f32>) -> vec3<f32> {
@@ -109,7 +132,9 @@ fn fs_main(q: Quad) -> Out {
 #ifdef TAAU
     let in_size = vec2<i32>(textureDimensions(t0));
     let in_size_f = vec2<f32>(in_size);
-    let in_pos = q.uv * in_size_f;
+    // Centre the finite reconstruction footprint on the projected output point.
+    // Without the phase offset, scaled pixels can lose a nearby tap on one side.
+    let in_pos = (q.uv + post.sky.xy) * in_size_f;
     let p = clamp(vec2<i32>(floor(in_pos)), vec2<i32>(0), in_size - 1);
 
     // 3x3 closest-depth dilation for sharp moving-truck silhouettes and accurate velocity lookup.
@@ -146,10 +171,9 @@ fn fs_main(q: Quad) -> Out {
             let sp = clamp(p + vec2<i32>(i, j), vec2<i32>(0), in_size - 1);
             let suv = (vec2<f32>(sp) + 0.5) / in_size_f;
             let sc = safe(scene_at(sp, suv));
-            // Where the sample's point is without this frame's shift (aa.rs `jitter_taau`: the picture moved `post.sky.xy`
-            // of it, right and down): weighed at its centre, each sample stood still while the shift went round it, and
-            // the picture's finest detail far off shook by the shift (user 2026-12-17).
-            let delta = (vec2<f32>(sp) + 0.5) - post.sky.xy * in_size_f - in_pos;
+            // The realistic sky is drawn on an unshifted grid.
+            let centre = select(in_pos, q.uv * in_size_f, sky);
+            let delta = (vec2<f32>(sp) + 0.5) - centre;
             let w = exp(-2.2 * dot(delta, delta));
             accum += sc * w;
             w_sum += w;
@@ -161,6 +185,11 @@ fn fs_main(q: Quad) -> Out {
         }
     }
     var current = accum / max(w_sum, 1e-4);
+    // At native resolution keep the original centre detail for RCAS. The
+    // neighbourhood still supplies bounds for temporal history clipping.
+    if all(in_size == vec2<i32>(textureDimensions(t1))) {
+        current = safe(scene_at(p, q.uv));
+    }
     // The occlusion (TAA_AO), on the frame's light and its neighbourhood's bounds.
     let left = ao_left(p, in_size, current);
     current *= left;
@@ -176,10 +205,12 @@ fn fs_main(q: Quad) -> Out {
     if keep > 0.0 {
         var prev_uv = q.uv;
         var is_dynamic = false;
+        var z_point = distance;
         if post.extra.w > 0.5 {
-            let vel = textureLoad(t2, best_p, 0).rg;
-            if abs(vel.x) < 100.0 && abs(vel.y) < 100.0 {
-                prev_uv = q.uv + vel;
+            let vel = textureLoad(t2, best_p, 0);
+            if valid_motion(vel, distance) {
+                prev_uv = q.uv + vel.xy;
+                z_point = vel.z;
                 is_dynamic = true;
             }
         }
@@ -191,20 +222,18 @@ fn fs_main(q: Quad) -> Out {
             // a pixel and a half off, a different way each frame as the shift went round (user 2026-12-17).
             let then = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
             prev_uv = q.uv + then - (at_uv - post.sky.xy);
-            let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
-            let kept = vec2<i32>(textureDimensions(t1));
-            let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;
-            if prev_clip.w <= 1e-4 || abs(z_point - z_hist) > max(post.taa.x, abs(z_point) * post.taa.y) {
-                keep = 0.0;
-            }
+            z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+            if prev_clip.w <= 1e-4 { keep = 0.0; }
         }
-        if prev_uv.x < 0.0 || prev_uv.y < 0.0 || prev_uv.x > 1.0 || prev_uv.y > 1.0 {
-            keep = 0.0;
-        }
+        prev_uv = stable_uv(q.uv, prev_uv);
+        if !history_matches(prev_uv, z_point) { keep = 0.0; }
         if keep > 0.0 {
             let mean = m1 / 9.0;
             let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
-            let gamma = select(1.15, 0.85, is_dynamic);
+            // A motion vector also exists on a parked truck. For stationary
+            // samples with matching depth avoid clipping to each jitter phase.
+            let stationary = all(prev_uv == q.uv);
+            let gamma = select(select(1.15, 0.85, is_dynamic), 2.0, stationary);
             let v_min = max(mn, mean - gamma * sigma);
             let v_max = min(mx, mean + gamma * sigma);
             let centre = 0.5 * (v_min + v_max);
@@ -226,14 +255,14 @@ fn fs_main(q: Quad) -> Out {
     return out;
 #else
     let p = vec2<i32>(q.clip.xy);
-    var current = safe(scene_at(p, q.uv));
-    let left = ao_left(p, vec2<i32>(textureDimensions(t0)), current);
-    current *= left;
-    let shade = dot(left, vec3<f32>(0.25, 0.5, 0.25));
     let depth = textureLoad(scene_depth, p, 0);
-    // The sky with the realistic sky's clouds in it (`before`).
     let sky = post.sky.z > 0.5 && depth >= 1.0;
-    let at_uv = select(q.uv, q.uv + post.sky.xy, sky);
+    // Keep the scene grid fixed. SMAA smooths edges after temporal integration.
+    let size = vec2<i32>(textureDimensions(t0));
+    var current = safe(scene_at(p, q.uv));
+    let left = ao_left(p, size, current);
+    current *= left;
+    let at_uv = q.uv;
     var view_h = post.inv_proj * vec4<f32>(at_uv.x * 2.0 - 1.0, 1.0 - at_uv.y * 2.0, depth, 1.0);
     view_h /= view_h.w;
     let distance = -view_h.z;
@@ -241,23 +270,44 @@ fn fs_main(q: Quad) -> Out {
     if keep > 0.0 {
         let world = (post.cam_world * vec4<f32>(view_h.xyz, 1.0)).xyz;
         let prev_clip = before(world, sky);
-        let prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
-        let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
-        let kept = vec2<i32>(textureDimensions(t1));
-        let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;
-        if prev_clip.w <= 1e-4 || prev_uv.x < 0.0 || prev_uv.y < 0.0 || prev_uv.x > 1.0 || prev_uv.y > 1.0
-            || abs(z_point - z_hist) > max(post.taa.x, abs(z_point) * post.taa.y) {
-            keep = 0.0;
+        let projected = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+        var prev_uv = projected;
+        var z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+        var projected_ok = prev_clip.w > 1e-4;
+        var moving = false;
+        if post.extra.w > 0.5 {
+            let velocity = textureLoad(t2, p, 0);
+            if valid_motion(velocity, distance) {
+                prev_uv = q.uv + velocity.xy;
+                z_point = velocity.z;
+                projected_ok = true;
+                moving = any(abs(velocity.xy * vec2<f32>(size)) >= vec2<f32>(0.015625));
+            }
         }
+        prev_uv = stable_uv(q.uv, prev_uv);
+        if !projected_ok || !history_matches(prev_uv, z_point) { keep = 0.0; }
         if keep > 0.0 {
+            var m1 = vec3<f32>(0.0);
+            var m2 = vec3<f32>(0.0);
             var mn = vec3<f32>(1e9);
             var mx = vec3<f32>(-1e9);
             for (var j = -1; j <= 1; j++) {
                 for (var i = -1; i <= 1; i++) {
-                    let c = to_ycocg(safe(scene_at(p + vec2<i32>(i, j), q.uv + vec2<f32>(f32(i), f32(j)) * post.texel.xy)) * shade);
+                    let delta = vec2<i32>(i, j);
+                    let c = to_ycocg(safe(scene_at(p + delta, q.uv + vec2<f32>(delta) * post.texel.xy)) * left);
+                    m1 += c;
+                    m2 += c * c;
                     mn = min(mn, c);
                     mx = max(mx, c);
                 }
+            }
+            // Tighten history bounds only on moving geometry. Keep native
+            // static lighting and SMAA unchanged.
+            if moving {
+                let mean = m1 / 9.0;
+                let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+                mn = max(mn, mean - 0.85 * sigma);
+                mx = min(mx, mean + 0.85 * sigma);
             }
             let centre = 0.5 * (mn + mx);
             let extent = max(0.5 * (mx - mn), vec3<f32>(1e-4));

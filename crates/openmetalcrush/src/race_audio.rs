@@ -12,6 +12,7 @@ use omc_assets::pod_set::PodSet;
 use omc_assets::track::TrackBuild;
 use omc_audio::commentary::{CommentaryDriver, CommentaryLine, RaceCommentary, RaceCommentaryOptions};
 use omc_audio::engine::{Audio, Listener};
+use omc_audio::extension::ExtensionAudio;
 use omc_audio::jukebox::{Jukebox, JukeboxItem, PieceKind};
 use omc_audio::mixer::{Mixer, PlayOptions, SampleSource, SoundFile, VoiceId, TAG_RACE};
 use omc_audio::settings::SoundSettings;
@@ -61,6 +62,10 @@ pub struct PodSounds(pub PodSet);
 
 impl SampleSource for PodSounds {
     fn sound(&self, name: &str, only_wav: bool) -> Option<SoundFile> {
+        if name.starts_with("EXT:") {
+            let bytes = omc_assets::extension_store::extension_sound(&self.0, name)?;
+            return Some(SoundFile { bytes, format: "wav", source_rate: None, klp: None });
+        }
         let (found, klp) = omc_assets::sounds::sound(&self.0, name, only_wav)?;
         Some(SoundFile { bytes: found.bytes, format: found.format, source_rate: found.source_rate, klp })
     }
@@ -84,6 +89,8 @@ pub struct RaceSound {
     pub drivers: Vec<CommentaryDriver>,
     /// Each entrant's truck's own engine sounds (`.TR2`), none for the game's.
     pub engine_sounds: Vec<Option<EngineSounds>>,
+    /// The imported mutators' sounds, loaded before they are first asked for.
+    pub extension_sounds: Vec<String>,
     pub checkpoints: usize,
     pub water_level: Option<f64>,
     pub cover: Option<CoverTest>,
@@ -150,6 +157,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
         sit: openphotex::pod::pod_path_title(sit),
         drivers,
         engine_sounds,
+        extension_sounds: Vec::new(),
         checkpoints: build.sim.checkpoints.len(),
         water_level: build.sim.water_level_ft,
         cover: CoverTest::new(ra0, ra1, build.sim.ground_box_v6, build.sim.world_cells.max(1)),
@@ -254,6 +262,7 @@ impl GameSound {
     pub fn mute_race_trucks(&mut self, on: bool) {
         if let Some(r) = self.race.as_mut() {
             r.trucks.set_muted(&mut self.audio, on);
+            r.extensions.set_muted(&mut self.audio, on);
         }
     }
 
@@ -526,6 +535,9 @@ pub struct RaceFrame<'a> {
 /// The race's own sound (race.js between `createWorldAudio` and the cleanups).
 struct RaceAudio {
     trucks: TruckAudio,
+    /// What the imported mutators sound, and the last tick of theirs taken.
+    extensions: ExtensionAudio,
+    effects_seen: u64,
     /// The trucks' own engine sounds, for a replay of the race.
     engine_sounds: Vec<Option<EngineSounds>>,
     world: WorldAudio,
@@ -550,7 +562,7 @@ struct RaceAudio {
 
 /// Whether the eye is under the water (game/water.js `isUnderwater`): below the level, never in Snow.
 fn under_water(y: f64, level: Option<f64>, weather: i32) -> bool {
-    weather != 5 && level.is_some_and(|l| y < l)
+    omc_rules::weather::plain_weather(weather) != 5 && level.is_some_and(|l| y < l)
 }
 
 impl RaceAudio {
@@ -571,7 +583,10 @@ impl RaceAudio {
             truck_names: settings.commentary_truck_names,
             watcher: WatcherOptions { player, sit: s.sit, hit_models: s.hit_models, hit_types: s.hit_types, ..Default::default() },
         });
+        m.preload(&s.extension_sounds.iter().map(String::as_str).collect::<Vec<_>>());
         RaceAudio {
+            extensions: ExtensionAudio::new(count, player, TAG_RACE),
+            effects_seen: 0,
             trucks: TruckAudio::new(count, player, opts, 0x7ec0_ffee).with_engine_sounds(s.engine_sounds.clone()),
             engine_sounds: s.engine_sounds,
             world,
@@ -650,6 +665,25 @@ impl RaceAudio {
         }
     }
 
+    /// What the imported mutators sound (race.js `latest.effects`): the loops of the last tick, and what every tick since the
+    /// last frame plays once.
+    fn extension_sounds(&mut self, m: &mut Audio, f: &RaceFrame, listener: [f64; 3]) {
+        let new = &f.sim.effects[f.sim.effects.partition_point(|e| e.0 <= self.effects_seen)..];
+        let place = |i: usize| f.shown.get(i).map(|p| p.pos).unwrap_or_default();
+        if let Some((seq, last)) = new.last() {
+            self.effects_seen = *seq;
+            self.trucks.engines = last.iter().map(|e| e.as_ref().map_or(1.0, |e| e.engine)).collect();
+            for i in 0..last.len() {
+                let loops = last[i].iter().flat_map(|e| &e.loops).map(|s| (&*s.name, s.volume, s.rate));
+                let shots = new.iter().filter_map(|(_, t)| t.get(i)?.as_ref()).flat_map(|e| &e.shots).map(|s| (&*s.name, s.volume, s.rate));
+                self.extensions.take(m, i, loops, shots, place(i), listener);
+            }
+        }
+        for i in 0..f.shown.len() {
+            self.extensions.follow(m, i, place(i));
+        }
+    }
+
     fn frame(&mut self, m: &mut Audio, f: &RaceFrame) -> Option<CommentaryLine> {
         let cam = f.camera;
         let listener = cam.position;
@@ -661,6 +695,7 @@ impl RaceAudio {
         let clock = race.map(|r| if r.started { 3.0 + r.clock } else { 3.0 - r.countdown });
         let sounds: Vec<TruckSound> = f.sim.sounds.iter().enumerate().map(|(i, s)| self.truck_sound(i, s, f.sim.knocks.get(i))).collect();
         if !f.finishing {
+            self.extension_sounds(m, f, listener);
             let frames: Vec<TruckFrame> = sounds
                 .iter()
                 .enumerate()
@@ -758,6 +793,7 @@ impl RaceAudio {
             c.dispose(m);
         }
         self.world.dispose(m);
+        self.extensions.dispose(m);
         self.trucks.dispose(m);
     }
 }

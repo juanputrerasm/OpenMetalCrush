@@ -15,6 +15,9 @@ pub enum Anchor {
     BottomRight,
     /// Centred on the point `at` from the top left (a cell of a panel).
     CentredAt,
+    /// From the point `at` on, or up to it, its middle at that height.
+    LeftAt,
+    RightAt,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -254,6 +257,8 @@ fn paint_hud(ctx: &egui::Context, textures: &mut Textures, hud: &Hud, points: eg
             Anchor::BottomLeft => (egui::pos2(t.at[0], points.y - t.at[1]), egui::Align2::LEFT_BOTTOM),
             Anchor::BottomRight => (egui::pos2(points.x - t.at[0], points.y - t.at[1]), egui::Align2::RIGHT_BOTTOM),
             Anchor::CentredAt => (egui::pos2(t.at[0], t.at[1]), egui::Align2::CENTER_CENTER),
+            Anchor::LeftAt => (egui::pos2(t.at[0], t.at[1]), egui::Align2::LEFT_CENTER),
+            Anchor::RightAt => (egui::pos2(t.at[0], t.at[1]), egui::Align2::RIGHT_CENTER),
         };
         let c = egui::Color32::from_rgba_unmultiplied(t.color[0], t.color[1], t.color[2], t.color[3]);
         let font = egui::FontId::monospace(t.size);

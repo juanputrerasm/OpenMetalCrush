@@ -17,16 +17,18 @@ use crate::bitmap::context::{MenuAction, MenuContext};
 use crate::bitmap::draw::Image;
 use crate::bitmap::menus::{modal_box, Nav, Route};
 use crate::bitmap::nav::Rect;
-use crate::bitmap::net::{LobbyView, NetRequest};
+use crate::bitmap::net::{LobbyView, MissingAction, MissingRow, NetRequest};
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
 use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui};
 use omc_rules::chat::{ChatLine, CHAT_MAX_CLASSIC};
-use omc_rules::weather::WEATHER_NAMES;
+use omc_rules::net_weekend::WEEKEND_FILLS;
+use omc_rules::weather::weather_name_in;
 
 /// The screen's regions (`regions` on the art, `modernRegions` on the plain stage).
 struct Regions {
     players: Rect,
     info: Rect,
+    missing: Rect,
     connect: Rect,
     disconnect: Rect,
     messages: Rect,
@@ -40,6 +42,7 @@ struct Regions {
 const CLASSIC: Regions = Regions {
     players: [33.0, 116.0, 573.0, 66.0],
     info: [380.0, 53.0, 226.0, 46.0],
+    missing: [30.0, 189.0, 396.0, 26.0],
     connect: [432.0, 192.0, 87.0, 20.0],
     disconnect: [520.0, 192.0, 87.0, 20.0],
     messages: [33.0, 236.0, 573.0, 94.0],
@@ -53,6 +56,7 @@ const CLASSIC: Regions = Regions {
 const MODERN: Regions = Regions {
     players: [24.0, 64.0, 592.0, 120.0],
     info: [24.0, 190.0, 592.0, 40.0],
+    missing: [24.0, 236.0, 370.0, 26.0],
     connect: [400.0, 236.0, 100.0, 26.0],
     disconnect: [506.0, 236.0, 110.0, 26.0],
     messages: [24.0, 268.0, 592.0, 74.0],
@@ -69,6 +73,8 @@ const RADIO_COVER: Rect = [30.0, 189.0, 96.0, 26.0];
 const PLAYER_COLS: [f32; 5] = [0.21, 0.16, 0.27, 0.12, 0.24];
 /// The chat pane keeps this many lines (app/net.js `LOG_LINES`; `while (body.rows.length > 60)`).
 const KEPT_LINES: usize = 60;
+/// A row of the "You don't have" window.
+const MISSING_ROW: f32 = 36.0;
 const ROW_FONT: FontKind = FontKind::Px(11);
 const NAME_COLOR: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
 const NOTICE_COLOR: [u8; 4] = [0x9f, 0xb2, 0xff, 255];
@@ -81,6 +87,8 @@ pub struct Multiplayer {
     priority: bool,
     /// The host asked to remove this player: `(dpid, name)` (`showConfirm`).
     kick: Option<(u32, String)>,
+    /// The "You don't have" window is open.
+    missing: bool,
     /// The lists' scroll, rows from the top (players) and lines from the bottom (messages), and the info box's.
     players_top: f32,
     messages_up: f32,
@@ -93,7 +101,7 @@ impl Multiplayer {
         if ctx.net.game.is_some() {
             ctx.actions.push(MenuAction::Net(NetRequest::ApplyRaceConfig));
         }
-        Multiplayer { entry: String::new(), send_to: None, priority: false, kick: None, players_top: 0.0, messages_up: 0.0, info_top: 0.0 }
+        Multiplayer { entry: String::new(), send_to: None, priority: false, kick: None, missing: false, players_top: 0.0, messages_up: 0.0, info_top: 0.0 }
     }
 
     fn net(ctx: &mut MenuContext, r: NetRequest) {
@@ -103,7 +111,7 @@ impl Multiplayer {
     /// The pointer's place on the stage, and the wheel's lines when it is over `r`.
     fn wheel_over(ui: &Ui, r: Rect) -> f32 {
         let over = ui.input.pointer.map(|p| ui.map.to_stage(p)).is_some_and(|p| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]);
-        if over && !ui.blocked {
+        if over && !ui.shut() {
             ui.input.wheel
         } else {
             0.0
@@ -171,7 +179,10 @@ impl Multiplayer {
         let inner = [r[0] + 6.0, r[1] + 3.0, r[2] - 12.0, r[3] - 6.0];
         let lh = if ui.skin_is_classic() { 13.0 } else { 11.0 * 1.4 };
         let mut lines = 1 + 1 + usize::from(g.room.is_some()) + usize::from(!g.mode.is_empty());
-        let computers = g.rooms && !g.room.as_ref().is_some_and(|room| room.classic);
+        // The owner's drag weekend for the room, on a drag strip (net_weekend); it brings its own computer trucks.
+        let weekend = g.can_weekend && (g.drag_strip || g.weekend.is_some()) && (g.is_host || g.weekend.is_some());
+        lines += usize::from(weekend);
+        let computers = g.rooms && !g.room.as_ref().is_some_and(|room| room.classic) && g.weekend.is_none();
         lines += usize::from(computers);
         let max_top = (lines as f32 * lh - inner[3]).max(0.0);
         self.info_top = (self.info_top + Self::wheel_over(ui, r) * lh).clamp(0.0, max_top);
@@ -211,13 +222,32 @@ impl Multiplayer {
         let track = g.track.clone().unwrap_or_else(|| tr(if g.is_host { "choose one on the Races screen" } else { "not chosen yet" }));
         line(ui, y, &[(&format!("{}: ", tr("Track")), true), (&track, false)]);
         y += lh;
-        let weather = if g.weather < 0 { tr("Random") } else { WEATHER_NAMES.get(g.weather as usize).map(|w| tr(w)).unwrap_or_default() };
+        let weather = if g.weather < 0 { tr("Random") } else { weather_name_in(g.weather, &|s| tr(s)) };
         // The app words the length label already (`t(... "Laps")`).
         let length = if g.length_label.is_empty() { tr("Laps") } else { g.length_label.clone() };
         line(ui, y, &[(&format!("{length}: "), true), (&format!("{}  ", g.laps), false), (&format!("{}: ", tr("Weather")), true), (&weather, false)]);
         y += lh;
         if !g.mode.is_empty() {
             line(ui, y, &[(&format!("{}: ", tr("Mode")), true), (&tr(&g.mode), false)]);
+            y += lh;
+        }
+        if weekend {
+            let fill_text = |n: usize| if n > 0 { strings.t("<<1>> trucks", &[&n.to_string()]) } else { tr("people only") };
+            let label = format!("{}: ", tr("Drag weekend"));
+            let fill = g.weekend.as_ref().map(|w| w.weekend.fill);
+            if g.is_host {
+                let x = line(ui, y, &[(&label, true)]);
+                if fits(y) {
+                    let mut options = vec![tr("Off")];
+                    options.extend(WEEKEND_FILLS.iter().map(|&n| fill_text(n)));
+                    let mut at = fill.and_then(|f| WEEKEND_FILLS.iter().position(|&n| n == f)).map_or(0, |i| i + 1);
+                    if ui.select("mp.weekend", [x, y + 1.0, 100.0, lh - 2.0], &options, &mut at, true) {
+                        Self::net(ctx, NetRequest::SetWeekend(at.checked_sub(1).map(|i| WEEKEND_FILLS[i])));
+                    }
+                }
+            } else {
+                line(ui, y, &[(&label, true), (&fill_text(fill.unwrap_or(0)), false)]);
+            }
             y += lh;
         }
         if computers {
@@ -306,6 +336,68 @@ impl Multiplayer {
         }
     }
 
+    /// `showMissing`: what this install lacks, and the button to get it.
+    fn missing_line(&mut self, ui: &mut Ui, ctx: &mut MenuContext, rows: &[MissingRow], r: Rect) {
+        let label = ctx.tr("Get them");
+        let w = (ui.text_width(FontKind::Px(11), &label) + 20.0).max(76.0);
+        let names = rows.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        ui.fill(r, [0, 0, 0, 140]);
+        ui.text_in(ROW_FONT, [r[0] + 6.0, r[1], r[2] - w - 14.0, r[3]], &ctx.t("You don't have: <<1>>", &[&names]), PRIVATE_COLOR, Align::Left);
+        if ui.button("mp.missing", [r[0] + r[2] - w - 3.0, r[1] + 3.0, w, r[3] - 6.0], &label, ButtonStyle::Normal, true) {
+            self.missing = true;
+        }
+    }
+
+    /// missing-dialog.js: each missing file with its status and buttons.
+    fn missing_box(&mut self, ui: &mut Ui, ctx: &mut MenuContext, rows: &[MissingRow]) {
+        ui.fill([0.0, 0.0, 640.0, 480.0], [0, 0, 0, 140]);
+        // A track and seven trucks at most.
+        let rows = &rows[..rows.len().min(8)];
+        let h = 88.0 + rows.len() as f32 * MISSING_ROW;
+        let r = [40.0, ((480.0 - h) / 2.0).round(), 560.0, h];
+        ui.fill(r, [0x17, 0x1c, 0x21, 250]);
+        ui.frame_rect(r, [0xf2, 0xa5, 0x16, 255]);
+        ui.text_in(FontKind::Bold, [r[0] + 16.0, r[1] + 8.0, r[2] - 32.0, 24.0], &ctx.tr("You don't have"), colors::WHITE, Align::Left);
+        let mut y = r[1] + 38.0;
+        for m in rows {
+            let mut right = r[0] + r[2] - 16.0;
+            for (i, a) in m.actions.iter().enumerate().rev() {
+                let label = ctx.tr(match a {
+                    MissingAction::Download => "Download",
+                    MissingAction::Retry => "Retry",
+                    MissingAction::Cancel => "Cancel",
+                    MissingAction::SwitchOn => "Switch on",
+                    MissingAction::Open(_) => "Open mtm2.com",
+                });
+                let w = (ui.text_width(FontKind::Px(11), &label) + 20.0).max(84.0);
+                right -= w;
+                if ui.button(&format!("mp.missing.{}.{i}", m.key), [right, y + 4.0, w, 24.0], &label, ButtonStyle::Normal, true) {
+                    match a {
+                        MissingAction::Open(url) => ctx.actions.push(MenuAction::OpenUrl(url.clone())),
+                        a => Self::net(ctx, NetRequest::Missing { key: m.key.clone(), action: a.clone() }),
+                    }
+                }
+                right -= 6.0;
+            }
+            let w = right - r[0] - 22.0;
+            let who = if m.who.is_empty() { String::new() } else { format!(" ({})", m.who) };
+            ui.text_in(FontKind::PxBold(11), [r[0] + 16.0, y, w, 16.0], &format!("{}: {}{who}", m.kind, m.name), colors::TEXT, Align::Left);
+            ui.text_in(ROW_FONT, [r[0] + 16.0, y + 15.0, w, 16.0], &m.status, NOTICE_COLOR, Align::Left);
+            y += MISSING_ROW;
+        }
+        let close = [r[0] + r[2] - 106.0, r[1] + r[3] - 38.0, 90.0, 26.0];
+        if ui.button("mp.missing.close", close, &ctx.tr("Close"), ButtonStyle::Primary, true) {
+            self.missing = false;
+        }
+        if !ui.has_focus() {
+            ui.request_focus("mp.missing.close");
+        }
+        if ui.back {
+            ui.back = false;
+            self.missing = false;
+        }
+    }
+
     /// `send`: the line, recipient and priority are independent.
     fn send(&mut self, ctx: &mut MenuContext) {
         let text = self.entry.trim().to_string();
@@ -330,7 +422,9 @@ impl Screen for Multiplayer {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
         let Some(g) = ctx.net.game.clone() else { return Nav::Replace(Route::NetConnect) };
         let outer = ui.blocked;
-        ui.blocked = outer || self.kick.is_some();
+        // Everything is here now.
+        self.missing &= !g.missing.is_empty();
+        ui.blocked = outer || self.kick.is_some() || self.missing;
         let title = if g.name.is_empty() { "Multiplayer".to_string() } else { g.name.clone() };
         let out = frame(ui, ctx, &FrameSpec { title: &title, backdrop: Some("NETWORK"), bar: Bar::Net, current: Some(BarAction::Multi), ..Default::default() });
         if let Some(a) = out.action {
@@ -347,6 +441,9 @@ impl Screen for Multiplayer {
         }
         self.players(ui, ctx, &g, rg.players, art);
         self.info(ui, ctx, &g, rg.info);
+        if !g.missing.is_empty() {
+            self.missing_line(ui, ctx, &g.missing, rg.missing);
+        }
         // On the art its own Connect, Disconnect and Send buttons (transparent over them); Connect is never on.
         let plain = if art { ButtonStyle::Hotspot } else { ButtonStyle::Normal };
         let mut sheet = |name: &str| if art { ctx.art.ui_image(name) } else { None };
@@ -411,12 +508,14 @@ impl Screen for Multiplayer {
                 Some(_) => self.kick = None,
                 None => {}
             }
+        } else if self.missing && ui.blocked == outer {
+            self.missing_box(ui, ctx, &g.missing);
         }
         Nav::Stay
     }
 
     fn back(&mut self, _ctx: &mut MenuContext) -> bool {
-        self.kick.take().is_some()
+        self.kick.take().is_some() || std::mem::take(&mut self.missing)
     }
 }
 
@@ -471,6 +570,34 @@ mod tests {
         let net = game(true);
         let (_, a) = h.with(&net, Multiplayer::new);
         assert_eq!(a, vec![MenuAction::Net(NetRequest::ApplyRaceConfig)]);
+    }
+
+    #[test]
+    fn what_is_missing_is_named_and_got_from_its_window() {
+        let mut h = Harness::new();
+        let mut net = game(false);
+        let (mut s, _) = h.with(&net, Multiplayer::new);
+        h.frame(&mut s, &net, None, "", vec![]);
+        assert!(!h.texts.iter().any(|t| t.contains("don't have")));
+        let row = |actions| MissingRow { key: "track:BOWL.SIT".into(), name: "The Bowl".into(), kind: "Track".into(), status: "2.0 MB".into(), actions, ..Default::default() };
+        net.game.as_mut().unwrap().missing = vec![row(vec![MissingAction::Download])];
+        let r = MODERN.missing;
+        h.frame(&mut s, &net, Some([r[0] + r[2] - 20.0, r[1] + 12.0]), "", vec![]);
+        assert!(s.missing);
+        // One row: the box is 124 high, its first button at the right.
+        let top = ((480.0f32 - 124.0) / 2.0).round();
+        let at = Some([560.0, top + 38.0 + 14.0]);
+        h.frame(&mut s, &net, None, "", vec![]);
+        let (_, a) = h.frame(&mut s, &net, at, "", vec![]);
+        assert_eq!(a, vec![MenuAction::Net(NetRequest::Missing { key: "track:BOWL.SIT".into(), action: MissingAction::Download })]);
+        net.game.as_mut().unwrap().missing = vec![row(vec![MissingAction::Open("https://mtm2.com/x".into())])];
+        h.frame(&mut s, &net, None, "", vec![]);
+        let (_, a) = h.frame(&mut s, &net, at, "", vec![]);
+        assert_eq!(a, vec![MenuAction::OpenUrl("https://mtm2.com/x".into())]);
+        // Once everything is here the window closes.
+        net.game.as_mut().unwrap().missing.clear();
+        h.frame(&mut s, &net, None, "", vec![]);
+        assert!(!s.missing);
     }
 
     #[test]

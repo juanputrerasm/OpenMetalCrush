@@ -35,7 +35,7 @@ use crate::drag_race::{
     CPU_FINISH_COAST_S, TREE_S,
 };
 use crate::heli_flight::{
-    course_look_ahead, course_spot_behind, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment,
+    course_look_ahead, course_spot_behind, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, segment_behind, spot_on_segment,
     step_flight, terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT, RESCUE_BEHIND_FT,
 };
 use crate::init::{SessionInit, TruckInit};
@@ -59,9 +59,12 @@ use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, shape_tris, shape_usable, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
+use openphotex_sim::cp4::box_loops::mark_box_loops;
+use openphotex_sim::cp4::crush_car::{create_crush_car, join_crush_cars, seat_on_crush_car, CrushNeighbour, VEHICLE_BOX};
 use openphotex_sim::cp4::modern_ramp::{step_modern_ramps, ModernRampState};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
+use crate::imported_mutators::{evo_figures, ContactTruck, HudMark, ImportedMutators, TruckEffects, G_FT_S2};
 use openphotex_sim::mtm2::truck::dynamics::probe_contacts;
 use openphotex_sim::mtm2::*;
 use std::collections::HashMap;
@@ -500,11 +503,11 @@ fn truck_snapshot(t: &Truck) -> Snapshot {
     let mut snap = snapshot(&t.state, t.heli_visual);
     match &t.model {
         TruckModel::Evo(p) => {
-            snap.gears = max(1.0, p.params.evo.spec.max_gear - 3.0) as i32;
+            snap.gears = if t.evo_vehicle { max(1.0, p.params.evo.spec.max_gear - 3.0) as i32 } else { t.forward_gears };
             snap.transfer = Some(p.state.transfer);
         }
         TruckModel::Cpr(p) => snap.gears = p.params.cpr.gears.len() as i32,
-        TruckModel::Mtm2 => {}
+        TruckModel::Mtm2 => snap.gears = t.forward_gears,
     }
     snap
 }
@@ -652,6 +655,10 @@ pub struct Advance {
     pub steps: u32,
     pub boxes: Vec<BoxPose>,
     pub poses: Vec<TruckReply>,
+    /// What the imported mutators show and sound of each truck; empty when none does or no step was made.
+    pub effects: Vec<Option<TruckEffects>>,
+    /// What they draw on the player's screen; None when none does or no step was made.
+    pub hud: Option<Vec<HudMark>>,
     pub race: Option<RaceView>,
     pub crush: Vec<f64>,
     pub reversed: bool,
@@ -744,6 +751,8 @@ pub struct Keys {
     pub drive_mode: bool,
     pub auto_stage: bool,
     pub handbrake: bool,
+    /// Extension Action, for the imported mutators.
+    pub extra: bool,
 }
 
 /// Slew mode's movement keys (MONSTER_EXE_ANALYSIS.md 15).
@@ -880,13 +889,15 @@ struct EvoSeen {
     others: Vec<usize>,
 }
 
-/// A 4x4 Evolution tree a truck touched (`fallen`, for the drawing): its id, its foot, the truck's way and speed.
+/// A 4x4 Evolution tree a truck touched (`fallen`, for the drawing): its id, its foot, the truck's way and speed, and
+/// half its trunk's width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeHit {
     pub id: crate::init::TreeId,
     pub pos: [f64; 3],
     pub dir: [f64; 2],
     pub speed: f64,
+    pub half: f64,
 }
 
 /// One truck of the session.
@@ -895,6 +906,8 @@ pub struct Truck {
     pub params: Mtm2TruckParams,
     /// 4x4 Evolution's or CPR's model, where it steps the truck.
     pub model: TruckModel,
+    /// An MTM truck's forward gears: three, or an imported mutator's.
+    pub forward_gears: i32,
     pub autopilot: bool,
     pub remote: bool,
     pub remote_computer: bool,
@@ -949,6 +962,9 @@ pub struct Truck {
     obstacles: Vec<Circle>,
     /// A 4x4 Evolution vehicle: its handbrake is the game's under Evo physics, the rear brakes locked under MTM's.
     evo_vehicle: bool,
+    /// For the imported mutators: what it is (omc-script `slot::VEHICLE`), and a 4x4 Evolution vehicle's own weight, lb.
+    vehicle: u8,
+    evo_weight_lb: Option<f64>,
     /// A CPR car under CPR physics (`cprCar`), and its autopilot and the figures it reads (game/cpr-driver.js).
     cpr_car: bool,
     cpr_driver: Option<CprDriver>,
@@ -956,8 +972,6 @@ pub struct Truck {
     /// An EVO computer driver (game/evo-driver.js) and what it last looked up.
     evo_driver: Option<EvoDriver>,
     evo_seen: Option<EvoSeen>,
-    /// Its hull's footprint for 4x4 Evolution's trees (`t.footprint`): x0, x1, z0, z1.
-    footprint: Option<[f64; 4]>,
     last_seq: Option<u16>,
     last_snap: Option<f64>,
     blend: Option<Blend>,
@@ -990,6 +1004,25 @@ impl Truck {
     /// A recovery flight has the truck (`truck.flight`).
     pub fn in_flight(&self) -> bool {
         self.flight.is_some()
+    }
+}
+
+fn speed_of(s: &Mtm2TruckState) -> f64 {
+    hypot3(s.bvel[0], s.bvel[1], s.bvel[2])
+}
+
+/// What the imported mutators are told of truck `i`.
+fn hook_truck(t: &Truck, i: usize, handbrake: bool, action: bool) -> crate::imported_mutators::HookTruck {
+    crate::imported_mutators::HookTruck {
+        index: i,
+        player: i == 0 && !t.autopilot,
+        remote: t.remote,
+        vehicle: t.vehicle,
+        tire_radius_ft: t.params.tire_radius_ft,
+        transfer_ratio: t.params.transfer_ratio,
+        auto_shift: t.params.auto_shift,
+        handbrake,
+        action,
     }
 }
 
@@ -1156,8 +1189,8 @@ pub struct World {
     ground_box_step_ft: f64,
     ground_box_base_ft: f64,
     walls: Vec<SimBox>,
-    /// Each wall's 4x4 Evolution tree id, where it is one (a true id: `if (w.tree)`).
-    wall_tree: Vec<Option<crate::init::TreeId>>,
+    /// Each wall's 4x4 Evolution tree id and foot, where it is one (a true id: `if (w.tree)`).
+    wall_tree: Vec<Option<(crate::init::TreeId, [f64; 3])>>,
     wall_cp4_tree: Vec<bool>,
     wall_cells: HashMap<i64, Vec<usize>>,
     faces: Vec<SimFace>,
@@ -1360,6 +1393,8 @@ pub struct Session {
     /// bridge deck) as well as the ground.
     evo_world: bool,
     pub crush_cars: Vec<SimTopCrush>,
+    /// Where in `crush_cars` those made by a model's record begin.
+    record_crush_from: usize,
     crush_edges: EdgeState,
     pub rumble_field: Option<RumbleField>,
     pub gold: Gold,
@@ -1382,6 +1417,11 @@ pub struct Session {
     path_runs: Vec<PathRun>,
     script: Option<Script>,
     script_messages: Vec<String>,
+    /// The imported mutators' wheel hooks, and the handbrake key as the player holds it this step, for them.
+    imported: Option<crate::imported_mutators::ImportedMutators>,
+    player_handbrake: bool,
+    /// And its Extension Action key.
+    player_action: bool,
     fallen: Vec<TreeHit>,
     first_finish_at: Option<f64>,
     penalty_events: Vec<(f64, usize, f64)>,
@@ -1401,6 +1441,7 @@ pub struct Session {
     /// The indices in `init.boxes` of the boxes registered as CP4 surface boxes (.SRF models), in their order
     /// (sim-worker.js `surfaceBoxSources`).
     surface_box_sources: Vec<usize>,
+    loop_box_sources: Vec<usize>,
     kf_clock: f64,
     kf_calls: u32,
     kf_tick_end: f64,
@@ -1426,6 +1467,8 @@ pub struct Session {
     heli_calls: u32,
     // Multiplayer.
     remote_policy: RemotePolicy,
+    /// A drag weekend's pass (`init.net.pass`).
+    net_pass: bool,
     cp4_sync: Option<Cp4Sync>,
     wall_now: f64,
     wall_dt: f64,
@@ -1748,10 +1791,28 @@ impl Session {
             (Some(r), _) => r.base.clone(),
             (None, PhysicsModel::Cpr) => cpr::CPR_RULES.clone(),
             _ if cp4_model => cp4_rules(init.cp4_collision.as_deref() == Some("classic")),
+            // What the OpenMTM2 physics take over from Community Patch 4 beta 0.56 (sim-worker.js `OMTM2_EXTRAS`;
+            // OpenMTM2 docs/CP4_056_FEATURES.md 5.3, 5.6): no torque lost to the automatic gearbox, Reverse that pulls
+            // while the truck still rolls forward, pushed props that come out of the ground as they travel, loops built of
+            // flat boxes that hold a truck, and a limit on how far an edge throws a wheel.
+            _ if init.rules.as_deref() == Some("omtm2") => {
+                Mtm2Rules { auto_shift_torque: Some(1.0), reverse_torque_rpm: Some(800.0), sunk_props: Some(true), box_loops: Some(true), edge_depth_radii: Some(2.0), ..sim_rules(init.rules.as_deref()).clone() }
+            }
             _ => sim_rules(init.rules.as_deref()).clone(),
         };
         // An extension may change the model's handling (Freestyle's Trick physics, `extensionSimRules`).
         let base_rules = crate::extensions::extension_sim_rules(extension_payload.as_ref(), base_rules);
+        // Accurate hit spin (Options, Advanced, CP4; OpenMTM2 docs/CP4_056_FEATURES.md 5.2): a choice for the CommPatch4
+        // physics with its triangle collision, and for the OpenMTM2 physics.
+        let hit_spin = init.cp4_hit_spin
+            && (init.rules.as_deref() == Some("omtm2") || (cp4_model && init.cp4_collision.as_deref() != Some("classic")));
+        let base_rules = if hit_spin { Mtm2Rules { hit_spin: Some(true), ..base_rules } } else { base_rules };
+        // An imported mutator's numbers over them (extensions/format.rs `RULE_RANGES`).
+        let imported = crate::imported_mutators::ImportedMutators::start(&init.mutators, init.mutator_seed);
+        let base_rules = match &imported {
+            Some(m) => m.over(base_rules),
+            None => base_rules,
+        };
         // A track made for CP4 under the OpenMTM2 physics: MTM2's step with CP4's triangle collision for its placed
         // models and its reading of a tire's surface where the tire touches, and none of CP4's other rules.
         let track_triangles = init.rules.as_deref() == Some("omtm2") && init.cp4_track_triangles && init.collision_soups.is_some();
@@ -1773,7 +1834,7 @@ impl Session {
         let (substeps_n, substep_dt) = cp4_substeps(&rules, cp4_split);
         let step = if cp4_model { substep_dt } else { STEP };
         let max_catch_up = if cp4_model { 10484.0 / 65536.0 } else { MAX_CATCH_UP };
-        let mut terrain_ground = create_terrain_ground(terrain, surfaces, weather, init.water_level_ft, &rules);
+        let mut terrain_ground = create_terrain_ground(terrain, surfaces, omc_rules::weather::plain_weather(weather), init.water_level_ft, &rules);
 
         // Static scenery: immovable upright boxes, found by a grid of 64 ft cells.
         let mut walls = Vec::new();
@@ -1793,7 +1854,8 @@ impl Session {
                 }
             }
             walls.push(b);
-            wall_tree.push(w.tree.clone().filter(|t| t.truthy()));
+            let foot = w.foot.unwrap_or([w.pos[0], w.pos[1] - w.size[1] * 0.5, w.pos[2]]);
+            wall_tree.push(w.tree.clone().filter(|t| t.truthy()).map(|t| (t, foot)));
             wall_cp4_tree.push(w.cp4_tree);
         }
         // 4x4 Evolution's rocks: their steep faces are walls, each its own triangle, by the same grid.
@@ -1911,12 +1973,23 @@ impl Session {
         let network_drivers = if init.net.is_some() { 1.0 } else { 0.0 };
         let mut level_boxes: Vec<SimBox> = Vec::new();
         let mut box_meta: Vec<BoxMeta> = Vec::new();
+        // Where each level box is in `init.boxes`.
+        let mut level_sources: Vec<usize> = Vec::new();
         let mut moving_objects = Vec::new();
         let mut surface_boxes: Vec<SimBox> = Vec::new();
         // Where each surface box is in `init.boxes` and in `level_boxes`: the page's cameras and racing line meet the
         // same models (CP4 beta 0.54 hotfix 4, docs/CP4_EXE_ANALYSIS.md 21; omc-rules `surface_models`).
         let mut surface_box_at: Vec<(usize, usize)> = Vec::new();
+        // Vehicles that crush by their model's own record (Community Patch 4 beta 0.56, OpenMTM2 docs/CP4_056_FEATURES.md
+        // 5.1; OpenPhotex cp4/crush_car.rs): under the CommPatch4 and OpenMTM2 physics they are crush cars and no boxes;
+        // elsewhere solid boxes.
+        let record_crush = cp4_model || init.rules.as_deref() == Some("omtm2");
+        let mut record_cars: Vec<(usize, SimTopCrush)> = Vec::new();
         for (box_source, b0) in init.boxes.iter().enumerate() {
+            if let (true, Some(c), Some(bounds), Some(at)) = (record_crush, &b0.crush, &b0.bounds, &b0.src.position_ft) {
+                record_cars.push((c.car, create_crush_car(at, [b0.src.theta, b0.src.phi, b0.src.psi], bounds, c.sink_ft, world_ft)));
+                continue;
+            }
             let box_type = if !footprint_gates.is_empty() && !b0.checkpoint_pole {
                 checkpoint_footprint_type(b0.src.box_type, b0.src.position_ft.as_ref(), footprint_gates)
             } else {
@@ -1970,12 +2043,20 @@ impl Session {
             }
             level_boxes.push(b);
             box_meta.push(meta);
+            level_sources.push(box_source);
         }
         let kf_any = !kf_shapes.is_empty();
         let kf_list: Vec<Arc<CollShape>> = kf_shapes.into_values().flatten().collect();
         for (b, m) in level_boxes.iter().zip(box_meta.iter_mut()) {
             m.inert = b.mass == 0.0 && !b.dynamic && !m.moving && m.path_root.is_none();
         }
+        // Loops built of flat boxes with no model (Community Patch 4 beta 0.56, OpenMTM2 docs/CP4_056_FEATURES.md 5.3;
+        // OpenPhotex cp4/box_loops.rs): their inner sides hold a tire with its whole load, and the chase cameras meet them.
+        let loop_box_sources: Vec<usize> = if rules.box_loops == Some(true) {
+            mark_box_loops(&mut level_boxes, |i| box_meta[i].inert && !box_meta[i].has_model).into_iter().map(|i| level_sources[i]).collect()
+        } else {
+            Vec::new()
+        };
         // Every surface box counts (CP4's executable takes the first 64, CP4_ENGINE_UPDATES.md 5: a limit of that program,
         // not kept here; converted cities carry hundreds).
         let surface_limit = usize::MAX;
@@ -2125,6 +2206,24 @@ impl Session {
         if trucks.is_empty() {
             return Err(SessionError::Invalid("no trucks".into()));
         }
+        // What the imported mutators change of the trucks before the race; CPR's cars are left alone.
+        for (i, t) in trucks.iter_mut().enumerate() {
+            let Some(m) = imported.as_ref().filter(|_| !t.remote && !t.cpr_car) else { continue };
+            let own = &init.trucks[i];
+            let figures = match (&t.model, &own.truck.evo) {
+                (TruckModel::Evo(p), Some(file)) => {
+                    let garage = own.setup.as_ref().and_then(|s| s.evo.as_ref());
+                    t.forward_gears = max(1.0, p.params.evo.spec.max_gear - 3.0) as i32;
+                    Some(evo_figures(file, &p.params, garage.is_none_or(|g| g.garage.springs.is_none())))
+                }
+                _ => None,
+            };
+            m.setup_truck(&hook_truck(t, i, false, false), &mut t.params, &mut t.forward_gears, figures.as_ref());
+            if let TruckModel::Evo(p) = &mut t.model {
+                p.params.base = t.params.clone();
+            }
+            t.previous = truck_snapshot(t);
+        }
         // Under CPR physics a CPR car drives by CART.EXE's autopilot on the SIT course (game/cpr-driver.js,
         // CPR_PHYSICS.md 14.2), every one of them: the player's gives the aids and drives under Full Autopilot.
         if physics == PhysicsModel::Cpr && !world.course.is_empty() {
@@ -2202,12 +2301,13 @@ impl Session {
         });
         // CP4 2.0.52.4's tide (CP4_ENGINE_UPDATES.md 7.4): the track's water steps once a physics tick from the green.
         let tide = match (cp4_model, init.water_level_ft) {
-            (true, Some(w)) => Some(create_tide(Some(js_round(w * 2.0)), world.rules.tick_s.unwrap_or(0.04), weather == weather::SNOW)),
+            (true, Some(w)) => Some(create_tide(Some(js_round(w * 2.0)), world.rules.tick_s.unwrap_or(0.04), omc_rules::weather::plain_weather(weather) == weather::SNOW)),
             _ => None,
         };
         let tide_substeps = if cp4_model { substeps_n } else { 1 };
         let modern_ramps = vec![ModernRampState::default(); if world.all_ramps.iter().any(|r| r.modern.is_some()) { trucks.len() } else { 0 }];
         let net_policy_cp4 = init.net.as_ref().and_then(|n| n.policy.as_deref()) == Some("cp4");
+        let net_pass = init.net.as_ref().is_some_and(|n| n.pass);
         if let Some(race) = race.as_mut() {
             // 4x4 Evolution 2's physics: a checkpoint counts driven through either way (EVO2_PHYSICS.md 12).
             race.two_way = world.evo_rules.as_ref().is_some_and(|r| r.two_way_checkpoints);
@@ -2268,7 +2368,8 @@ impl Session {
                 t.launch = init.trucks[i].launch.filter(|v| v.is_finite());
             }
             trucks[0].auto_stage = r.auto_stage;
-            if net_policy_cp4 {
+            // An online drag weekend's pass (`omc_rules::net_weekend`) is judged the same way in OpenMTM2's own rooms.
+            if net_policy_cp4 || net_pass {
                 for t in &trucks {
                     if t.remote {
                         if let Some(l) = d.lanes.get_mut(t.lane) {
@@ -2422,7 +2523,16 @@ impl Session {
             flags: HashMap::new(),
             last_message: None,
         });
-        let crush_cars = init.top_crush.iter().map(|c| create_top_crush(&c.src, c.body_bounds.as_ref(), c.cab_bounds.as_ref(), world_ft)).collect();
+        let mut crush_cars: Vec<SimTopCrush> = init.top_crush.iter().map(|c| create_top_crush(&c.src, c.body_bounds.as_ref(), c.cab_bounds.as_ref(), world_ft)).collect();
+        // Those made by a model's record come after the SIT's own, in the track build's order. The sides that stand
+        // against each other are not met; CP4 does so only with its triangle collision.
+        let record_crush_from = crush_cars.len();
+        record_cars.sort_by_key(|c| c.0);
+        crush_cars.extend(record_cars.into_iter().map(|c| c.1));
+        if !(cp4_model && init.cp4_collision.as_deref() == Some("classic")) {
+            let still: Vec<CrushNeighbour> = level_boxes.iter().zip(&box_meta).filter(|(b, m)| m.inert && b.box_type == VEHICLE_BOX).map(|(b, _)| CrushNeighbour { pos: b.pos, matrix: b.matrix, half: b.half }).collect();
+            join_crush_cars(&mut crush_cars[record_crush_from..], &still, world_ft);
+        }
         for t in trucks.iter_mut() {
             t.previous = truck_snapshot(t);
         }
@@ -2448,6 +2558,7 @@ impl Session {
             evo_world: init.evo_world,
             moving_objects,
             crush_cars,
+            record_crush_from,
             crush_edges: create_edge_state(),
             rumble_field,
             gold: Gold::default(),
@@ -2467,6 +2578,9 @@ impl Session {
             path_runs,
             script,
             script_messages: Vec::new(),
+            imported,
+            player_handbrake: false,
+            player_action: false,
             fallen: Vec::new(),
             first_finish_at: None,
             penalty_events: Vec::new(),
@@ -2478,6 +2592,7 @@ impl Session {
             kf_any,
             kf_shapes: kf_list,
             surface_box_sources,
+            loop_box_sources,
             kf_clock: 0.0,
             kf_calls: 0,
             kf_tick_end: 0.0,
@@ -2499,6 +2614,7 @@ impl Session {
             box_pairs: BoxPairScratch::default(),
             heli_calls: 0,
             remote_policy,
+            net_pass,
             cp4_sync: if cp4_net { Some(create_cp4_sync(world_ft, 0.0, 0.0)) } else { None },
             wall_now: 0.0,
             wall_dt: 0.0,
@@ -2562,6 +2678,12 @@ impl Session {
     /// order (sim-worker.js `surfaceBoxSources` and the worker's `surfaceBoxes` call; omc-assets `surface_models`).
     pub fn surface_box_sources(&self) -> &[usize] {
         &self.surface_box_sources
+    }
+
+    /// The boxes with no model that the session found to make loops, as indices in the init's `boxes` (sim-worker.js
+    /// `loopBoxSources`; omc-assets `loop_plates_from_build`).
+    pub fn loop_box_sources(&self) -> &[usize] {
+        &self.loop_box_sources
     }
 
     /// An online room's extension race: "owner" decides the mode's state, "follower" takes it (`netRole.authority`).
@@ -2849,6 +2971,15 @@ fn create_truck(
     if init.start_on_nearest_segment {
         state.ap.segment = nearest_straight(&world.course, &spec.start.pos, heading);
     }
+    // A place an extension added behind the grid (`trail_spot`): on the stretch of the course it stands by, reached back
+    // from the first place's, and as many segments short of that in the race order.
+    if let Some(trail) = spec.start.trail.as_ref().filter(|_| course_len > 0) {
+        let grid = &trail.first;
+        let first = if init.start_on_nearest_segment { nearest_straight(&world.course, &[grid.x, 0.0, grid.z], grid.heading) } else { 0 };
+        let (segment, back) = segment_behind(&world.course, first, trail);
+        state.ap.segment = segment;
+        state.ap.segments_passed = -(back as i64);
+    }
     // A remote truck is driven by another machine's updates, never by this one.
     let remote = spec.remote;
     let autopilot = !remote && spec.autopilot && (course_len > 0 || summit_race || world.has_extension);
@@ -2881,6 +3012,7 @@ fn create_truck(
         state,
         params,
         model,
+        forward_gears: 3,
         autopilot,
         remote,
         remote_computer: remote && spec.remote_computer,
@@ -2930,12 +3062,13 @@ fn create_truck(
         course_index: 0,
         obstacles: Vec::new(),
         evo_vehicle: spec.truck.evo.is_some(),
+        vehicle: if spec.truck.evo.is_some() { 1 } else if spec.truck.cpr { 2 } else { 0 },
+        evo_weight_lb: spec.truck.evo.as_ref().map(|e| e.dry_weight_lb + e.fuel_weight_lb + e.axle_weight_lb.iter().sum::<f64>()),
         cpr_car: world.physics == PhysicsModel::Cpr && spec.truck.cpr,
         cpr_driver: None,
         cpr_figures: None,
         evo_driver: None,
         evo_seen: None,
-        footprint: None,
         last_seq: None,
         last_snap: None,
         blend: None,
@@ -3496,6 +3629,8 @@ impl Session {
             input.helicopter = false;
         }
         let joystick = input.joystick;
+        self.player_handbrake = false;
+        self.player_action = false;
         let mut sc = DriverScratch::default();
         std::mem::swap(&mut sc.obstacles.candidates, &mut self.scratch_near);
 
@@ -3697,6 +3832,10 @@ impl Session {
         // The runtimes' loose boxes are stirred after the level's (`stirring` ends with `extraBoxes`).
         for b in self.loose.iter_mut() {
             step_box(&mut b.sim, &self.world.ground, dt);
+        }
+        let world_ft = self.world.world_ft;
+        for car in &mut self.crush_cars[self.record_crush_from..] {
+            seat_on_crush_car(car, self.trucks.iter().map(|t| (&t.state, &t.params)), world_ft);
         }
         self.pair_tests();
         // A truck whose state has blown up is put back as it last stood, at rest (an addition; the game has no such
@@ -4084,8 +4223,11 @@ impl Session {
         }
         // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
         // under MTM physics the rear brakes locked.
+        let handbrake = self.keys.handbrake || joystick_handbrake;
+        // For the imported mutators; the MTM trucks have none of their own.
+        self.player_handbrake = handbrake;
+        self.player_action = self.keys.extra;
         if t.evo_vehicle {
-            let handbrake = self.keys.handbrake || joystick_handbrake;
             match &mut t.model {
                 TruckModel::Evo(p) => p.state.handbrake = handbrake,
                 _ if handbrake => t.state.controls.brake_rear = 1.0,
@@ -4739,7 +4881,19 @@ impl Session {
             }
             None => base,
         };
+        // The imported mutators' say in its wheels, which the MTM models' step asks for, and their driveline, which 4x4
+        // Evolution's does too. CPR's cars have neither.
+        let told = hook_truck(t, i, i == 0 && self.player_handbrake, i == 0 && self.player_action);
+        let imported = self.imported.as_ref().filter(|_| !t.remote);
+        let hook = imported.and_then(|m| m.hook(told));
+        let driveline = imported.and_then(|m| m.driveline(told, t.forward_gears));
+        // Back on the game's gearbox, which has three gears.
+        if driveline.is_none() && (matches!(t.model, TruckModel::Mtm2) || matches!(t.model, TruckModel::Evo(_)) && !t.evo_vehicle) {
+            t.state.controls.gear = t.state.controls.gear.min(gear::THIRD);
+        }
         let ctx = StepContext {
+            wheel_hook: hook.as_ref().map(|h| h as &dyn openphotex_sim::mtm2::WheelHook),
+            driveline: driveline.as_ref().map(|d| d as &dyn openphotex_sim::mtm2::DrivelineHook),
             ground,
             human: t.human,
             difficulty: w.difficulty,
@@ -5379,7 +5533,20 @@ impl Session {
                 };
                 // How fast they close on each other, along the line between them, before the pair's response.
                 let closing = closing_speed_of(&a.state, &b.state);
-                let met = collide_trucks(TruckBody { s: &mut a.state, p: &a.params }, TruckBody { s: &mut b.state, p: &b.params }, dt, &self.world.rules, world_ft);
+                // An imported mutator that deals with crashes: the trucks as bodies with weights, in the place of the
+                // game's pair forces.
+                let contact = self.imported.as_ref().and_then(|m| {
+                    let told = |t: &Truck, i: usize| ContactTruck { truck: hook_truck(t, i, i == 0 && self.player_handbrake, i == 0 && self.player_action), speed: speed_of(&t.state), weight_lb: t.evo_weight_lb.unwrap_or(t.params.mass_slug * G_FT_S2) };
+                    m.contact([told(a, i), told(b, j)], dt)
+                });
+                let bodies = (TruckBody { s: &mut a.state, p: &a.params }, TruckBody { s: &mut b.state, p: &b.params });
+                let (met, impulse) = match contact {
+                    Some((masses, mut hook)) => {
+                        let (met, impulse) = contact_trucks(bodies.0, bodies.1, masses, &mut hook, &self.world.rules, world_ft);
+                        (met, Some(impulse))
+                    }
+                    None => (collide_trucks(bodies.0, bodies.1, dt, &self.world.rules, world_ft), None),
+                };
                 if let Some((bf, bm)) = copy_before {
                     let d = hypot3(a.state.pos[0] - b.state.pos[0], a.state.pos[1] - b.state.pos[1], a.state.pos[2] - b.state.pos[2]);
                     if d < truck_radius(&a.params) + truck_radius(&b.params) {
@@ -5398,7 +5565,7 @@ impl Session {
                 }
                 // A hull against a hull: the pair's forces changed. Remember the hardest hit and where the trucks met.
                 let f = a.state.ext_force;
-                let force = hypot3(f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]);
+                let force = impulse.map_or_else(|| hypot3(f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]), |p| p / dt);
                 if force > 0.0 {
                     let (la, lb) = (a.lane, b.lane);
                     let key = i * 4096 + j;
@@ -5486,12 +5653,11 @@ impl Session {
                             with_nearest(&mut t.state, b.pos[0], b.pos[2], world_ft, |s| collide_truck_immovable_box(s, &t.params, b, dt, rules));
                         }
                         Near::Wall(wk) => {
-                            // A 4x4 Evolution tree is leaned when touched, not solid (`knockTree`).
-                            if let Some(id) = &w.wall_tree[wk] {
+                            // A 4x4 Evolution tree is leaned when touched (`knockTree`), and solid.
+                            if let Some((id, foot)) = &w.wall_tree[wk] {
                                 let b = &w.walls[wk];
-                                let (fallen, footprint, params) = (&mut self.fallen, &mut t.footprint, &t.params);
-                                with_nearest(&mut t.state, b.pos[0], b.pos[2], world_ft, |s| Session::knock_tree(fallen, footprint, params, s, b, id));
-                                continue;
+                                let (fallen, params) = (&mut self.fallen, &t.params);
+                                with_nearest(&mut t.state, b.pos[0], b.pos[2], world_ft, |s| Session::knock_tree(fallen, params, s, b, id, *foot, dt, rules));
                             }
                             let b = &mut w.walls[wk];
                             with_nearest(&mut t.state, b.pos[0], b.pos[2], world_ft, |s| collide_truck_immovable_box(s, &t.params, b, dt, rules));
@@ -5566,7 +5732,7 @@ impl Session {
                     g.normal(x, z, &mut o);
                     o
                 };
-                let mut ctx = TopCrushContext { edge: EdgeContext { ground_normal: &normal, dt }, edges: self.crush_edges };
+                let mut ctx = TopCrushContext { edge: EdgeContext { ground_normal: &normal, dt, max_depth_radii: rules_owned.edge_depth_radii }, edges: self.crush_edges };
                 let t = &mut self.trucks[ti];
                 for car in self.crush_cars.iter_mut() {
                     let (cx, cz) = (car.pos[0], car.pos[2]);
@@ -6485,6 +6651,14 @@ impl Session {
                     return CommandResult::Bool(false);
                 }
                 t.remote = false;
+                // A rival who left an online weekend's pass: nobody judges its lane any more, so it is out and the tree
+                // does not wait.
+                let lane = t.lane;
+                if self.net_pass {
+                    if let Some(l) = self.drag.as_mut().and_then(|d| d.lanes.get_mut(lane)).filter(|l| l.et.is_none() && l.dq.is_none() && !l.rerun) {
+                        l.dq = Some(crate::drag_race::Dq::Timeout);
+                    }
+                }
                 let summit = self.race.as_ref().is_some_and(|r| r.summit.is_some());
                 // An extension drives its own computer trucks without a course (Hockey, Tag).
                 if (self.world.course.is_empty() && !self.world.has_extension) || summit {
@@ -6838,6 +7012,15 @@ impl Session {
             self.dirty_flag[k] = false;
         }
         self.dirty.clear();
+        // What the imported mutators show and sound, before the sounds' numbers are begun again.
+        let effects = match &self.imported {
+            Some(m) if steps > 0 && m.has_effects() => (0..self.trucks.len()).map(|i| self.effects_of(m, i, f64::from(steps) * step)).collect(),
+            _ => Vec::new(),
+        };
+        let hud = self.imported.as_ref().filter(|m| steps > 0 && m.has_hud() && hook_truck(&self.trucks[0], 0, false, false).player).map(|m| {
+            let (t, told, hit, carried) = self.shown_truck(0);
+            m.hud(told, &t.state, &t.params, hit, carried, f64::from(steps) * step)
+        });
         let mut poses = Vec::with_capacity(self.trucks.len());
         for i in 0..self.trucks.len() {
             let current = truck_snapshot(&self.trucks[i]);
@@ -6859,13 +7042,15 @@ impl Session {
         } else {
             None
         };
-        let net_progress = if cp4_net { self.progress_out() } else { None };
+        let net_progress = if cp4_net || self.net_pass { self.progress_out() } else { None };
         Advance {
             alpha: (target - self.time) / step,
             time: self.time,
             steps,
             boxes,
             poses,
+            effects,
+            hud,
             race: self.race_view(),
             crush: self.crush_cars.iter().map(crush_share).collect(),
             reversed: self.reversed,
@@ -7056,33 +7241,50 @@ impl Session {
         std::mem::take(&mut self.script_messages)
     }
 
+    /// What the imported mutators show and sound of truck `i` for the last `dt` seconds.
+    fn effects_of(&self, m: &ImportedMutators, i: usize, dt: f64) -> Option<TruckEffects> {
+        let (t, told, hit, carried) = self.shown_truck(i);
+        m.effects(told, &t.state, &t.params, hit, carried, dt)
+    }
+
+    /// Truck `i` as the scripts are told of it for a picture: the hardest hit since the last, and whether the helicopter
+    /// has it.
+    fn shown_truck(&self, i: usize) -> (&Truck, crate::imported_mutators::HookTruck, f64, bool) {
+        let t = &self.trucks[i];
+        let told = hook_truck(t, i, i == 0 && self.player_handbrake, i == 0 && self.player_action);
+        (t, told, max(t.snd.collide, t.snd.impact), t.state.heli_timer > 0.0 || t.in_flight())
+    }
+
+    /// Something to tell the player with the imported mutators' own messages.
+    pub fn tell_of_mutators(&self, notice: omc_rules::strings::Notice) {
+        if let Some(m) = &self.imported {
+            m.tell(notice);
+        }
+    }
+
+    /// What became of an imported mutator since the last look: one that could not start or was turned off.
+    pub fn take_extension_messages(&mut self) -> Vec<omc_rules::strings::Notice> {
+        self.imported.as_ref().map(|m| m.take_messages()).unwrap_or_default()
+    }
+
     /// 4x4 Evolution trees touched since the last look, one a tree, the fastest touch (`fallen`).
     pub fn take_fallen(&mut self) -> Vec<TreeHit> {
         std::mem::take(&mut self.fallen)
     }
 
-    /// 4x4 Evolution's trees (docs/EVO2_EXE_ANALYSIS.md 2.5): a tree inside a truck's hull footprint is touched, every
-    /// step it stays there, with the truck's velocity; the drawing leans it. The game then runs its truck-against-object
-    /// response, whose figures for a tree are not traced, so here the truck does not feel it (`knockTree`). `s` is the
-    /// truck's state as the nearest copy to the tree.
+    /// 4x4 Evolution's trees (docs/EVO2_EXE_ANALYSIS.md 2.5): a tree whose trunk box a truck's sphere reaches this step is
+    /// touched, with the truck's velocity, before the two meet as any other object; the drawing leans it (`knockTree`).
+    /// `s` is the truck's state as the nearest copy to the tree.
     fn knock_tree(
-        fallen: &mut Vec<TreeHit>, footprint: &mut Option<[f64; 4]>, params: &Mtm2TruckParams, s: &Mtm2TruckState, b: &SimBox,
-        id: &crate::init::TreeId,
+        fallen: &mut Vec<TreeHit>, params: &Mtm2TruckParams, s: &Mtm2TruckState, b: &SimBox, id: &crate::init::TreeId, foot: [f64; 3], dt: f64,
+        rules: Option<&Mtm2Rules>,
     ) {
-        let m = &s.matrix;
-        let (dx, dy, dz) = (b.pos[0] - s.pos[0], b.pos[1] - s.pos[1], b.pos[2] - s.pos[2]);
-        let x = m[0] * dx + m[3] * dy + m[6] * dz;
-        let z = m[2] * dx + m[5] * dy + m[8] * dz;
-        let f = *footprint.get_or_insert_with(|| {
-            let pts: Vec<[f64; 3]> = if params.scrape_points.is_empty() { params.hubs.to_vec() } else { params.scrape_points.clone() };
-            let ext = |k: usize, lo: bool| pts.iter().map(|p| p[k]).fold(if lo { f64::INFINITY } else { f64::NEG_INFINITY }, if lo { min } else { max });
-            [ext(0, true) - 1.0, ext(0, false) + 1.0, ext(2, true) - 1.0, ext(2, false) + 1.0]
-        });
-        if x < f[0] || x > f[1] || z < f[2] || z > f[3] || dy.abs() > b.half[1] + 10.0 {
+        if truck_box_separated(s, params, b, dt, rules) {
             return;
         }
+        let m = &s.matrix;
         let v = [m[0] * s.bvel[0] + m[1] * s.bvel[1] + m[2] * s.bvel[2], m[6] * s.bvel[0] + m[7] * s.bvel[1] + m[8] * s.bvel[2]];
-        let hit = TreeHit { id: id.clone(), pos: [b.pos[0], b.pos[1] - b.half[1], b.pos[2]], dir: v, speed: hypot2(v[0], v[1]) };
+        let hit = TreeHit { id: id.clone(), pos: foot, dir: v, speed: hypot2(v[0], v[1]), half: b.half[0] };
         match fallen.iter_mut().find(|h| h.id == *id) {
             None => fallen.push(hit),
             Some(h) if hit.speed > h.speed => *h = hit,

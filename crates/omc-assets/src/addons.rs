@@ -285,28 +285,21 @@ pub struct InstallFound {
     /// Listed but not in the folder.
     pub missing: Vec<String>,
     pub warnings: Vec<String>,
-    pub exe_version: Option<String>,
     pub trial: bool,
 }
 
 /// Look at a Monster Truck Madness 2 folder (`inspectSource` on a folder): its `POD.INI` and the archives it lists,
-/// the required ones among them, and MONSTER.EXE's version. Nothing is read beyond the directory and the EXE.
+/// the ones holding what the game needs among them. Nothing is read beyond the directories.
 pub fn inspect_install(folder: &Path) -> InstallFound {
-    let exe_version = ["MONSTER.EXE", "SYSTEM/MONSTER.EXE", "MONSTERX.EXE"]
-        .iter()
-        .find_map(|p| find_case_insensitive(folder, p))
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| read_exe_version(&b));
     let Some(ini_path) = pod_ini_in(folder) else {
         return InstallFound {
             message: "This folder has no POD.INI, which lists the game's archives. Pick the folder Monster Truck Madness 2 is installed in.".into(),
-            exe_version,
             ..Default::default()
         };
     };
     let ini = match std::fs::read(&ini_path) {
         Ok(b) => parse_pod_ini(&String::from_utf8_lossy(&b)),
-        Err(e) => return InstallFound { message: format!("{}: {e}", ini_path.display()), exe_version, ..Default::default() },
+        Err(e) => return InstallFound { message: format!("{}: {e}", ini_path.display()), ..Default::default() },
     };
     let mut files = Vec::new();
     let mut missing = Vec::new();
@@ -317,7 +310,7 @@ pub fn inspect_install(folder: &Path) -> InstallFound {
         }
     }
     let trial = files.iter().any(|(k, _)| TRIAL_POD_NAMES.iter().any(|(t, _)| *t == pod_file_name(k)));
-    let mut found = InstallFound { files, missing, warnings: ini.warnings.clone(), exe_version, trial, ..Default::default() };
+    let mut found = InstallFound { files, missing, warnings: ini.warnings.clone(), trial, ..Default::default() };
     if found.files.is_empty() {
         found.message = "None of the archives POD.INI lists are in this folder.".into();
         return found;
@@ -362,79 +355,9 @@ pub fn inspect_game_folder(folder: &Path) -> Result<(String, Vec<(String, PathBu
     Ok((label, files, missing))
 }
 
-/// The version string of a PE file, e.g. "2.00.42", from its version resource (`readExeVersion`).
-pub fn read_exe_version(bytes: &[u8]) -> Option<String> {
-    let key: Vec<u8> = "FileVersion".bytes().flat_map(|b| [b, 0]).collect();
-    if let Some(at) = find(bytes, &key, 0) {
-        let mut p = at + key.len();
-        while p + 1 < bytes.len() && bytes[p] == 0 && bytes[p + 1] == 0 {
-            p += 2;
-        }
-        let mut out = String::new();
-        while p + 1 < bytes.len() && (bytes[p] != 0 || bytes[p + 1] != 0) && out.chars().count() < 32 {
-            out.push(char::from_u32(bytes[p] as u32 | (bytes[p + 1] as u32) << 8).unwrap_or('?'));
-            p += 2;
-        }
-        let clean: String = out.chars().map(|c| if c.is_whitespace() || c == ',' { '.' } else { c }).collect();
-        let clean = clean.trim_matches('.').to_string();
-        let parts: Vec<&str> = clean.split('.').collect();
-        if parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
-            return Some(normalise(&parts.iter().map(|p| p.parse().unwrap_or(0)).collect::<Vec<u32>>()));
-        }
-    }
-    let sig = [0xbd, 0x04, 0xef, 0xfe];
-    let mut from = 0;
-    while let Some(i) = find(bytes, &sig, from) {
-        from = i + 1;
-        if bytes.len() < i + 16 {
-            continue;
-        }
-        let word = |o: usize| u32::from_le_bytes([bytes[i + o], bytes[i + o + 1], bytes[i + o + 2], bytes[i + o + 3]]);
-        if word(4) != 0x10000 {
-            continue;
-        }
-        let (ms, ls) = (word(8), word(12));
-        return Some(normalise(&[ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff]));
-    }
-    None
-}
-
-/// "2.0.0.42", "2.0.42.0" and "2.00.42" all read "2.00.42".
-fn normalise(p: &[u32]) -> String {
-    let (major, minor, build) = if p.len() == 4 {
-        (p[0], p[1], if p[2] != 0 { p[2] } else { p[3] })
-    } else {
-        (p[0], p.get(1).copied().unwrap_or(0), p.get(2).copied().unwrap_or(0))
-    };
-    format!("{major}.{minor:02}.{build:02}")
-}
-
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exe_versions_read_from_either_resource() {
-        let mut b = vec![0u8; 8];
-        b.extend("FileVersion".bytes().flat_map(|c| [c, 0]));
-        b.extend([0, 0, 0, 0]);
-        b.extend("2.0.0.42".bytes().flat_map(|c| [c, 0]));
-        b.extend([0, 0]);
-        assert_eq!(read_exe_version(&b).as_deref(), Some("2.00.42"));
-        let mut f = vec![0u8; 4];
-        f.extend([0xbd, 0x04, 0xef, 0xfe, 0, 0, 1, 0]);
-        f.extend((2u32 << 16).to_le_bytes());
-        f.extend((52u32 << 16).to_le_bytes());
-        assert_eq!(read_exe_version(&f).as_deref(), Some("2.00.52"));
-        assert_eq!(read_exe_version(b"nothing"), None);
-    }
 
     #[test]
     fn a_folder_without_pod_ini_is_not_an_install() {
@@ -458,7 +381,6 @@ mod tests {
         let Some(folder) = root.map(|r| r.join("mtm2")).filter(|f| f.is_dir()) else { return };
         let found = inspect_install(&folder);
         assert!(found.ok, "{}", found.message);
-        assert!(found.exe_version.is_some());
         let mut mounts = Mounts { folder: Some(folder.to_string_lossy().into_owned()), ..Default::default() };
         let all = mount_all(&mounts);
         assert_eq!(all.infos.len(), found.files.len());

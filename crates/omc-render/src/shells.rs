@@ -15,7 +15,7 @@ pub struct Shells {
     shells: Vec<Shell>,
     /// Each shell's model, an index into `slots`.
     model_of: Vec<usize>,
-    /// Each model's placements: their instance slots and `info.x` (camera-facing).
+    /// Each model's placements: their instance slots and `info.x` (their flags).
     slots: Vec<Vec<(u32, u32)>>,
     /// Each model's shells' spheres, scene feet in the world's first copy (`shellSphere`).
     spheres: Vec<Vec<[f32; 4]>>,

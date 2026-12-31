@@ -32,6 +32,12 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   (`RenderVisuals::weather`), else on a thread as a weather first needs them (precipitation.rs `FieldRecipe`).
   Dev checks (not stored): `OMC_SHADER_SALT=<word>` renames the shared modules so every shader is new to the driver's
   cache (a cold load), `OMC_PIPE_TRACE=1` prints each group's build time.
+- **A solid part's three shaders.** With the ray-traced sun and no MSAA (`SUN_PASS` in the set's defines, `sun_pass.rs`
+  `marked`) a solid part is drawn twice: first by a pipeline with `SUN_PRE` (`PrePipeline`), which returns where the sun's
+  ray starts and nothing else, then by its lit one with `SUN_SEEN`, which reads the ray's answer. Its blended pipelines
+  keep `RT_SHADOWS` alone and trace their own. A new solid part in the world's pass needs both, or it traces its own rays
+  (a define that moves its vertices or cuts its texels out goes into `pre_defines`). A lit shader reads the shadow through
+  `omc::view::sun_shadow_at(in.clip.xy, world, n, depth, card)`, never through the bits themselves.
 - **A weather change.** A race whose pipelines have no `POOLS` (begun in a light weather without Truck lamps) builds
   the ones with them on a thread once GOLD mode is on (`Renderer::prepare_weather_change`, app.rs), and takes them
   when a weather that lights the lamps comes (`Renderer::light_weather`, from app.rs `set_weather`; built then where
@@ -42,7 +48,7 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
 - **Nothing stored twice, no precomputation at load beyond OpenMTM2's.** What the level gives once (the sky's tones,
   the ground's colour) is read where OpenMTM2 reads it: `light_rig::LightScene::new` (light_rig.rs:17) is the example.
 - **Measure.** Each frame's GPU time is split into phases (`timing.rs` `PASSES`, timing.rs:21): shadows, mirror,
-  world, lamps, post, hud. A pass of a new phase gets `timer.begin(phase)` as its `timestamp_writes` (the first pass of
+  sun (the ray-traced sun's pass), world, lamps, post, hud. A pass of a new phase gets `timer.begin(phase)` as its `timestamp_writes` (the first pass of
   a phase stamps it); add a phase to `PASSES` when a part is a pass of its own. `--bench N` reports each phase.
 - Comments name the OpenMTM2 file they port; no em dashes.
 
@@ -199,12 +205,27 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   card and each species' places; `load_track` adds the layers' meshes to the track's geometry and their instances to
   the track's instance buffer after the placed objects (`chunk_layers`: `info.y` the chunk, `info.w` the band), so the
   world's copies' stride counts them but no bundle draws them. Its pipelines compile world.wgsl with `VEG_FADE` (no
-  `WORLD_COPIES`, no `GLOSS`) over a third group: the bands and each chunk's shift (storage). `Vegetation::frame`
-  writes a chunk's shift only when it changes; the draw is after the ground and before the sky.
+  `WORLD_COPIES`, no `GLOSS`) over a third group: the bands (as drawn, then as cast) and each chunk's shift (storage).
+  `Vegetation::frame` writes a chunk's shift only when it changes; the draw is after the ground and before the sky. A
+  picture hands `Vegetation::draw` its own view (`VegView`) and gets the chunks in it, 256 ft a side (cards 1,024),
+  neighbours in one draw. A new picture of the world needs a `VegView` of its own camera.
+  A fade is a dither: `veg_fade` is below 0 for what fades in with distance, which takes the pixels what fades out
+  leaves, and the noise moves by the frame where TAA or TAAU gathers frames (`view.rt.x`), nowhere else. A chunk's shift
+  holds the middle of its square in z and w, and the last entry half the world in w (0 where the world does not wrap):
+  a chunk fades over `VEG_WRAP_FADE_FT` before it goes to the world's other side. The forest's shifts have no such entry.
   Its casters (a layer's `casts`: the species' cast shadow flag for its model, far shadow for its card) are drawn into
-  each cascade's kept copy after its bundle (`Vegetation::draw_shadow`, shadow.wgsl `VEG_SHADOW`, group 2 the same
-  bands and shifts, the eye after the chunks' shifts), and a frame that moves a chunk or turns one on or off bumps the
-  kept copies (`bump_static`).
+  each cascade's kept copy after what else it keeps (`Vegetation::draw_shadow`, shadow.wgsl `VEG_SHADOW`, group 2 the same
+  bands and shifts, the eye after the chunks' shifts): only the chunks the light's view meets whose shadow can fall in
+  the cascade's band (`CastView`), grass to 500 ft. They cast as far past their band as the eye may go before the copy
+  is drawn again (`Fit::margin`, the caster uniform's `mode.w`), with the same dither over the map's texels, so only a caster that goes to another copy of the world
+  bumps the kept copies (`Vegetation::frame`'s spheres to `bump_static`). None are made with "Vegetation shadows" off or
+  the sun's shadows traced.
+- **The kept copies' other casters** are `KeptCasters` (renderer.rs): the placed objects' draws with the box round their
+  placements, the ones that share a pipeline and a texture together, and the ground, by its chunks where it has them
+  (`Ground::casts`). `KeptCasters::draw` leaves out what the cascade's light does not meet. They are no longer render
+  bundles.
+- **The plain ground on the 8 ft grid** (`TrackScene::ground_sub`, version 6) is cut into chunks of 1,024 ft by
+  `ground.rs` `chunk_plain`, with a coarse level from the same vertices that keeps every point along a chunk's border.
 - **Foliage**: vertex flag bits 27 to 31 are a CP3 material's translucency in sixteenths (`Material::translucency`);
   world.wgsl lights a face with `omc::light::lambert_foliage`, the sun's cosine `mix(max(n.l, 0), |n.l|, t)`, and reads
   the sun's shadow on the back of a translucent face too.
@@ -253,18 +274,27 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
 - **Lines over the ground** (the racing line, the debug view's course) are `TrackScene::lines`, recorded into copy 0's
   solid bundle with the set's line pipeline.
 - **GOLD's collision boxes** (collision_overlay.rs) are made at the first Ctrl+B (`Renderer::cycle_collision_overlay`)
-  from `track_scene::collision_boxes`, and drawn in `draw_world` before the fog volumes: the edges with the set's line
-  pipeline, the faces with the world's blended double-sided one at the identity instance.
-- **Skip hidden scenery** (occlusion.rs) is made by `Renderer::load_occlusion` after `load_track` (it needs
+  from `track_scene::collision_overlay_boxes` (collision boxes, ramps and animated objects without a collision box), and
+  drawn in `draw_world` before the fog volumes: the edges with the set's line pipeline, the faces with the world's
+  blended double-sided one at the identity instance. `Renderer::update_collision_overlay` writes the current poses each
+  frame for moving and moved boxes.
+- **Skip hidden scenery** (occlusion.rs; always on, no option) is made by `Renderer::load_occlusion` after `load_track` (it needs
   `Features::INDIRECT_FIRST_INSTANCE`, asked for where the adapter has it; without it nothing is culled). It records the
   race camera's own solid and blended bundles (`Scenery::record_culled`), each static draw indirect from
   `Occlusion::args` (a row of `DrawIndexedIndirectArgs` a copy). Each frame `Occlusion::prepare` (after the ground's
   `frame`) reads the answers, writes the changed instance counts and the boxes asked; the race camera's pass takes the
   slot's query set and `draw_world` asks the boxes after the solid scene and the vegetation; the queries are resolved
   after the pass, mapped after the submit and read after the poll, as the pass times are. The ground's chunks left out
-  are skipped in `Ground::draw` (`hidden`). Only `WorldDraw::occlusion` culls: the mirror's and the water's pictures
-  pass None, and the shadows have their own bundles. A part that adds a static draw to `Scenery::statics` is culled
+  are skipped in `Ground::draw` (`hidden`). A placed model with a placement come loose (`Occlusion::pin_slot`, the
+  frame the simulation first moves it) is pinned: never left out for being out of view or hidden, since its box is
+  where it was placed, not where it is drawn. Only `WorldDraw::occlusion` culls by the answers. The mirrors', the water's,
+  the headset's and the replays' pictures leave out what is outside their own view (`Occlusion::seen_by`,
+  `Ground::chunks_seen`) and ask nothing. A part that adds a static draw to `Scenery::statics` is culled
   with its model when its first instance has a box in `Track::object_boxes`.
+- **Whether the water shows** is asked too (`WaterWatch`): one query of the slot's set is kept for the water's own draw
+  (`Occlusion::ask_water`). After two answers with none of it seen the water mirror's pass is left out (`render`, after
+  `mirror_reach`) until one says it shows; a camera cut, or water coming back into view, starts afresh with the mirror
+  drawn.
 - **The frame rate limit** is the app's (`app::FramePacer`): `about_to_wait` asks for a redraw only once one is due,
   and `RedrawRequested` draws only what `take` allows.
 - Harness checks (with `--bench`): `OMC_SHOT_HELI=<n>` presses the helicopter key n times through the settling (the

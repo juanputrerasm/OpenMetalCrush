@@ -337,6 +337,8 @@ pub enum ButtonStyle {
     Window { fullscreen: bool },
     /// The gear that opens Options (OMC only, user 2026-12-14), drawn as the `Window` box is.
     Options,
+    /// A tab over a list (`.race-tab`): the Races screen's games.
+    Tab { selected: bool },
     /// The modern stage's Computer Opponents (`.stage-modern .stage-panel-opponents .opponents-button`).
     Opponents,
 }
@@ -390,6 +392,9 @@ pub struct Ui<'a> {
     pub skin: Skin,
     /// The controls drawn from here on take no input (a dialog is open over them).
     pub blocked: bool,
+    /// The menus' own box (a message, the question whether to quit) is open over the screen: nothing the screen draws
+    /// takes input, whatever it makes of `blocked` for the dialogs of its own.
+    pub held: bool,
     /// Drawn under the world (a backdrop behind a truck preview).
     pub under: bool,
     focusables: Vec<(Id, Rect)>,
@@ -413,6 +418,9 @@ pub struct Ui<'a> {
     cancelled: Option<Edit>,
 }
 
+/// The Races screen's tabs and the page under them (`.race-tab.selected`, `.stage-panel-tabPage`).
+const TAB_PAGE: [u8; 4] = [0x1b, 0x23, 0x38, 255];
+const TAB_EDGE: [u8; 4] = [0x6c, 0x7f, 0xb3, 255];
 const FOCUS_RING: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
 const CANCEL_SOUND: &str = "SILVRON";
 pub const IGNITION_SOUND: &str = "ROUNDON";
@@ -459,6 +467,7 @@ impl<'a> Ui<'a> {
             map,
             skin,
             blocked: false,
+            held: false,
             under: false,
             focusables: Vec::new(),
             popup: Vec::new(),
@@ -573,8 +582,13 @@ impl<'a> Ui<'a> {
     }
 
     /// A press of the pointer inside `r` this frame, taken by the first control that asks.
+    /// Nothing drawn now takes input (`blocked`, `held`).
+    pub fn shut(&self) -> bool {
+        self.blocked || self.held
+    }
+
     fn click_in(&mut self, r: Rect) -> bool {
-        if self.blocked || self.consumed_click || !self.input.pressed || self.state.edit_blocks_clicks() {
+        if self.shut() || self.consumed_click || !self.input.pressed || self.state.edit_blocks_clicks() {
             return false;
         }
         let origin = self.input.drag_path.first().copied().unwrap_or(self.input.pointer);
@@ -598,22 +612,22 @@ impl<'a> Ui<'a> {
         if clicked && self.input.down {
             self.state.held_button = Some((id, hit));
         }
-        let released = self.released_button == Some(id) && !self.blocked
+        let released = self.released_button == Some(id) && !self.shut()
             && self.input.stayed_inside(self.map, hit);
         (clicked, released || (clicked && !self.input.down))
     }
 
     /// The wheel's turn this frame with the pointer over `r` (0 elsewhere): a panel that scrolls (`overflow-y: auto`).
     pub fn wheel_over(&self, r: Rect) -> f32 {
-        if !self.blocked && self.pointer.is_some_and(|p| inside(r, p) && !self.state.over_open_list(p)) {
+        if !self.shut() && self.pointer.is_some_and(|p| inside(r, p) && !self.state.over_open_list(p)) {
             self.input.wheel
         } else {
             0.0
         }
     }
 
-    fn hovered(&self, r: Rect) -> bool {
-        !self.blocked && !self.state.keyboard && self.pointer.is_some_and(|p| inside(r, p))
+    pub fn hovered(&self, r: Rect) -> bool {
+        !self.shut() && !self.state.keyboard && self.pointer.is_some_and(|p| inside(r, p))
     }
 
     // Closed dropdowns commit immediately. Open lists keep their highlight until Enter.
@@ -637,7 +651,7 @@ impl<'a> Ui<'a> {
     }
 
     fn focusable(&mut self, id: Id, r: Rect) -> bool {
-        if self.blocked {
+        if self.shut() {
             return false;
         }
         self.focusables.push((id, r));
@@ -646,7 +660,7 @@ impl<'a> Ui<'a> {
 
     /// A is pressed on the focused control `id`.
     fn accepted(&mut self, id: Id) -> bool {
-        if self.accept && !self.blocked && self.state.focus == Some(id) {
+        if self.accept && !self.shut() && self.state.focus == Some(id) {
             self.accept = false;
             return true;
         }
@@ -655,6 +669,9 @@ impl<'a> Ui<'a> {
 
     /// The focus to give a control on the next frame.
     pub fn request_focus(&mut self, key: &str) {
+        if self.held {
+            return;
+        }
         self.state.want_focus = Some(Id::of(key));
     }
 
@@ -717,19 +734,26 @@ impl<'a> Ui<'a> {
         self.image(img, [0.0, 0.0, img.width as f32, img.height as f32], dst, true);
     }
 
-    /// The image fitted inside `dst`, its shape kept, centred.
-    pub fn picture_fit(&mut self, img: &Image, dst: Rect) {
-        let k = (dst[2] / img.width.max(1) as f32).min(dst[3] / img.height.max(1) as f32);
-        let (w, h) = (img.width as f32 * k, img.height as f32 * k);
-        self.picture(img, [dst[0] + (dst[2] - w) / 2.0, dst[1] + (dst[3] - h) / 2.0, w, h]);
+    /// The page a row of tabs stands on (`ButtonStyle::Tab`, `.stage-panel-tabPage`), drawn after them: its edge runs
+    /// under all but the `open` one, which is of one piece with it.
+    pub fn tab_page(&mut self, r: Rect, open: Option<Rect>) {
+        self.round_box(r, 4.0, 1.0, TAB_PAGE, TAB_PAGE, TAB_EDGE, None);
+        if let Some(t) = open {
+            self.fill([t[0] + 1.0, r[1] - 0.5, t[2] - 2.0, 2.0], TAB_PAGE);
+            // The first tab stands on the page's own corner: one straight edge down, no rounding between.
+            if t[0] <= r[0] {
+                self.fill([r[0], r[1] - 1.0, 1.0, 6.0], TAB_EDGE);
+                self.fill([r[0] + 1.0, r[1] - 0.5, 4.0, 5.0], TAB_PAGE);
+            }
+        }
     }
 
-    /// The panel behind a screen's content (`.stage-panel`).
     /// A box of its own inside a panel (OMC: Online rooms' sections, the Garage's settings, user 2026-12-14).
     pub fn section_box(&mut self, r: Rect) {
         self.round_box(r, 4.0, 1.0, [16, 22, 36, 200], [12, 16, 28, 200], [108, 127, 179, 150], None);
     }
 
+    /// The panel behind a screen's content (`.stage-panel`).
     pub fn panel(&mut self, r: Rect) {
         // `.stage-panel`: 3 px corners on the art, `.stage-modern .stage-panel` 4 px.
         match self.skin {
@@ -939,6 +963,8 @@ impl<'a> Ui<'a> {
 
     fn text_in_with(&mut self, k: FontKind, r: Rect, text: &str, color: [u8; 4], align: Align, shadow: Option<Shadow>) {
         if self.sys(k).is_none() && self.fonts.get(k).is_none() {
+            #[cfg(test)]
+            self.out.texts.push(text.to_string());
             return;
         }
         let shown = self.ellipsize(k, text, (r[2] - 4.0).max(0.0));
@@ -1133,10 +1159,25 @@ impl<'a> Ui<'a> {
                 self.gear_icon(cx, cy, color);
             }
             ButtonStyle::Opponents => {
-                // 12 px corners, the stage buttons' blue gradient and edge, white in the big buttons' italic 700 13 px
-                // Arial (`.stage-button`, user 2026-12-15).
+                // 12 px corners, the stage buttons' blue gradient and edge, white in the big buttons' italic 700
+                // Arial (`.stage-button`, user 2026-12-15) at 12 px, 10 px for a label too long for it.
                 self.round_box(r, 12.0, 1.0, dim([0x56, 0x63, 0x7f, 255]), dim([0x2b, 0x33, 0x48, 255]), dim([0x6c, 0x7f, 0xb3, 255]), None);
-                self.text_in(FontKind::Button, r, label, dim(WHITE), Align::Centre);
+                let font = if self.text_width(FontKind::ArialPx(12, true), label) <= r[2] - 12.0 { FontKind::ArialPx(12, true) } else { FontKind::ArialPx(10, true) };
+                self.text_in(font, r, label, dim(WHITE), Align::Centre);
+            }
+            ButtonStyle::Tab { selected } => {
+                // A folder's tab (`.race-tab`): the open one higher and lit, the others lower and darker. Their feet go
+                // under the page (`tab_page`), which is drawn after them.
+                if selected {
+                    self.round_box([r[0], r[1], r[2], r[3] + 5.0], 5.0, 1.0, TAB_PAGE, TAB_PAGE, TAB_EDGE, None);
+                    self.fill([r[0] + 3.0, r[1], r[2] - 6.0, 2.0], GOLD);
+                    self.text_in(FontKind::ArialPx(12, true), r, label, GOLD, Align::Centre);
+                } else {
+                    let bg = if hover { [0x18, 0x20, 0x36, 255] } else { [0x0d, 0x12, 0x20, 255] };
+                    let low = [r[0], r[1] + 4.0, r[2], r[3] - 5.0];
+                    self.round_box([low[0], low[1], low[2], low[3] + 5.0], 5.0, 1.0, bg, bg, [0x3d, 0x49, 0x68, 255], None);
+                    self.text_in(FontKind::ArialPx(11, true), low, label, if hover { [0xdf, 0xe6, 0xff, 255] } else { [0x8f, 0x9b, 0xb8, 255] }, Align::Centre);
+                }
             }
             ButtonStyle::Bar { current, go, primary } => {
                 // screens.css `.stage-button` and its `:hover`, `.current` and `.primary` gradients, top to bottom; 8 px
@@ -1277,7 +1318,7 @@ impl<'a> Ui<'a> {
     pub fn text_field_styled(&mut self, key: &str, r: Rect, value: &mut String, max: usize, font: FontKind, bg: [u8; 4], edge: [u8; 4], pad: f32) -> bool {
         let id = Id::of(key);
         let focused = self.focusable(id, r);
-        if !self.blocked { self.state.text_fields.push(id); }
+        if !self.shut() { self.state.text_fields.push(id); }
         if self.starts_typing(focused) {
             self.state.edit = Some(Edit::Text { id, buffer: value.clone() });
         }
@@ -1295,7 +1336,7 @@ impl<'a> Ui<'a> {
                 *value = buffer;
             }
         }
-        if editing && !self.blocked {
+        if editing && !self.shut() {
             let leave = self.input.pressed && !self.pointer.is_some_and(|p| inside(r, p));
             if let Some(Edit::Text { buffer, .. }) = &mut self.state.edit {
                 for ch in self.input.text.chars() {
@@ -1390,7 +1431,7 @@ impl<'a> Ui<'a> {
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
         let mut event = ComboEvent::default();
-        if enabled && !self.blocked {
+        if enabled && !self.shut() {
             let current = options.iter().position(|o| o == text);
             if let Some(i) = self.step_dropdown(id, current, options.len()) {
                 *text = options[i].clone();
@@ -1411,7 +1452,7 @@ impl<'a> Ui<'a> {
                 let at = if filter { None } else { options.iter().position(|o| o == text) };
                 self.state.edit = Some(Edit::Combo { id, buffer, highlight: at, top: at.map_or(0, |a| a.saturating_sub(6)), dragging: false });
             }
-        } else if !self.blocked {
+        } else if !self.shut() {
             let Some(Edit::Combo { buffer: mut buf, highlight: mut h, mut top, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
             let mut dragging = held && self.input.down;
             let before = buf.clone();
@@ -1438,18 +1479,18 @@ impl<'a> Ui<'a> {
                 if n > 0 {
                     h = Some(match (d, h) {
                         (Dir::Up | Dir::Left, Some(k)) => k.saturating_sub(1),
-                        (Dir::Up | Dir::Left, None) => 0,
+                        (Dir::Up | Dir::Left, None) => top.min(n - 1),
                         (_, Some(k)) => (k + 1).min(n - 1),
-                        (_, None) => 0,
+                        (_, None) => top.min(n - 1),
                     });
                 }
             }
             let max_top = n.saturating_sub(shown);
-            if let Some(k) = h {
-                if k < top {
-                    top = k;
-                } else if k >= top + shown {
-                    top = k + 1 - shown;
+            // Only navigation should reveal the highlight. A mouse hover can
+            // remain on a distant row while the user scrolls with the bar.
+            if self.moved.is_some() {
+                if let Some(k) = h {
+                    top = top.clamp((k + 1).saturating_sub(shown), k);
                 }
             }
             self.state.popup_list = Some(list);
@@ -1496,6 +1537,8 @@ impl<'a> Ui<'a> {
                 let share = ((p[1] - b[1] - thumb_h / 2.0) / (b[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
                 top = (share * max_top as f32).round() as usize;
             }
+            // Never accept an invisible choice after manually scrolling.
+            h = h.filter(|&k| (top..top + shown).contains(&k));
             if self.accept && self.state.focus == Some(id) {
                 self.accept = false;
                 match h.filter(|&k| k < n) {
@@ -1649,13 +1692,13 @@ impl<'a> Ui<'a> {
             [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h]
         };
         let mut changed = false;
-        if enabled && !self.blocked {
+        if enabled && !self.shut() {
             if let Some(i) = self.step_dropdown(id, Some(*index), n) {
                 *index = i;
                 changed = true;
             }
         }
-        if open && !self.blocked {
+        if open && !self.shut() {
             let Some(Edit::Select { highlight, top: kept, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
             self.state.popup_list = Some(list);
             let mut h = highlight;
@@ -1755,7 +1798,9 @@ impl<'a> Ui<'a> {
         let label_width = r[2] - if self.skin_is_classic() { 20.0 } else { 14.0 };
         // A narrow one is the arrow alone (a text box's list of names beside it).
         if let Some((text, lit)) = caption {
-            self.text_in(font, [r[0] + 2.0, r[1], label_width, r[3]], text, dim(if lit && self.skin != Skin::Classic { GOLD } else { ink }), Align::Centre);
+            // The Races screen's stands over its column's words (`races.rs` `TYPE_INSET`).
+            let (left, align) = if key == "races.type" && !self.skin_is_classic() { (crate::bitmap::screens::races::TYPE_INSET, Align::Left) } else { (2.0, Align::Centre) };
+            self.text_in(font, [r[0] + left, r[1], label_width + 2.0 - left, r[3]], text, dim(if lit && self.skin != Skin::Classic { GOLD } else { ink }), align);
         } else if r[2] >= 40.0 {
             let label = options.get(*index).cloned().unwrap_or_default();
             // text_in adds two pixels inside its rectangle. Keep the right edge clear of the arrow.
@@ -1890,10 +1935,10 @@ impl<'a> Ui<'a> {
         let mut top = *self.state.scroll.entry(id).or_insert(0.0);
         // Not while a drop-down's list is open: the wheel is its own then.
         let select_open = self.state.edit_blocks_clicks();
-        if enabled && !self.blocked && !select_open && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
+        if enabled && !self.shut() && !select_open && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
             top += if illustrated { self.input.wheel.signum() } else { self.input.wheel * 3.0 };
         }
-        if focused && !self.blocked {
+        if focused && !self.shut() {
             if let Some(d) = self.moved {
                 let cur = selected.unwrap_or(0);
                 let next = match d {
@@ -1940,7 +1985,7 @@ impl<'a> Ui<'a> {
         }
         let bar_held = self.state.drag == Some(id);
         if bar_held {
-            match p.filter(|_| self.input.down && !self.blocked && n > visible) {
+            match p.filter(|_| self.input.down && !self.shut() && n > visible) {
                 Some(p) => {
                     let share = ((p[1] - r[1] - thumb_h / 2.0) / (r[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
                     top = (share * max_top).round();
@@ -2038,7 +2083,7 @@ impl<'a> Ui<'a> {
         if self.state.drag != Some(id) {
             return None;
         }
-        if !self.input.down || self.blocked {
+        if !self.input.down || self.shut() {
             self.state.drag = None;
             self.state.drag_at = None;
             return None;
@@ -2051,7 +2096,7 @@ impl<'a> Ui<'a> {
 
     /// The pointer is pressed on an empty part of the stage (nothing took the click).
     pub fn clicked_nothing(&self) -> bool {
-        self.input.pressed && !self.consumed_click && !self.blocked
+        self.input.pressed && !self.consumed_click && !self.shut()
     }
 }
 
@@ -2448,6 +2493,13 @@ mod tests {
         let foot = [10.0 + 200.0 - 5.0, 30.0 + 12.0 * row_h - 2.0];
         let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut text);
         assert_eq!((top(&state), ev.picked), (60 - 12, None));
+        // Release over the bar with a row highlighted above the visible range.
+        // The list must stay where we left it, including on the next idle frame.
+        for _ in 0..2 {
+            let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some(foot), ..Default::default() }, &mut text);
+            assert_eq!((top(&state), ev.picked), (48, None));
+        }
+        frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut text);
         // Dragged up to the bar's head, still held: the first rows.
         frame(&mut state, &mut out, Input { pointer: Some([foot[0], 31.0]), down: true, ..Default::default() }, &mut text);
         assert_eq!(top(&state), 0);

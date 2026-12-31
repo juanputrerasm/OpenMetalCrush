@@ -7,26 +7,25 @@
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
+use super::extension_manager::ExtensionManager;
 use super::widgets::{aligned_slider_u32, button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
-use omc_rules::about::{build_kind, resolve_skin};
+use omc_rules::mounts::GameFeatures;
 use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
-use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
 use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
 use omc_rules::input::wheel::{axis_number, WheelCapture, WheelPart};
 use omc_rules::input::pad_bindings::{edit_pad_binding, pad_conflict_for, is_bindable_pad_input, merge_pad_bindings, pad_actions, pad_button_label, supports_stick_directions};
 use omc_rules::options_lists::*;
-use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
+use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, start_places};
 use omc_rules::settings::*;
 use omc_rules::sky::{CLOUD_QUALITY_NAMES, CLOUD_SIZE_RANGE};
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
 use omc_rules::vr::seat::{SEAT_LIMIT_FT, SEAT_STEP_FT};
 use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -57,7 +56,6 @@ pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Mul
 /// Display's pages (`display`).
 const DISPLAY_TABS: [&str; 5] = ["Standard", "Advanced", "Ray tracing", "Lighting", "PBR"];
 const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay", "Free Camera", "GOLD / Z-mode"];
-const CONTROL_BOLD_FONT: &str = "omc-control-bold";
 
 /// OMC Custom Patch: keep the existing width and default height, but let the user resize
 /// the single shared window vertically. Clamp the actual height to the available display
@@ -65,17 +63,51 @@ const CONTROL_BOLD_FONT: &str = "omc-control-bold";
 const OPTIONS_MAX_WIDTH: f32 = 1040.0;
 const OPTIONS_EDGE: f32 = 32.0;
 const OPTIONS_MIN_HEIGHT: f32 = 300.0;
-const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
+pub(super) const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
 
 #[derive(Clone, Copy)]
-struct HeightDrag {
-    start: f32,
-    height: f32,
+pub(super) struct HeightDrag {
+    pub(super) start: f32,
+    pub(super) height: f32,
 }
 
-fn options_height_limits(screen_height: f32) -> (f32, f32) {
+pub(super) fn options_height_limits(screen_height: f32) -> (f32, f32) {
     let max = (screen_height - OPTIONS_EDGE).max(120.0);
     (OPTIONS_MIN_HEIGHT.min(max), max)
+}
+
+pub(super) fn menu_width(ctx: &Context) -> f32 {
+    let margin = ctx.global_style().spacing.window_margin.sum();
+    ((ctx.content_rect().width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0)
+}
+
+pub(super) fn resize_height(ui: &mut Ui, id: Id, drag_state: &mut Option<HeightDrag>, height: f32, (min, max): (f32, f32), blocked: bool) -> bool {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
+    let response = ui.interact(
+        rect,
+        id,
+        if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
+    ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    let color = if response.hovered() || response.dragged() {
+        ui.visuals().widgets.hovered.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    for offset in [-2.0, 2.0] {
+        let center = rect.center() + egui::vec2(0.0, offset);
+        ui.painter().line_segment(
+            [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
+            egui::Stroke::new(1.0, color),
+        );
+    }
+    if response.drag_started() {
+        *drag_state = Some(HeightDrag { start: height, height });
+    }
+    if let (Some(drag), Some(delta)) = (drag_state.as_mut(), response.total_drag_delta()) {
+        drag.height = (drag.start + delta.y).clamp(min, max).round();
+        ui.ctx().request_repaint();
+    }
+    response.dragged()
 }
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
@@ -119,7 +151,9 @@ pub struct OptionsPanel {
     tab: usize,
     height_drag: Option<HeightDrag>,
     sub: HashMap<&'static str, usize>,
-    only_extension: Option<String>,
+    extensions: ExtensionManager,
+    /// A preset was chosen: every imported mutator goes off.
+    mutators_off: bool,
     listening: Option<BindingTarget>,
     note: String,
     escape_at: Option<Instant>,
@@ -135,7 +169,7 @@ pub struct OptionsPanel {
     /// The graphics card traces rays (`PanelHost::ray_tracing_available`).
     ray_tracing: bool,
     loc_files: Vec<String>,
-    exe_version: Option<String>,
+    features: GameFeatures,
     has_videos: bool,
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll (`PanelHost::rt_needs_dxc`).
     rt_needs_dxc: bool,
@@ -158,7 +192,8 @@ impl Default for OptionsPanel {
             tab: 0,
             height_drag: None,
             sub: HashMap::new(),
-            only_extension: None,
+            extensions: ExtensionManager::default(),
+            mutators_off: false,
             listening: None,
             note: String::new(),
             escape_at: None,
@@ -172,7 +207,7 @@ impl Default for OptionsPanel {
             detected: GraphicsChoice::High,
             ray_tracing: false,
             loc_files: Vec::new(),
-            exe_version: None,
+            features: GameFeatures::default(),
             has_videos: false,
             rt_needs_dxc: false,
             tournament_ai_speed: None,
@@ -193,28 +228,11 @@ impl OptionsPanel {
         OptionsPanel::default()
     }
 
-    /// Register a real bold font in the window's egui context before the first frame.
-    /// egui's strong text alone changes emphasis colour, not font weight.
-    pub fn install_fonts(ctx: &Context) {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            CONTROL_BOLD_FONT.into(),
-            egui::FontData::from_static(include_bytes!("../../../../assets/fonts/open-sans-bold.ttf")).into(),
-        );
-        let mut family = vec![CONTROL_BOLD_FONT.to_string()];
-        // Fall back to the ordinary fonts for scripts not covered by the bold font.
-        if let Some(defaults) = fonts.families.get(&egui::FontFamily::Proportional) {
-            family.extend(defaults.iter().cloned());
-        }
-        fonts.families.insert(egui::FontFamily::Name(CONTROL_BOLD_FONT.into()), family);
-        ctx.set_fonts(fonts);
-    }
-
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// Open on the live settings (`openOptionsModal`): `tab` by its English name, `extension` to show only that
+    /// Open on the live settings (`openOptionsModal`): `tab` by its English name, `extension` to show that
     /// extension's settings on the Extensions tab (the Races screen's button beside Mode).
     pub fn open(&mut self, live: &Settings, host: &mut dyn PanelHost, tab: Option<&str>, extension: Option<&str>) {
         if self.open {
@@ -227,7 +245,7 @@ impl OptionsPanel {
         if let Some(i) = tab.and_then(|n| TABS.iter().position(|t| *t == n)) {
             self.tab = i;
         }
-        self.only_extension = extension.map(String::from);
+        self.extensions.open(extension);
         self.listening = None;
         self.pad = None;
         self.wheel = None;
@@ -239,7 +257,7 @@ impl OptionsPanel {
         self.detected = detect_graphics(&self.hardware);
         self.ray_tracing = host.ray_tracing_available();
         self.loc_files = host.loc_files();
-        self.exe_version = host.exe_version();
+        self.features = host.features();
         self.has_videos = host.has_videos();
         self.rt_needs_dxc = host.rt_needs_dxc();
         self.tournament_ai_speed = host.tournament_ai_speed();
@@ -356,18 +374,17 @@ impl OptionsPanel {
         self.poll_pad(host);
         self.poll_wheel(host);
         let recently_cancelled = self.escape_at.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
-        let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some();
+        let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some() || self.extensions.asking();
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
         // One shared width and height, independent of the selected tab. The scroll area
         // takes all the additional space; the footer and resize grip remain visible.
         let screen = ctx.content_rect();
-        let margin = ctx.global_style().spacing.window_margin.sum();
         let (min_height, max_height) = options_height_limits(screen.height());
         let preferred = self.height_drag.map_or(self.stored.options_window_height as f32, |drag| drag.height);
         let size = egui::vec2(
-            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0),
+            menu_width(ctx),
             preferred.clamp(min_height, max_height),
         );
         // Opened in the middle, then moved by its title bar wherever the player likes, and held inside the window. Still
@@ -393,6 +410,11 @@ impl OptionsPanel {
                 let footer_h = 34.0 + OPTIONS_GRIP_HEIGHT + ui.spacing().item_spacing.y;
                 let body_h = (ui.available_height() - footer_h).max(80.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
+                    // The Extension Manager's list and panel each scroll by themselves.
+                    if TABS.get(self.tab).copied() == Some("Extensions") {
+                        self.extensions.show(ui, &t, &mut self.draft, host, self.in_race, &mut self.out);
+                        return;
+                    }
                     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("omc-options-page", self.tab)).show(ui, |ui| {
                         // Two columns of rows where the page is wide enough (`.opt-page`).
                         option_columns(ui, TABS.get(self.tab).copied() == Some("Keys"), |ui| match self.tab {
@@ -402,7 +424,6 @@ impl OptionsPanel {
                             3 => self.sound(ui, &t),
                             4 => self.keys(ui, &t, host),
                             5 => self.multiplayer(ui, &t),
-                            6 => self.extensions(ui, &t),
                             7 => self.advanced(ui, &t),
                             _ => self.data(ui, &t, host),
                         });
@@ -413,39 +434,24 @@ impl OptionsPanel {
                 ui.add_space((ui.available_height() - OPTIONS_GRIP_HEIGHT).max(0.0));
                 self.height_grip(ui, size.y, min_height, max_height, modal_up);
             });
+        // The game's own play: no imported mutator.
+        if std::mem::take(&mut self.mutators_off) {
+            self.extensions.mutators_off(&mut self.draft, host);
+        }
+        self.extensions.dialogs(ctx, &t, &mut self.draft, host, &mut self.out);
         self.dialogs(ctx, &t);
+        // An import or a removal acts at once, apart from the draft.
+        if self.stored.mounts != self.draft.mounts {
+            self.stored.mounts = self.draft.mounts.clone();
+        }
         std::mem::take(&mut self.out)
     }
 
     /// A full-width bottom grip. Use a fixed-size Window instead of egui's two-axis
     /// resize state so a temporary screen-size clamp never changes the saved preference.
     fn height_grip(&mut self, ui: &mut Ui, height: f32, min: f32, max: f32, blocked: bool) {
-        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
-        let response = ui.interact(
-            rect,
-            Id::unique("omc-options-height-grip"),
-            if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
-        ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
-        let color = if response.hovered() || response.dragged() {
-            ui.visuals().widgets.hovered.fg_stroke.color
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        };
-        for offset in [-2.0, 2.0] {
-            let center = rect.center() + egui::vec2(0.0, offset);
-            ui.painter().line_segment(
-                [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
-                egui::Stroke::new(1.0, color),
-            );
-        }
-        if response.drag_started() {
-            self.height_drag = Some(HeightDrag { start: height, height });
-        }
-        if let (Some(drag), Some(delta)) = (&mut self.height_drag, response.total_drag_delta()) {
-            drag.height = (drag.start + delta.y).clamp(min, max).round();
-            ui.ctx().request_repaint();
-        }
-        if self.height_drag.is_some() && !response.dragged() {
+        let dragging = resize_height(ui, Id::unique("omc-options-height-grip"), &mut self.height_drag, height, (min, max), blocked);
+        if self.height_drag.is_some() && !dragging {
             self.finish_height_drag();
         }
     }
@@ -521,16 +527,19 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Play intro videos"), &mut s.intro_videos, videos, Some(&t.s("The game's start videos at launch, read from the install's VIDEOS folder")));
         toggle(ui, &t.s("Skip start screen"), &mut s.skip_start_screen, Some(&t.s("At launch, open Driver Check-in instead of the Start screen. Not in the games. From the next start")));
         toggle_enabled(ui, &t.s("Play win / lose videos"), &mut s.result_videos, videos, Some(&t.s("A video after each race for your place: first, last or between")));
-        let exe = self.exe_version.clone();
-        let auto = if resolve_skin("auto", exe.as_deref()) == "classic" { t.s("Automatic (classic)") } else { t.s("Automatic (modern)") };
-        let kind = match build_kind(exe.as_deref()) {
-            "retail" => "retail",
-            "beta" => "beta",
-            "patch" => "community patch",
-            _ => "build not read",
-        };
-        let build = format!("MONSTER.EXE {}, {}.", exe.as_deref().map(String::from).unwrap_or_else(|| t.s("(not found)")), t.s(kind));
-        choose(ui, "opt-skin", &t.s("UI"), &mut s.skin, &[(Skin::Auto, auto), (Skin::Classic, t.s("Classic (game art)")), (Skin::Modern, t.s("Modern"))], Some(&build));
+        // The classic menus need the game's own art (`GameFeatures`): without it Modern is all there is.
+        if self.features.classic_ui {
+            let mut skin = if s.skin == Skin::Modern { Skin::Modern } else { Skin::Classic };
+            let before = skin;
+            choose(ui, "opt-skin", &t.s("UI"), &mut skin, &[(Skin::Classic, t.s("Classic (game art)")), (Skin::Modern, t.s("Modern"))], Some(&t.s("The game's own menus, or OpenMTM2's")));
+            if skin != before {
+                s.skin = skin;
+            }
+        } else {
+            ui.add_enabled_ui(false, |ui| {
+                choose(ui, "opt-skin", &t.s("UI"), &mut Skin::Modern, &[(Skin::Modern, t.s("Modern"))], Some(&t.s("The classic menus need the UI.POD of Monster Truck Madness 2, its official patches or its trial. The mounted archives have no such art")));
+            });
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if race_button(ui, t, "Load race...", Some("Start a race saved with Save race in the pause menu, or by Monster Truck Madness 2, where it was left"), ir) {
@@ -706,8 +715,18 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint, PBR surfaces and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
-        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
+        let mut gi: u8 = if s.rt_gi { 1 + s.rt_gi_quality.min(4) } else { 0 };
+        ui.add_enabled_ui(rt, |ui| {
+            if choose(ui, "opt-gi-mode", &t.s("Global illumination"), &mut gi,
+                &[(0, t.s("Off")), (1, t.s("Original")), (2, "RTGI V2 - Low".into()),
+                  (3, "RTGI V2 - Medium".into()), (4, "RTGI V2 - High".into()), (5, "RTGI V2 - Ultra".into())],
+                Some(&t.s("Original uses the existing renderer. V2 filters bounced light across surfaces and frames. Higher settings trace more rays. Takes effect next race."))) {
+                s.rt_gi = gi != 0;
+                s.rt_gi_quality = gi.saturating_sub(1);
+            }
+        });
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced vegetation shadows"), &mut s.rt_vegetation_shadows, rt, Some(&t.s("Trees and grass block the rays of the ray-traced shadows, ambient occlusion and global illumination. Off, those rays pass through them, which is faster on tracks with thick vegetation; ray-traced reflections still show them. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
@@ -731,18 +750,8 @@ impl OptionsPanel {
         aligned_slider_u32(ui, &t.s("Roof light width"), &mut s.lighting.roof_light_width, 0, 100, 5, &pct, Some(&t.s("Widen the ray-traced roof light cones from their original width (0%) toward broad coverage (100%). Non-ray-traced roof lights already use a broad pool.")));
         aligned_slider_u32(ui, &t.s("Roof light ray length"), &mut s.lighting.roof_beam_length, 50, 3000, 1, &pct, Some(&t.s("Length of the visible roof light rays in the air. 100% is the original length; 3000% is thirty times that length. Does not change the distance lit on the ground.")));
         aligned_slider_u32(ui, &t.s("Roof light intensity"), &mut s.lighting.roof_beam_brightness, 0, 100, 1, &pct, Some(&t.s("Strength of the roof lights on surfaces and in the air, before ray softness. 0% preserves original surface lighting and the MTM2 ray reference (30.3% of a headlight); 100% raises native surface intensity by about 9.9 times and rays to 300% of a headlight. Does not change lamp lenses.")));
+        toggle(ui, &t.s("Combine roof lights"), &mut s.lighting.combine_roof_lights, Some(&t.s("Use one shared light and ray at the center of each roof lamp bank instead of one for every lamp. This can improve ray-tracing performance, but shadows and narrow light patterns are less accurate. All roof sliders still apply. Individual lenses, headlights and beacons stay separate. From the next race")));
         aligned_slider_u32(ui, &t.s("Roof light ray softness"), &mut s.lighting.roof_beam_softness, 0, 100, 5, &pct, Some(&t.s("0% retains the selected roof light intensity. 100% softens the visible rays to 20% of that brightness. Does not dim the road or lamp lenses.")));
-        ui.add_space(6.0);
-        let border = ui.visuals().strong_text_color();
-        egui::Frame::group(ui.style())
-            .stroke(egui::Stroke::new(1.5, border))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.checkbox(&mut s.lighting.combine_roof_lights, t.s("Combine roof lights")).on_hover_text(t.s("Combine multiple roof driving lamps into one ray-traced source to reduce GPU workload. From the next race."));
-                muted(ui, &t.s("Uses one shared light and ray at the center of each roof lamp bank, with Iron Verdict's forward aim and cone. All roof sliders still apply. Individual lenses, headlights and beacons stay separate. This can improve ray-tracing performance, but shadows and narrow light patterns are less accurate."));
-            });
-        ui.add_space(6.0);
         ui.separator();
         heading(ui, &t.s("Other lighting"));
         aligned_slider_u32(ui, &t.s("Roof beacon intensity"), &mut s.lighting.beacon_intensity, 0, 100, 5, &pct, Some(&t.s("Monster Patrol (MTM1 and MTM2) roof illumination. Default and Modern (50%) use half-headlight strength, 0% disables projected light, 100% is full headlight strength. The visible flashing lights remain independent. Needs Truck lamps.")));
@@ -879,7 +888,7 @@ impl OptionsPanel {
             return;
         }
         if page == 2 {
-            control_heading(ui, &t.s("Camera Controls"));
+            heading(ui, &t.s("Camera Controls"));
             ui.checkbox(&mut self.draft.free_look, t.s("Enable Mouse Camera Control"))
                 .on_hover_text(t.s("Mouse movement rotates the race camera; does not affect menu navigation or wheel zoom."));
             ui.checkbox(&mut self.draft.mouse_wheel_zoom, t.s("Enable Mouse Wheel Zoom"))
@@ -919,7 +928,7 @@ impl OptionsPanel {
                         });
                         look_back_options(ui, t, &mut self.draft);
                     }
-                    control_heading(ui, &t.s(action.group.label()));
+                    heading(ui, &t.s(action.group.label()));
                     group = Some(action.group);
                 }
                 let keys = bindings.keys(action.id);
@@ -958,7 +967,7 @@ impl OptionsPanel {
         }
         let s = &mut self.draft;
         let pedals = [(PadPedalsSetting::Triggers, t.s("Triggers")), (PadPedalsSetting::Stick, t.s("Left stick")), (PadPedalsSetting::Both, t.s("Triggers and left stick"))];
-        control_heading(ui, &t.s(ActionGroup::Driving.label()));
+        heading(ui, &t.s(ActionGroup::Driving.label()));
         choose(ui, "opt-pedals", &t.s("Gamepad pedals"), &mut s.pad_pedals, &pedals, None);
         row(ui, &t.s("Steering"), None, |ui| { ui.label(t.s("Left stick")); });
         muted(ui, &t.s(&self.pad_note));
@@ -973,7 +982,7 @@ impl OptionsPanel {
                 if group == Some(ActionGroup::Camera) {
                     look_back_options(ui, t, s);
                 }
-                control_heading(ui, &t.s(action.group.label()));
+                heading(ui, &t.s(action.group.label()));
                 group = Some(action.group);
             }
             let label = action.label;
@@ -1015,7 +1024,7 @@ impl OptionsPanel {
             self.draft.pad_bindings.clear();
             self.pad_note = t.s("Gamepad buttons reset.");
         }
-        control_heading(ui, &t.s("Gamepad Tuning"));
+        heading(ui, &t.s("Gamepad Tuning"));
         let s = &mut self.draft;
         choose(ui, "opt-pad-steer", &t.s("Gamepad steering"), &mut s.pad_steering, &[(PadSteeringSetting::Analog, t.s("Analog")), (PadSteeringSetting::Digital, t.s("Digital (1998 gamepad)"))], None);
         choose(ui, "opt-steer-model", &t.s("Steering model"), &mut s.steer_model, &[(SteerModel::Original, t.s("Original (1998)")), (SteerModel::Expo, t.s("Expo"))], None);
@@ -1042,7 +1051,7 @@ impl OptionsPanel {
             });
         }
         self.wheel_rows(ui, t);
-        control_heading(ui, &t.s(ActionGroup::Multiplayer.label()));
+        heading(ui, &t.s(ActionGroup::Multiplayer.label()));
         muted(ui, &t.s("Quick chat: hold Back (View) and point the right stick."));
     }
 
@@ -1060,7 +1069,7 @@ impl OptionsPanel {
         muted(ui, &t.s("Fixed shortcuts are shown for reference. Commands using your assigned keys follow the Keyboard or Gamepad bindings."));
         match page {
             3 => {
-                control_heading(ui, &t.s("System Controls"));
+                heading(ui, &t.s("System Controls"));
                 shortcut_rows(ui, t, &[
                     ("Toggle fullscreen", "F11 / Alt + Enter"),
                     ("Quit game", "Alt + F4 / Cmd + Q (Mac)"),
@@ -1070,13 +1079,13 @@ impl OptionsPanel {
                     ("Console command history", "Up / Down"),
                     ("Console autocomplete", "Tab"),
                 ]);
-                control_heading(ui, &t.s("Camera Shortcuts"));
+                heading(ui, &t.s("Camera Shortcuts"));
                 shortcut_row(ui, t, "Camera Next", &key("camera"));
                 shortcut_row(ui, t, "Camera Previous", &shifted("camera"));
                 shortcut_row(ui, t, "Previous truck", &key("nextTruck"));
                 shortcut_row(ui, t, "Next truck", &shifted("nextTruck"));
                 muted(ui, &t.s("Truck switching requires an external view."));
-                control_heading(ui, &t.s("Direct Camera Selection"));
+                heading(ui, &t.s("Direct Camera Selection"));
                 let short = self.draft.short_view_cycle.then_some(self.draft.short_views.as_slice());
                 let slots = shortcut_views(self.draft.camera_system_id(), short);
                 for (slot, id) in slots.iter().enumerate() {
@@ -1090,7 +1099,7 @@ impl OptionsPanel {
                 } else {
                     "Number keys select views from your Camera System. Enable Short Camera Cycle to choose your own slots. Unused slots do nothing."
                 }));
-                control_heading(ui, &t.s("Pause Menu"));
+                heading(ui, &t.s("Pause Menu"));
                 shortcut_row(ui, t, "Pause / Resume", &key("pause"));
                 shortcut_rows(ui, t, &[
                     ("Move selection", "Up / Down / Tab"),
@@ -1098,7 +1107,7 @@ impl OptionsPanel {
                     ("Gamepad navigation", "Stick / D-pad, A"),
                     ("Gamepad resume", "B / Start"),
                 ]);
-                control_heading(ui, &t.s("Chat Controls"));
+                heading(ui, &t.s("Chat Controls"));
                 shortcut_row(ui, t, "Open chat", &key("chat"));
                 shortcut_rows(ui, t, &[
                     ("Send message", "Enter"),
@@ -1111,7 +1120,7 @@ impl OptionsPanel {
                 muted(ui, &t.s("Release Back / View to send the selected quick message when chat is available."));
             }
             4 => {
-                control_heading(ui, &t.s("Playback Controls"));
+                heading(ui, &t.s("Playback Controls"));
                 shortcut_rows(ui, t, &[
                     ("Play / Pause", "Space"),
                     ("Previous frame", ", (Comma)"),
@@ -1124,7 +1133,7 @@ impl OptionsPanel {
                     ("Go to end", "End"),
                     ("Close replay", "Esc / Gamepad B"),
                 ]);
-                control_heading(ui, &t.s("Replay Camera Controls"));
+                heading(ui, &t.s("Replay Camera Controls"));
                 shortcut_rows(ui, t, &[
                     ("Camera Left", "Left Arrow"),
                     ("Camera Right", "Right Arrow"),
@@ -1143,7 +1152,7 @@ impl OptionsPanel {
                 muted(ui, &t.s("Replay uses the ten MTM2 camera slots and its own arrow and playback shortcuts. When flying, the selected Free Camera control scheme takes priority."));
             }
             5 => {
-                control_heading(ui, &t.s("Spectator / Free Camera"));
+                heading(ui, &t.s("Spectator / Free Camera"));
                 shortcut_rows(ui, t, &[
                     ("Toggle free camera", "B"),
                     ("Previous watched truck", "Left Arrow"),
@@ -1152,7 +1161,7 @@ impl OptionsPanel {
                     ("Pause menu", "Esc"),
                 ]);
                 muted(ui, &t.s("Spectator mode starts in the free camera. In watched races, the arrows switch trucks while the free camera is off, and P pauses the race while the cameras still move."));
-                control_heading(ui, &t.s("Flight Controls"));
+                heading(ui, &t.s("Flight Controls"));
                 let schemes: Vec<(FlyControls, String)> = FlyControls::ALL.iter().map(|f| (*f, t.s(f.label()))).collect();
                 choose(ui, "opt-fly", &t.s("Fly-by controls"), &mut self.draft.fly_controls, &schemes, None);
                 // Use the same live scheme's key list as the on-screen fly-by help (O).
@@ -1172,7 +1181,7 @@ impl OptionsPanel {
                 muted(ui, &t.s("Course following needs a track with a course."));
             }
             6 => {
-                control_heading(ui, &t.s("GOLD Controls"));
+                heading(ui, &t.s("GOLD Controls"));
                 shortcut_rows(ui, t, &[
                     ("Toggle GOLD mode", "Type GOLD"),
                     ("Toggle FRAME overlay", "Type FRAME"),
@@ -1184,7 +1193,7 @@ impl OptionsPanel {
                     ("Save screenshot", "0 (4 in slew too)"),
                     ("Toggle Z-mode", "Z"),
                 ]);
-                control_heading(ui, &t.s("Legacy Z-mode Controls"));
+                heading(ui, &t.s("Legacy Z-mode Controls"));
                 muted(ui, &t.s("While GOLD is active, press Z for scene statistics, including polygon and model counts."));
                 shortcut_row(ui, t, "Camera FOV Zoom In", &key("fovZoomIn"));
                 shortcut_row(ui, t, "Camera FOV Zoom Out", &key("fovZoomOut"));
@@ -1193,7 +1202,7 @@ impl OptionsPanel {
                     ("Stop / start CPU trucks", "X"),
                 ]);
                 muted(ui, &t.s("FOV zoom now has its own bindings under Keys. It works with or without GOLD or Z-mode and does not move the chase camera. X requires active Z-mode."));
-                control_heading(ui, &t.s("Slew Controls"));
+                heading(ui, &t.s("Slew Controls"));
                 muted(ui, &t.s("Slew mode lets you reposition and rotate the truck without normal driving physics."));
                 shortcut_rows(ui, t, &[
                     ("Move forward / back", "Up / Down"),
@@ -1211,7 +1220,7 @@ impl OptionsPanel {
 
     /// The steering wheel's rows (`WHEEL_CONTROLS`): its switch, each control to set, and how far it turns.
     fn wheel_rows(&mut self, ui: &mut Ui, t: &Tr) {
-        control_heading(ui, &t.s("Steering wheel"));
+        heading(ui, &t.s("Steering wheel"));
         let w = &mut self.draft.wheel;
         toggle(ui, &t.s("Use the steering wheel"), &mut w.on, Some(&t.s("Drive with the wheel and pedals set below. Off, or with the wheel unplugged, a gamepad drives as before")));
         muted(ui, &t.s(&self.wheel_note));
@@ -1327,56 +1336,6 @@ impl OptionsPanel {
         muted(ui, &t.s("In a race: Enter (Chat) types a line, and Tab in the box changes who it goes to: everyone, your team, or a reply. Page Up and Page Down scroll back, /help lists the commands. With a gamepad, hold View and point the right stick for a quick message."));
     }
 
-    fn extensions(&mut self, ui: &mut Ui, t: &Tr) {
-        let shown: Vec<&'static omc_rules::extension_settings::Extension> = match &self.only_extension {
-            Some(id) => extension_by_id(id).into_iter().collect(),
-            None => EXTENSIONS.iter().collect(),
-        };
-        let names: Vec<&str> = shown.iter().map(|e| e.name).collect();
-        let at = self.subtabs(ui, t, "Extensions", &names);
-        let Some(ext) = shown.get(at) else { return };
-        ui.strong(t.s(ext.name));
-        if self.in_race {
-            muted(ui, &t.s("Changes here apply from the next race."));
-        }
-        muted(ui, &t.s(ext.description));
-        let now = settings_for_extension(&self.draft.extensions, ext.id);
-        for spec in ext.settings {
-            let current = now.get(spec.key).cloned().unwrap_or_else(|| spec.default_value());
-            let label = t.s(spec.label);
-            match spec.kind {
-                ExtKind::Number { min, max, step, .. } => {
-                    let mut v = current.as_f64().unwrap_or(min);
-                    // A row's control is laid right to left: the suffix first, so it reads after the figure.
-                    let changed = row(ui, &label, None, |ui| {
-                        if let Some(suffix) = spec.suffix {
-                            ui.label(t.s(suffix));
-                        }
-                        ui.add(egui::DragValue::new(&mut v).range(min..=max).speed(step.unwrap_or(1.0)).fixed_decimals(if step.is_some_and(|s| s.fract() != 0.0) { 2 } else { 0 })).changed()
-                    });
-                    if changed {
-                        let value = clamp_number(spec, Some(v));
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, json_number(value));
-                    }
-                }
-                ExtKind::Boolean { enabled_by, .. } => {
-                    let on = enabled_by.is_none_or(|k| now.get(k).and_then(Value::as_bool).unwrap_or(false));
-                    let mut v = current.as_bool().unwrap_or(false);
-                    if toggle_enabled(ui, &label, &mut v, on, None) {
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, Value::Bool(v));
-                    }
-                }
-                ExtKind::Select { options, .. } => {
-                    let mut v = options.iter().position(|(o, _)| Some(*o) == current.as_str()).unwrap_or(0);
-                    let list: Vec<(usize, String)> = options.iter().enumerate().map(|(i, (_, l))| (i, t.s(l))).collect();
-                    if choose(ui, &format!("opt-ext-{}-{}", ext.id, spec.key), &label, &mut v, &list, None) {
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, Value::String(options[v].0.into()));
-                    }
-                }
-            }
-        }
-    }
-
     fn advanced(&mut self, ui: &mut Ui, t: &Tr) {
         let page = self.subtabs(ui, t, "Advanced", &["MTM1", "MTM2", "CP3", "CP4", "OMTM2", "Computer trucks", "CPR", "EVO", "Cameras", "Localization"]);
         let ir = self.in_race;
@@ -1390,12 +1349,11 @@ impl OptionsPanel {
                 toggle(ui, &t.s("MTM1 sky"), &mut s.mtm1_earth_sky, h("Monster Truck Madness 1's flat sky on every track: an MTM1 track's own, and EARTHSKY on the others, in the weathers without a sky of their own. Needs MTM1's sky files mounted (EARTHSKY.ACT and ALIENSKY.RAW, in MTM1's GAME.POD). From the next race").as_deref());
                 toggle(ui, &t.s("Keep MTM1 trucks apart"), &mut s.mtm1_trucks_apart, h("Monster Truck Madness 1 trucks named like MTM2's (BIGFOOT.TRK and the rest) are listed too, as \"Bigfoot (MTM1)\", and drawn from MTM1's own files. Off, a name goes to the archive mounted first, MTM2's, as in the game").as_deref());
                 toggle(ui, &t.s("Drag beam lines"), &mut s.drag_beams, h("The drag strip's lines as Monster Truck Madness 1 draws them: the prestage, stage, start and finish beams across the strip and the lane lines down it, so you can see where to stage. The Drag beam lines key (I) shows and hides them in a race").as_deref());
-                toggle(ui, &t.s("Race rule walls"), &mut s.cpx_walls, h("The walls of a track's race rules (a Community Patch 4 .CPX: a drag's lanes, a Parallel race's dividers) drawn see-through in red. The trucks meet them whether they are drawn or not. From the next race").as_deref());
             }
             1 => {
                 toggle(ui, &t.s("Original backdrops"), &mut s.original_backdrops, h("The game's own backdrops in place of HD ones (Community Patch 3's backdropsHD.pod), wherever an archive still has the original. From the next race").as_deref());
-                toggle(ui, &t.s("MTM2 Water reflections"), &mut s.water_reflections, h("MTM2's: the world mirrored in the game's water (\"Reflective water\" has its own). From the next race").as_deref());
-                toggle(ui, &t.s("MTM2 Truck reflections"), &mut s.truck_reflections, h("MTM2's: the clouds mirrored on the trucks' bodies, or the sky in Rain, Dusk and Night; none in fog or Pitch Black. From the next race").as_deref());
+                toggle(ui, &t.s("MTM2 Classic water reflections"), &mut s.water_reflections, h("MTM2's: the world mirrored in the game's water (\"Reflective water\" has its own). From the next race").as_deref());
+                toggle(ui, &t.s("MTM2 Classic truck reflections"), &mut s.truck_reflections, h("MTM2's: the clouds mirrored on the trucks' bodies, or the sky in Rain, Dusk and Night; none in fog or Pitch Black. From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 classic dust"), &mut s.grey_dust, h("Wheels' dust and collisions' smoke in the game's own grey puff colour, as MTM2 draws them, in place of the port's earth-coloured dust and dark smoke. From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 Blimp"), &mut s.mtm2_blimp, h("MTM2's blimp flying the course on Circuit and Rally tracks at High detail, with its engine's hum. Off, it is not there. From the next race").as_deref());
                 toggle(ui, &t.s("Commentary truck names"), &mut s.commentary_truck_names, h("The text commentary names the trucks, as the game's does, in place of their drivers. From the next race").as_deref());
@@ -1406,9 +1364,9 @@ impl OptionsPanel {
                 toggle(ui, &t.s("Full Autopilot"), &mut s.full_autopilot, h("The truck drives itself").as_deref());
                 toggle(ui, &t.s("Show hidden tracks"), &mut s.show_hidden_tracks, None);
                 toggle(ui, &t.s("Kooky horn"), &mut s.kooky_horn, h("Three horns instead of one").as_deref());
-                toggle_number(ui, &t.s("Circuit laps"), &mut s.default_circuit_laps_on, &mut s.default_circuit_laps, 1, 99, h("On: every Circuit starts with this many laps on the Races screen, in place of the track's own count. Off: the track's own").as_deref());
-                toggle_number(ui, &t.s("Rally laps"), &mut s.default_rally_laps_on, &mut s.default_rally_laps, 1, 99, h("On: every Rally starts with this many laps on the Races screen, in place of one. Off: one lap, as the game has it").as_deref());
-                toggle_number(ui, &t.s("Summit Rumble minutes"), &mut s.default_summit_minutes_on, &mut s.default_summit_minutes, 1, 99, h("On: every Summit Rumble starts with this many minutes on the Races screen, in place of five. Off: five minutes, as the game has it").as_deref());
+                toggle_number(ui, &t.s("Default Circuit laps"), &mut s.default_circuit_laps_on, &mut s.default_circuit_laps, 1, 99, h("On: every Circuit starts with this many laps on the Races screen, in place of the track's own count. Off: the track's own").as_deref());
+                toggle_number(ui, &t.s("Default Rally laps"), &mut s.default_rally_laps_on, &mut s.default_rally_laps, 1, 99, h("On: every Rally starts with this many laps on the Races screen, in place of one. Off: one lap, as the game has it").as_deref());
+                toggle_number(ui, &t.s("Default Summit rumble minutes"), &mut s.default_summit_minutes_on, &mut s.default_summit_minutes, 1, 99, h("On: every Summit Rumble starts with this many minutes on the Races screen, in place of five. Off: five minutes, as the game has it").as_deref());
             }
             2 => {
                 toggle(ui, &t.s("CP3 voice commentary"), &mut s.cp3_commentary, h("Community Patch 3's announcer: many more lines, calls for the final lap, the weather, road signs, trains, the Summit Rumble and drag passes, and shorter pauses between lines. The drag calls need Community Patch 3's Sound.POD. From the next race").as_deref());
@@ -1421,9 +1379,8 @@ impl OptionsPanel {
                 toggle(ui, &t.s("Drag split screen"), &mut s.drag_split_screen, h("Community Patch 3's drag split screen: in a drag race against a truck, both lanes at once, side by side, in the same chase view").as_deref());
             }
             3 => {
-                toggle(ui, &t.s("3D cockpit"), &mut s.cockpit3d, h("Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race").as_deref());
-                toggle(ui, &t.s("Cockpit shadows"), &mut s.cockpit_shadows, h("Community Patch 4's cockpit shadows: in the 3D cockpit the roof and pillars throw the sun's shadow on the dash, and the cab goes dark under a bridge. Enhanced look only").as_deref());
                 choose(ui, "opt-cp4-coll", &t.s("CP4 collisions"), &mut s.cp4_collision, &[(Cp4Collision::Triangles, t.s("Triangles")), (Cp4Collision::Classic, t.s("Classic boxes"))], h("Under the CommPatch4 physics: props meet the trucks by their own shapes, as Community Patch 4 does, or by the boxes round them, as Monster Truck Madness 2 does. From the next race").as_deref());
+                toggle(ui, &t.s("Accurate hit spin"), &mut s.cp4_hit_spin, h("Community Patch 4 beta 0.56: a prop the truck hits off its center spins, and moves less for it; a prop whose model gives its own center of gravity turns about that. Under the OpenMTM2 and CommPatch4 physics, but not with Classic boxes under CommPatch4. The host decides online. From the next race").as_deref());
                 toggle(
                     ui,
                     &t.s("CP4 substeps offline"),
@@ -1431,6 +1388,7 @@ impl OptionsPanel {
                     h("Under the CommPatch4 physics: each 40 ms tick runs as four 10 ms steps offline too, as Community Patch 4 always does online. From the next race").as_deref(),
                 );
                 toggle(ui, &next_race(t, "Roofed arenas lit as outdoors", ir), &mut s.cp4_shadow_shells, h("Community Patch 4 beta 0.53's outside light: with Smooth textures, while the camera is inside a big roofed building (500 ft or more across, its roof covering 70% of it), the building casts no sun shadow, so the trucks and the floor under it are lit as in the open. The building is still drawn. From the next race").as_deref());
+                toggle(ui, &next_race(t, "Vegetation shadows", ir), &mut s.cp4_vegetation_shadows, h("Trees and grass cast the sun's shadow: a track's Community Patch 4 vegetation and the trees of 4x4 Evolution tracks. Off, they are drawn without shadows. With Ray-traced sun shadows, the switch on the Ray tracing page counts instead. From the next race").as_deref());
                 toggle(
                     ui,
                     &next_race(t, "Waterfalls", ir),
@@ -1453,6 +1411,7 @@ impl OptionsPanel {
                 toggle(ui, &next_race(t, "Helicopter to the segment start", ir), &mut s.cp4_heli_segment_start, h("Community Patch 4 beta 0.55: the Helicopter key sets your truck down near the start of the stretch of course it is on, as in the original game's computer trucks, not at the nearest point of the course. Helicopter to the last checkpoint (EVO) wins when both are on. From the next race").as_deref());
                 toggle(ui, &next_race(t, "Computer trucks right themselves", ir), &mut s.cp4_cpu_self_right, h("Community Patch 4 beta 0.55: a computer truck lying over flips back onto its wheels and drives on; it calls the helicopter only when that does not free it. From the next race").as_deref());
                 toggle(ui, &next_race(t, "Neutral from 1st only when slow", ir), &mut s.cp4_low_speed_neutral, h("Community Patch 4 beta 0.55's shifting: in 1st gear and rolling forward, Neutral and Reverse can be picked only at 30 mph or slower. From the next race").as_deref());
+                toggle(ui, &t.s("Race rule walls"), &mut s.cpx_walls, h("The walls of a track's race rules (a Community Patch 4 .CPX: a drag's lanes, a Parallel race's dividers) drawn see-through in red. The trucks meet them whether they are drawn or not. From the next race").as_deref());
             }
             4 => {
                 toggle(ui, &t.s("Terrain overlap"), &mut s.terrain_overlap, h("The ground tiles overlap by two pixels, as Monster Truck Madness 2 draws them. Off, they meet edge to edge, as MTM1 draws them. Some HD texture packs need it on. From the next race").as_deref());
@@ -1466,6 +1425,13 @@ impl OptionsPanel {
                 if toggle_enabled(ui, &t.s("Chat box in single player"), &mut solo, !caption, h("A chat box in single-player races: the announcer's text commentary and the race's messages go to it as a log, in place of the caption bar, and the Chat key types lines only you see. Off while MTM2 caption bar (MTM2) is on. Not in the games. From the next race").as_deref()) {
                     s.solo_chat = solo;
                 }
+                let mut names = name_transparency(s.name_transparency);
+                if slider(ui, &t.s("Name transparency"), &mut names, 0.0, NAME_TRANSPARENCY_MAX, 0.1, &percent, h("How see-through the names over the trucks (the Names key) and on the course map are: 0% is the game's").as_deref()) {
+                    s.name_transparency = (names * 10.0).round() / 10.0;
+                }
+                toggle(ui, &t.s("Saved shader cache"), &mut s.pipeline_cache, h("Vulkan only: the graphics driver's compiled shaders are kept in a file in the settings folder, so the next start builds them faster. Direct3D 12 and Metal drivers keep their own, and the file is not made there. Not in OpenMTM2. From the next start").as_deref());
+                toggle(ui, &t.s("Ground box grain"), &mut s.ground_box_grain, h("With Ground detail on: its grain on the ground boxes too, the walls, buildings and signs built of them. Off, they keep their textures plain. From the next race").as_deref());
+                heading(ui, &t.s("Minimap"));
                 choose(ui, "opt-map-style", &t.s("Course map"), &mut s.map_style, &[(MapStyle::Openmtm2, t.s("OpenMTM2 map")), (MapStyle::Classic, t.s("MTM2 classic map"))], None);
                 muted(ui, &t.s("OpenMTM2 map: a strip on the right of the screen that turns smoothly with the truck, the other trucks as white dots and yours as a yellow chevron. The Map key (Tab) cycles no names, driver names and truck names, each with its place, then turns it off; ] and [ zoom it. MTM2 classic map: the game's own map over the whole screen, which the Map key turns off, or shows with places, truck names or driver names. From the next race"));
                 toggle(ui, &t.s("Checkpoints on the map"), &mut s.map_checkpoint, h("The course map marks every checkpoint with a bar across the road, the next one in yellow and kept at the map's edge when it is farther away. Not in the games").as_deref());
@@ -1477,17 +1443,14 @@ impl OptionsPanel {
                 if slider(ui, &t.s("Map transparency"), &mut see, 0.0, MAP_TRANSPARENCY_MAX, 0.1, &percent, h("How see-through the course map is over the race: 0% is the game's").as_deref()) {
                     s.map_transparency = (see * 10.0).round() / 10.0;
                 }
-                let mut names = name_transparency(s.name_transparency);
-                if slider(ui, &t.s("Name transparency"), &mut names, 0.0, NAME_TRANSPARENCY_MAX, 0.1, &percent, h("How see-through the names over the trucks (the Names key) and on the course map are: 0% is the game's").as_deref()) {
-                    s.name_transparency = (names * 10.0).round() / 10.0;
-                }
-                toggle(ui, &t.s("Skip hidden scenery"), &mut s.occlusion_culling, h("Do not draw buildings, objects and ground that are wholly behind something else. Faster on city tracks; turn it off if scenery appears late as you come round a corner. From the next race").as_deref());
-                toggle(ui, &t.s("Saved shader cache"), &mut s.pipeline_cache, h("Vulkan only: the graphics driver's compiled shaders are kept in a file in the settings folder, so the next start builds them faster. Direct3D 12 and Metal drivers keep their own, and the file is not made there. Not in OpenMTM2. From the next start").as_deref());
-                toggle(ui, &t.s("Ground box grain"), &mut s.ground_box_grain, h("With Ground detail on: its grain on the ground boxes too, the walls, buildings and signs built of them. Off, they keep their textures plain. From the next race").as_deref());
+                heading(ui, &t.s("TXV6 Sky and fog settings"));
+                toggle(ui, &t.s("Track sky colors"), &mut s.txv_sky, h("The colors a version 6 track's .TXV gives its sky (skyTopColor, skyBottomColor), in Clear weather. Off, the level's own sky is drawn, or the weather's with Realistic sky. From the next race").as_deref());
+                toggle(ui, &t.s("Track sky image"), &mut s.txv_sky_image, h("The picture a version 6 track's .TXV puts round the horizon (skyImage), in Clear weather. From the next race").as_deref());
+                toggle(ui, &t.s("Track fog"), &mut s.txv_fog, h("The color and distances a version 6 track's .TXV gives the haze (fogColor, fogStartFt, fogEndFt), in Clear weather. Off, the haze is a clear day's. From the next race").as_deref());
             }
             5 => self.computer_trucks(ui, t),
             6 => {
-                choose(ui, "opt-cpr", &t.s("CPR skill level"), &mut s.cpr_skill, &[(CprSkill::Rookie, t.s("Rookie")), (CprSkill::Intermediate, t.s("Intermediate")), (CprSkill::Professional, t.s("Professional"))], h("Under the CART Precision Racing physics, how much the game helps the player's car, as its Driving Aids. Rookie: full grip, Auto-Brake, Stay on track, anti-lock brakes, traction control and Spin Correction. Intermediate: four fifths of the grip, with Stay on track, anti-lock brakes, traction control and Spin Correction. Professional: four fifths of the grip, less still on grass, dirt and rocks, and no aids").as_deref());
+                choose(ui, "opt-cpr", &t.s("CPR user skill level"), &mut s.cpr_skill, &[(CprSkill::Rookie, t.s("Rookie")), (CprSkill::Intermediate, t.s("Intermediate")), (CprSkill::Professional, t.s("Professional"))], h("Under the CART Precision Racing physics, how much the game helps the player's car, as its Driving Aids. Rookie: full grip, Auto-Brake, Stay on track, anti-lock brakes, traction control and Spin Correction. Intermediate: four fifths of the grip, with Stay on track, anti-lock brakes, traction control and Spin Correction. Professional: four fifths of the grip, less still on grass, dirt and rocks, and no aids").as_deref());
             }
             7 => {
                 let mut grass = grass_level(s);
@@ -1531,6 +1494,7 @@ impl OptionsPanel {
                 if button(ui, &next_race(t, label, ir), Some(&t.s(hint))).clicked() {
                     apply(&mut self.draft);
                     apply_graphics(&mut self.draft, &self.hardware);
+                    self.mutators_off = true;
                 }
             }
         });
@@ -1548,7 +1512,7 @@ impl OptionsPanel {
             // A new default replaces the list picked on the Races screen.
             s.opponent_trucks.clear();
         }
-        let places: Vec<(u32, String)> = START_PLACES.iter().map(|&n| (n, if n == 0 { t.s("Random") } else { t.s(&ordinal(n)) })).collect();
+        let places: Vec<(u32, String)> = start_places(8).into_iter().map(|n| (n, if n == 0 { t.s("Random") } else { t.s(&ordinal(n)) })).collect();
         choose(
             ui,
             "opt-start",
@@ -1567,7 +1531,7 @@ impl OptionsPanel {
             Some(&t.s("The frame rate the computer trucks drive as if the game ran at: they steer by the frame, so it changes how they handle. 30 is the standard")),
         );
         toggle(ui, &next_race(t, "Sonic trucks", ir), &mut s.sonic_trucks, Some(&t.s("Professional only: the computer trucks drive as on a Sonic track, on every track")));
-        let ai_hint = t.s("Community Patch 3's AI Speed: how fast the computer trucks drive, from 70 to 130 percent; 100 is the standard. A tournament keeps the value it started with");
+        let ai_hint = t.s("Community Patch 3's AI Speed: how fast the computer trucks drive, from 50 to 130 percent; 100 is the standard. A tournament keeps the value it started with, and a track the one set for it in Computer Opponents");
         let (percent_now, locked) = effective_ai_speed(s.ai_speed as f64, self.tournament_ai_speed, None);
         if locked {
             row(ui, &t.s("AI Speed"), Some(&ai_hint), |ui| ui.label(t.a("<<1>>% (locked)", &[&percent_now.to_string()])));
@@ -1575,6 +1539,15 @@ impl OptionsPanel {
             let mut v = percent_now;
             if slider_u32(ui, &next_race(t, "AI Speed", ir), &mut v, AI_SPEED_MIN, AI_SPEED_MAX, AI_SPEED_STEP, &|v| format!("{v}%"), Some(&ai_hint)) {
                 s.ai_speed = v;
+            }
+            // Drags and rumbles, which follow the races' until they are set (CP4 beta 0.56).
+            let mut v = s.default_ai_speed("drag");
+            if slider_u32(ui, &next_race(t, "AI Speed in drag races", ir), &mut v, AI_SPEED_MIN, AI_SPEED_MAX, AI_SPEED_STEP, &|v| format!("{v}%"), Some(&t.s("The same for drag races. It follows AI Speed until it is changed"))) {
+                s.ai_speed_drag = Some(v);
+            }
+            let mut v = s.default_ai_speed("summit");
+            if slider_u32(ui, &next_race(t, "AI Speed in Summit Rumbles", ir), &mut v, AI_SPEED_MIN, AI_SPEED_MAX, AI_SPEED_STEP, &|v| format!("{v}%"), Some(&t.s("The same for Summit Rumbles. It follows AI Speed until it is changed"))) {
+                s.ai_speed_rumble = Some(v);
             }
         }
         let open = row(ui, &next_race(t, "Computer drivers", ir), Some(&t.s("The names of the computer drivers")), |ui| ui.button(t.s("Names...")).clicked());
@@ -1749,8 +1722,14 @@ impl OptionsPanel {
         self.out.push(PanelAction::SetMounts(mounts));
     }
 
+    pub fn pod_height_changed(&mut self, height: u32) {
+        self.stored.pod_window_height = height;
+        self.draft.pod_window_height = height;
+    }
+
     /// The mount list changed elsewhere (the POD manager opened from here): the draft follows.
     pub fn mounts_changed(&mut self, mounts: &omc_rules::mounts::Mounts) {
+        self.extensions.reload();
         self.stored.mounts = mounts.clone();
         self.draft.mounts = mounts.clone();
     }
@@ -1840,6 +1819,7 @@ impl OptionsPanel {
                     // They replace the stored settings at once, and the dialog closes (its controls showed the old ones).
                     let height = self.stored.options_window_height;
                     self.draft = *s;
+                    self.draft.pod_window_height = self.stored.pod_window_height;
                     self.draft.options_window_height = height;
                     self.store();
                     self.close();
@@ -1910,11 +1890,11 @@ type Preset = (&'static str, fn(&mut Settings), &'static str);
 
 const JSON: &[FileFilter<'static>] = &[("Settings", &["json"])];
 
-const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
+const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (standing still for that same time; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
 
 /// Both device pages edit these same two camera behavior settings.
 fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {
-    control_heading(ui, &t.s("Camera Behavior"));
+    heading(ui, &t.s("Camera Behavior"));
     ui.checkbox(&mut s.momentary_cockpit_look_back, t.s("Momentary Look Back (Cockpit)"));
     ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind you from the cockpit; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
     ui.add_space(5.0);
@@ -1981,13 +1961,6 @@ fn binding_controls(ui: &mut Ui, t: &Tr, labels: &[String], active: Option<Bindi
     edit
 }
 
-/// The section headings use a separate real bold face, keeping the ordinary rows compact.
-fn control_heading(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    let size = egui::TextStyle::Body.resolve(ui.style()).size + 2.0;
-    let font = egui::FontId::new(size, egui::FontFamily::Name(CONTROL_BOLD_FONT.into()));
-    ui.add(egui::Label::new(egui::RichText::new(text).font(font).strong()).wrap());
-}
 
 /// A brief explanation for each contextual controls page; also documents how to enter that mode.
 fn shortcut_description(page: usize) -> Option<&'static str> {
@@ -2039,7 +2012,7 @@ fn pad_action_label(id: &str) -> &'static str {
 }
 
 /// Cancel and OK; `Some(true)` for OK.
-fn ok_cancel(ui: &mut Ui, t: &Tr) -> Option<bool> {
+pub(super) fn ok_cancel(ui: &mut Ui, t: &Tr) -> Option<bool> {
     ui.horizontal(|ui| {
         if ui.button(t.s("Cancel")).clicked() {
             return Some(false);
@@ -2065,8 +2038,8 @@ mod tests {
     }
 
     impl PanelHost for Host {
-        fn exe_version(&self) -> Option<String> {
-            Some("2.00.42".into())
+        fn features(&self) -> GameFeatures {
+            GameFeatures { classic_ui: true, cockpit3d: true }
         }
         fn loc_files(&self) -> Vec<String> {
             vec!["MTM2-FUN.LOC".into()]
@@ -2126,7 +2099,6 @@ mod tests {
         let strings = Strings::default();
         for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (900.0, 600.0), (640.0, 480.0)] {
             let ctx = Context::default();
-            OptionsPanel::install_fonts(&ctx);
             let mut panel = OptionsPanel::new();
             panel.open(&Settings::default(), &mut host, None, None);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
@@ -2159,7 +2131,6 @@ mod tests {
         let mut host = Host::default();
         let strings = Strings::default();
         let ctx = Context::default();
-        OptionsPanel::install_fonts(&ctx);
         let mut panel = OptionsPanel::new();
         let mut live = Settings::default();
         panel.open(&live, &mut host, Some("Keys"), None);
@@ -2235,7 +2206,6 @@ mod tests {
         reopened.open(&saved, &mut Host::default(), Some("Display"), None);
         assert!(!reopened.unsaved());
         let ctx2 = Context::default();
-        OptionsPanel::install_fonts(&ctx2);
         pass(&mut reopened, &ctx2, large, vec![]);
         let (rect, _, actions) = pass(&mut reopened, &ctx2, large, vec![]);
         assert_eq!(rect.size(), resized.size());
@@ -2248,7 +2218,6 @@ mod tests {
         let mut host = Host::default();
         let strings = Strings::default();
         let ctx = Context::default();
-        OptionsPanel::install_fonts(&ctx);
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
@@ -2348,12 +2317,11 @@ mod tests {
     #[test]
     fn every_page_draws() {
         let ctx = Context::default();
-        OptionsPanel::install_fonts(&ctx);
         let mut host = Host::default();
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, Some("Display"), None);
         let strings = Strings::default();
-        let subs = [("Display", DISPLAY_TABS.len()), ("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
+        let subs = [("Display", DISPLAY_TABS.len()), ("Keys", KEY_TABS.len()), ("Advanced", 10), ("Data", 4)];
         for (tab, name) in TABS.iter().enumerate() {
             let n = subs.iter().find(|(page, _)| page == name).map(|(_, n)| *n).unwrap_or(1);
             for sub in 0..n {

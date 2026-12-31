@@ -138,6 +138,10 @@ pub struct CatalogItem {
     pub pic: String,
     pub sha256: String,
     pub pods: Vec<String>,
+    /// The `.SIT` and `.TRK` files its PODs hold, bare and in upper case.
+    pub files: Vec<String>,
+    /// Each POD's checksum as players exchange it (packet 0x25), `None` when not known.
+    pub podcrc: Vec<Option<u32>>,
 }
 
 fn item_of(raw: &Value, kind: Kind) -> Option<CatalogItem> {
@@ -145,6 +149,14 @@ fn item_of(raw: &Value, kind: Kind) -> Option<CatalogItem> {
     let size = num(o.get("size"));
     let pods = match o.get("pods") {
         Some(Value::Array(a)) => a.iter().map(|p| text(Some(p)).trim().to_string()).filter(|p| !p.is_empty()).collect(),
+        _ => Vec::new(),
+    };
+    let files = match o.get("files") {
+        Some(Value::Array(a)) => a.iter().map(|f| text(Some(f)).rsplit(['/', '\\']).next().unwrap_or("").trim().to_uppercase()).filter(|f| !f.is_empty()).collect(),
+        _ => Vec::new(),
+    };
+    let podcrc = match o.get("podcrc") {
+        Some(Value::Array(a)) => a.iter().map(|c| c.as_u64().and_then(|c| u32::try_from(c).ok())).collect(),
         _ => Vec::new(),
     };
     Some(CatalogItem {
@@ -166,6 +178,8 @@ fn item_of(raw: &Value, kind: Kind) -> Option<CatalogItem> {
         pic: text(o.get("pic")),
         sha256: text(o.get("sha256")).to_lowercase(),
         pods,
+        files,
+        podcrc,
     })
 }
 

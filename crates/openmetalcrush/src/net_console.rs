@@ -226,6 +226,7 @@ mod tests {
             relay_room: None,
             race_news: Vec::new(),
             penalties: Vec::new(),
+            weekend: Default::default(),
         });
         (Rc::new(RefCell::new(net)), server)
     }

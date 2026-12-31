@@ -49,6 +49,7 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
 2. **Built-in semantic stem rules (Layer 1)**:
    - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`). They match the ground's textures by stem too, so a road or
      grate tile whose `.TTY` value says nothing (`0`) still reads as asphalt or metal.
+   - A ground model's face is matched by its `.SRF` surface, as terrain is by its `.TTY`. A track model's `shiny` flag counts only with a normal map or a material record, as without PBR; many roads and hills carry it only to be shaded smoothly (`materials.rs` `mesh_query`).
 3. **External Material Layer Packs (Layer 2+)**:
    - The stock packs in MATERIALS.POD when it is mounted (see "Stock packs").
    - Discovered automatically from `<config>/materials/<pack>/`, `<exe>/materials/<pack>/`, `<install>/materials/<pack>/`, and any `--material-pack <dir>` paths.

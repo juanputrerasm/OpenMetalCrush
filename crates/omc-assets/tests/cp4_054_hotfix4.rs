@@ -186,7 +186,7 @@ fn the_racing_line_lies_on_the_deck_it_crosses() {
     let terrain = |_: f64, _: f64| 100.0;
     let mut h = LineHeights::new(&terrain, Some(&blocked));
     let line = [LineStraight { start_ft: [990.0, 121.0, 1000.0], end_ft: [1010.0, 121.0, 1000.0], ctype: Some(1) }];
-    let pts = race_line_points(&line, &mut |x, z, c| h.height(x, z, c));
+    let pts = race_line_points(&line, &mut |x, z, c, d| h.sample(x, z, c, d));
     assert!(!pts.is_empty() && pts.iter().all(|p| (p[1] - 122.35).abs() < 1e-6), "{pts:?}");
 }
 

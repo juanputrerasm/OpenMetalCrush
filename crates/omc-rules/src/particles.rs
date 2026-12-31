@@ -221,7 +221,7 @@ pub const DUST_WEATHER: [f64; 10] = [1.0, 1.0, 0.5, 0.35, 0.0, 0.0, 1.0, 0.8, 0.
 
 /// The weather's share of the dust, 1 for a weather out of the list.
 pub fn dust_weather(weather: i32) -> f64 {
-    usize::try_from(weather).ok().and_then(|w| DUST_WEATHER.get(w).copied()).unwrap_or(1.0)
+    DUST_WEATHER[crate::weather::plain_weather(weather) as usize] * DUST_WEATHER[crate::weather::dark_of(weather) as usize]
 }
 
 /// The colour of dust off ground of `family` and `type` whose texture's mean colour is `ground` (linear)
@@ -458,7 +458,7 @@ pub struct Ground {
 /// puddle in Rain, snow, ice, mud and wet in Rain, dust and hard when dry (in Snow, uncovered ground is frozen hard).
 pub fn footing(g: &Ground) -> Stood {
     if g.in_water {
-        return if g.weather == SNOW {
+        return if crate::weather::plain_weather(g.weather) == SNOW {
             Stood::Ice
         } else if g.submerged {
             Stood::Under
@@ -466,20 +466,20 @@ pub fn footing(g: &Ground) -> Stood {
             Stood::Water
         };
     }
-    if g.weather == RAIN && g.puddle_ft >= PUDDLE_FOOTING_FT {
+    if crate::weather::plain_weather(g.weather) == RAIN && g.puddle_ft >= PUDDLE_FOOTING_FT {
         return Stood::Puddle;
     }
-    if g.kind == TYPE_SNOW || (g.weather == SNOW && g.snow_ft >= SNOW_FOOTING_FT) {
+    if g.kind == TYPE_SNOW || (crate::weather::plain_weather(g.weather) == SNOW && g.snow_ft >= SNOW_FOOTING_FT) {
         return Stood::Snow;
     }
     if g.kind == TYPE_ICE {
         return Stood::Ice;
     }
     let soft = matches!(g.family, Some(SurfaceFamily::Dirt) | Some(SurfaceFamily::Gravel));
-    if g.weather == RAIN {
+    if crate::weather::plain_weather(g.weather) == RAIN {
         return if soft { Stood::Mud } else { Stood::Wet };
     }
-    if soft && g.weather != SNOW {
+    if soft && crate::weather::plain_weather(g.weather) != SNOW {
         Stood::Dust
     } else {
         Stood::Hard
@@ -898,7 +898,7 @@ pub fn scrape_throws(on_ground: bool, under_water: bool, on_ice: bool, family: S
     if !on_ground {
         return Streak::Spark;
     }
-    let stood = footing(&Ground { family: Some(family), kind, weather, snow_ft, in_water: on_ice && weather == SNOW, ..Default::default() });
+    let stood = footing(&Ground { family: Some(family), kind, weather, snow_ft, in_water: on_ice && crate::weather::plain_weather(weather) == SNOW, ..Default::default() });
     if stood == Stood::Snow || stood == Stood::Ice {
         return Streak::Chip;
     }

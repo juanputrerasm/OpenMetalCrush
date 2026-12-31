@@ -176,14 +176,14 @@ impl WorldAudio {
 
     fn start_rain(&mut self, m: &mut dyn Mixer) {
         stop(m, &mut self.rain_voice);
-        if self.weather == 4 {
+        if omc_rules::weather::plain_weather(self.weather) == 4 {
             self.rain_voice = m.play("RAIN4", &PlayOptions::looped(RAIN_LOOP_GAIN).tag(self.tag));
         }
     }
 
     /// The rain's pitch jitters each frame, lower under water; on the roof it drums only in the cockpit under open sky.
     fn step_rain(&mut self, m: &mut dyn Mixer) {
-        if self.weather == 4 {
+        if omc_rules::weather::plain_weather(self.weather) == 4 {
             let jitter = rain_jitter(&mut || self.rng.draw());
             if let Some(v) = self.rain_voice {
                 m.set_rate(v, jitter * if self.underwater { RAIN_UNDERWATER_PITCH } else { 1.0 });

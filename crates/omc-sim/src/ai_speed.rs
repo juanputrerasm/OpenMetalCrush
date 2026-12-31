@@ -1,18 +1,18 @@
 //! Port of OpenMTM2's `src/game/ai-speed.js`: AI Speed, from Community Patch 3 (docs/CP3_EXE_ANALYSIS.md 5).
 //!
-//! A whole percent, 70 to 130, default 100. It multiplies each computer truck's autopilot target speed and engine
+//! A whole percent, 50 to 130 (Community Patch 4 beta 0.56; 70 before), default 100. It multiplies each computer truck's autopilot target speed and engine
 //! torque by percent / 100. The player's truck and trucks another machine drives are never scaled. A running
 //! tournament's own value takes its place.
 
 use openphotex_sim::mtm2::{js_round, max, min};
 
 /// The setting's bounds, step and default, percent.
-pub const AI_SPEED_MIN: f64 = 70.0;
+pub const AI_SPEED_MIN: f64 = 50.0;
 pub const AI_SPEED_MAX: f64 = 130.0;
 pub const AI_SPEED_STEP: f64 = 5.0;
 pub const AI_SPEED_DEFAULT: f64 = 100.0;
 
-/// The setting as the game reads it: a whole percent clamped to 70..130; anything unreadable is 100.
+/// The setting as the game reads it: a whole percent clamped to 50..130; anything unreadable is 100.
 pub fn ai_speed_percent(value: Option<f64>) -> f64 {
     let n = js_round(value.unwrap_or(f64::NAN));
     if !n.is_finite() {
@@ -47,6 +47,7 @@ mod tests {
     fn clamps_and_defaults() {
         assert_eq!(ai_speed_factor(Some(100.0)), None);
         assert_eq!(ai_speed_factor(Some(150.0)), Some(1.3));
+        assert_eq!(ai_speed_factor(Some(10.0)), Some(0.5));
         assert_eq!(ai_speed_percent(None), 100.0);
         assert_eq!(ai_speed_percent(Some(84.5)), 85.0);
     }

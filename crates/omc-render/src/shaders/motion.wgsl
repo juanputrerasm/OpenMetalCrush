@@ -1,5 +1,5 @@
 // Per-object screen-space motion vectors for dynamic geometry (trucks, wheels, axles, moved props,
-// 3D cockpit, helicopters) used by TAAU. Written to an Rg16Float buffer cleared to (256.0, 256.0)
+// 3D cockpit, helicopters) used by temporal AA. Velocity clears to (256.0, 256.0)
 // (sentinel meaning static pixel: use camera depth reprojection).
 // Matches visible pixels against `scene_depth` to automatically reject occluded objects and
 // discarded alpha cut-out texels without modifying the world pipelines.
@@ -19,7 +19,11 @@ struct MotionInstance {
 
 @group(0) @binding(0) var<uniform> motion: MotionUniform;
 @group(0) @binding(1) var<storage, read> instances: array<MotionInstance>;
+#ifdef DEPTH_MS
+@group(0) @binding(2) var scene_depth: texture_depth_multisampled_2d;
+#else
 @group(0) @binding(2) var scene_depth: texture_depth_2d;
+#endif
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -61,5 +65,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     let curr_uv = vec2<f32>(in.curr_clip.x / in.curr_clip.w * 0.5 + 0.5, 0.5 - in.curr_clip.y / in.curr_clip.w * 0.5);
     let prev_uv = vec2<f32>(in.prev_clip.x / in.prev_clip.w * 0.5 + 0.5, 0.5 - in.prev_clip.y / in.prev_clip.w * 0.5);
-    return vec4<f32>(prev_uv - curr_uv, 0.0, 1.0);
+    // Perspective clip W is linear view depth in feet. The compact RT-only
+    // target drops ZW. Temporal filters can validate both ends of the motion.
+    return vec4<f32>(prev_uv - curr_uv, in.prev_clip.w, in.curr_clip.w);
 }

@@ -259,7 +259,7 @@ fn summit_board(race: &HudRace, names: &[String]) -> Vec<Vec<String>> {
     let mut rows: Vec<(String, f64, usize)> =
         race.trucks.iter().enumerate().map(|(i, r)| (names.get(i).cloned().unwrap_or_else(|| format!("Driver {}", i + 1)), (r.score + 0.5).floor(), i)).collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
-    rows.into_iter().map(|(name, score, _)| vec![name, format!("{score}")]).collect()
+    rows.into_iter().enumerate().filter(|(k, _)| crate::race_setup::on_board(*k, None)).map(|(_, (name, score, _))| vec![name, format!("{score}")]).collect()
 }
 
 fn js_round(x: f64) -> f64 {

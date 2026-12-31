@@ -48,6 +48,28 @@ fn ambient_light(n: vec3<f32>) -> vec3<f32> {
 #endif
 }
 
+// The light with no direction inside the 3D cockpit: a cab has a roof, which hides about half of the sky, and what comes in has been round
+// its metal and padding. So it keeps `CAB_SKY_SHARE` of its strength and `CAB_SKY_TINT` of its colour. With all of the
+// open sky's light the black padding and the wheel stood out pale and blue-gray wherever the sun did not reach (OpenMTM2
+// cockpit-shadows.js `shadeByCab`).
+const CAB_SKY_SHARE: f32 = 0.5;
+const CAB_SKY_TINT: f32 = 0.15;
+fn cab_tint(light: vec3<f32>) -> vec3<f32> {
+    return CAB_SKY_SHARE * mix(vec3<f32>(dot(light, vec3<f32>(0.2126, 0.7152, 0.0722))), light, CAB_SKY_TINT);
+}
+
+// `ambient_light`, or inside the 3D cockpit (`cab`) that light as it is there: with Natural light alone, whose sky and
+// ground have a colour.
+fn ambient_at(n: vec3<f32>, cab: bool) -> vec3<f32> {
+    let light = ambient_light(n);
+#ifdef NATURAL_LIGHT
+    if cab {
+        return cab_tint(light);
+    }
+#endif
+    return light;
+}
+
 // three.js's Lambert of a surface of colour `c` facing `n` at the scene's lights, the sun let through by `shadow`
 // (CSM: `directLight.color *= getShadow(...)`): each light's irradiance through the Lambert BRDF (c / pi).
 fn lambert(c: vec3<f32>, n: vec3<f32>, shadow: f32) -> vec3<f32> {
@@ -68,11 +90,12 @@ fn lambert_ao(c: vec3<f32>, n: vec3<f32>, shadow: f32, ao: f32) -> vec3<f32> {
 // `lambert` with Community Patch 4's foliage (track-scene.js `foliage`, CP4_EXE_ANALYSIS.md 15.12): a translucency `t`
 // lights a face by `mix(I, max(I, I_back), t)`, the sun's cosine taken as `mix(max(n.l, 0), |n.l|, t)`, so a leaf lit
 // from behind glows instead of going dark. With `t` 0 it is `lambert_ao`.
-fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32, ao: f32) -> vec3<f32> {
+// `cab`: a part of the 3D cockpit (`ambient_at`).
+fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32, ao: f32, cab: bool) -> vec3<f32> {
     let nl = dot(n, view.sun.xyz);
     let cosine = mix(max(nl, 0.0), abs(nl), t);
 #ifdef NATURAL_LIGHT
-    return c * (ambient_light(n) * ao + sun_light() * cosine * shadow) / PI;
+    return c * (ambient_at(n, cab) * ao + sun_light() * cosine * shadow) / PI;
 #else
     return c * (view.light.x * ao + cosine * view.sun.w * shadow) * view.tint.rgb / PI;
 #endif
@@ -102,8 +125,8 @@ fn model_pools() -> f32 {
 // start-lamps.js's light): each one's irradiance at `world` on a face turned to `n`, no shadow, summed for every light
 // shown, put out or not (game/truck-lights.js `placeHeadlightPools`). It goes through the Lambert BRDF as the rest:
 // `c * pools_light(world, n) / PI` beside `lambert`.
-fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    return pools_light_of(world, n, false, false, false);
+fn pools_light(world: vec3<f32>, n: vec3<f32>, plane: vec3<f32>) -> vec3<f32> {
+    return pools_light_of(world, n, false, false, false, plane);
 }
 
 // Both the visual beacon flash and its projected light use the same azimuthal lobe. The
@@ -124,7 +147,7 @@ fn pool_spot(i: u32, toward: vec3<f32>) -> f32 {
 // `pools_light` on a model (`model`: the lamps' light levels off, lamps.wgsl `LAMP_KNEE`), or a camera-facing card
 // (`card`): its rays leave the cards out, as the sun's do (view.wgsl
 // `sun_shadow_of`), for its own tree stands turned to the sun in the scene the rays see and crosses it down its middle.
-fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
+fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool, plane: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
@@ -165,7 +188,7 @@ fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockp
     }
     sum *= select(1.0, model_pools(), model);
 #ifdef RT_LAMP_SHADOWS
-    sum += lamps_light_of(world, n, card, model, cockpit);
+    sum += lamps_light_of(world, n, card, model, cockpit, plane);
 #endif
     return sum;
 }

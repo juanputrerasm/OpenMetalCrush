@@ -5,7 +5,7 @@
 // the headset's eyes, those of the picture marched once for both; `fs_round`, for a picture from another eye (the
 // mirror, the water's mirrored picture), the sky's round picture's.
 #import omc::view::{view, sky_round_uv}
-#import omc::sky_model::{sky, air_seen, clamp_sampler, repeat_sampler, PI}
+#import omc::sky_model::{sky, air_seen, past_picture, clamp_sampler, repeat_sampler, PI}
 #ifdef VOLUMETRIC
 #import omc::fog::fog_sky
 #endif
@@ -102,11 +102,17 @@ fn disc(dir: vec3<f32>) -> vec3<f32> {
 }
 
 // The sky behind the clouds along `dir`: the air (as `sky.misc.w` draws it), the disc and the stars where it is dark
-// enough to see them (as `sky.lights.x` draws them).
-fn behind(dir: vec3<f32>) -> vec3<f32> {
+// enough to see them (as `sky.lights.x` draws them), `past` of them past the track's picture.
+fn behind(dir: vec3<f32>, past: f32) -> vec3<f32> {
     let air = air_seen(dir);
     let dark = 1.0 - smoothstep(0.015, 0.12, luma(air));
-    return air * sky.misc.w + (disc(dir) + stars(dir) * sky.air.y * dark) * sky.lights.x;
+    return air * sky.misc.w + (disc(dir) + stars(dir) * sky.air.y * dark) * sky.lights.x * past;
+}
+
+// The clouds over the sky behind them, and the track's picture before both.
+fn clouded(dir: vec3<f32>, clouds: vec4<f32>) -> vec3<f32> {
+    let past = past_picture(dir);
+    return behind(dir, past) * mix(1.0, clouds.a, past) + clouds.rgb * sky.misc.w * past;
 }
 
 fn finish(c: vec3<f32>, world: vec3<f32>) -> vec4<f32> {
@@ -121,7 +127,7 @@ fn finish(c: vec3<f32>, world: vec3<f32>) -> vec4<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.world - view.eye.xyz);
     let clouds = textureSampleLevel(cloud_picture, clamp_sampler, in.clip.xy / sky.size.zw, 0.0);
-    return finish(behind(dir) * clouds.a + clouds.rgb * sky.misc.w, in.world);
+    return finish(clouded(dir, clouds), in.world);
 }
 
 // The headset's eyes: the clouds marched once for both (real_sky.rs, xr `both_eyes_fov`), each fragment's way found in
@@ -132,7 +138,7 @@ fn fs_both(in: VertexOut) -> @location(0) vec4<f32> {
     let at = sky.view_proj * vec4<f32>(dir, 0.0);
     let ndc = at.xy / max(at.w, 1e-4);
     let clouds = textureSampleLevel(cloud_picture, clamp_sampler, vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), 0.0);
-    return finish(behind(dir) * clouds.a + clouds.rgb * sky.misc.w, in.world);
+    return finish(clouded(dir, clouds), in.world);
 }
 
 // The round picture holds the air with the clouds over it (a: how much shows behind them).

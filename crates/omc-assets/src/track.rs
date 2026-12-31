@@ -26,6 +26,7 @@ use crate::terrain_mesh::{build_fine_terrain_mesh, build_terrain_atlas, build_te
 use crate::truck::{build_truck_render, build_trucks, truck_key, BuiltTruck};
 use openphotex::mtm::sit::{SitBox, SitCourse, SitOrigin, BOX_FOG, BOX_MOVING};
 use openphotex::mtm::srf::{parse_srf, srf_type_code, srf_type_of};
+use openphotex::model::bin::BinPhysics;
 use openphotex::pod::pod_path_title;
 use openphotex::texture::act::decode_act_palette;
 use openphotex::texture::palette_rank::PaletteTextureKind;
@@ -39,6 +40,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const RAMP_TYPE: f64 = 99.0;
+/// The SIT box type of a vehicle.
+const VEHICLE_BOX: f64 = 5.0;
 const CPR_TREE_TYPE: f64 = 3.0;
 const CHECKPOINT_TYPE: f64 = 6.0;
 const OLD_MTM_LEVEL: f64 = 4.0;
@@ -86,6 +89,8 @@ pub struct BuildOptions {
     /// Options' "Original backdrops" (`originalBackdrops`): the game's own backdrop over Community Patch 3's HD one,
     /// where an archive still has it (track-build.js `originalBackdrop`).
     pub original_backdrops: bool,
+    /// Which parts of the track's own ambience are used (`txvAmbience`; Options, Advanced, OMTM2).
+    pub txv_ambience: omc_rules::ambience::AmbienceParts,
 }
 
 impl Default for BuildOptions {
@@ -104,6 +109,7 @@ impl Default for BuildOptions {
             waterfalls: true,
             veg_grass: true,
             original_backdrops: false,
+            txv_ambience: Default::default(),
         }
     }
 }
@@ -466,6 +472,20 @@ impl<'a> Models<'a> {
         }
         self.load(name).and_then(|m| m.bounds)
     }
+    /// The height a vehicle's hard part has once driven flat, if its model has an MCRU record.
+    pub fn sink_ft(&mut self, name: &str) -> Option<f64> {
+        if name.is_empty() {
+            return None;
+        }
+        self.load(name).and_then(|m| m.crush.as_ref()).map(|c| c.sink_ft)
+    }
+    /// A model's MPHY record, if it has one.
+    pub fn physics(&mut self, name: &str) -> Option<BinPhysics> {
+        if name.is_empty() {
+            return None;
+        }
+        self.load(name).and_then(|m| m.physics)
+    }
 }
 
 /// Gives each of a model's meshes its .SRF surface type (`ModelMesh::surface`), from `MODELS\<stem>.SRF` in the
@@ -557,7 +577,8 @@ pub fn build_track(vfs: &PodSet, sit_path: &str, opts: &BuildOptions) -> Result<
             return crate::evo_track::build_evo_track(&vfs, sit_path, b, opts, lite.as_ref(), clock);
         }
     }
-    let level = load_level(&vfs, sit_path, sit_bytes)?;
+    let mut level = load_level(&vfs, sit_path, sit_bytes)?;
+    level.ambience = omc_rules::ambience::chosen_ambience(level.ambience.take(), opts.txv_ambience);
     clock.lap("level");
     build_mtm_track(&vfs, level, opts, clock)
 }
@@ -815,6 +836,9 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     models.cache.prefetch(&wanted);
     clock.lap("models");
 
+    // The vehicles that crush by their model's own record (type 5 with an MCRU record; OpenMTM2 docs/CP4_056_FEATURES.md
+    // 5.1), by SIT index: each one's number among the simulation's crush cars, after the SIT's own top-crush cars.
+    let mut record_cars: HashMap<usize, usize> = HashMap::new();
     let mut objects: Vec<(String, PlacedObject)> = Vec::new();
     for (sit_index, b) in sit.boxes.iter().enumerate() {
         if b.model_name.is_empty() || !drawn_box(b) {
@@ -834,7 +858,15 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         let crush = b.crush_role.map(|role| {
             let (car, cab) = (b.crush_group.unwrap_or(0.0) as usize, role == openphotex::mtm::sit::CrushRole::Cab);
             let most = sit.top_crush.get(car).filter(|_| cab).map_or(0.0, |c| cab_crush_most(&mut models, c));
-            crate::render_data::CrushPart { car, cab, most }
+            crate::render_data::CrushPart { car, cab, most, record: false }
+        });
+        let record = b.box_type == VEHICLE_BOX && !cpr && level_box_collides(b.box_type as i32, b.priority, detail) && models.sink_ft(&name).is_some();
+        let crush = crush.or_else(|| {
+            record.then(|| {
+                let car = sit.top_crush.len() + record_cars.len();
+                record_cars.insert(sit_index, car);
+                crate::render_data::CrushPart { car, cab: false, most: 0.0, record: true }
+            })
         });
         let forest = !billboard && b.crush_role.is_none() && !level_box_collides(b.box_type as i32, b.priority, detail);
         objects.push((
@@ -846,6 +878,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 matrix: to_scene_matrix(&m, &pos),
                 billboard,
                 forest,
+                tree: None,
                 moving: false,
                 crush,
                 frame_seconds: None,
@@ -862,7 +895,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             .filter_map(|(i, (name, o))| {
                 let b = &sit.boxes[o.sit_index?];
                 let model = models.get(name)?;
-                if o.billboard || o.crush.is_some_and(|c| c.cab) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
+                if o.billboard || o.crush.is_some_and(|c| c.cab || c.record) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
                     return None;
                 }
                 Some((
@@ -924,7 +957,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         };
         veg_walls = omc_rules::vegetation::vegetation_walls(veg, &model_of, detail)
             .into_iter()
-            .map(|w| Wall { pos: w.pos, size: w.size, psi: w.psi, matrix: None, tree: None, cp4_tree: true })
+            .map(|w| Wall { pos: w.pos, size: w.size, psi: w.psi, matrix: None, tree: None, foot: None, cp4_tree: true })
             .collect();
     }
 
@@ -973,6 +1006,9 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             sit_index,
             bvel: if b.box_type == 10.0 || b.box_type == BOX_MOVING { b.bvel } else { None },
             hit_sound: b.hit_sound.clone().flatten(),
+            physics: if b.mass > 0.0 { models.physics(&name) } else { None },
+            // Under the CommPatch4 and OpenMTM2 physics it is no box but a crush car (omc-sim session.rs).
+            crush: record_cars.get(&sit_index).and_then(|&car| Some((car, models.sink_ft(&name)?))),
             model_name: name,
             ..Default::default()
         });
@@ -1313,6 +1349,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                     matrix,
                     billboard: false,
                     forest: false,
+                    tree: None,
                     moving: false,
                     crush: None,
                     frame_seconds: None,
@@ -1664,7 +1701,10 @@ pub fn checkpoint_input(b: &SitBox) -> CheckpointBoxInput {
 /// In Clear weather a track's own sky (its .TXV's gradient and picture, `ambient_sky`) takes the level's place.
 /// PHASE 5: Community Patch 3's HD weather art; MTM1's flat sky (Options' "MTM1 sky", off by default).
 fn load_sky(vfs: &PodSet, level: &Level, weather: i32, textures: &mut Vec<Texture>) -> Option<Sky> {
-    let own = level.ambience.as_ref().filter(|a| weather == 0 && a.sky).map(|a| ambience_sky(vfs, a));
+    let own = level.ambience.as_ref().filter(|a| weather == 0 && a.sky).map(|a| {
+        let source = SkySource { stem: level_sky_stem(level), palette: level.palette.clone().unwrap_or_default(), ambience: None };
+        ambience_sky(vfs, a, &source, weather)
+    });
     let texture = match own {
         Some(t) => t,
         None => weather_sky(vfs, &SkySource { stem: level_sky_stem(level), palette: level.palette.clone()?, ambience: None }, weather)?,
@@ -1688,7 +1728,8 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     // The track's own sky (game/ambience.js: its .TXV's gradient and picture), in Clear weather; the other weathers keep
     // theirs (`loadSky`).
     if let Some(a) = source.ambience.as_ref().filter(|a| weather == 0 && a.sky) {
-        return Some(ambience_sky(vfs, a));
+        let own = SkySource { ambience: None, ..source.clone() };
+        return Some(ambience_sky(vfs, a, &own, weather));
     }
     let stem = weather_sky_stem(weather).map(String::from).or(source.stem.clone())?;
     let palette = &source.palette;
@@ -1697,7 +1738,7 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     }
     // HD sky art: an archive's ART\<stem>.PNG or .TGA.
     if let Some(mut hd) = load_art_texture(vfs, &format!("{stem}.PNG"), None, ArtOptions { hd_only: true, ..Default::default() }) {
-        if weather == 1 {
+        if omc_rules::weather::plain_weather(weather) == 1 {
             grey(&mut hd.rgba, 4);
         }
         hd.name = stem.clone();
@@ -1716,21 +1757,24 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     let colours = decode_act_palette(&act)?;
     let mut pal = palette.clone();
     pal[230 * 3..246 * 3].copy_from_slice(&colours[192 * 3..208 * 3]);
-    if weather == 1 {
+    if omc_rules::weather::plain_weather(weather) == 1 {
         grey(&mut pal[230 * 3..246 * 3], 3);
     }
     let image = decode_raw_texture(&raw, &pal, DecodeRawTextureOptions::default()).ok()?;
     Some(Texture { name: stem, width: image.width as u32, height: image.height as u32, rgba: image.rgba, source: ArtSource::Raw, has_alpha: false })
 }
 
-/// A track's own sky texture (`loadSky`): `ambient_sky` with its picture, the HD art `skyImage` names (its file name
-/// without the folder), when an archive has it.
-fn ambience_sky(vfs: &PodSet, ambience: &omc_rules::ambience::Ambience) -> Texture {
+/// A track's own sky texture (`loadSky`): `ambient_sky` with its picture, the PNG or TGA `skyImage` names (its file name
+/// without the folder), when an archive has it: any size, a panorama being no square, which HD art must be. A picture
+/// without sky colours lies over the level's own sky (`level`).
+fn ambience_sky(vfs: &PodSet, ambience: &omc_rules::ambience::Ambience, level: &SkySource, weather: i32) -> Texture {
     let name = ambience.sky_image.as_deref().map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n));
-    let image = name.and_then(|n| load_art_texture(vfs, n, None, ArtOptions { hd_only: true, ..Default::default() }));
-    let picture = image.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width as usize, height: t.height as usize, rgba: &t.rgba });
-    let side = omc_rules::ambience::SKY_SIDE as u32;
-    Texture { name: "AMBIENCE".into(), width: side, height: side, rgba: omc_rules::ambience::ambient_sky(ambience, picture), source: ArtSource::Generated, has_alpha: false }
+    let image = name.and_then(|n| crate::art::load_plain_image(vfs, n.rsplit_once('.').map_or(n, |(stem, _)| stem)));
+    let picture = image.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width, height: t.height, rgba: &t.rgba });
+    let under = if ambience.sky_top.is_none() && ambience.sky_bottom.is_none() { weather_sky(vfs, level, weather) } else { None };
+    let base = under.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width as usize, height: t.height as usize, rgba: &t.rgba });
+    let sky = omc_rules::ambience::ambient_sky(ambience, picture, base);
+    Texture { name: omc_rules::ambience::SKY_NAME.into(), width: sky.width as u32, height: sky.height as u32, rgba: sky.rgba, source: ArtSource::Generated, has_alpha: false }
 }
 
 fn grey(px: &mut [u8], stride: usize) {
@@ -1744,7 +1788,8 @@ fn grey(px: &mut [u8], stride: usize) {
 
 /// The sky a weather brings, or `None` for the level's own (`weatherSkyStem`).
 pub fn weather_sky_stem(weather: i32) -> Option<&'static str> {
-    match weather {
+    // An overcast sky at a time of day keeps its own art, drawn as dark as the time (light_rig.rs `sky_shade`).
+    match if weather >= omc_rules::weather::FIRST_PAIR { omc_rules::weather::plain_weather(weather) } else { weather } {
         4 => Some("CCLOUDS"),
         6 => Some("DUSKSKY"),
         7 | 8 => Some("NITESKY"),
@@ -1798,6 +1843,7 @@ mod keepout_tests {
             matrix: [0.0; 16],
             billboard,
             forest: false,
+            tree: None,
             moving: false,
             crush: None,
             frame_seconds: None,

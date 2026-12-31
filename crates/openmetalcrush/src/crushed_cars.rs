@@ -9,9 +9,10 @@ use omc_render::extensions::srgb;
 use omc_render::keyframed::Keyframes;
 use omc_render::renderer::Renderer;
 use omc_render::scene::{MeshPart, PlacedModel, SceneMesh, TrackScene};
-use omc_rules::car_crush::{refine_car, CarCrush, CrushMesh};
-use omc_rules::crush_effects::{paint_colour, CarIn, CrushFrame, CrushOut, CrushedCars, Truck};
-use std::collections::BTreeMap;
+use omc_rules::car_crush::{refine_car, refine_car_to, CarCrush, CrushMesh};
+use omc_rules::crush_effects::{paint_colour, CarIn, CrushFrame, CrushOut, CrushedCars, Shape, Truck};
+use omc_rules::model_crush::{crushed_places, ModelCrush};
+use std::collections::{BTreeMap, HashMap};
 
 /// A scene mesh's parts as meshes of their own, each vertex once.
 fn meshes_of(m: &SceneMesh) -> Vec<CrushMesh> {
@@ -50,17 +51,23 @@ fn live_model(source: &SceneMesh, meshes: &[CrushMesh], placement: omc_render::s
     PlacedModel { mesh, placements: vec![placement], facing: false, keyframes: Some(keyframes) }
 }
 
-/// Gives each of the track's top-crush cars models of its own in the scene (`splitCrushCars`); `None` without any.
-pub fn split_crush_cars(r: &RenderData, scene: &mut TrackScene, world_ft: f64) -> Option<CrushedScene> {
+/// Gives each of the track's top-crush cars models of its own in the scene (`splitCrushCars`); `None` without any. The
+/// vehicles that crush by their model's record (`CrushPart::record`, omc-rules `model_crush`) always get them; the SIT's
+/// top-crush cars, and what flies off either, with `realistic` (Options, "Realistic car crushing").
+pub fn split_crush_cars(r: &RenderData, scene: &mut TrackScene, world_ft: f64, realistic: bool) -> Option<CrushedScene> {
+    // The vehicles with a record: their object in the build, and where the scene has each.
+    let mut records: Vec<(usize, usize, usize, usize)> = Vec::new();
     // Each car's parts: its body's and its cab's object in the build, and where the scene has each.
     let mut groups: BTreeMap<usize, [Option<(usize, usize, usize)>; 2]> = BTreeMap::new();
     for (at, o) in r.objects.iter().enumerate() {
-        let (Some(c), Some(sit)) = (o.crush.filter(|_| !o.billboard), o.sit_index) else { continue };
+        let (Some(c), Some(sit)) = (o.crush.filter(|c| !o.billboard && (realistic || c.record)), o.sit_index) else { continue };
         let found = scene.objects.iter().enumerate().find_map(|(k, m)| {
             let p = m.placements.iter().position(|p| p.sit_index == Some(sit as i64))?;
             (!m.facing && !m.mesh.parts.is_empty()).then_some((k, p))
         });
-        if let Some((k, p)) = found {
+        if let (true, Some((k, p))) = (c.record, found) {
+            records.push((c.car, at, k, p));
+        } else if let Some((k, p)) = found {
             groups.entry(c.car).or_default()[usize::from(c.cab)] = Some((at, k, p));
         }
     }
@@ -68,7 +75,7 @@ pub fn split_crush_cars(r: &RenderData, scene: &mut TrackScene, world_ft: f64) -
     let mut made = Vec::new();
     for (car, parts) in &groups {
         let sources: Vec<Vec<CrushMesh>> = parts.iter().map(|p| p.map_or(Vec::new(), |(_, k, _)| meshes_of(&scene.objects[k].mesh))).collect();
-        let mut split = refine_car(&sources, groups.len());
+        let mut split = refine_car(&sources, groups.len() + records.len());
         let (cab, body) = (split.pop().unwrap_or_default(), split.pop().unwrap_or_default());
         for (which, meshes) in [&body, &cab].into_iter().enumerate() {
             if let Some((_, k, p)) = parts[which] {
@@ -83,13 +90,30 @@ pub fn split_crush_cars(r: &RenderData, scene: &mut TrackScene, world_ft: f64) -
         let cab_offset = [0, 4, 8].map(|c| base[c] as f64 * d[0] + base[c + 1] as f64 * d[1] + base[c + 2] as f64 * d[2]);
         let painted = parts[1].or(parts[0]).and_then(|(at, _, _)| r.models.get(r.objects[at].model)).and_then(|m| m.meshes.iter().find_map(|m| r.textures.get(m.texture?)));
         let Some(shape) = CarCrush::new(body, cab, cab_offset) else { continue };
-        cars.push(CarIn { crush_car: *car, shape, cab_offset, matrix: base, colour: paint_colour(painted.map_or(&[], |t| &t.rgba)) });
+        cars.push(CarIn { crush_car: *car, shape: Shape::Car(Box::new(shape)), bare: false, cab_offset, matrix: base, colour: paint_colour(painted.map_or(&[], |t| &t.rgba)) });
+    }
+    // Vehicles of one model are split once; each has vertices of its own to move.
+    let mut splits: HashMap<usize, Option<ModelCrush>> = HashMap::new();
+    let mut taken = Vec::new();
+    for &(car, at, k, p) in &records {
+        let (o, source) = (&r.objects[at], &scene.objects[k]);
+        let Some(model) = r.models.get(o.model) else { continue };
+        let shape = splits.entry(o.model).or_insert_with(|| {
+            let mut meshes = meshes_of(&source.mesh);
+            crushed_places(&mut meshes, &model.crush.as_ref()?.places);
+            ModelCrush::new(refine_car_to(&[meshes], groups.len() + records.len(), omc_rules::model_crush::EDGE).pop()?)
+        });
+        let Some(shape) = shape.clone() else { continue };
+        made.push(live_model(&source.mesh, &shape.meshes, source.placements[p].clone(), (cars.len() * 2) as u32));
+        let painted = model.meshes.iter().find_map(|m| r.textures.get(m.texture?));
+        cars.push(CarIn { crush_car: car, shape: Shape::Model(Box::new(shape)), bare: !realistic, cab_offset: [0.0; 3], matrix: o.matrix, colour: paint_colour(painted.map_or(&[], |t| &t.rgba)) });
+        taken.push((k, p));
     }
     if cars.is_empty() {
         return None;
     }
     // Their places in the models they came from are given up, the last first; an emptied model is not drawn.
-    let mut gone: Vec<(usize, usize)> = groups.values().flatten().flatten().map(|&(_, k, p)| (k, p)).collect();
+    let mut gone: Vec<(usize, usize)> = groups.values().flatten().flatten().map(|&(_, k, p)| (k, p)).chain(taken).collect();
     gone.sort_unstable();
     for (k, p) in gone.into_iter().rev() {
         scene.objects[k].placements.remove(p);
@@ -141,7 +165,7 @@ impl CrushedScene {
 
     fn send(&self, renderer: &mut Renderer, i: usize) {
         let shape = self.cars.shape(i);
-        for (which, meshes) in [&shape.body, &shape.cab].into_iter().enumerate() {
+        for (which, meshes) in shape.parts().into_iter().enumerate() {
             if !meshes.is_empty() {
                 let (positions, normals) = vertices(meshes);
                 renderer.set_live_model((i * 2 + which) as u32, &positions, &normals);
@@ -169,7 +193,10 @@ pub fn trucks_of<'a>(shown: impl Iterator<Item = Option<&'a omc_render::TruckPos
         .map(|(i, pose)| {
             let slot = *slot_models.get(i)?;
             let (model, seat) = (models.get(slot)?, seats.get(slot)?);
-            Some(Truck { hubs: crate::race_effects::tire_hubs(pose?, model), radius: seat.radius, width: 4.0 * seat.tread() })
+            let pose = pose?;
+            let mut points = [[0.0; 3]; 12];
+            let whole = points.iter_mut().zip(1..).all(|(p, zone)| crate::race_effects::hull_point(pose, model, zone).map(|at| *p = at).is_some());
+            Some(Truck { hubs: crate::race_effects::tire_hubs(pose, model), radius: seat.radius, width: 4.0 * seat.tread(), points: whole.then_some(points) })
         })
         .collect()
 }

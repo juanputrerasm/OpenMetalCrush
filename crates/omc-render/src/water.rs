@@ -313,7 +313,7 @@ impl Bed {
         let (level, clock) = water.map(|w| (w.level_now.map(|l| l as f32).unwrap_or(-1e6), w.clock as f32 % 4096.0)).unwrap_or((-1e6, 0.0));
         let r = water.map(|w| w.ripple_at).unwrap_or([0.0; 4]);
         let mut u = [0f32; BED_FLOATS];
-        u[..8].copy_from_slice(&[level, clock, (weather != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]);
+        u[..8].copy_from_slice(&[level, clock, (omc_rules::weather::plain_weather(weather) != rules::SNOW) as u32 as f32, 0.0, r[0], r[1], r[2], r[3]]);
         if let Some(c) = water.and_then(|w| w.surface.as_ref()).filter(|s| s.realistic).map(|s| s.caustic_frame(weather)) {
             u[8..].copy_from_slice(bytemuck::cast_slice(&c));
         }
@@ -674,11 +674,11 @@ impl Water {
         self.last_time = Some(f.time_s);
         self.dt = dt;
         // The frames held still in Snow (water-effects.js `update`); the bob's clock runs on (race.js `waterClock`).
-        if weather != rules::SNOW {
+        if omc_rules::weather::plain_weather(weather) != rules::SNOW {
             self.clock += dt;
         }
         self.bob_clock += dt;
-        self.ice_seconds = if weather == rules::SNOW { self.ice_seconds + dt } else { 0.0 };
+        self.ice_seconds = if omc_rules::weather::plain_weather(weather) == rules::SNOW { self.ice_seconds + dt } else { 0.0 };
         let bob = match (f.race.water.tide_ft, self.level_ft) {
             (Some(tide), Some(level)) => tide - level as f64,
             _ => rules::water_offset_ft(self.bob_clock, weather),
@@ -723,7 +723,7 @@ impl Water {
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water") });
         let encoder = &mut enc;
         let weather = f.light.weather;
-        let frozen = weather == rules::SNOW;
+        let frozen = omc_rules::weather::plain_weather(weather) == rules::SNOW;
         let lakes = (!self.lake_tiles.is_empty()).then_some(rules::LakeMap { tile_map: &self.lake_tiles, cells: self.lake_cells, level_ft: &self.lake_levels });
         if let Some(r) = self.ripples.as_mut() {
             let trucks: Vec<Option<crate::water_ripples::StirTruck>> = f
@@ -769,7 +769,7 @@ impl Water {
             let level_at = |x: f64, z: f64| rules::water_level_at(lakes_map, x, z, level_now);
             let dt = if f.race.water.paused { 0.0 } else { self.dt };
             if let Some(s) = self.sprites.as_mut() {
-                s.frame(q, dt, &trucks, f.camera.position, &level_at, f.race.water.ground, weather == rules::RAIN, frozen);
+                s.frame(q, dt, &trucks, f.camera.position, &level_at, f.race.water.ground, omc_rules::weather::plain_weather(weather) == rules::RAIN, frozen);
             }
         }
         // The falls' clocks, places and light (waterfalls.js `update`): the scene's light on a matt face.
@@ -898,7 +898,7 @@ impl Water {
         if self.game.is_none() && !self.realistic() {
             return None;
         }
-        if weather == rules::SNOW || self.level_ft.is_none() {
+        if omc_rules::weather::plain_weather(weather) == rules::SNOW || self.level_ft.is_none() {
             return None;
         }
         self.level_now.map(|l| l as f32)
@@ -1042,7 +1042,7 @@ impl Water {
     fn draw_water(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, ssr: Option<&wgpu::BindGroup>, weather: i32) -> (u32, u64) {
         let (mut calls, mut triangles) = (0u32, 0u64);
         if let Some(s) = &self.surface {
-            return s.draw(pass, group0, ssr, weather == rules::SNOW, self.level_ft.is_some());
+            return s.draw(pass, group0, ssr, omc_rules::weather::plain_weather(weather) == rules::SNOW, self.level_ft.is_some());
         }
         let Some(g) = &self.game else { return (0, 0) };
         pass.set_bind_group(0, group0, &[]);
@@ -1062,7 +1062,7 @@ impl Water {
             triangles += *n as u64 / 3 * 9;
         }
         // The game's ice over the track's water in Snow (water-effects.js: `ice.visible = snowing`).
-        if let (Some(ice), true, true) = (&g.ice, weather == rules::SNOW, self.level_ft.is_some()) {
+        if let (Some(ice), true, true) = (&g.ice, omc_rules::weather::plain_weather(weather) == rules::SNOW, self.level_ft.is_some()) {
             pass.set_pipeline(ice);
             pass.draw(0..4, 0..1);
             calls += 1;

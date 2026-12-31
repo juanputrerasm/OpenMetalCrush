@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/omc-rules",
+  "crates/omc-script",
   "crates/omc-sim",
   "crates/omc-assets",
   "crates/omc-render",
@@ -17,7 +18,7 @@ exclude = ["vendor"]
 
 [workspace.package]
 # Always the version of the OpenMTM2 release this matches (docs/PARITY.md). Never picked on its own.
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.95"
@@ -65,6 +66,9 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 sha2 = "=0.10.9"
 getrandom = "=0.2.17"
 zune-jpeg = "=0.5.15"
+# Imported extensions' code (omc-script): quickjs-ng 0.18.0. OpenMTM2 runs the same crate built to WebAssembly
+# (tools/vendor-script-wasm.sh), so both games give a script the same results.
+rquickjs = "=0.15.0"
 
 [profile.release]
 debug = 1

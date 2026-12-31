@@ -37,6 +37,7 @@ pub mod evo_driver;
 pub mod evo_paths;
 pub mod extensions;
 pub mod heli_flight;
+pub mod imported_mutators;
 pub mod init;
 pub mod loading_bar;
 pub mod miss_hold;

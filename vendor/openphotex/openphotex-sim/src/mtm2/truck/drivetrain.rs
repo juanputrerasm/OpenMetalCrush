@@ -11,6 +11,7 @@
 //!   with manual shifting.
 
 use crate::mtm2::constants::{difficulty, gear, ENGINE, GEAR_RATIOS, MPH_10};
+use crate::mtm2::math::max;
 use crate::mtm2::truck::controls::ControlState;
 use std::f64::consts::PI;
 
@@ -83,11 +84,19 @@ pub struct TorqueDriver {
     pub sonic_track: bool,
     /// Community Patch 3's AI Speed: computer trucks' torque times it. None or 1: none.
     pub ai_speed: Option<f64>,
+    /// `Mtm2Rules::auto_shift_torque`. None: 0.9.
+    pub auto_shift_torque: Option<f64>,
+    /// The least torque is the engine's at this rpm (`Mtm2Rules::reverse_torque_rpm`, for a wheel it applies to).
+    pub floor_rpm: Option<f64>,
 }
 
 /// Engine torque delivered at this rpm and throttle, with the driver gains, lb ft.
 pub fn delivered_torque(rpm: f64, throttle: f64, driver: &TorqueDriver) -> f64 {
-    let mut torque = throttle * engine_torque(rpm);
+    let mut curve = engine_torque(rpm);
+    if let Some(floor) = driver.floor_rpm {
+        curve = max(curve, engine_torque(floor));
+    }
+    let mut torque = throttle * curve;
     if !driver.human && driver.difficulty == difficulty::PROFESSIONAL && driver.sonic_track {
         torque *= 1.1;
     }
@@ -97,7 +106,7 @@ pub fn delivered_torque(rpm: f64, throttle: f64, driver: &TorqueDriver) -> f64 {
         }
     }
     if driver.human && driver.auto_shift {
-        torque *= 0.9;
+        torque *= driver.auto_shift_torque.unwrap_or(0.9);
     }
     torque
 }

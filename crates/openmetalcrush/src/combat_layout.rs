@@ -59,7 +59,7 @@ pub fn spawn_ground(build: &TrackBuild) -> Option<SpawnGround> {
             if b.mass > 0.0 || b.box_type.partial_cmp(&5.0).is_none_or(|o| o.is_gt()) || b.bvel.is_some() {
                 continue;
             }
-            let src = LevelBoxSource { position_ft: Some(b.position_ft), theta: b.theta, phi: b.phi, psi: b.psi, size_ft: b.size_ft, mass: b.mass, box_type: b.box_type as i32, priority: Some(b.priority) };
+            let src = LevelBoxSource { position_ft: Some(b.position_ft), theta: b.theta, phi: b.phi, psi: b.psi, size_ft: b.size_ft, mass: b.mass, box_type: b.box_type as i32, priority: Some(b.priority), physics: None };
             let bounds = b.bounds.as_ref().map(|bd| ModelBounds { min: bd.min, max: bd.max });
             let Some(mut sb) = create_level_box(&src, bounds.as_ref()) else { continue };
             sb.shape = Some(std::sync::Arc::new(openphotex_sim::cp4::coll_shape::build_coll_shape(&soup.positions, None)));
@@ -95,7 +95,7 @@ pub fn prepare_deathmatch_race(
     let (race, starts) = prepare_deathmatch(e, ctx, &t);
     for (truck, start) in init.trucks.iter_mut().zip(starts) {
         if let Some(s) = start {
-            truck.start = StartInit { pos: s.pos, heading: Some(s.heading) };
+            truck.start = StartInit { pos: s.pos, heading: Some(s.heading), trail: None };
         }
     }
     race

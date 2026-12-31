@@ -109,6 +109,13 @@ pub struct Fit {
     pub depth_bias: f32,
 }
 
+impl Fit {
+    /// How far the eye may go before the cascade is fitted again (`Cascades::update`), feet.
+    pub fn margin(&self) -> f32 {
+        self.radius * SLACK / (1.0 + SLACK)
+    }
+}
+
 /// Points a cascade's light at a circle of `radius` round `eye`, snapped to texels across the light's way (`_fit`).
 pub fn fit(direction: Vec3, eye: Vec3, radius: f32) -> Fit {
     let (x, y, z) = light_basis(direction);
@@ -231,6 +238,23 @@ impl Cascades {
         breaks_at(&self.ends, far)
     }
 
+    /// Cascade `i`'s kept copy as the plants cast into it (vegetation.rs `draw_shadow`).
+    pub fn cast_view(&self, i: usize, far: f32, to_sun: Vec3) -> crate::vegetation::CastView {
+        let fit = self.cascades[i].fit;
+        crate::vegetation::CastView {
+            frustum: crate::occlusion::Frustum::new(&fit.map_or(Mat4::IDENTITY, |f| f.view_proj)),
+            margin: fit.map_or(0.0, |f| f.margin()),
+            band_near: self.band_near(i, far),
+            to_sun,
+        }
+    }
+
+    /// Where cascade `i`'s band of view depth begins, feet from the eye.
+    pub fn band_near(&self, i: usize, far: f32) -> f32 {
+        let far = self.far(far);
+        if i > 0 { self.breaks(far)[i - 1] * far } else { 0.0 }
+    }
+
     /// The reach of the cascades for a camera whose far plane is `far`.
     pub fn far(&self, far: f32) -> f32 {
         far.min(self.max_far)
@@ -350,7 +374,7 @@ impl Cascades {
         let Some(fit) = self.cascades[i].fit else { return (Vec::new(), Vec::new()) };
         let far = self.far(far);
         let b = self.breaks(far);
-        let band_near = if i > 0 { b[i - 1] * far } else { 0.0 };
+        let band_near = self.band_near(i, far);
         let band_far = b[i] * far;
         let mut shown = Vec::new();
         let mut patches = Vec::new();

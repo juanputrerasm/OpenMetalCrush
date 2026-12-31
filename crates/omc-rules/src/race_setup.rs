@@ -12,8 +12,26 @@ pub const CPU_NAMES: [&str; 8] = ["Mark", "Greg", "Rich", "Brett", "Gaither", "C
 pub const CPU_NAME_MAX: usize = 16;
 /// The built-in `defaultOpponents` (MONSTER.INI).
 pub const DEFAULT_OPPONENTS: usize = 3;
-/// The grid places a player may pick (Start position): 0 the shuffle, then 1 to 8.
-pub const START_PLACES: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+/// The rows a board of every driver has: a field larger than the game's shows its first, the player's own the last of
+/// them when it is farther down (`BOARD_ROWS`).
+const BOARD_ROWS: usize = 12;
+
+/// Whether row `k` of a board is shown, `mine` the player's own place on it (`summitBoard`).
+pub fn on_board(k: usize, mine: Option<usize>) -> bool {
+    mine == Some(k) || k < BOARD_ROWS - usize::from(mine.is_some_and(|m| m >= BOARD_ROWS))
+}
+
+/// The grid places a player may pick (Start position) on a grid of `most`: 0 the shuffle, then 1 to it (`startPlaces`).
+pub fn start_places(most: usize) -> Vec<u32> {
+    (0..=most as u32).collect()
+}
+
+/// The `i`th computer driver's name: past the last of `names` they come round again, numbered.
+fn driver_name(names: &[String], i: usize) -> String {
+    let n = names.len().max(1);
+    let name = names.get(i % n).cloned().unwrap_or_else(|| CPU_NAMES[i % CPU_NAMES.len()].to_string());
+    if i < n { name } else { format!("{name} {}", i / n + 1) }
+}
 
 /// `cpuNames`: the player's own names (Options, Advanced) where they are names, else the game's.
 pub fn cpu_names(custom: &[Option<String>]) -> Vec<String> {
@@ -58,24 +76,26 @@ pub struct DriversInput<'a> {
     pub names: &'a [String],
 }
 
-/// `raceDrivers`: who races, the player first, before they are seated.
+/// `raceDrivers`: who races, the player first, before they are seated. With more `slots` than the game's eight (an
+/// extension's), a truck picked more than once races more than once.
 pub fn race_drivers(input: &DriversInput, random: &mut dyn FnMut() -> f64) -> Vec<Entrant> {
     let mut catalogue: Vec<&CatalogTruck> = input.trucks.iter().filter(|t| !t.hidden).collect();
     let names = input.names;
-    let name = |i: usize| names.get(i).cloned().unwrap_or_else(|| CPU_NAMES[i.min(7)].to_string());
+    // Watching, the last name is taken by the first truck: the next one round skips it.
+    let name = |i: usize| driver_name(names, if input.spectator && i + 1 >= names.len() { i + 1 } else { i });
     let first = if input.spectator {
-        Entrant { name: name(names.len().max(1) - 1), file: input.player_truck.into(), player: false, slot: 0 }
+        Entrant { name: driver_name(names, names.len().max(1) - 1), file: input.player_truck.into(), player: false, slot: 0 }
     } else {
         Entrant { name: input.player_name.into(), file: input.player_truck.into(), player: true, slot: 0 }
     };
     let mut drivers = vec![first];
-    let cap = 8.min(input.slots);
+    let cap = input.slots;
     match &input.opponents {
         Opponents::Files(files) => {
             let mut selected: Vec<String> = Vec::new();
             for f in files {
                 let u = f.to_uppercase();
-                if !selected.contains(&u) {
+                if cap > 8 || !selected.contains(&u) {
                     selected.push(u);
                 }
             }
@@ -115,7 +135,7 @@ pub fn race_drivers(input: &DriversInput, random: &mut dyn FnMut() -> f64) -> Ve
 /// `seatDrivers`: as many as the grid holds, the start slots shuffled among them; `place` (Start position) puts the
 /// player on that grid place, 0 leaves it to the shuffle.
 pub fn seat_drivers(drivers: Vec<Entrant>, slots: usize, random: &mut dyn FnMut() -> f64, place: u32) -> Vec<Entrant> {
-    let mut seated: Vec<Entrant> = drivers.into_iter().take(8.min(slots)).collect();
+    let mut seated: Vec<Entrant> = drivers.into_iter().take(slots).collect();
     let mut order: Vec<usize> = (0..seated.len()).collect();
     for i in (1..order.len()).rev() {
         let j = ((random() * (i + 1) as f64).floor() as usize).min(i);
@@ -154,8 +174,8 @@ pub fn ordinal(place: u32) -> String {
         1 => "1st".into(),
         2 => "2nd".into(),
         3 => "3rd".into(),
-        4..=8 => format!("{place}th"),
-        _ => format!("{place}th"),
+        11..=13 | 111..=113 => format!("{place}th"),
+        _ => format!("{place}{}", ["th", "st", "nd", "rd"].get(place as usize % 10).unwrap_or(&"th")),
     }
 }
 
@@ -309,6 +329,29 @@ mod tests {
         assert_eq!(format_race_time(600.5), "10:00.50");
         assert_eq!(ordinal(1), "1st");
         assert_eq!(ordinal(8), "8th");
+        assert_eq!([12, 20, 21, 32].map(ordinal), ["12th", "20th", "21st", "32nd"]);
+    }
+
+    // tests/race-setup.test.mjs "a field larger than the game's"
+    #[test]
+    fn a_field_larger_than_the_games() {
+        let t = trucks();
+        let n = names();
+        let files: Vec<String> = (0..40).map(|i| t[1 + i % 8].file.clone()).collect();
+        let mut input = DriversInput { player_truck: "A.TRK", trucks: &t, slots: 32, opponents: Opponents::Files(files), player_name: "You", spectator: false, names: &n };
+        let e = race_entrants(&input, &mut seeded(4), 20);
+        assert_eq!((e.len(), e[0].slot, e[8].name.as_str(), e[9].name.as_str(), e[17].name.as_str()), (32, 19, "Joe", "Mark 2", "Mark 3"));
+        input.spectator = true;
+        let e = race_entrants(&input, &mut seeded(4), 0);
+        let mut names: Vec<_> = e.iter().map(|x| x.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 32);
+        input.slots = 8;
+        assert_eq!(race_entrants(&input, &mut seeded(4), 0).len(), 8);
+        // The board: the player's row stays on it.
+        assert_eq!((0..32).filter(|&k| on_board(k, Some(20))).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20]);
+        assert_eq!((0..32).filter(|&k| on_board(k, None)).count(), 12);
     }
 
     #[test]

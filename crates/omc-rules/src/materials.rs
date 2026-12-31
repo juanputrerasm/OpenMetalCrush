@@ -1030,6 +1030,21 @@ fn default_cockpit_surface(q: &MaterialQuery<'_>) -> Option<MaterialLayer> {
     }
     let model = asset_stem(q.model?);
     let stem = asset_stem(q.texture?);
+    // Community Patch 4 beta 0.56's cockpits are baked into atlases: rubber, cloth and metal in one picture, told apart by
+    // its normal map's shine mask alone, which takes the metallic part away (omc-assets `cockpit_atlas`). Satin, as the
+    // wheel's metal below: chrome has its highlights painted in.
+    if matches!(model.as_str(), "_DEFAULT_CP" | "_DEFAULT_CPW" | "_DEFAULT_CPS")
+        && matches!(stem.as_str(), "_DEFAULT0" | "_DEFAULT1" | "_DEFAULT2" | "_DEFAULT3" | "_DEFAULT4" | "_DEFAULT5" | "_DEFAULTW" | "_DEFAULTS")
+    {
+        return Some(MaterialLayer {
+            preset: Some(SurfacePreset::PaintedMetal),
+            roughness: Some(0.74),
+            metallic: Some(0.18),
+            clearcoat: Some(0.0),
+            reflectance: Some(0.32),
+            ..Default::default()
+        });
+    }
     if model == "_DEFAULT_CP" {
         // Closed-cell protective padding on the cage, and the fibrous roof liner.
         // The generic plastic preset gives them a clearcoat even without a shiny flag.
@@ -1174,12 +1189,13 @@ pub fn builtin_stock_rules() -> Vec<MaterialRule> {
 /// Live weather state packed for PBR shaders (`view.pbr`):
 /// `[wetness, night_factor, env_strength, relief_scale]`.
 pub fn weather_pbr_params(weather: i32, indoor: bool, relief_percent: u32) -> [f32; 4] {
-    let wetness = match weather {
+    let (sky, dark) = (crate::weather::plain_weather(weather), crate::weather::dark_of(weather));
+    let wetness = match sky {
         4 => 1.0, // Rain
         2 | 3 => 0.25, // Foggy / Dense Fog: damp air
         _ => 0.0,
     };
-    let night = match weather {
+    let night = match if dark > 0 { dark } else { sky } {
         6 => 0.48, // Dusk
         7 => 0.92, // Night
         8 => 1.0,  // Pitch Black
@@ -1189,7 +1205,7 @@ pub fn weather_pbr_params(weather: i32, indoor: bool, relief_percent: u32) -> [f
     let env_strength = if indoor {
         0.35
     } else {
-        match weather {
+        match if dark > 0 { dark } else { sky } {
             0 => 1.0,  // Clear
             1 => 0.85, // Cloudy
             2 => 0.55, // Foggy
@@ -1249,6 +1265,12 @@ mod tests {
                 assert_eq!((metal.roughness, metal.metallic, metal.clearcoat), (roughness, 0.18, 0.0));
             }
         }
+        // The cockpits baked into atlases: one satin surface, whatever part it is.
+        for (model, texture) in [("_DEFAULT_CP.BIN", "_DEFAULT4.RAW"), ("_DEFAULT_CPW.BIN", "_DEFAULTW.RAW"), ("_DEFAULT_CPS.BIN", "_DEFAULTS.RAW")] {
+            let m = resolve(model, texture, true);
+            assert_eq!((m.roughness, m.metallic, m.clearcoat), (0.74, 0.18, 0.0));
+        }
+        assert_eq!(resolve("CUSTOM_CAB.BIN", "_DEFAULT4.RAW", true).clearcoat, 0.65);
         // The same texture on a non-wheel model and a different wheel have the existing shiny hint.
         assert_eq!(resolve("_DEFAULT_CP.BIN", "CPD_TUBE.RAW", true).clearcoat, 0.65);
         assert_eq!(resolve("CUSTOM_WHEEL.BIN", "CPD_GRIP.RAW", true).clearcoat, 0.65);

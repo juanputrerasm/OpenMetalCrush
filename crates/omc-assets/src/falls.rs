@@ -89,7 +89,7 @@ pub fn fall_sound_objects(m: &FallMeshes, weather: i32, used: usize, player: Opt
     use openphotex_sim::cp4::falls::{fall_sound, FallSound, FALL_SOUND_LOOP_ROOM};
     let mut loud: Vec<(f64, String, [f64; 3], f64, f64)> = Vec::new();
     for f in &m.falls {
-        if let FallSound::Loud { stem, position, volume, hearing, .. } = fall_sound(f, None, weather == 5) {
+        if let FallSound::Loud { stem, position, volume, hearing, .. } = fall_sound(f, None, omc_rules::weather::plain_weather(weather) == 5) {
             let d2 = player.map_or(0.0, |p| map_wrap(position[0] - p[0], f.world_ft).powi(2) + map_wrap(position[2] - p[2], f.world_ft).powi(2));
             loud.push((d2, stem, position, volume, hearing));
         }

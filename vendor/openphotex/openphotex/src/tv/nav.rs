@@ -124,9 +124,7 @@ pub fn parse_nav_points(bytes: &[u8], grid_size: f64) -> Vec<NavPoint> {
         if nav_type == NAV_TARGET_LIST {
             let t = or_zero(int_at(i));
             i += 1;
-            if !read_list(&mut point.targets, t, &mut i, &int_at) {
-                return points;
-            }
+            read_list(&mut point.targets, t, &mut i, &lines);
         } else if nav_type == NAV_TUNNEL_ENTRANCE {
             point.tunnel_level = Some(line(i).unwrap_or("").to_uppercase());
             i += 2; // filename, then one placeholder line
@@ -139,9 +137,7 @@ pub fn parse_nav_points(bytes: &[u8], grid_size: f64) -> Vec<NavPoint> {
             i += 3; // music, placeholder, "!NewH" marker
             let s = or_zero(int_at(i));
             i += 1;
-            if !read_list(&mut point.secondary_targets, s, &mut i, &int_at) {
-                return points;
-            }
+            read_list(&mut point.secondary_targets, s, &mut i, &lines);
         } else if nav_type == NAV_START_POINT {
             // Pitch and bank are stored but unused by the game; only the heading is real.
             let pbh = parse_int_triple(line(i));
@@ -156,19 +152,14 @@ pub fn parse_nav_points(bytes: &[u8], grid_size: f64) -> Vec<NavPoint> {
     points
 }
 
-/// `for (let k = 0; k < count; k++, i++) list.push(parseInt(lines[i], 10) || 0)`. False where the TS would throw
-/// (and its catch return the points read so far): a JavaScript array cannot hold more than 2^32 - 1 elements.
-fn read_list(list: &mut Vec<f64>, count: f64, i: &mut usize, int_at: &impl Fn(usize) -> f64) -> bool {
-    if count > u32::MAX as f64 {
-        return false;
-    }
+/// The next `count` lines as placement indices, fewer where the file ends.
+fn read_list(list: &mut Vec<f64>, count: f64, i: &mut usize, lines: &[String]) {
     let mut k = 0.0;
-    while k < count {
-        list.push(or_zero(int_at(*i)));
+    while k < count && *i < lines.len() {
+        list.push(or_zero(parse_int(&lines[*i])));
         k += 1.0;
         *i += 1;
     }
-    true
 }
 
 /// The level's start point (the first point of type [`NAV_START_POINT`]), or `None`. Multiplayer maps carry several,

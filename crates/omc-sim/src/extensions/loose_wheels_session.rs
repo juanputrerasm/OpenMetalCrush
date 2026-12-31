@@ -9,7 +9,7 @@ use super::ExtensionRuntime;
 use crate::session::{Session, TruckModel};
 use omc_rules::extensions::combat::{closing_speed, engage_share, impact_of, ram_shares, roll_cost, truck_share, Impact, IMPACT, TOUCH_MEMORY_S};
 use omc_rules::extensions::combat_debris::Seeded;
-use omc_rules::extensions::loose_wheels::{call_pit, create_wheel_state, dents_of, repair_due, restore_wheels, wheel_hit, wheel_view, WheelState, WheelsOff, CPU_REPAIR_S, DEFAULT_REPAIR_S, WHEEL};
+use omc_rules::extensions::loose_wheels::{call_pit, create_wheel_state, dents_of, pit_hold_s, repair_due, restore_wheels, wheel_hit, wheel_view, WheelState, WheelsOff, CPU_REPAIR_S, DEFAULT_REPAIR_S, WHEEL};
 use serde_json::{json, Value};
 
 /// The impacts kept for the drawing's debris.
@@ -97,7 +97,7 @@ impl LooseWheelsRuntime {
         if !(impact.amount >= IMPACT.least) {
             return;
         }
-        let result = wheel_hit(&mut self.wheels[i], &impact, now);
+        let result = wheel_hit(&mut self.wheels[i], &impact, now, pit_hold_s(self.repair_s));
         // The truck's destructible parts (truck_parts.rs), worn as the wheel at their corner is.
         s.wear_parts(i, &impact);
         for d in dents_of(&s.trucks[i].params.scrape_points, &impact) {
@@ -129,7 +129,7 @@ impl LooseWheelsRuntime {
         if over && !p.over && Self::judged(s, i) {
             let fast = p.fast;
             let roll = Impact { kind: "roll", amount: roll_cost(fast), side: 1.0, end: 1.0 };
-            let result = wheel_hit(&mut self.wheels[i], &roll, clock(s));
+            let result = wheel_hit(&mut self.wheels[i], &roll, clock(s), pit_hold_s(self.repair_s));
             self.lose(s, i, &result);
             s.wear_parts(i, &roll);
         }
@@ -201,7 +201,7 @@ impl ExtensionRuntime for LooseWheelsRuntime {
     /// The pit crew (the Crash Damage key).
     fn action(&mut self, s: &mut Session, name: &str, i: usize) {
         if name == "pit" && Self::judged(s, i) {
-            call_pit(&mut self.wheels[i], clock(s), s.parts.missing(i));
+            call_pit(&mut self.wheels[i], clock(s), pit_hold_s(self.repair_s), s.parts.missing(i));
         }
     }
 

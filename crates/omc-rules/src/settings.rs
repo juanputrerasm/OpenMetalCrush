@@ -44,7 +44,7 @@ crate::choice_enum! {
     pub enum Units { Mph = "mph", Kph = "kph" }
 }
 crate::choice_enum! {
-    /// The menus: classic on retail and beta builds, modern on a community patch, unless picked.
+    /// The menus: classic where the archives hold their art (`mounts::GameFeatures`) unless Modern is picked.
     pub enum Skin { Auto = "auto", Classic = "classic", Modern = "modern" }
 }
 crate::choice_enum! {
@@ -241,6 +241,11 @@ pub struct Cp4Normals {
     pub terrain_strength: f64,
     pub water_always: bool,
     pub water_strength: f64,
+}
+
+/// Which parts of a track's own ambience are used (`txvAmbienceOf`; Options, Advanced, OMTM2).
+pub fn txv_ambience_of(s: &Settings) -> crate::ambience::AmbienceParts {
+    crate::ambience::AmbienceParts { sky: s.txv_sky, image: s.txv_sky_image, fog: s.txv_fog }
 }
 
 pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
@@ -509,12 +514,17 @@ pub struct Settings {
     pub game_mode: String,
     /// The shipped extensions' settings, by extension id (`extension_settings`).
     pub extensions: Map<String, Value>,
+    /// Imported extensions' settings a truck has of its own: by extension id, .TRK file and key.
+    pub extension_trucks: Map<String, Value>,
+    /// The extensions switched off in the Extension Manager, built in or imported, by id.
+    pub disabled_extensions: Vec<String>,
     pub team_picks: Map<String, Value>,
     /// A `.LOC` from the install that rewords the game's text, "" for the standard wording.
     pub wording: String,
     pub skin: Skin,
     /// OMC's local Options window height. Saved independently of the options draft.
     pub options_window_height: u32,
+    pub pod_window_height: u32,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -580,6 +590,10 @@ pub struct Settings {
     pub hd_weather: bool,
     pub mtm1_trucks_apart: bool,
     pub mtm1_particles: bool,
+    /// A version 6 track's own sky colours, sky picture and haze (.TXV) in Clear weather (`txv_ambience_of`; Advanced, OMTM2).
+    pub txv_sky: bool,
+    pub txv_sky_image: bool,
+    pub txv_fog: bool,
     pub original_backdrops: bool,
     pub mtm1_sounds: bool,
     /// A `.TR2` truck's own engine and gear change sounds (Advanced, OMTM2).
@@ -593,6 +607,11 @@ pub struct Settings {
     pub fps_limit_value: u32,
     pub opponent_fps: u32,
     pub ai_speed: u32,
+    /// The same in drag races and in Summit Rumbles, None as `ai_speed` (CP4 beta 0.56; game/ai-speed.js).
+    pub ai_speed_drag: Option<u32>,
+    pub ai_speed_rumble: Option<u32>,
+    /// And on the tracks it was set for (Computer Opponents), by track key.
+    pub track_ai_speeds: BTreeMap<String, u32>,
     pub timing_hud: bool,
     pub fps_counter: bool,
     pub short_view_cycle: bool,
@@ -627,15 +646,17 @@ pub struct Settings {
     pub camera_tilt_swap: bool,
     pub chase_mirror: bool,
     pub chase_mirror_size: ChaseMirrorSize,
-    pub cockpit3d: bool,
-    /// Community Patch 4 beta 0.55 hotfix 3's cockpit shadows (its `cockpitShadows`, on by default there too): the 3D
-    /// cab throws the sun's shadow on itself, and takes the track's.
-    pub cockpit_shadows: bool,
     pub mirror_on: bool,
     pub cockpit_look: bool,
     pub cp4_collision: Cp4Collision,
+    /// Community Patch 4 beta 0.56's Accurate Hit Spin (`[Game] hitSpin`, off there too): props turn as where they were
+    /// hit says, under the OpenMTM2 and CommPatch4 physics (a host rule online).
+    pub cp4_hit_spin: bool,
     pub cp4_substeps_offline: bool,
     pub cp4_shadow_shells: bool,
+    /// The trees and grass of a track's .VEG and 4x4 Evolution's trees cast the sun's shadow in the shadow maps (the rays'
+    /// is `rt_vegetation_shadows`). From the next race.
+    pub cp4_vegetation_shadows: bool,
     pub cp4_waterfalls: bool,
     pub cp4_waterfall_droplets: bool,
     pub cp4_terrain_normal_always: bool,
@@ -697,7 +718,6 @@ pub struct Settings {
     pub default_summit_minutes: u32,
     pub start_place: u32,
     pub render_scale: f64,
-    pub occlusion_culling: bool,
     /// OMC only (user, 2026-11-28; not in OpenMTM2): the driver's compiled shaders kept in a file between runs, where
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
@@ -718,7 +738,12 @@ pub struct Settings {
     #[serde(alias = "rtAo")]
     pub rt_ambient_occlusion: bool,
     pub rt_gi: bool,
+    /// Zero keeps the legacy algorithm. V2 quality ranges from 1 through 4.
+    pub rt_gi_quality: u8,
     pub rt_lamp_shadows: bool,
+    /// The trees and grass stand in the way of the shadows', the ambient occlusion's and the bounced light's rays; off,
+    /// only the reflections see them. On by default, it does nothing without one of the parts above.
+    pub rt_vegetation_shadows: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): the realistic sky in place of the game's painted one, and the
     /// weather's clouds in it at a quality step (0 none to 3 High; omc-rules `sky`, docs/SKY.md). Off by default, from
     /// the next race.
@@ -821,10 +846,13 @@ impl Default for Settings {
             opponent_trucks: Vec::new(),
             game_mode: "default".into(),
             extensions: extension_setting_defaults(),
+            extension_trucks: Map::new(),
+            disabled_extensions: Vec::new(),
             team_picks: Map::new(),
             wording: String::new(),
             skin: Skin::Auto,
             options_window_height: OPTIONS_DEFAULT_HEIGHT,
+            pod_window_height: OPTIONS_DEFAULT_HEIGHT,
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,
@@ -877,6 +905,9 @@ impl Default for Settings {
             hd_weather: true,
             mtm1_trucks_apart: true,
             mtm1_particles: false,
+            txv_sky: true,
+            txv_sky_image: true,
+            txv_fog: true,
             original_backdrops: false,
             mtm1_sounds: false,
             truck_engine_sounds: true,
@@ -889,6 +920,9 @@ impl Default for Settings {
             fps_limit_value: 60,
             opponent_fps: 30,
             ai_speed: 100,
+            ai_speed_drag: None,
+            ai_speed_rumble: None,
+            track_ai_speeds: BTreeMap::new(),
             timing_hud: true,
             fps_counter: false,
             short_view_cycle: false,
@@ -915,13 +949,13 @@ impl Default for Settings {
             camera_tilt_swap: false,
             chase_mirror: false,
             chase_mirror_size: ChaseMirrorSize::Original,
-            cockpit3d: true,
-            cockpit_shadows: true,
             mirror_on: false,
             cockpit_look: false,
             cp4_collision: Cp4Collision::Triangles,
+            cp4_hit_spin: false,
             cp4_substeps_offline: false,
             cp4_shadow_shells: true,
+            cp4_vegetation_shadows: true,
             cp4_waterfalls: true,
             cp4_waterfall_droplets: true,
             cp4_terrain_normal_always: false,
@@ -971,7 +1005,6 @@ impl Default for Settings {
             default_summit_minutes: 5,
             start_place: 0,
             render_scale: 1.0,
-            occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
             ambient_occlusion: false,
@@ -982,7 +1015,9 @@ impl Default for Settings {
             rt_reflections: false,
             rt_ambient_occlusion: false,
             rt_gi: false,
+            rt_gi_quality: 0,
             rt_lamp_shadows: false,
+            rt_vegetation_shadows: true,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
             random_clouds: true,
@@ -1216,7 +1251,7 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
             lighting.entry("roofBeamLength").or_insert_with(|| Value::from(range.clamp(100, 3000)));
         }
     }
-    // Every shipped extension's settings, completed with its defaults; unknown extensions are not kept.
+    // Every shipped extension's settings, completed with its defaults.
     let mut extensions = extension_setting_defaults();
     let old = stored.get("extensions").and_then(Value::as_object).cloned().unwrap_or_default();
     for (id, defaults) in extensions.iter_mut() {
@@ -1226,7 +1261,24 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
             }
         }
     }
+    // An imported extension's are kept as they are, its POD mounted or not: its manifest checks them where they are
+    // used (extensions/format.rs `chosen_settings`).
+    for (id, values) in old {
+        if !extensions.contains_key(&id) && values.is_object() && crate::extensions::format::is_id(&id) {
+            extensions.insert(id, values);
+        }
+    }
     stored.insert("extensions".into(), Value::Object(extensions));
+    if !stored.get("extensionTrucks").is_some_and(Value::is_object) {
+        stored.remove("extensionTrucks");
+    }
+    let mut off: Vec<Value> = Vec::new();
+    for id in stored.get("disabledExtensions").and_then(Value::as_array).into_iter().flatten() {
+        if id.is_string() && !off.contains(id) {
+            off.push(id.clone());
+        }
+    }
+    stored.insert("disabledExtensions".into(), Value::Array(off));
 }
 
 /// JavaScript's `!!value`.
@@ -1295,6 +1347,22 @@ impl Settings {
             return Some(CameraWheelAction::Fov(if self.mouse_wheel_zoom_reverse { -delta } else { delta }));
         }
         self.camera_wheel_delta(delta).map(CameraWheelAction::Distance)
+    }
+
+    /// The AI Speed of races of `race_type` that have none of their own (`defaultAiSpeed`): drags and rumbles take the
+    /// races' until set.
+    pub fn default_ai_speed(&self, race_type: &str) -> u32 {
+        let own = match race_type {
+            "drag" => self.ai_speed_drag,
+            "summit" => self.ai_speed_rumble,
+            _ => None,
+        };
+        crate::options_lists::ai_speed_percent(f64::from(own.unwrap_or(self.ai_speed)))
+    }
+
+    /// The AI Speed of a race on the track `key` (`trackAiSpeed`): the one set for it, else its race type's.
+    pub fn track_ai_speed(&self, race_type: &str, key: &str) -> u32 {
+        self.track_ai_speeds.get(key).map_or_else(|| self.default_ai_speed(race_type), |&v| crate::options_lists::ai_speed_percent(f64::from(v)))
     }
 
     pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
@@ -1375,6 +1443,7 @@ pub fn options_file(settings: &Settings, exported_iso: &str) -> String {
     if let Value::Object(m) = &mut s {
         m.remove("omcMounts");
         m.remove("optionsWindowHeight");
+        m.remove("podWindowHeight");
     }
     let file = OptionsFile { format: OPTIONS_FILE_FORMAT, version: SETTINGS_VERSION, exported: exported_iso, settings: s };
     format!("{}\n", serde_json::to_string_pretty(&file).unwrap_or_default())
@@ -1396,6 +1465,7 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
     settings.insert("version".into(), version.into());
     settings.remove("omcMounts");
     settings.remove("optionsWindowHeight");
+    settings.remove("podWindowHeight");
     Ok(Settings::migrate(Value::Object(settings)))
 }
 
@@ -1449,6 +1519,7 @@ pub fn no_cp4_rules(s: &mut Settings) {
     s.cp4_heli_segment_start = false;
     s.cp4_cpu_self_right = false;
     s.cp4_low_speed_neutral = false;
+    s.cp4_hit_spin = false;
 }
 
 /// The "MTM2 Classic preset" (`applyMtm2Classic`): the 1998 game's own picture, cameras and drivers.
@@ -1692,6 +1763,22 @@ mod tests {
         let mut s = Settings::default();
         s.lighting = l;
         assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    // tests/ai-speed.test.mjs: drags and rumbles follow the races', a track keeps the one set for it.
+    #[test]
+    fn ai_speed_by_race_type_and_by_track() {
+        let mut s = load(json!({ "aiSpeed": 90 }));
+        assert_eq!(["circuit", "rally", "drag", "summit"].map(|t| s.default_ai_speed(t)), [90, 90, 90, 90]);
+        s.ai_speed_drag = Some(110);
+        s.ai_speed_rumble = Some(60);
+        s.track_ai_speeds.insert("TPARK.SIT".into(), 75);
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(["circuit", "rally", "drag", "summit"].map(|t| s.default_ai_speed(t)), [90, 90, 110, 60]);
+        assert_eq!((s.track_ai_speed("circuit", "TPARK.SIT"), s.track_ai_speed("drag", "OTHER.SIT")), (75, 110));
+        // A room is told the one its owner has for the room's track.
+        let told = |track| crate::host_rules::host_rules(&s, None, track)["aiSpeed"].as_u64();
+        assert_eq!((told(Some(("TPARK.SIT", "circuit"))), told(None)), (Some(75), Some(90)));
     }
 
     #[test]
@@ -2052,6 +2139,15 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_extensions_settings_and_switch_are_kept() {
+        let s = load(json!({ "version": 11, "extensions": { "mtm-drivetrain": { "handbrake": false }, "Bad Id": {}, "x": 3 }, "disabledExtensions": ["tag", "tag", 4, "mtm-drivetrain"] }));
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(s.extensions["mtm-drivetrain"], json!({ "handbrake": false }));
+        assert!(!s.extensions.contains_key("Bad Id") && !s.extensions.contains_key("x") && s.extensions.contains_key("tag"));
+        assert_eq!(s.disabled_extensions, ["tag", "mtm-drivetrain"]);
+    }
+
+    #[test]
     fn version_11_moves_mode_settings_into_the_extensions() {
         let moved = load(json!({ "version": 10, "hockeyGoals": 7, "tagMinutes": 12 }));
         assert_eq!(moved.extensions["hockey"], json!({ "goals": 7, "minutes": 10, "suddenDeath": true }));
@@ -2192,7 +2288,7 @@ mod tests {
     #[test]
     fn the_json_keys_are_openmtm2s() {
         let v = Settings::default().to_value();
-        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
+        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(v["net"]["chatFadeS"], 8);

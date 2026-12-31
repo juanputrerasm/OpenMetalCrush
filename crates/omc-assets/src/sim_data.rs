@@ -4,6 +4,7 @@
 
 use crate::render_data::Bounds;
 use crate::truck::TruckSim;
+use openphotex::model::bin::BinPhysics;
 use openphotex_sim::mtm2::world::checkpoints::Mtm2Checkpoint;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -44,6 +45,11 @@ pub struct CollisionBox {
     pub bvel: Option<[f64; 3]>,
     pub hit_sound: Option<String>,
     pub model_name: String,
+    /// The model's MPHY record, for a box with mass.
+    pub physics: Option<BinPhysics>,
+    /// A vehicle that crushes by its model's record (Community Patch 4 beta 0.56's MCRU): its number among the
+    /// simulation's crush cars, and the height its hard part has when crushed, model feet.
+    pub crush: Option<(usize, f64)>,
     /// An MTM1 checkpoint banner's pole.
     pub checkpoint_pole: bool,
     /// 4x4 Evolution: the model's origin in the box's frame, a ghost (moved but not met), the path that moves it, and
@@ -97,8 +103,9 @@ pub struct Wall {
     pub size: [f64; 3],
     pub psi: f64,
     pub matrix: Option<[f64; 9]>,
-    /// A 4x4 Evolution tree's id.
+    /// A 4x4 Evolution tree's id, and where it stands.
     pub tree: Option<String>,
+    pub foot: Option<[f64; 3]>,
     pub cp4_tree: bool,
 }
 

@@ -5,6 +5,7 @@
 
 pub mod commentary;
 pub mod engine;
+pub mod extension;
 pub mod jukebox;
 pub mod menu;
 pub mod mixer;

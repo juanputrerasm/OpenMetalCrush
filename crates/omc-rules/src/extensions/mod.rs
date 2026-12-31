@@ -13,17 +13,20 @@ pub mod combat_debris;
 pub mod combat_race;
 pub mod deathmatch;
 pub mod deathmatch_ai;
+pub mod format;
 pub mod cops_robbers;
 pub mod freestyle;
 pub mod freestyle_race;
 pub mod hockey;
 pub mod loose_wheels;
+pub mod mutators;
 pub mod net_wire;
 pub mod party_race;
 pub mod race_loader;
 pub mod race_rumble;
 pub mod soccer;
 pub mod tag;
+pub mod start_places;
 pub mod teams;
 pub mod time_attack;
 pub mod track_kinds;
@@ -199,9 +202,10 @@ pub fn extension_by_id(id: &str) -> Option<&'static Manifest> {
     EXTENSIONS.iter().find(|e| e.id == id)
 }
 
-/// The extensions that can be offered for at least one installed track (`availableExtensions`), of those ported.
-pub fn available_extensions(tracks: &[CatalogTrack]) -> Vec<&'static Manifest> {
-    EXTENSIONS.iter().filter(|e| is_ported(e.id) && tracks.iter().any(|t| (e.accepts_track)(t))).collect()
+/// The extensions that are switched on (Options, Extensions) and can be offered for at least one installed track
+/// (`availableExtensions`), of those ported.
+pub fn available_extensions(tracks: &[CatalogTrack], settings: &crate::settings::Settings) -> Vec<&'static Manifest> {
+    EXTENSIONS.iter().filter(|e| is_ported(e.id) && mutators::extension_enabled(settings, e.id) && tracks.iter().any(|t| (e.accepts_track)(t))).collect()
 }
 
 /// Whether a mode fights with Combat's damage (`usesCombatDamage`).
@@ -247,6 +251,13 @@ pub fn opponents_for(extension: Option<&Manifest>, opponents: &[String]) -> Vec<
         Some(most) if most >= 1 => opponents.iter().take(most as usize - 1).cloned().collect(),
         _ => opponents.to_vec(),
     }
+}
+
+/// The settings the Extension Manager lists for a mode: all but its length (laps, minutes, goals), which the Races screen
+/// sets (`optionsOf`). No value is set in two places.
+pub fn options_of(e: &Manifest) -> impl Iterator<Item = &'static crate::extension_settings::ExtSetting> {
+    let length = e.length.map(|l| l.key);
+    e.settings().settings.iter().filter(move |s| Some(s.key) != length)
 }
 
 /// The configured length for an extension, held to its range (`extensionLength`); `None` without a length.
@@ -400,6 +411,7 @@ mod tests {
             level: String::new(),
             hidden: false,
             format_version: None,
+            txv: Vec::new(),
         }
     }
 
@@ -457,8 +469,12 @@ mod tests {
             assert_eq!((ta.accepts_track)(&track("X.SIT", race_type, "MTM2", false)), ok, "{race_type}");
         }
         assert!(!(ta.accepts_track)(&track("X.SIT", "circuit", "MTM2", true)));
-        assert!(!available_extensions(&[track("D.SIT", "drag", "MTM2", false)]).iter().any(|e| e.id == "time-attack"));
-        assert!(available_extensions(&[track("R.SIT", "rally", "MTM2", false)]).iter().any(|e| e.id == "time-attack"));
+        let all = crate::settings::Settings::default();
+        assert!(!available_extensions(&[track("D.SIT", "drag", "MTM2", false)], &all).iter().any(|e| e.id == "time-attack"));
+        let rally = [track("R.SIT", "rally", "MTM2", false)];
+        assert!(available_extensions(&rally, &all).iter().any(|e| e.id == "time-attack"));
+        let off = crate::settings::Settings { disabled_extensions: vec!["time-attack".into()], ..Default::default() };
+        assert!(!available_extensions(&rally, &off).iter().any(|e| e.id == "time-attack"));
     }
 
     // tests/track-kinds.test.mjs "a mode the track cannot take resolves to no mode, so GO refuses it"

@@ -1,10 +1,16 @@
-//! MTM2's truck reflections, "MTM2 Truck reflections" in Options, Advanced (OpenMTM2 `src/render/truck-reflection.js`;
+//! MTM2's truck reflections, "MTM2 Classic truck reflections" in Options, Advanced (OpenMTM2 `src/render/truck-reflection.js`;
 //! VISUALS.md "MTM2's reflections"): each truck body drawn again over itself in CLOUDENV (`ART\CLOUDENV.RAW`, the sky's
 //! sixteen colours in Rain, Dusk and Night: omc-assets `effects_art::truck_env_map`), translucent at 128 of 255, the
 //! texel from the view. None in Foggy, Dense Fog and Pitch Black, and none in the game's water mirror.
 
 /// The weathers in which the game draws no truck reflection (`NO_TRUCK_REFLECTION`).
-pub const NO_TRUCK_REFLECTION: [i32; 3] = [2, 3, 8];
+const NO_TRUCK_REFLECTION: [i32; 3] = [2, 3, 8];
+
+/// Whether `weather`, by either of its halves, is one of them.
+pub fn no_truck_reflection(weather: i32) -> bool {
+    use omc_rules::weather::{dark_of, plain_weather};
+    NO_TRUCK_REFLECTION.contains(&plain_weather(weather)) || NO_TRUCK_REFLECTION.contains(&dark_of(weather))
+}
 
 pub struct TruckReflection {
     pipeline: wgpu::RenderPipeline,

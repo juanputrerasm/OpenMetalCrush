@@ -27,7 +27,7 @@ use omc_render::particle_pool::{Eye, Landed, ParticlePool, PuffLook, StreakLook,
 use omc_render::tire_tracks::{RutGround, RutRing, ScourChain, Strip};
 use omc_rules::particles::{
     dust_colour, dust_weather, footing, grip_demand, ground_dust, landing_throws, mist_spacing_ft, muddy_water, rooster_drops, rooster_velocity, rooster_wading, scrape_puff, scrape_throws, slide_amount, slide_throws, spark_shower, spark_velocity,
-    puddle_rut, spray_drops, spray_velocity, tire_throws, track_kind, Ground, TrackKind, Puff, SimTire, Stood, Streak, BUBBLES, DUST, LANDING_AIR_S, MIST, PUFF_MIST, ROOSTER, RUT, SPARK_LIGHT, SPRAY, STREAK_CLOD, SUBMERGED_FT,
+    puddle_rut, spray_drops, spray_velocity, tire_throws, track_kind, Ground, TrackKind, Puff, PuffKind, SimTire, Stood, Streak, BUBBLES, DUST, LANDING_AIR_S, MIST, PUFF_MIST, ROOSTER, RUT, SPARK_LIGHT, SPRAY, STREAK_CLOD, SUBMERGED_FT,
 };
 use omc_rules::sound_model::{surface_family, SurfaceFamily};
 use omc_rules::tire_effects::{
@@ -424,7 +424,7 @@ impl Here<'_> {
     }
     /// Whether ground at height `floor` lies under the ice: in Snow the water is solid (game/ice.js `standOnFt`).
     fn iced(&self, floor: f64, x: f64, z: f64) -> bool {
-        self.weather == SNOW && self.water(x, z).is_some_and(|w| w > floor)
+        omc_rules::weather::plain_weather(self.weather) == SNOW && self.water(x, z).is_some_and(|w| w > floor)
     }
     /// What a tire at `hub` of `radius` stands on (`stoodOn`).
     fn stood_on(&self, hub: [f64; 3], radius: f64, family: SurfaceFamily, kind: i32) -> Stood {
@@ -599,7 +599,7 @@ impl RaceEffects {
         }
         let floor = |x: f64, z: f64, y: f64| here.floor(x, z, y);
         let water = |x: f64, z: f64| here.water(x, z);
-        let w = World { floor: &floor, water: &water, frozen: self.weather == SNOW };
+        let w = World { floor: &floor, water: &water, frozen: omc_rules::weather::plain_weather(self.weather) == SNOW };
         self.landed.clear();
         self.pool.update(dt, &w, eye, &mut self.landed);
         self.world = world;
@@ -673,7 +673,7 @@ impl RaceEffects {
                 None => RutRing::lift(&mut state.ruts[k]),
                 Some(rk) => {
                     // Coming to a puddle, a rut runs out into the water (`puddleRut`).
-                    let wading = if here.weather == RAIN && rk != TrackKind::Rubber { puddle_rut(here.puddle_at(hub[0], hub[2])) } else { 1.0 };
+                    let wading = if omc_rules::weather::plain_weather(here.weather) == RAIN && rk != TrackKind::Rubber { puddle_rut(here.puddle_at(hub[0], hub[2])) } else { 1.0 };
                     let press = if stood == Stood::Hard { sliding } else { 1.0 + RUT.slide_deeper * sliding } * wading;
                     let (ground, snow_depth, on_ice, off_ground) = (|x, z, y| here.rut_ground(x, z, y), |x, z, y| here.rut_snow(x, z, y), |x, z, y| here.rut_on_ice(x, z, y), |x, z, y| here.rut_off_ground(x, z, y));
                     let g = RutGround { ground: &ground, snow_depth: &snow_depth, on_ice: &on_ice, off_ground: &off_ground };
@@ -776,7 +776,7 @@ impl RaceEffects {
     fn float_wheel(&mut self, here: &Here, state: &mut PerTruck, t: &TruckIn, k: usize, hub: [f64; 3], vel: [f64; 3], forward: [f64; 2], speed: f64, flags: Flags, tick: bool, far: bool) -> bool {
         let radius = t.radius;
         let Some(level) = here.water(hub[0], hub[2]) else { return false };
-        if !flags.splash || t.heli || here.weather == SNOW {
+        if !flags.splash || t.heli || omc_rules::weather::plain_weather(here.weather) == SNOW {
             return false;
         }
         let bed = here.floor(hub[0], hub[2], hub[1]);
@@ -1093,7 +1093,7 @@ impl RaceEffects {
         let here = Here { world: &world, terrain, drawn: drawn.as_deref(), weather: self.weather, ground: self.ground };
         let bed = here.floor(where_[0], where_[2], where_[1]);
         let level = here.water(where_[0], where_[2]);
-        let under_water = here.weather != SNOW && level.is_some_and(|l| bed < l && where_[1] < l);
+        let under_water = omc_rules::weather::plain_weather(here.weather) != SNOW && level.is_some_and(|l| bed < l && where_[1] < l);
         // What it struck: the ground, or the ice over the water, when the point is down on it; else a thing.
         let on_ice = here.iced(bed, where_[0], where_[2]);
         let floor = if on_ice { level.unwrap_or(bed) } else { bed };
@@ -1243,7 +1243,7 @@ impl RaceEffects {
             slide = ((v[0] - theirs[0]).powi(2) + (v[1] - theirs[1]).powi(2) + (v[2] - theirs[2]).powi(2)).sqrt();
         }
         let level = here.water(at[0], at[2]);
-        let under_water = here.weather != SNOW && level.is_some_and(|l| here.floor(at[0], at[2], at[1]) < l && at[1] < l);
+        let under_water = omc_rules::weather::plain_weather(here.weather) != SNOW && level.is_some_and(|l| here.floor(at[0], at[2], at[1]) < l && at[1] < l);
         let (rule_share, many) = spark_rules(flags.sparks);
         let rule_share = rule_share * self.per[i].wheels_or_stock();
         if rule_share > 0.0 {
@@ -1277,7 +1277,7 @@ impl RaceEffects {
     pub fn hull_on_ice(&mut self, i: usize, hull: &[Option<[f64; 3]>], pos: [f64; 3], dt: f64, terrain: Option<&Mtm2Terrain>) {
         let Some(state) = self.per.get_mut(i) else { return };
         let level = self.world.water_at(pos[0], pos[2]);
-        let Some(level) = level.filter(|_| self.weather == SNOW) else {
+        let Some(level) = level.filter(|_| omc_rules::weather::plain_weather(self.weather) == SNOW) else {
             state.ice_hull.clear();
             if std::mem::take(&mut state.ice_dragging) {
                 self.ice_drags.push((i, Vec::new()));
@@ -1311,7 +1311,7 @@ impl RaceEffects {
             return;
         }
         let snow_now = self.ground.snow_down;
-        if self.weather != SNOW || snow_now.is_nan() || snow_now <= 0.0 {
+        if omc_rules::weather::plain_weather(self.weather) != SNOW || snow_now.is_nan() || snow_now <= 0.0 {
             state.scour = None;
             state.scour_chain = ScourChain::default();
             return;
@@ -1482,7 +1482,24 @@ impl RaceEffects {
                 }
             }
         }
+        for (seq, trucks) in f.sim.effects.iter().filter(|e| e.0 > *hits_seen) {
+            newest = newest.max(*seq);
+            for (e, pose) in trucks.iter().zip(f.shown).filter_map(|(e, p)| Some((e.as_ref()?, p))) {
+                self.extension_puffs(&e.puffs, pose);
+            }
+        }
         *hits_seen = newest;
+    }
+
+    /// The puffs an imported mutator throws, given in the truck's axes (tire-effects.js `puff`).
+    fn extension_puffs(&mut self, puffs: &[omc_sim::imported_mutators::Puff], pose: &omc_render::TruckPose) {
+        let m = &pose.matrix;
+        let turned = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| m[k * 3] * v[0] + m[k * 3 + 1] * v[1] + m[k * 3 + 2] * v[2]) };
+        for p in puffs {
+            let kind = PuffKind { tone: p.color, ground: 0.0, size_ft: [p.size; 2], grow_ft: p.grow, squash: 1.0, life_s: [p.life; 2], opacity: p.opacity, rise_ft_per_s: p.rise, drag: p.drag };
+            let at = turned(p.pos);
+            self.pool.puff(&kind, std::array::from_fn(|k| pose.pos[k] + at[k]), turned(p.velocity), PuffLook::default(), &mut || self.rng.next());
+        }
     }
 }
 

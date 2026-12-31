@@ -41,6 +41,8 @@ pub fn drive_input(mut held: HeldKeys, pad: Option<PadSample>, steering: PadStee
             held.shift_down |= j.shift_down;
         }
     }
+    // The Extension Action works whatever drives.
+    held.extra |= pad.is_some_and(|p| p.extra);
     let driving = held.accelerate || held.brake || held.left || held.right;
     // A gamepad at rest leaves the driving to the keys.
     let stick = if steering == PadSteering::Digital { None } else { pad };
@@ -64,7 +66,7 @@ mod tests {
     use super::*;
 
     fn stick(x: f64, y: f64, up: bool) -> PadSample {
-        PadSample { joystick: JoystickInput { x, y, dead_zone: Some(0.12), shift_up: up, shift_down: false }, handbrake: false }
+        PadSample { joystick: JoystickInput { x, y, dead_zone: Some(0.12), shift_up: up, shift_down: false }, handbrake: false, extra: false }
     }
 
     #[test]

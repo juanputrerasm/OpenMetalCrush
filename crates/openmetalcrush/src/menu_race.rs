@@ -15,7 +15,8 @@ use omc_assets::pod_set::PodSet;
 use omc_assets::session::{session_init, InitOptions};
 use omc_assets::track::{build_track, BuildOptions};
 use omc_rules::cameras::Straight;
-use omc_rules::catalog::Catalog;
+use omc_rules::catalog::{Catalog, CatalogTrack};
+use omc_rules::extensions::mutators::{field_mutator, takes_more_trucks};
 use omc_rules::race_setup::{cpu_names, race_drivers, seat_drivers, DriversInput, Entrant, Opponents};
 use omc_rules::settings::{resolve_ai_behaviour, resolve_physics, Settings};
 use omc_rules::weather::{allowed_weathers, resolve_weather};
@@ -42,6 +43,26 @@ pub struct Built {
     pub net: Vec<omc_ui::bitmap::context::NetEntrant>,
     /// The extension mode the race plays and what it draws (`extension`, `extensionDress`), none for the track's race.
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
+    /// The imported mutators it runs, by name.
+    pub mutators: Vec<String>,
+}
+
+/// The imported mutators the player has on, for a single race alone (race.js `mutators`).
+pub fn mutators_of(vfs: &PodSet, settings: &Settings, req: &RaceRequest, physics: &str) -> Vec<omc_rules::extensions::mutators::RaceMutator> {
+    if req.net.is_some() || req.demo || req.tournament || req.drag.is_some() {
+        return Vec::new();
+    }
+    omc_assets::extension_store::race_mutators(vfs, settings, crate::product::VERSION, physics)
+}
+
+/// The most trucks a race on `track` may have (app/extensions.js `fieldSize`); without a track, on any run from a grid.
+pub fn field_size(vfs: &PodSet, settings: &Settings, truck: Option<&str>, track: Option<&CatalogTrack>) -> usize {
+    if track.is_some_and(|t| !takes_more_trucks(t)) {
+        return 8;
+    }
+    let physics = resolve_physics(settings.physics, truck, track.map(|t| t.game.as_str()));
+    let mutators = omc_assets::extension_store::race_mutators(vfs, settings, crate::product::VERSION, physics.as_str());
+    field_mutator(&mutators).map_or(8, |m| m.max_trucks)
 }
 
 fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
@@ -65,7 +86,13 @@ pub fn build_with(
     // Who races: drawn for a full grid, seated once the track says how many slots it has.
     let names = cpu_names(&settings.ai_names.iter().map(|n| Some(n.clone())).collect::<Vec<_>>());
     let opponents = if free_roam { Opponents::Files(Vec::new()) } else { Opponents::Files(req.opponents.clone()) };
-    let input = DriversInput { player_truck: &req.truck, trucks: &catalog.trucks, slots: 8, opponents, player_name, spectator: req.spectator || req.demo, names: &names };
+    // The imported mutators the player has on (Options, Extensions). Read here because one may make room for more trucks
+    // than the game's eight (`maxTrucks`).
+    let physics = resolve_physics(settings.physics, Some(&req.truck), Some(&track.game));
+    let mutators = mutators_of(vfs, settings, req, physics.as_str());
+    let room_maker = field_mutator(&mutators).filter(|_| takes_more_trucks(&track));
+    let field = room_maker.map_or(8, |m| m.max_trucks);
+    let input = DriversInput { player_truck: &req.truck, trucks: &catalog.trucks, slots: field, opponents, player_name, spectator: req.spectator || req.demo, names: &names };
     // A drag weekend's pass brings its own two, each in its lane (`params.drag`; a drag strip's grid slot is the lane).
     // A network race's drivers are the session's, this player first, each in its vehicle number's grid slot (race.js
     // `drivers` from `net.entrants`, `slot: d.vehicle - 1`).
@@ -96,12 +123,10 @@ pub fn build_with(
     // What the track is built with for the port's scenery (race.js `trackVisuals`).
     let visuals = omc_rules::visuals::track_visuals(settings, weather, track.weather_mask);
     let detail_level = extension.and_then(|e| e.detail_level).unwrap_or(settings.detail_level);
-    let opts = BuildOptions { truck_files, weather, race_type: req.mode.clone(), detail_level: detail_level as f64, tile_overlap, visuals, hd_texture_limit: settings.texture_size as usize, smooth_tiles: settings.look.as_str() != "classic", waterfalls: settings.cp4_waterfalls, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, original_backdrops: settings.original_backdrops, ..Default::default() };
+    let opts = BuildOptions { truck_files, weather, race_type: req.mode.clone(), detail_level: detail_level as f64, tile_overlap, visuals, hd_texture_limit: settings.texture_size as usize, smooth_tiles: settings.look.as_str() != "classic", waterfalls: settings.cp4_waterfalls, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(settings), ..Default::default() };
     let mut build = build_track(&home, &sit, &opts).map_err(|e| format!("{sit}: {e}"))?;
-    // Community Patch 4's 3D cockpits (worker/cockpit3d.js), where the install has them and the Options want them.
-    if settings.cockpit3d {
-        omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
-    }
+    // Community Patch 4's 3D cockpits (worker/cockpit3d.js), where a mounted archive has them.
+    omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
     if !build.problems.is_empty() {
         eprintln!("{sit}: {} missing files ({})", build.problems.len(), build.problems.iter().take(6).cloned().collect::<Vec<_>>().join(", "));
     }
@@ -113,7 +138,8 @@ pub fn build_with(
     // Where a party mode sets a truck down: the drivable surface (ground boxes, road and track meshes), not only the
     // terrain (game/spawn-ground.js).
     let sit_slots = build.sim.grid.len();
-    let spawn = extension.and_then(|_| crate::combat_layout::spawn_ground(&build));
+    let more = room_maker.filter(|_| drivers.len() > sit_slots);
+    let spawn = (extension.is_some() || more.is_some()).then(|| crate::combat_layout::spawn_ground(&build)).flatten();
     // A party mode on a track with fewer start slots than trucks gets a grid round the first (`fillGrid`), set on that
     // ground; a room fills all eight.
     if extension.is_some() {
@@ -126,14 +152,33 @@ pub fn build_with(
             build.sim.grid.push(omc_assets::sim_data::GridSlot { file: String::new(), pos: slot.pos, heading: slot.heading });
         }
     }
+    // An extension's places past those (`moreStartPlaces`).
+    let mut room_problem = None;
+    let mut trail = vec![None; build.sim.grid.len()];
+    if let (Some(m), Some(ground)) = (more, spawn.as_ref()) {
+        use omc_rules::race_setup::GridSlot;
+        let grid: Vec<GridSlot> = build.sim.grid.iter().map(|g| GridSlot { pos: g.pos, heading: g.heading, filled: false }).collect();
+        let sim = &build.sim;
+        let pro = sim.pro_race_course.as_ref().filter(|c| req.difficulty == 2 && !c.is_empty());
+        let course: Vec<_> = pro.or(sim.race_course.as_ref()).unwrap_or(&sim.course).iter().map(|s| (s.start_ft, s.end_ft)).collect();
+        let closed = track.race_type == "circuit" && !sim.course_open;
+        let world_ft = sim.world_cells.max(256) as f64 * 32.0;
+        let (all, problem) = omc_sim::imported_mutators::more_start_places(m, 0, &grid, drivers.len(), &course, closed, world_ft, &|x, z, r| ground.height_at(x, z, Some(r)));
+        room_problem = problem;
+        for (slot, spot) in all.into_iter().skip(grid.len()) {
+            trail.push(spot);
+            build.sim.grid.push(omc_assets::sim_data::GridSlot { file: String::new(), pos: slot.pos, heading: slot.heading });
+        }
+    }
     let slots = build.sim.grid.len().max(1);
     let place = if req.spectator || req.demo { 0 } else { settings.start_place };
     let seated: Vec<Entrant> = if req.drag.is_some() || req.net.is_some() { drivers.into_iter().filter(|e| e.slot < slots).collect() } else { seat_drivers(drivers, slots, random, place) };
     // Who drives each seated truck in the session (none offline).
-    let net_seated: Vec<omc_ui::bitmap::context::NetEntrant> = seated.iter().filter_map(|e| net_entrants.iter().find(|n| (n.vehicle as usize).saturating_sub(1) == e.slot).cloned()).collect();
+    // A drag weekend's pass has them in the order of its own entrants, each in its lane.
+    let in_lane = |e: &Entrant| req.drag.as_ref().and_then(|p| p.entrants.iter().position(|x| x.slot == e.slot)).and_then(|i| req.net.as_ref()?.entrants.get(i).cloned());
+    let net_seated: Vec<omc_ui::bitmap::context::NetEntrant> = seated.iter().filter_map(|e| if req.drag.is_some() { in_lane(e) } else { net_entrants.iter().find(|n| (n.vehicle as usize).saturating_sub(1) == e.slot).cloned() }).collect();
     // The session init makes one truck per grid slot; each slot's vehicle is the driver seated there.
     let slot_files: Vec<String> = (0..slots).map(|s| seated.iter().find(|e| e.slot == s).map_or_else(|| fallback.clone(), |e| e.file.clone())).collect();
-    let physics = resolve_physics(settings.physics, Some(&req.truck), Some(&track.game));
     let rules = physics.as_str().to_string();
     let mode = if free_roam { "freeroam".to_string() } else { req.mode.clone() };
     let o = InitOptions {
@@ -145,7 +190,11 @@ pub fn build_with(
         ai_behaviour: resolve_ai_behaviour(settings.ai_behaviour, physics).as_str().to_string(),
         autopilot: false,
         opponent_fps: settings.opponent_fps as f64,
-        ai_speed: req.ai_speed.unwrap_or(settings.ai_speed as f64),
+        // A tournament's or drag weekend's own value, the room's (its rules are over `settings`), else this track's.
+        ai_speed: req.ai_speed.unwrap_or_else(|| {
+            let room = req.net.as_ref().is_some_and(|n| n.rules.is_some());
+            f64::from(if room { settings.ai_speed } else { settings.track_ai_speed(&track.race_type, track.key()) })
+        }),
         cpr_skill: settings.cpr_skill.as_str().to_string(),
     };
     let mut init = session_init(&build, &rules, req.difficulty as i32, &o)?;
@@ -169,6 +218,7 @@ pub fn build_with(
     let player_slot = by_slot.iter().position(|e| e.player);
     let garage_setup = req.setup.as_ref().and_then(|g| serde_json::to_value(g).ok()).and_then(|v| serde_json::from_value::<omc_sim::init::TruckSetupInit>(v).ok());
     for (i, t) in init.trucks.iter_mut().enumerate() {
+        t.start.trail = by_slot.get(i).and_then(|e| trail.get(e.slot).copied().flatten());
         t.autopilot = Some(i) != player_slot;
         // A network race: another machine's truck is driven by its updates (worker/sim-worker.js `applyRemote`), and
         // another machine's computer truck is one a CP4 room lets this client drive when its packets stop coming.
@@ -221,7 +271,7 @@ pub fn build_with(
     if let Some(n) = &req.net {
         let rooms = n.rooms && n.policy != "cp4";
         let authority = (ext_race.is_some() && rooms).then(|| if n.host { "owner" } else { "follower" }.to_string());
-        init.net = Some(omc_sim::init::NetInit { policy: Some(n.policy.clone()), authority });
+        init.net = Some(omc_sim::init::NetInit { policy: Some(n.policy.clone()), authority, pass: n.pass });
     }
     // Wheels damage (Options, Game; loader.js `looseWheelsFor`): the mutator's payload. Online, the room's rule (its
     // owner's settings), and only in a room: the classic game's packets (and a CP4 room's) cannot carry wheels.
@@ -239,6 +289,13 @@ pub fn build_with(
         None => omc_rules::extensions::loose_wheels_for(settings, extension, physics.as_str(), false),
     };
     init.loose_wheels = omc_sim::init::LooseWheels(loose.map(|repair_s| serde_json::json!({ "mode": "loose-wheels", "repairS": repair_s })));
+    init.mutators = mutators;
+    for m in &mut init.mutators {
+        m.settings_by_truck(by_slot.iter().map(|e| e.file.as_str()));
+    }
+    init.mutator_seed = (random() * u32::MAX as f64) as u32;
+    let mutators: Vec<String> = init.mutators.iter().map(|m| m.name.clone()).collect();
+    let extension_sounds: Vec<String> = init.mutators.iter().flat_map(|m| m.sounds.iter().map(|s| omc_sim::imported_mutators::sound_name(&m.id, s))).collect();
     // The settings the session takes (Options: driving, steering, Full Autopilot; `race_settings`).
     crate::race_settings::apply_to_init(&mut init, settings, req.demo, player_slot);
     // A mode's trucks at another size (Tiny trucks; race.js `truckScale`).
@@ -255,9 +312,14 @@ pub fn build_with(
     let hud_course = crate::race_hud::map_course(&build.sim.course, init.course.as_deref());
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
     let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    if let Some(problem) = room_problem {
+        session.tell_of_mutators(problem);
+    }
     // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
     // `surfaceModelsFromBuild`; CP4 beta 0.54 hotfix 4).
-    let surface_boxes = session.surface_box_sources().to_vec();
+    // The flat boxes that make loops are in the same list, told apart by having no model (CP4 beta 0.56).
+    let surface_boxes = [session.surface_box_sources(), session.loop_box_sources()].concat();
+    let loop_plates = std::sync::Arc::new(omc_assets::surface_models::loop_plates_from_build(&build.sim.boxes, &surface_boxes));
     let surface_models = omc_assets::surface_models::surface_models_from_build(&build.sim.boxes, &build.sim.collision_soups, &surface_boxes, session.world.world_ft)
         .map(std::sync::Arc::new);
     lap(&mut times, "session", &mut clock);
@@ -281,9 +343,10 @@ pub fn build_with(
         adapted.scene.shadow_shells.clear();
     }
     // Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
-    let crushed = settings.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
+    let crushed = crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft, settings.realistic_crush);
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
+    crate::track_scene::prop_snow(&build.render, &mut adapted.scene);
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
     adapted.scene.weather = crate::weather_art::weather_art(vfs, &build.render, look == Look::Enhanced);
     // The land in "Reflective water" takes each cell's colour from the texture it wears (omc-render water_land.rs).
@@ -304,7 +367,7 @@ pub fn build_with(
     // MTM2's truck reflections in the race's weather (Options, Advanced; render/truck-reflection.js).
     adapted.scene.truck_env = crate::track_scene::truck_env(vfs, weather);
     // 4x4 Evolution's grass by the Evo grass slider and AI life's birds by Options' "Evo AI life".
-    let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, omc_rules::options_lists::grass_level(settings), settings.evo_life, look == Look::Enhanced);
+    let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft, &build.render.objects), &mut adapted.scene, omc_rules::options_lists::grass_level(settings), settings.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
     let ground = crate::race_ground::RaceGround::from_build(&build.render, &build.sim).map(std::sync::Arc::new);
     let seats: Vec<_> = crate::race_ground::seats(&build.render, &build.sim).into_iter().map(|s| s.scaled(truck_scale)).collect();
@@ -317,8 +380,8 @@ pub fn build_with(
     // Circuit nor a Rally), on the surface models as CP4 beta 0.54 hotfix 4 lays it, else on the drawn ground
     // (`createLineHeights(ground, surfaceSight)`).
     let sight = surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
-    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn));
-    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &line_straights, &mut |x, z, c| heights.height(x, z, c)));
+    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn)).on_boxes(crate::track_scene::line_ground(&build.sim));
+    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &line_straights, &mut |x, z, c, d| heights.sample(x, z, c, d)));
     if req.mode == "drag" {
         // On the drawn ground (race.js `createDragBeams(..., ground)`).
         adapted.scene.drag_beams = crate::track_scene::drag_beams_mesh(&build.sim.checkpoints, &ground_at);
@@ -328,7 +391,8 @@ pub fn build_with(
     let names: Vec<String> = by_slot.iter().take(slot_models.len()).map(|e| e.name.clone()).collect();
     let entrants: Vec<(String, String)> = by_slot.iter().take(slot_models.len()).map(|e| (e.file.clone(), e.name.clone())).collect();
     let world_ft = session.world.world_ft;
-    let sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
+    let mut sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
+    sound.extension_sounds = extension_sounds;
     let effects = crate::race_effects::prepare(vfs, &build, true);
     let replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| track.name.clone());
@@ -368,19 +432,20 @@ pub fn build_with(
         effects,
         sky_source: build.render.sky_source.clone(),
         evo,
-        collision_boxes: crate::track_scene::collision_boxes(&build.sim),
+        collision_boxes: crate::track_scene::collision_overlay_boxes(&build.sim, &build.render),
         sight_boxes: crate::name_sight::sight_boxes(&build.sim),
         mode_dress: None,
         notices: crate::load::truck_notices(&build.render.trucks),
         track_notices: crate::load::track_notices(&build),
         surface_boxes,
         surface_models,
+        loop_plates,
         blimp,
     };
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode }))
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators }))
 }
 
 #[cfg(test)]
@@ -436,5 +501,66 @@ mod tests {
         let mut slots: Vec<usize> = built.entrants.iter().map(|e| e.slot).collect();
         slots.sort();
         assert_eq!(slots, (0..built.entrants.len()).collect::<Vec<_>>());
+    }
+
+    /// 32 trucks from the menus with the 32 Trucks extension mounted, each on a place of its own and driving.
+    #[test]
+    fn a_field_of_32_in_a_circuit() {
+        a_field_of_32("TPARK.SIT", "circuit", "");
+    }
+
+    #[test]
+    fn a_field_of_32_in_a_summit_rumble() {
+        a_field_of_32("SUMMIT1.SIT", "summit", "");
+    }
+
+    #[test]
+    #[ignore = "slow; as the circuit"]
+    fn a_field_of_32_in_deathmatch() {
+        a_field_of_32("TPARK.SIT", "circuit", "deathmatch");
+    }
+
+    #[test]
+    #[ignore = "slow; as the circuit"]
+    fn a_field_of_32_in_race_and_rumble() {
+        a_field_of_32("TPARK.SIT", "circuit", "race-rumble");
+    }
+
+    fn a_field_of_32(track: &str, mode: &str, game_mode: &str) {
+        let root = std::env::var_os("OPENMTM2_GAMES").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("games"));
+        let Ok(install) = omc_assets::install::mount_install(&root.join("mtm2")) else { return };
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omc-assets/tests/fixtures/TRUCKS32.POD");
+        let mut mounts: Vec<omc_assets::pod_set::Mount> = install.pods.all_mounts().filter_map(|m| omc_assets::install::mount_file_as(&root.join("mtm2").join(&m.name), &m.name, "MTM2").ok()).collect();
+        mounts.push(omc_assets::install::mount_file_as(&sample, "TRUCKS32.POD", "MTM2").unwrap());
+        let pods = PodSet::new(mounts);
+        let catalog = omc_assets::catalog::build_catalog(&pods);
+        let settings = Settings::default();
+        let own: Vec<String> = catalog.trucks.iter().filter(|t| !t.hidden && t.file != "BIGFOOT.TRK" && t.is_mtm()).map(|t| t.file.clone()).collect();
+        let Some(t) = catalog.track(track) else { return };
+        assert_eq!(field_size(&pods, &settings, Some("BIGFOOT.TRK"), Some(t)), 32);
+        let req = RaceRequest {
+            track: track.into(), mode: mode.into(), laps: 2, difficulty: 1, opponents: (0..31).map(|i| own[i % own.len()].clone()).collect(), weather: Some(0), free_roam: false,
+            truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false, ai_speed: None, drag: None, net: None, game_mode: game_mode.into(),
+        };
+        let mut s = 7u64;
+        let mut random = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut race, _, built) = build_with(&pods, &catalog, &settings, "Sam", &req, &mut random, None).unwrap();
+        assert_eq!((built.entrants.len(), race.session.trucks.len()), (32, 32), "{track} {game_mode}");
+        let at: Vec<[f64; 3]> = race.session.trucks.iter().map(|t| t.state.pos).collect();
+        let closest = (0..32).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| (at[i][0] - at[j][0]).hypot(at[i][2] - at[j][2])).fold(f64::MAX, f64::min);
+        let began = Instant::now();
+        let mut input = omc_sim::session::StepInput::default();
+        for i in 1..=300 {
+            race.session.advance(f64::from(i) / 30.0, &mut input, None);
+        }
+        let moved = race.session.trucks.iter().zip(&at).filter(|(t, a)| (t.state.pos[0] - a[0]).hypot(t.state.pos[2] - a[2]) > 20.0).count();
+        println!("{track} {game_mode}: closest {closest:.1} ft, {moved} moved, {:.2} ms a frame, {:?}", began.elapsed().as_secs_f64() * 1e3 / 300.0, race.session.take_extension_messages());
+        assert!(closest > 9.0 && moved > 20, "{closest} {moved}");
+        assert!(race.session.trucks.iter().all(|t| t.state.pos.iter().all(|v| v.is_finite())));
     }
 }

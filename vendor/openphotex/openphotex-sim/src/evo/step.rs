@@ -18,7 +18,7 @@ use crate::mtm2::constants::{gear, G, MPH_10};
 use crate::mtm2::math::{euler_to_matrix, hypot3, max, min, to_body, to_world, wrap_pi};
 use crate::mtm2::truck::contacts::{solve_hull_contacts, ContactResult, HullFriction};
 use crate::mtm2::truck::dynamics::{
-    hold_rule, integrate_orientation, lateral_coefficient, probe_contacts, tire_frame, tire_geometry, StepContext,
+    hold_rule, integrate_orientation, lateral_coefficient, probe_contacts, run_driveline, tire_frame, tire_geometry, StepContext,
     TireFrame,
 };
 use crate::mtm2::truck::recovery::{helicopter_step, update_stuck};
@@ -157,18 +157,21 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
         for i in 0..4 {
             tire_geometry(b, &p.base, i);
         }
-        // Grip setup, effective final ratio, gearbox (§3).
-        if s.evo.handbrake {
+        // Grip setup, effective final ratio, gearbox (§3). A host's own driveline (mtm2/truck/driveline_hook.rs), when
+        // given, is instead of the gearbox and all of §5.2 to §6.
+        if s.evo.handbrake && ctx.driveline.is_none() {
             b.controls.brake_rear = 1.0;
         }
     }
-    let cf = evo_tire_cf(s, p);
+    let cf = if ctx.driveline.is_some() { spec.tire_cf.map(|v| v * p.evo.tire_cf_modifier) } else { evo_tire_cf(s, p) };
     let (b, e) = (&mut s.base, &mut s.evo);
     let m = b.matrix;
     e.final_ratio = spec.final_drive * spec.axle_ratio * if e.transfer == 2 { spec.xfr_low_ratio } else { 1.0 };
     let fr = e.final_ratio;
     let r = p.base.tire_radius_ft;
-    step_evo_gearbox(&mut b.controls, spec, b.rpm, b.bvel[2], fr, r, p.base.auto_shift);
+    if ctx.driveline.is_none() {
+        step_evo_gearbox(&mut b.controls, spec, b.rpm, b.bvel[2], fr, r, p.base.auto_shift);
+    }
     let c = b.controls;
 
     // Gravity (§4): Evo 2 pulls a vehicle with every tire off the ground at 1.75 g.
@@ -198,7 +201,8 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
         let t = &mut b.tires[i];
         t.load = p.base.spring[axle_idx] * t.compression;
         if t.on_ground {
-            let n_load = t.load * (t.normal[0] * m[1] + t.normal[1] * m[4] + t.normal[2] * m[7]);
+            let carried = if ctx.driveline.is_some() { max(0.0, t.load - p.base.damper[axle_idx] * t.extension_rate) } else { t.load };
+            let n_load = carried * (t.normal[0] * m[1] + t.normal[1] * m[4] + t.normal[2] * m[7]);
             let w = to_world(&m, t.hub[0], t.hub[1], t.hub[2]);
             t.surface = ctx.ground.surface(pos[0] + w[0], pos[1] + w[1] + 100.0, pos[2] + w[2]);
             let ty = surface_type(t.surface);
@@ -214,14 +218,24 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
     }
 
     // The driveline (§5.3, §6): centre split, then each tire, each axle's differential after its tires.
-    evo_centre_split(spec, &mut e.split_offset, &mut e.split, &e.slip);
+    if ctx.driveline.is_none() {
+        evo_centre_split(spec, &mut e.split_offset, &mut e.split, &e.slip);
+    }
     let ratio = evo_gear_ratio(spec, c.gear);
     let inertia = evo_drive_inertia(spec, c.gear, fr);
     let mut frames: [Option<TireFrame>; 4] = [None; 4];
     let mut ground_f = [[0.0f64; 3]; 4];
     let total_grip = b.tires.iter().fold(0.0, |a, t| a + t.grip);
     let rpm_per_spin = (60.0 * ratio * fr) / TWO_PI;
-    for i in 0..4 {
+    let own = ctx.driveline.map(|h| run_driveline(h, b, &p.base, ctx.ground, &force, mass, w_lb, speed, dt, &mut ground_f, e.transfer));
+    if let Some(own) = &own {
+        e.transfer = own.transfer;
+        // The game's own driveline begins afresh if it is given the vehicle back.
+        e.slip = [0.0; 4];
+        e.torque = 0.0;
+        e.neutral_rpm = 0.0;
+    }
+    for i in if own.is_some() { 0..0 } else { 0..4 } {
         let front = i < 2;
         let axle_idx = if front { 0 } else { 1 };
         let brake = if front { c.brake_front } else { c.brake_rear };
@@ -350,7 +364,8 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
     for i in 0..4 {
         let t = &mut b.tires[i];
         let [fx, _, fz] = ground_f[i];
-        let fb = [t.roll_g.cos() * fx, t.roll_g.sin() * fx + t.pitch_g.sin() * fz, t.pitch_g.cos() * fz];
+        let up = t.roll_g.sin() * fx + t.pitch_g.sin() * fz;
+        let fb = [t.roll_g.cos() * fx, if own.is_some() { -up } else { up }, t.pitch_g.cos() * fz];
         let n = t.normal;
         let lw = to_world(&m, 0.0, t.load * n[1], 0.0);
         let s1 = dot(&n, &lw);
@@ -377,7 +392,7 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
     let [rot_damp, yaw_damp] = trick_damping(trick.as_ref(), airborne);
     let mut moment = [
         cmq * q_pitch * a[1] * l * qbar * rot_damp,
-        spec.cnr * r_yaw * a[0] * l * qbar * yaw_damp,
+        spec.cnr * r_yaw * a[0] * l * if own.is_some() { speed * speed * 0.0011885 } else { qbar } * yaw_damp,
         clp * p_roll * a[0] * l * qbar * rot_damp,
     ];
 
@@ -414,6 +429,9 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
         moment[1] += fx * (hz - cg[2]) - fz * (hx - cg[0]);
         moment[2] += fy * (hx - cg[0]) - fx * (travel - cg[1]);
     }
+    if let Some(own) = &own {
+        moment[0] += own.pitch_moment;
+    }
     moment[0] += b.impulse_moment / dt;
     b.impulse_moment = 0.0;
     moment[0] += trick_pitch_moment(trick.as_ref(), airborne, c.throttle, c.brake_front, c.brake_rear, p.base.inertia[1]);
@@ -438,7 +456,8 @@ pub fn step_evo_truck(s: &mut EvoTruckState, p: &EvoTruckParams, ctx: &StepConte
     let mut ivel = to_world(&m, b.bvel[0], b.bvel[1], b.bvel[2]);
     let iv = hypot3(ivel[0], ivel[1], ivel[2]);
     b.prev_pos = b.pos;
-    let at_rest = iv < 0.1 || (iv < 0.5 && contacts.count >= 3);
+    let driving = own.as_ref().is_some_and(|o| o.driving);
+    let at_rest = !driving && (iv < 0.1 || (iv < 0.5 && contacts.count >= 3));
     if at_rest {
         b.bvel = [0.0; 3];
         b.rates = [0.0; 3];

@@ -259,6 +259,10 @@ pub struct BinModel {
     /// ANIMATED_BIN: how long one frame lasts, in seconds (the header's fourth word, 16.16), or `None`. The game
     /// runs the frames in a loop on its frame clock and joins them with a Catmull-Rom spline (MONSTER.EXE 0x431960).
     pub frame_seconds: Option<f64>,
+    /// The MPHY record at the end of the file (Community Patch 4 beta 0.56), or `None`.
+    pub physics: Option<BinPhysics>,
+    /// The MCRU record at the end of the file, before any MPHY (Community Patch 4 beta 0.56), or `None`.
+    pub crush: Option<BinCrush>,
     /// Whether the walk stopped before MRGL_EOL, and why.
     pub incomplete: bool,
     pub stop_reason: Option<String>,
@@ -283,6 +287,8 @@ pub fn parse_bin(bytes: &[u8]) -> Result<BinModel, String> {
         materials2: Vec::new(),
         frame_names: Vec::new(),
         frame_seconds: None,
+        physics: None,
+        crush: None,
         incomplete: false,
         stop_reason: None,
         warnings: Vec::new(),
@@ -310,7 +316,94 @@ pub fn parse_bin(bytes: &[u8]) -> Result<BinModel, String> {
     }
     model.magnify = Some(r.int()?);
     walk(&mut r, &mut model)?;
+    model.physics = read_physics(bytes);
+    model.crush = read_crush(bytes);
     Ok(model)
+}
+
+/// How a pushed prop of this model moves (docs/BIN.md, "MPHY"). `center_ft`: its centre of gravity in feet from the
+/// model's origin (x, y up, z); `spin`: the factor on its inertias, 0.25 to 4.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinPhysics {
+    pub center_ft: Option<[f64; 3]>,
+    pub spin: Option<f64>,
+}
+
+const TAG_MPHY: i32 = 0x5948_504d;
+const MPHY_MIN_BYTES: usize = 32;
+
+fn word_at(bytes: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// The bytes of the file's MPHY record, 0 without a sound one.
+fn physics_size(bytes: &[u8]) -> usize {
+    let (end, word) = (bytes.len(), |at: usize| word_at(bytes, at));
+    if end < MPHY_MIN_BYTES + 4 || word(end - 4) != TAG_MPHY {
+        return 0;
+    }
+    let size = usize::try_from(word(end - 8)).unwrap_or(0);
+    if size < MPHY_MIN_BYTES || size % 4 != 0 || size > end - 4 {
+        return 0;
+    }
+    if word(end - size - 4) == 0 && word(end - size) > 0 { size } else { 0 }
+}
+
+/// The MPHY record: the last thing in the file, found from its end. Before the tag is the record's size in bytes (the
+/// tag's and its own words in it), and before the record a zero word, MRGL_EOL where nothing else was appended.
+fn read_physics(bytes: &[u8]) -> Option<BinPhysics> {
+    let size = physics_size(bytes);
+    if size == 0 {
+        return None;
+    }
+    let (at, word) = (bytes.len() - size, |at: usize| word_at(bytes, at));
+    let flags = word(at + 4);
+    let feet = |i: usize| f64::from(word(at + i * 4)) / 256.0;
+    Some(BinPhysics {
+        center_ft: (flags & 1 != 0).then(|| [feet(2), feet(3), feet(4)]),
+        spin: (flags & 2 != 0).then(|| (f64::from(word(at + 20)) / 65536.0).clamp(0.25, 4.0)),
+    })
+}
+
+/// A vehicle's crushed shape (docs/BIN.md, "MCRU"), in the model's own raw vertex words: where each of its `vertices`
+/// is once the vehicle is flattened, three words each in the same order, and how high the flattened vehicle's hard part
+/// stands (`sink`, a y word).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct BinCrush {
+    pub sink: i32,
+    pub vertices: Vec<i32>,
+}
+
+const TAG_MCRU: i32 = 0x5552_434d;
+/// The record's words before its vertices and after them, in bytes, and a vertex's: x, y, z and a word nothing reads.
+const MCRU_HEAD: usize = 32;
+const MCRU_TAIL: usize = 12;
+const MCRU_VERTEX: usize = 16;
+
+/// The MCRU record: the last thing in the file but for an MPHY record. It ends with its size in bytes (from its first
+/// word to its last), its tag and a zero word, and a zero word stands before it. It counts only with a plain model of
+/// as many vertices as it has.
+fn read_crush(bytes: &[u8]) -> Option<BinCrush> {
+    let (end, word) = (bytes.len() - physics_size(bytes), |at: usize| word_at(bytes, at));
+    if end < MCRU_HEAD + MCRU_TAIL + 4 || word(end - 4) != 0 || word(end - 8) != TAG_MCRU {
+        return None;
+    }
+    let size = usize::try_from(word(end - 12)).ok()?;
+    if size % 4 != 0 || size < MCRU_HEAD + MCRU_TAIL || size > end - 4 {
+        return None;
+    }
+    let at = end - size;
+    let count = usize::try_from(word(at + 28)).ok()?;
+    if word(at - 4) != 0 || word(at) <= 0 || count < 3 || count * MCRU_VERTEX + MCRU_HEAD + MCRU_TAIL > size {
+        return None;
+    }
+    // The model as the game takes it: MRGL_MAGNIFY, then the vertex list, all of it before the record.
+    if word(0) != M::MAGNIFY || word(4) <= 0 || word(8) != 2 || word(16) != count as i32 || count * 12 + 20 >= at {
+        return None;
+    }
+    let vertices = (0..count * 3).map(|k| word(at + MCRU_HEAD + k / 3 * MCRU_VERTEX + k % 3 * 4)).collect();
+    Some(BinCrush { sink: word(at + 8), vertices })
 }
 
 /// An ANIMATED_BIN is a keyframe CONTROL file: it names the frame models, each a separate .BIN in the archive, and
@@ -804,5 +897,53 @@ impl Reader<'_> {
         let value = fixed_string(self.bytes, self.position, width);
         self.position += width;
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bin(tail: &[i32]) -> Vec<u8> {
+        // MAGNIFY, an empty vertex list, EOL, then what is appended.
+        [20, 65536, 2, 0, 0, 0].iter().chain(tail).flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn the_mphy_record() {
+        let record = |flags, spin| [1, flags, 256, -512, 128, spin, 32, TAG_MPHY];
+        let read = |tail: &[i32]| parse_bin(&bin(tail)).unwrap().physics;
+        let at = Some([1.0, -2.0, 0.5]);
+        assert_eq!(read(&record(3, 131072)), Some(BinPhysics { center_ft: at, spin: Some(2.0) }));
+        assert_eq!(read(&record(2, 65536 * 9)), Some(BinPhysics { center_ft: None, spin: Some(4.0) }));
+        assert_eq!(read(&record(1, 131072)), Some(BinPhysics { center_ft: at, spin: None }));
+        assert_eq!(read(&[]), None);
+        let mut wrong = record(3, 65536);
+        wrong[6] = 30;
+        assert_eq!(read(&wrong), None);
+        let mut after = vec![5];
+        after.extend(record(3, 65536));
+        assert_eq!(read(&after), None);
+    }
+
+    #[test]
+    fn the_mcru_record() {
+        let model = |tail: &[i32]| -> Vec<u8> {
+            [20, 65536, 2, 0, 3, 0, 0, 0, 512, 0, 0, 0, 1024, 0, 0].iter().chain(tail).flat_map(|w| w.to_le_bytes()).collect()
+        };
+        let record = |version, count, size, end| {
+            vec![version, 0, 256, 0, 0, 0, 0, count, 1, 2, 3, 99, 512, 0, 4, 99, 0, 300, 5, 99, size, TAG_MCRU, end]
+        };
+        let read = |tail: &[i32]| parse_bin(&model(tail)).unwrap().crush;
+        let crush = Some(BinCrush { sink: 256, vertices: vec![1, 2, 3, 512, 0, 4, 0, 300, 5] });
+        assert_eq!(read(&record(1, 3, 92, 0)), crush);
+        let mut both = record(1, 3, 92, 0);
+        both.extend([1, 2, 0, 0, 0, 65536, 32, TAG_MPHY]);
+        assert_eq!(read(&both), crush);
+        assert_eq!(parse_bin(&model(&both)).unwrap().physics.unwrap().spin, Some(1.0));
+        assert_eq!(read(&[]), None);
+        for wrong in [record(0, 3, 92, 0), record(1, 4, 92, 0), record(1, 2, 92, 0), record(1, 3, 88, 0), record(1, 3, 4000, 0), record(1, 3, 92, 7)] {
+            assert_eq!(read(&wrong), None);
+        }
     }
 }

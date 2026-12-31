@@ -22,7 +22,7 @@ fn cp4_race() -> Option<Session> {
     }
     init.trucks[1].remote = true;
     init.extension = None;
-    init.net = Some(NetInit { policy: Some("cp4".into()), authority: None });
+    init.net = Some(NetInit { policy: Some("cp4".into()), authority: None, pass: false });
     if let Some(r) = init.race.as_mut() {
         r.laps = Some(3.0);
         r.mode = Some("circuit".into());
@@ -61,4 +61,36 @@ fn cp4_progress_goes_at_each_pass_with_the_total_before_the_lap_it_closed_then_a
     assert_eq!(tick(&mut session), None, "once");
     session.race.as_mut().unwrap().trucks[0].pass_count = 7;
     assert_eq!(tick(&mut session), Some(vec![p(7, 40.5)]));
+}
+
+// "a weekend's pass: the rival's lane is judged by their machine, and a rival who leaves is out"
+#[test]
+fn in_a_weekend_pass_a_rival_who_leaves_is_out() {
+    use omc_sim::session::{Command, CommandResult};
+    let make = || {
+        let mut init = common::session_init(&common::load("TPARK-omtm2"));
+        let trucks = std::mem::take(&mut init.trucks);
+        init.trucks = [0, 4].iter().filter_map(|&k| trucks.get(k).cloned()).collect();
+        for (i, t) in init.trucks.iter_mut().enumerate() {
+            t.autopilot = false;
+            t.lane = Some(1 - i);
+        }
+        init.trucks[1].remote = true;
+        init.extension = None;
+        init.net = Some(NetInit { policy: Some("smooth".into()), authority: None, pass: true });
+        let r = init.race.as_mut().unwrap();
+        r.laps = Some(1.0);
+        r.mode = Some("drag".into());
+        Session::new(init).expect("a session")
+    };
+    if !common::cases().iter().any(|c| c == "TPARK-omtm2") {
+        return;
+    }
+    let mut s = make();
+    let lanes: Vec<bool> = s.drag.as_ref().expect("a drag race").lanes.iter().map(|l| l.remote).collect();
+    assert_eq!(lanes, [true, false], "the rival's lane is their machine's to judge");
+    assert!(matches!(s.command(Command::Progress { truck: 1, segments: 2.0, total: 0.0 }), CommandResult::Bool(true)));
+    assert!(matches!(s.command(Command::HandOver(1)), CommandResult::Bool(true)));
+    s.advance(0.2, &mut StepInput::default(), Some(5.1));
+    assert_eq!(s.race_view().unwrap().trucks[1].dq.map(|d| d.name()), Some("timeout"));
 }

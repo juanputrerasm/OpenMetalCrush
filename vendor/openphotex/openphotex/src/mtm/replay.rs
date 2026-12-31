@@ -260,7 +260,8 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
     i += 1;
     let mut vehicles = Vec::new();
     let mut v = 0.0;
-    while v < vehicle_count {
+    // Both lists end with the file, whatever a damaged one counts.
+    while v < vehicle_count && i < lines.len() {
         vehicles.push(MtmReplayVehicle {
             truck: at(i).unwrap_or("").to_string(),
             driver: at(i + 1).unwrap_or("").to_string(),
@@ -282,7 +283,7 @@ pub fn parse_mtm_replay_text(text: &str) -> Option<MtmReplay> {
     i += 1;
     let mut objects = Vec::new();
     let mut o = 0.0;
-    while o < object_count {
+    while o < object_count && i < lines.len() {
         let n = numbers(at(i));
         i += 1;
         objects.push([get(&n, 0), get(&n, 1), get(&n, 2), get(&n, 3), get(&n, 4), get(&n, 5)]);

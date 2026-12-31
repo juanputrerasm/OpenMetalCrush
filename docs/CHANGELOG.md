@@ -1,5 +1,178 @@
 # Changelog
 
+## v0.9.0
+
+- **Extension Manager** (Options, Extensions), as in OpenMTM2: every extension in one list by name,
+  and beside it the chosen one's category, version, author and the game versions it works in, its settings, and a button
+  to disable or enable it. The ten built-in modes can be switched
+  off, which takes them out of the Races screen's Mode list (`omc-ui` `extension_manager.rs`).
+- **A mode's laps, minutes or goals are set on the Races screen alone**, no longer in Options too.
+- **"Names over the trucks" is no longer an option of Combat and Deathmatch.** Both start with the drivers' names on, as
+  the other modes do, and the Names key (N) changes it in the race.
+- **Extensions can be imported from a POD**, exported, switched off and removed. The same file works in OpenMTM2; the
+  format is on the OpenMTM2 Project site (`proposals/extension-format.md`). This version runs mutators that change how
+  wheels drive and brake, in single races only. Imported modes and online rooms are still to come. Races with a mutator
+  on give no Hall of Fame entry, Time Attack record or ghost.
+- **MTM Drivetrain**, PR #45 by och-dx as an extension, is the first: a handbrake and seven wheelspin choices.
+- **32 Trucks**, a new extension: races of up to 32 trucks, wherever eight can race. The others line up behind the first
+  eight along the road. Not on drag strips, in Parallel races or online. Pick them in Computer Opponents, or press Fill:
+  up to 31 against your own truck, or 32 with Spectator mode ticked.
+- **Simulation Drivetrain**, a new extension from OpenMetalCrush PR #58 by och-dx: the engine, torque converter, gearbox,
+  differentials and brakes of a real monster truck, for the player's truck. Its diesel, supercharger and nitrous have their
+  sounds, the exhaust can smoke and burn, and trucks crash by their weights. A 4x4 Evolution truck under its own physics
+  is driven by its own engine, gears and differentials. A readout shows the torque and speed of each wheel. It is not part
+  of the game itself.
+- **Extensions can do more**: replace a truck's whole drivetrain, change its weight, springs and gears, make room for more
+  trucks, and read a new key, Extension Action (E; Options, Keys). They can also have sounds of their own, throw smoke and
+  fire, draw on the race screen, decide what happens when two trucks crash, and keep settings for each truck ("Settings for" on the extension's
+  page).
+- **Type filter in Computer Opponents**, as in Driver Check-in.
+- **Time & Weather**, as in Community Patch 4 beta 0.56: "Custom..." at the end of the list picks the weather and the time
+  of day apart, such as rain at night. It works in online rooms too.
+- **The pit stop (X) takes as long as "Wheels back on after"** (Options, Game), or 2 seconds when that is never.
+- **Trees of 4x4 Evolution tracks are solid, and lean when a truck pushes them.** They were not solid at all. As in
+  4x4 Evolution 2, the trunk stops the truck and the tree leans up to 10 degrees while it is pushed, less the thicker it is.
+- **A fly-by has the loading bar.** The menu no longer freezes while its track is built.
+- **About** names the project, then OpenMetalCrush with its version and build, in bold on the menu's own background.
+- OpenPhotex 1.7.10.
+- OpenPhotex: an optional wheel hook in the MTM truck step (`wheel_hook.rs`).
+- **Races screen redone on the modern menus.** A tab for each game with tracks (MTM2 with MTM1's, EVO with both
+  Evolutions, CPR, TV/F3, HB), no header row, and more room for the names. The track's picture has the games' own shape
+  and fills its frame, with "Circuit (MTM2, SI2)", its POD and its location in the corner. Clicking it opens
+  everything known of the track, its `.TXV` included. Mode, laps, weather and Computer Opponents are larger, in one row
+  under it. "Selected" is gone. (`omc-ui` `races.rs`)
+  The game tabs are drawn as folder tabs on one box with the filter and the list, and the labels are Arial, as
+  Driver Check-in's.
+- **Driver Check-in says which truck format a truck is**: MTM2 (Classic), MTM2 (2.1) or MTM2 (2.2).
+- **The game no longer looks at MONSTER.EXE.** What is mounted decides: the classic menus are offered when their
+  pictures are there (the trial, the full game and its official patches), the 3D cockpit when Community Patch 4's or
+  the free pack's default cockpit is. Only the start-up files, sounds and trucks are required, found by their files and
+  not by archive names. The installed version is no longer shown. (`omc-rules` `mounts.rs` `GameFeatures`)
+- **PODs can be dragged to a new place in the POD manager.** Up and Down stay. (`omc-ui` `pod_manager.rs`)
+- **TXV6 sky and fog settings** (Options, Advanced, OMTM2): Track sky colors, Track sky image and Track fog, each on by
+  default, switch a version 6 track's own sky and haze on or off (`txvSky`, `txvSkyImage`, `txvFog`). They apply from
+  the next race. The track's light tint has no switch.
+- **Options tidied up:**
+  - "3D cockpit" and "Cockpit shadows" are gone from Advanced, CP4. The cockpit is the one the mounted archives hold, 2D or
+    3D, and a 3D one always has its shadows. A choice stored as off no longer counts.
+  - "Skip hidden scenery" is gone from Advanced, OMTM2: hidden scenery is never drawn.
+  - Course map, Checkpoints on the map, Map line thickness and Map transparency have their own section, "Minimap", in
+    Advanced, OMTM2. "Race rule walls" moved from MTM1 to CP4.
+  - Renamed: "MTM2 Classic water reflections", "MTM2 Classic truck reflections", "Default Circuit laps", "Default Rally
+    laps", "Default Summit rumble minutes" and "CPR user skill level".
+  - "Combine roof lights" is an ordinary row below "Roof light intensity", and the Keys pages' headings have the size of
+    every other section's.
+- **A track's sky picture is drawn at any size.** Only square ones were, so most were left out without a word. One at
+  least 6 times as wide as high goes once round the horizon; any other covers a quarter, four times round. Without sky
+  colours it lies over the level's own sky.
+- **Realistic sky draws a version 6 track's sky colours and picture**, which it left out. The picture stands in front of
+  the clouds and the sun ([SKY.md](SKY.md)).
+- **Ground models no longer look wet with PBR.** Their `.SRF` surface was lost, so dirt was drawn as concrete, and the
+  model's shiny flag lacquered it. That flag now counts on a track only with a normal map or a material record.
+- **A message or the question whether to quit takes every click and key.** The Races, Tournament and drag weekend
+  screens still took them underneath, so Cancel could open the track's details over the question (`ui.rs` `held`).
+- **Parts with an animated texture glow, as in Community Patch 4.** On ZooN MooN in Pitch Black the track lights'
+  lamps, the lightning, the flag and the static now stay bright. Only the animated part glows, not the post or tower
+  that carries it. (`track_scene.rs` `full_bright`)
+- **4x4 Evolution trucks have their suspension**: the drive shafts, control arms, shocks, leaf springs and driveshaft,
+  each as the truck's `.TRK` asks. The game makes them in code, so no model file holds them, and trucks without a solid
+  axle (the race trucks, HumEVsRE.POD's Hummer) stood on nothing. AMT.TRK's bars and shocks, which OpenMTM2 had,
+  are drawn too. (`omc-rules` `evo_suspension.rs`)
+- **From Community Patch 4 beta 0.56** (read from its EXE; its author provided no source code), in both games:
+  - **CommPatch4 and OMTM2 physics:** the automatic gearbox no longer costs 10 % of the torque, Reverse pulls while the
+    truck still rolls forward, and a pushed prop comes out of the ground as it travels instead of popping out. The MTM2
+    and MTM1 physics are unchanged. (`omc-sim` `session.rs`, OpenPhotex)
+  - **Accurate hit spin** (Options, Advanced, CP4; off by default), for the same two physics: a prop hit off its center
+    spins, moves less for it, and slows by the ground's friction. A prop whose model has Community Patch 4's `MPHY`
+    record turns about its own center of gravity. An online room uses its owner's choice. (OpenPhotex `cp4/hit_spin.rs`, `omc-sim` `session.rs`)
+  - **Loops built of flat boxes hold a truck**, for the same two physics (not with Classic collision), and the chase
+    cameras follow it round, in replays too. An edge of a crushable car met at a glancing angle no longer throws a wheel
+    further than two tire radii.
+  - **Modern ramps:** a truck whose rear wheels still touch a box or ramp level with the lip gets the ramp's launch too;
+    one standing on end is neither turned nor launched; and the slope is right where an axle stands on a box or the ramp's
+    foot is off the ground. (OpenPhotex `cp4/box_loops.rs`,
+    `modern_ramp.rs`, `edge_depth_radii`; `omc-assets` `surface_models.rs` `camera_hit`)
+  - **Vehicles that crush where they are pressed**, for the same two physics: a vehicle box whose model has Community
+    Patch 4's `MCRU` record dents under the tires and the truck's body toward the crushed shape its author made, and
+    trucks drive over it and over rows of them without hanging between two. With the MTM2 and MTM1 physics it stays a solid
+    box. "Realistic car crushing" adds the glass, dust and sparks. Replays show the dents, the fly-by does not. (OpenPhotex
+    `cp4/crush_car.rs`, `omc-rules` `model_crush.rs`)
+  - **AI Speed** goes from 50 to 130 %, with its own value for drag races and for Summit Rumbles (Options, Game), and
+    one remembered for each track, set in Computer Opponents. An online room uses its owner's. (`omc-rules` `settings.rs`)
+  - **Hide** in the replay's controls, or H, puts the bar away; H brings it back. (`replay_bar.rs`)
+  - **The racing line lies on ground boxes and ramps**, and crosses short gaps between them. (`omc-rules` `line_ground.rs`)
+- **The lobby downloads what you don't have.** A track or truck in the room that is not installed is named under the list,
+  and "Get them" opens a window that finds each one on mtm2.com, downloads it, adds it to POD.INI and mounts it without
+  leaving the room. One that is installed but switched off is offered to be switched on. (`omc-rules` `lobby_missing.rs`,
+  `openmetalcrush` `lobby_missing.rs`)
+  Where several of mtm2.com's items hold the file, a track with the host's own checksum comes first, then the newest.
+- **Snow on props**, as in OpenMTM2. With Snow cover, snow settles on the track's objects as it does on the ground: on what
+  faces up, less along the course, none under a roof. A prop that is knocked away sheds its snow and has it back after
+  four minutes. (`omc-rules` `prop_snow.rs`, `world.wgsl` `PROP_SNOW`)
+- **Drag weekends in online rooms**, with computer trucks: on a drag strip the room's owner fills the field to 4, 8 or 16
+  trucks or leaves it to the people. Everybody qualifies at once, a round's pairings are run at once, and who is out
+  watches. A computer truck is driven by the machine of the person it races. Rooms are shared with OpenMTM2. Needs a
+  room server with `dragWeekend/1`. (`omc-rules` `net_weekend.rs`; OpenMTM2's `docs/MULTIPLAYER.md`, "Drag weekends")
+- **Community Patch 4 beta 0.56's new 3D cockpits** (cockpit_hipol.pod, cockpit_lopol.pod), mounted above cockpit.pod: the
+  shifter shows the gear by its lamp's own letter, in the gear's color, at any resolution; the six small needles are lit
+  with the headlights (where they are is from OpenMetalCrush PR #48 by och-dx); rubber and padding are dull and the metal
+  shines, as the files' reversed shine masks mean it. The 3D cockpit's normal and occlusion maps are loaded.
+  (`omc-assets` `cockpit_atlas.rs`)
+- **Five ray tracing and anti-aliasing improvements by och-dx:**
+  - **Global illumination has a new method, RTGI V2** (PR #49), in four presets from Low to Ultra (Display, Ray tracing).
+    It removes the shimmer in bounced light. Your setting stays as it was: Off or Original.
+  - **Ray-traced ambient occlusion is steadier** with every anti-aliasing mode (PR #50). It traces two rays a point.
+  - **TAA no longer shakes lights and reflections** while parked or pulling away, and follows moving objects better, with
+    temporal upscaling too (PR #51).
+  - **The soft edge of ray-traced sun shadows is sampled more evenly** (PR #52).
+  - **Less headlight light leaks onto the ground behind obstacles** (PR #53).
+- **OpenPhotex's newest fixes** (1.7.9, after 8fae578): MOD music plays arpeggios, loops and repeated rows right, a "->" or
+  "//" inside quotes no longer splits a line of a 4x4 Evolution script, and damaged files with impossible counts no longer
+  hang the game.
+- **The finder (F) works with Community Patch 4's new cockpit.pod in the place of the game's own.** Its art is only in the
+  original COCKPIT.POD, so nothing was drawn. The game now draws the ring, arrow and dot itself where the art is missing.
+- **The 3D cockpit is no longer pale and blue-gray in the shade.** Natural light lit the inside of the cab with the whole
+  blue sky, as if it had no roof. That light is now half as strong there, and nearly neutral. (`light.wgsl` `cab_tint`)
+- **No more black screen on a Mac with ray tracing and MSAA.** Together they took a third of a second a frame until the
+  picture went black. SMAA takes MSAA's place while ray tracing is on (`visuals.rs` `traced_aa`).
+- **Knocked objects no longer vanish** (PR #57 by CH-MM5). A placed model with a placement knocked loose (signs, cones,
+  crates, posts) could be left out of the picture by its old box, where it had stood. It is now always drawn from the
+  frame it first moves (`occlusion.rs` `prepare_culled`, `renderer.rs`).
+- **GOLD's collision boxes (Ctrl+B) follow what moves** (PR #55 by CH-MM5): trains, 4x4 Evolution's path objects and
+  boxes knocked away. Animated objects without a collision box get one round all their frames. (`track_scene.rs`
+  `CollisionBoxes`)
+- **Tracks with thick vegetation run much faster.** On Terramar Speedway (OOPSTERR.POD: 8,500 trees and 570,000 clumps of
+  grass), at 2560x1440 with everything on, a frame on an M5 went from 25.3 to 13.7 ms, from 26.9 to 15.1 ms with global
+  illumination, and from 64.6 to 43.5 ms with every ray-traced part. Tracks without vegetation gain by what the mirrors, the water and the sky no longer draw.
+  - Each picture draws only the vegetation in its own view, in smaller chunks. Before, all of it round the camera was drawn.
+  - Shadow maps take only what can throw a shadow into them, and grass only within 500 ft. Driving past plants no longer
+    has every shadow map drawn again. (`vegetation.rs`, `renderer.rs` `KeptCasters`)
+  - Rays see grass only within 500 ft. (`rt.rs` `Plants`)
+  - The fine ground of version 6 tracks is drawn in chunks, coarser past 2,400 ft. (`ground.rs` `chunk_plain`)
+  - The mirrors, replays, fly-bys and the headset leave out what is outside their view. (`occlusion.rs` `seen_by`)
+  - The water's reflection is not drawn while hills hide all the water. (`occlusion.rs` `WaterWatch`)
+  - Realistic sky's clouds skip the noise where there can be no cloud. The picture is the same.
+- **Ray-traced sun shadows cost much less.** Each pixel now asks for one ray, for what is seen there, in a pass before the
+  world is drawn. Before, everything drawn asked for one, hidden or not. On the same track and Mac a frame went from 33.8
+  to 17.3 ms with sun shadows alone, and from 39.1 to 29.1 ms with every ray-traced part. Tracks without vegetation gain 2 to 3
+  ms. With MSAA the rays are traced as before. (`sun_pass.rs`, RAY_TRACING.md)
+- **Vegetation no longer comes and goes suddenly in the distance**, in OpenMTM2 too.
+  - Between 900 and 1,000 ft, where a tree's model turns into its flat card, nothing shows through it any more: each takes
+    exactly the pixels the other leaves. With TAA or TAAU the pattern changes each frame, so it reads as a smooth fade.
+  - Far trees fade over 400 ft before their square of the world goes to its other side. They came and went a whole
+    square at a time. (world.wgsl `VEG_FADE`)
+  - Trees cast ray-traced shadows at any distance, not only within about 1,000 ft, and grass's thin out from 300 to 500 ft.
+    Both appeared in squares while driving. With every tree of OOPSTERR.POD in the rays' scene a frame takes 0.1 to 0.8
+    ms more. (view.wgsl `sun_blocked`, `MASK_GRASS`)
+  - With ray tracing off, a tree's shadow fades with it instead of going at once. (shadow.wgsl)
+- **The 3D cockpit's mirror is solid.** The edges of leaves and grass in it let the windshield show through. (`race_hud.rs`)
+- **On a Mac the mouse pointer shows in a race while Command is held**, for the crosshair of the system's screenshot of an
+  area (Cmd+Shift+4). macOS keeps the keyboard until an area is picked or Escape is pressed, so with the crosshair
+  unseen the truck only stopped answering. Also in OpenMTM2. (`app.rs` `hides_cursor`)
+- **Two switches for vegetation shadows**, both on by default, from the next race: "Vegetation shadows" (Options, Advanced,
+  CP4; also in OpenMTM2) and "Ray-traced vegetation shadows" (Options, Display, Ray tracing). They cover Community Patch 4
+  vegetation and 4x4 Evolution's trees. (`cp4VegetationShadows`, `rtVegetationShadows`)
+
 ## v0.8.2_b2
 
 ### Saved races

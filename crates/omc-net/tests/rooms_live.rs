@@ -114,7 +114,7 @@ fn two_clients_make_and_join_a_room_race_by_state_frames_and_events_and_leave() 
     ann.set_track(TrackChoice { sit: "TPARK.SIT".into(), name: Some("Farm Road 29".into()) }).unwrap();
     assert!(ben.set_laps(2).is_err(), "only the owner");
     pump(&mut [&mut ann, &mut ben], &mut seen, "the track at Ben's", |ss, _| ben_has_track(&ss[1].state()));
-    ben.set_ready(true);
+    ben.set_ready(true, -1);
     pump(&mut [&mut ann, &mut ben], &mut seen, "Ann may start", |ss, _| ss[0].can_start());
     ann.start(|| 0, &[], None, None).unwrap();
     pump(&mut [&mut ann, &mut ben], &mut seen, "the start", |_, s| started(&s[0]).is_some() && started(&s[1]).is_some());

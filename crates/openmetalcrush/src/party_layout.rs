@@ -83,11 +83,11 @@ pub fn apply(layout: &RaceLayout, init: &mut SessionInit) {
     }
     if !layout.walls.is_empty() {
         let walls = init.walls.get_or_insert_with(Vec::new);
-        walls.extend(layout.walls.iter().map(|b| WallInit { pos: b.pos, size: b.size, psi: b.psi, matrix: None, tree: None, cp4_tree: false }));
+        walls.extend(layout.walls.iter().map(|b| WallInit { pos: b.pos, size: b.size, psi: b.psi, matrix: None, tree: None, foot: None, cp4_tree: false }));
     }
     if let Some(starts) = &layout.starts {
         for (t, s) in init.trucks.iter_mut().zip(starts) {
-            t.start = StartInit { pos: s.pos, heading: Some(s.heading) };
+            t.start = StartInit { pos: s.pos, heading: Some(s.heading), trail: None };
         }
     }
 }

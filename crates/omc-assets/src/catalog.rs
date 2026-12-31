@@ -15,7 +15,7 @@ use omc_rules::truck_files::{is_tr2_file, trk_twin};
 use omc_rules::catalog::{variant_labels, Variant, bmp_stem, default_laps, race_type_of, Catalog, CatalogTrack, CatalogTruck, HIDDEN_TRACKS, HIDDEN_TRUCKS};
 use openphotex::evo::sit::{is_evo_sit, parse_evo_sit};
 use openphotex::mtm::sit::{is_mtm2_v6_situation, parse_mtm_sit, SitOrigin};
-use openphotex::mtm::txv::{parse_txv_as_engine, read_txv_info};
+use openphotex::mtm::txv::{parse_txv_as_engine, read_txv_info, TxvLine};
 use openphotex::pod::pod_path_title;
 use openphotex::truck::manifest::{parse_truck_manifest, TruckManifest};
 use openphotex::truck::mtm_trk::MtmTrkDialect;
@@ -39,6 +39,20 @@ fn stem(file: &str) -> &str {
 
 fn family_is_mtm(f: Option<&str>) -> bool {
     matches!(f, None | Some("MTM") | Some(""))
+}
+
+/// A `.TXV`'s keys and values in the file's order, each key once: of a key written twice the last line counts, as the
+/// engine reads it (`txvPairs`).
+fn txv_pairs(lines: &[TxvLine]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let TxvLine::Key { key, value } = line else { continue };
+        match pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            Some(p) => *p = (key.clone(), value.clone()),
+            None => pairs.push((key.clone(), value.clone())),
+        }
+    }
+    pairs
 }
 
 /// `buildCatalog`.
@@ -72,7 +86,9 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             continue;
         }
         let txv_path = format!("DATA\\{}.TXV", stem(&file));
-        let txv = vfs.read(&txv_path).ok().flatten().map(|b| read_txv_info(&parse_txv_as_engine(&b)));
+        let txv = vfs.read(&txv_path).ok().flatten().map(|b| parse_txv_as_engine(&b));
+        let declared = txv_pairs(txv.as_deref().unwrap_or_default());
+        let txv = txv.map(|lines| read_txv_info(&lines));
         let code = sit.track_type_code.unwrap_or(-1.0);
         let race_type = race_type_of(code).to_string();
         tracks.push(CatalogTrack {
@@ -101,6 +117,7 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             level: sit.lvl_name.clone(),
             hidden: HIDDEN_TRACKS.contains(&file.as_str()),
             format_version: is_mtm2_v6_situation(&path).then_some(6),
+            txv: declared,
             ..Default::default()
         });
     }

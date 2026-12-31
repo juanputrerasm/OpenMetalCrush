@@ -58,6 +58,11 @@ pub fn cp4_triangle_rules() -> Mtm2Rules {
         small_prop_ratio: Some(2.0),    // smallPropRatioPct 200
         off_centre_collision: Some(true), // offCentreCollision 1
         collision_mode: Some(1),        // [Game] collisionMode 1
+        auto_shift_torque: Some(1.0),   // beta 0.56 hotfix 1: no automatic gearbox penalty
+        reverse_torque_rpm: Some(800.0), // beta 0.56 hotfix 1: the reverse fix
+        sunk_props: Some(true),         // [Collision] sunkProps 1 (beta 0.56)
+        box_loops: Some(true),          // [Collision] boxLoops 1 (beta 0.56)
+        edge_depth_radii: Some(2.0),    // beta 0.56
         triangles: Some(CP4_TRIANGLES),
         ..MTM2_RULES.clone()
     }
@@ -65,10 +70,10 @@ pub fn cp4_triangle_rules() -> Mtm2Rules {
 
 /// CP4's rules with classic box collision: 2.0.52.4's Original Physics (`[Game] originalPhysics` 1,
 /// CP4_ENGINE_UPDATES.md 7.2), which at level load turns off the triangle collision against props and the impulse and
-/// bottoming dampers (the impulse cap and the small-prop bottoming share), for 1998-style collision. The other clamps
-/// still apply.
+/// bottoming dampers (the impulse cap and the small-prop bottoming share), for 1998-style collision; nor does beta 0.56
+/// look for loops of boxes with it. The other clamps still apply.
 pub fn cp4_classic_rules() -> Mtm2Rules {
-    Mtm2Rules { collision_mode: Some(0), impulse_cap: Some(false), bottom_prop_share: None, ..cp4_triangle_rules() }
+    Mtm2Rules { collision_mode: Some(0), impulse_cap: Some(false), bottom_prop_share: None, box_loops: Some(false), ..cp4_triangle_rules() }
 }
 
 pub fn is_cp4_rules(id: Option<&str>) -> bool {

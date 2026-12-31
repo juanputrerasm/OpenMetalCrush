@@ -36,7 +36,7 @@ pub const CONTACT: (&str, &str) = ("contact_shade.wgsl", include_str!("shaders/c
 const SHADE_MARGIN_FT: f64 = 2.5;
 const SHADE_LIFT_FT: f64 = 0.12;
 /// The trucks a frame's patches are kept for.
-const SHADE_TRUCKS: usize = 16;
+const SHADE_TRUCKS: usize = omc_rules::extensions::format::MOST_TRUCKS;
 
 /// A truck's shade patch this frame (contact-shade.js `update`): its four corners in the scene (uv (0,0), (1,0), (0,1),
 /// (1,1)), and how far the wheels' undersides are off the ground under it, feet.
@@ -105,7 +105,7 @@ struct ShadeVertex {
 pub const FINE_RANGE_FT: f64 = 2400.0;
 pub const FINE_PLAY_FT: f64 = 160.0;
 /// A chunk's side, cells (worker/relief-mesh.js `CHUNK_CELLS`).
-const CHUNK_FT: f64 = 64.0 * 32.0;
+pub const CHUNK_FT: f64 = 64.0 * 32.0;
 /// When the weather turns, the ground dries and the snow goes over this long, seconds (ground-surface.js `DRY_SECONDS`,
 /// `MELT_SECONDS`).
 const DRY_SECONDS: f64 = 45.0;
@@ -148,6 +148,10 @@ impl GroundKey {
         let mut d: Vec<&'static str> = self.defines.iter().copied().filter(|d| matches!(*d, "NATURAL_LIGHT" | "VOLUMETRIC" | "POOLS" | "REALISTIC_SKY" | "RT_SHADOWS" | "RT_REFLECTIONS" | "RT_LAMP_SHADOWS")).collect();
         if self.detail && (!boxes || self.box_grain) {
             d.push("GROUND_DETAIL");
+        }
+        // The ray-traced sun's rays from their own pass (sun_pass.rs).
+        if self.defines.contains(&crate::sun_pass::SUN_PASS) {
+            d.push("SUN_SEEN");
         }
         if self.pbr {
             d.push("GROUND_PBR");
@@ -386,6 +390,8 @@ pub struct GroundPipelines {
     /// With the volume, the ground and the boxes drawn blended where the far fade dissolves them into a drawn backdrop
     /// (atmosphere.js `fadesToBackdrop`, `solidWhenNear`; ground.wgsl `FADE_SOLID`).
     fading: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// The ground and the boxes as the ray-traced sun's pass draws them before the world (sun_pass.rs), where it does.
+    sun: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
 }
 
 impl GroundPipelines {
@@ -443,19 +449,34 @@ impl GroundPipelines {
         } else {
             None
         };
-        // The contact shade's pipeline is the last job (None), built beside the ground's.
-        let jobs: Vec<Option<(bool, bool, wgpu::ShaderModule)>> = variants.into_iter().map(Some).chain(contact_module.is_some().then_some(None)).collect();
+        // Before the world, for the ray-traced sun's rays (sun_pass.rs).
+        let before = if key.defines.contains(&crate::sun_pass::SUN_PASS) {
+            let mut of = |boxes: bool| shaders.module(d, GROUND, &crate::sun_pass::pre_defines(&key.shader_defines(boxes)));
+            vec![of(false)?, of(true)?]
+        } else {
+            Vec::new()
+        };
+        enum Job {
+            Lit(bool, bool, wgpu::ShaderModule),
+            Before(wgpu::ShaderModule),
+            Contact,
+        }
+        // The contact shade's pipeline is the last job, built beside the ground's.
+        let sun_rays = !before.is_empty();
+        let jobs: Vec<Job> = variants.into_iter().map(|(b, f, m)| Job::Lit(b, f, m)).chain(before.into_iter().map(Job::Before)).chain(contact_module.is_some().then_some(Job::Contact)).collect();
         let mut built = crate::shader::parallel(jobs, |job| match job {
-            Some((boxes, fade, module)) => Some(make_with(boxes, fade, &module)),
-            None => contact_module.as_ref().map(|module| contact_pipeline(d, view_layout, module, key.format, key.samples)),
+            Job::Lit(boxes, fade, module) => Some(make_with(boxes, fade, &module)),
+            Job::Before(module) => Some(crate::sun_pass::PrePipeline { label: "ground, the sun's rays", layout: &pl, module: &module, vertex: vertex.clone(), double_sided: false, bias: Default::default() }.build(d)),
+            Job::Contact => contact_module.as_ref().map(|module| contact_pipeline(d, view_layout, module, key.format, key.samples)),
         })
         .into_iter();
         let mut next = || built.next().flatten().ok_or_else(|| "the ground's pipelines".to_string());
         let ground = next()?;
         let boxes = next()?;
         let fading = if fades.len() > 1 { Some((next()?, next()?)) } else { None };
+        let sun = if sun_rays { Some((next()?, next()?)) } else { None };
         let contact = if contact_module.is_some() { Some(next()?) } else { None };
-        Ok(GroundPipelines { key, layout, ground, boxes, contact, fading })
+        Ok(GroundPipelines { key, layout, ground, boxes, contact, fading, sun })
     }
 }
 
@@ -521,6 +542,8 @@ pub struct GroundClock {
     snow_seconds: f64,
     snow_start: f64,
     pub seconds: f64,
+    /// All the seconds it has run, for the snow a moved prop has shed (renderer.rs `MovingSlot`).
+    pub run: f64,
 }
 
 impl GroundClock {
@@ -531,7 +554,7 @@ impl GroundClock {
     /// The weather changed (or began). `instant` at a race's start: in Rain the ground is wet and its puddles full
     /// already, and in Snow part of the snow is already down; a change during a race comes on from nothing.
     pub fn set(&mut self, next: i32, instant: bool) {
-        if next == SNOW && self.weather != SNOW {
+        if next == SNOW && omc_rules::weather::plain_weather(self.weather) != SNOW {
             self.snow_seconds = 0.0;
             self.snow_start = if instant { SNOW_START } else { self.down };
         }
@@ -547,7 +570,7 @@ impl GroundClock {
 
     /// `dt` seconds on (`update`).
     pub fn update(&mut self, dt: f64) {
-        if self.puddles && self.weather == RAIN {
+        if self.puddles && omc_rules::weather::plain_weather(self.weather) == RAIN {
             self.rain_seconds += dt;
             self.wet = self.wet.max(ground_wetness(self.rain_seconds));
             self.filled = self.filled.max(puddles_filled(self.rain_seconds));
@@ -556,13 +579,14 @@ impl GroundClock {
             self.wet = (self.wet - dt / DRY_SECONDS).max(0.0);
             self.filled = (self.filled - dt / DRY_SECONDS).max(0.0);
         }
-        if self.snow && self.weather == SNOW {
+        if self.snow && omc_rules::weather::plain_weather(self.weather) == SNOW {
             self.snow_seconds += dt;
             self.down = snow_down(self.snow_seconds, self.snow_start);
         } else {
             self.down = (self.down - dt / MELT_SECONDS).max(0.0);
         }
         self.seconds = (self.seconds + dt) % 4096.0;
+        self.run += dt;
     }
 
     /// `uGfx`: wet, puddles filled (none while dry), snow down, seconds.
@@ -595,6 +619,8 @@ pub struct ChunkRuns {
     pub coarse: IndexRun,
     pub x: f64,
     pub z: f64,
+    /// Half its side, feet.
+    pub half: f64,
     pub radius: f64,
     /// Its lowest and highest point at either level, scene feet (its box for Skip hidden scenery, occlusion.rs).
     pub low: f32,
@@ -602,31 +628,59 @@ pub struct ChunkRuns {
 }
 
 impl ChunkRuns {
-    /// Chunk `fine` with its coarse twin `coarse` (the same cells), each level's mesh at `fine_base` / `coarse_base`.
-    pub fn of(fine: &GroundChunk, fine_base: IndexRun, coarse: &GroundChunk, coarse_base: IndexRun) -> ChunkRuns {
+    /// Chunk `fine` with its coarse twin `coarse` (the same cells), each level's mesh at `fine_base` / `coarse_base`, a
+    /// chunk `side_ft` a side.
+    pub fn of(fine: &GroundChunk, fine_base: IndexRun, coarse: &GroundChunk, coarse_base: IndexRun, side_ft: f64) -> ChunkRuns {
         let run = |c: &GroundChunk, b: IndexRun| IndexRun { first_index: b.first_index + c.first_index, index_count: c.index_count, base_vertex: b.base_vertex };
-        let half = CHUNK_FT / 2.0;
+        let half = side_ft / 2.0;
         let rise = ((fine.high.max(coarse.high) - fine.low.min(coarse.low)) / 2.0) as f64;
         ChunkRuns {
             fine: run(fine, fine_base),
             coarse: run(coarse, coarse_base),
-            x: (fine.col as f64 + 0.5) * CHUNK_FT,
-            z: (fine.row as f64 + 0.5) * CHUNK_FT,
+            x: (fine.col as f64 + 0.5) * side_ft,
+            z: (fine.row as f64 + 0.5) * side_ft,
+            half,
             radius: (half * half * 2.0 + rise * rise).sqrt(),
             low: fine.low.min(coarse.low),
             high: fine.high.max(coarse.high),
         }
     }
+
+    /// How far its nearest edge is from the eye (game x, z) in the world copy `copy` (scene x, -game z), feet.
+    fn edge(&self, copy: &[f32; 4], x: f64, z: f64) -> f64 {
+        let (dx, dz) = ((self.x + copy[0] as f64 - x).abs(), (self.z - copy[1] as f64 - z).abs());
+        (dx - self.half).max(0.0).hypot((dz - self.half).max(0.0))
+    }
+
+    /// Its box in the first copy: its middle and half its size each way, scene feet.
+    fn bounds(&self) -> crate::occlusion::Bounds {
+        ([self.x as f32, (self.low + self.high) / 2.0, -self.z as f32], [self.half as f32, (self.high - self.low) / 2.0, self.half as f32])
+    }
 }
 
-/// The game's own ground (two triangles a cell, one part) with its triangles put in order of the chunk of `CHUNK_FT`
-/// their middle lies in, and those chunks, so the plain ground is drawn and left out of view chunk by chunk as the drawn
-/// ground is. None for a mesh of more than one part, or none at all.
-pub fn chunk_plain(mesh: &crate::scene::SceneMesh) -> Option<(crate::scene::SceneMesh, Vec<GroundChunk>)> {
+/// The game's own ground in chunks (`chunk_plain`): its mesh, whose one part is every fine triangle, with the coarse
+/// level's after them; each chunk at both levels (the same runs where there is no coarse level) and a chunk's side.
+pub struct PlainChunks {
+    pub mesh: crate::scene::SceneMesh,
+    pub fine: Vec<GroundChunk>,
+    pub coarse: Vec<GroundChunk>,
+    pub side_ft: f64,
+}
+
+/// The game's own ground (one part) with its triangles put in order of the chunk their middle lies in, and those chunks,
+/// so the plain ground is drawn and left out of view chunk by chunk as the drawn ground is. None for a mesh of more than
+/// one part, or none at all.
+///
+/// OMC only: `sub` cells of a fine grid a side of each 32 ft cell (terrain_mesh.rs `build_fine_terrain_mesh`; 0 or 1 for
+/// two triangles a cell). Such a ground is 32 triangles a cell, two million on a whole track, which OpenMTM2 draws whole.
+/// Here its chunks are half the side and have a coarse level too (`coarse_cell`), drawn beyond `FINE_RANGE_FT` as the
+/// drawn ground's is, from the same vertices.
+pub fn chunk_plain(mesh: &crate::scene::SceneMesh, sub: usize) -> Option<PlainChunks> {
     let [part] = mesh.parts.as_slice() else { return None };
     if part.first_index != 0 || part.index_count as usize != mesh.indices.len() || mesh.indices.is_empty() {
         return None;
     }
+    let side_ft = if sub > 1 { CHUNK_FT / 2.0 } else { CHUNK_FT };
     let pos = |v: u32| {
         let i = v as usize * 3;
         [mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]]
@@ -634,30 +688,102 @@ pub fn chunk_plain(mesh: &crate::scene::SceneMesh) -> Option<(crate::scene::Scen
     // Each triangle's chunk: column by scene x, row by game z (scene z mirrored).
     let mut by_chunk: std::collections::BTreeMap<(i64, i64), Vec<[u32; 3]>> = std::collections::BTreeMap::new();
     for t in mesh.indices.as_chunks::<3>().0 {
+        // A cell a ground box holds: nothing (`build_fine_terrain_mesh`).
+        if t[0] == t[1] && t[1] == t[2] {
+            continue;
+        }
         let [a, b, c] = t.map(pos);
         let (x, z) = ((a[0] + b[0] + c[0]) as f64 / 3.0, -(a[2] + b[2] + c[2]) as f64 / 3.0);
-        by_chunk.entry(((z / CHUNK_FT).floor() as i64, (x / CHUNK_FT).floor() as i64)).or_default().push(*t);
+        by_chunk.entry(((z / side_ft).floor() as i64, (x / side_ft).floor() as i64)).or_default().push(*t);
     }
-    if by_chunk.keys().any(|&(r, c)| r < 0 || c < 0) {
+    if by_chunk.is_empty() || by_chunk.keys().any(|&(r, c)| r < 0 || c < 0) {
         return None;
     }
     let mut out = mesh.clone();
     out.indices.clear();
-    let mut chunks = Vec::with_capacity(by_chunk.len());
-    for ((row, col), tris) in by_chunk {
-        let first_index = out.indices.len() as u32;
-        let (mut low, mut high) = (f32::MAX, f32::MIN);
-        for t in &tris {
-            for &v in t {
-                let y = pos(v)[1];
-                low = low.min(y);
-                high = high.max(y);
+    let level = |chunks: std::collections::BTreeMap<(i64, i64), Vec<[u32; 3]>>, indices: &mut Vec<u32>| -> Vec<GroundChunk> {
+        let mut out = Vec::with_capacity(chunks.len());
+        for ((row, col), tris) in chunks {
+            let first_index = indices.len() as u32;
+            let (mut low, mut high) = (f32::MAX, f32::MIN);
+            for t in &tris {
+                for &v in t {
+                    let y = pos(v)[1];
+                    low = low.min(y);
+                    high = high.max(y);
+                }
+                indices.extend_from_slice(t);
             }
-            out.indices.extend_from_slice(t);
+            out.push(GroundChunk { row: row as u32, col: col as u32, first_index, index_count: (tris.len() * 3) as u32, low, high });
         }
-        chunks.push(GroundChunk { row: row as u32, col: col as u32, first_index, index_count: (tris.len() * 3) as u32, low, high });
+        out
+    };
+    let coarse = (sub > 1).then(|| coarse_chunks(mesh, sub, side_ft)).flatten().filter(|c| c.len() == by_chunk.len() && c.keys().eq(by_chunk.keys()));
+    let fine = level(by_chunk, &mut out.indices);
+    out.parts[0].index_count = out.indices.len() as u32;
+    let coarse = coarse.map_or_else(|| fine.clone(), |c| level(c, &mut out.indices));
+    Some(PlainChunks { mesh: out, fine, coarse, side_ft })
+}
+
+/// The coarse level of a fine grid (`chunk_plain`): each 32 ft cell as two triangles, but along a chunk's border and
+/// beside a cell a ground box holds every one of the fine level's points kept, so a coarse chunk meets a fine one without
+/// a gap (relief_mesh.rs keeps the borders of its coarse level the same way). None for a mesh that is not a fine grid's.
+fn coarse_chunks(mesh: &crate::scene::SceneMesh, sub: usize, side_ft: f64) -> Option<std::collections::BTreeMap<(i64, i64), Vec<[u32; 3]>>> {
+    let (points, per) = ((sub + 1) * (sub + 1), sub * sub * 6);
+    let cells = mesh.positions.len() / 3 / points;
+    let grid = cells.isqrt();
+    if grid == 0 || grid * grid != cells || mesh.indices.len() != cells * per || mesh.positions.len() != cells * points * 3 {
+        return None;
     }
-    Some((out, chunks))
+    let held: Vec<bool> = mesh.indices.chunks_exact(per).map(|i| i[0] == i[1]).collect();
+    let chunk_cells = (side_ft / 32.0) as usize;
+    let height = |v: u32| mesh.positions[v as usize * 3 + 1];
+    let mut out: std::collections::BTreeMap<(i64, i64), Vec<[u32; 3]>> = std::collections::BTreeMap::new();
+    for (cell, _) in held.iter().enumerate().filter(|(_, h)| !**h) {
+        let (row, col) = (cell / grid, cell % grid);
+        // Whether the side toward the cell `dr`, `dc` away keeps its points.
+        let side = |dr: i64, dc: i64| {
+            let (r, c) = (row as i64 + dr, col as i64 + dc);
+            let k = chunk_cells as i64;
+            let inside = r.div_euclid(k) == row as i64 / k && c.div_euclid(k) == col as i64 / k && r < grid as i64 && c < grid as i64;
+            !inside || held[r as usize * grid + c as usize]
+        };
+        let tris = out.entry(((row / chunk_cells) as i64, (col / chunk_cells) as i64)).or_default();
+        match coarse_cell((cell * points) as u32, sub, [side(-1, 0), side(0, 1), side(1, 0), side(0, -1)], &height) {
+            Some(t) => tris.extend(t),
+            None => tris.extend_from_slice(mesh.indices[cell * per..(cell + 1) * per].as_chunks::<3>().0),
+        }
+    }
+    Some(out)
+}
+
+/// A fine grid's cell (its `(sub + 1)^2` vertices from `base`, row by row) as the fewest triangles that keep every point
+/// of the sides `kept` (row 0, last column, last row, column 0), wound as the fine ones: a fan from a corner on none of
+/// them, or the two triangles whose diagonal lies nearer the cell's middle. None where every corner is on a kept side.
+fn coarse_cell(base: u32, sub: usize, kept: [bool; 4], height: &dyn Fn(u32) -> f32) -> Option<Vec<[u32; 3]>> {
+    let at = |row: usize, col: usize| base + (row * (sub + 1) + col) as u32;
+    // Corner k lies between side k - 1 and side k.
+    let corners = [at(0, 0), at(0, sub), at(sub, sub), at(sub, 0)];
+    let free = |k: usize| !kept[k] && !kept[(k + 3) % 4];
+    let mut from = (0..4).find(|&k| free(k))?;
+    if kept == [false; 4] {
+        let middle = height(at(sub / 2, sub / 2));
+        let off = |a: u32, b: u32| ((height(a) + height(b)) / 2.0 - middle).abs();
+        from = (off(corners[1], corners[3]) < off(corners[0], corners[2])) as usize;
+    }
+    // Round the cell from that corner.
+    let mut ring = Vec::with_capacity(4 * sub);
+    for side in (0..4).map(|k| (from + k) % 4) {
+        for i in (0..sub).filter(|&i| i == 0 || kept[side]) {
+            ring.push(match side {
+                0 => at(0, i),
+                1 => at(i, sub),
+                2 => at(sub, sub - i),
+                _ => at(sub - i, 0),
+            });
+        }
+    }
+    Some(ring[1..].windows(2).map(|w| [ring[0], w[0], w[1]]).collect())
 }
 
 /// One frame's input (`Renderer::render`).
@@ -1519,20 +1645,16 @@ impl Ground {
             }
         };
         u.gfx_sky = [light, sky_on as u32 as f32, dark, 0.0];
-        u.gfx_has[0] = (f.weather == RAIN) as u32 as f32;
+        u.gfx_has[0] = (omc_rules::weather::plain_weather(f.weather) == RAIN) as u32 as f32;
         u.sky_cap = [cap[0], cap[1], cap[2], 0.0];
         u.horizon = [horizon[0], horizon[1], horizon[2], 0.0];
         q.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniform));
 
         // Each chunk fine within range of its nearest edge in each copy, with play (`updateTrackWorld`). A copy's offset
         // is `copies[k]` (scene x, -game z).
-        let half = CHUNK_FT / 2.0;
         for (c, near) in self.runs.chunks.iter().zip(self.near.iter_mut()) {
             for (k, copy) in f.copies.iter().enumerate() {
-                let dx = (c.x + copy[0] as f64 - f.eye_game[0]).abs();
-                let dz = (c.z - copy[1] as f64 - f.eye_game[2]).abs();
-                let edge = (dx - half).max(0.0).hypot((dz - half).max(0.0));
-                near[k] = edge < FINE_RANGE_FT + if near[k] { FINE_PLAY_FT } else { 0.0 };
+                near[k] = c.edge(copy, f.eye_game[0], f.eye_game[2]) < FINE_RANGE_FT + if near[k] { FINE_PLAY_FT } else { 0.0 };
             }
         }
     }
@@ -1581,22 +1703,40 @@ impl Ground {
     #[allow(clippy::too_many_arguments)]
     /// Each chunk's box (track-scene.js `geometry.userData.box`): its middle and half its size, scene feet.
     pub fn chunk_boxes(&self) -> Vec<crate::occlusion::Bounds> {
-        let half = (CHUNK_FT / 2.0) as f32;
-        self.runs.chunks.iter().map(|c| ([c.x as f32, (c.low + c.high) / 2.0, -c.z as f32], [half, (c.high - c.low) / 2.0, half])).collect()
+        self.runs.chunks.iter().map(|c| c.bounds()).collect()
     }
 
-    /// Which copies of each chunk a view (`view_proj`) can see any of, a bit a copy (`copies` the frame's world copies):
-    /// for a view with no Skip hidden scenery of its own (renderer.rs, the water's mirror, cut at the water's plane, where
-    /// a chunk wholly under the water is left out too).
-    pub fn chunks_seen(&self, view_proj: &glam::Mat4, copies: &[[f32; 4]; 9]) -> Vec<u16> {
-        let frustum = crate::occlusion::Frustum::new(view_proj);
-        let half = (CHUNK_FT / 2.0) as f32;
+    /// The ground as it casts into a cascade's kept copy (renderer.rs `KeptCasters`): the chunks that meet the cascade
+    /// (`frustum`) in the world copies it can reach (`copies`, w 0 for the rest), each with its copy. Fine wherever the
+    /// ground may be drawn fine before the copy is made again (the eye, scene feet, gone `margin` further), so the ground
+    /// casts the shape it shows (sun-shadows.js: each chunk by the level it shows). None for a ground not in chunks.
+    pub fn casts(&self, frustum: &crate::occlusion::Frustum, copies: &[[f32; 4]; 9], eye: glam::Vec3, margin: f32) -> Option<Vec<(IndexRun, u32)>> {
+        if self.runs.chunks.is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (k, copy) in copies.iter().enumerate().take(if self.single_copy { 1 } else { 9 }).filter(|(_, c)| c[3] != 0.0) {
+            for c in &self.runs.chunks {
+                let (mid, half) = c.bounds();
+                if frustum.meets_box(glam::Vec3::from(mid) + glam::Vec3::new(copy[0], 0.0, copy[1]), half.into()) {
+                    let fine = c.edge(copy, eye.x as f64, -eye.z as f64) < FINE_RANGE_FT + FINE_PLAY_FT + margin as f64;
+                    out.push((if fine { c.fine } else { c.coarse }, k as u32));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Which copies of each chunk a view (`frustum`) can see any of, a bit a copy (`copies` the frame's world copies): for
+    /// a picture with no Skip hidden scenery of its own (the mirrors', the headset's; the water's mirror is cut at the
+    /// water's plane, where a chunk wholly under the water is left out too).
+    pub fn chunks_seen(&self, frustum: &crate::occlusion::Frustum, copies: &[[f32; 4]; 9]) -> Vec<u16> {
         self.runs
             .chunks
             .iter()
             .map(|c| {
-                let mid = glam::Vec3::new(c.x as f32, (c.low + c.high) / 2.0, -c.z as f32);
-                let size = glam::Vec3::new(half, (c.high - c.low) / 2.0, half);
+                let (mid, size) = c.bounds();
+                let (mid, size) = (glam::Vec3::from(mid), glam::Vec3::from(size));
                 copies.iter().enumerate().filter(|(_, copy)| frustum.meets_box(mid + glam::Vec3::new(copy[0], 0.0, copy[1]), size)).fold(0u16, |m, (k, _)| m | 1 << k)
             })
             .collect()
@@ -1609,10 +1749,11 @@ impl Ground {
         dx.hypot(dz) < self.draw_distance_ft + ch.radius
     }
 
-    /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs).
+    /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs). `sun`: as
+    /// the ray-traced sun's pass draws it before the world (sun_pass.rs).
     /// `fine_within`: a chunk is drawn fine only where its nearest edge is this near the eye too, feet (a mirror's).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>, fine_within: Option<f64>) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>, fine_within: Option<f64>, sun: bool) -> (u32, u64) {
         let (eye_game, draw_distance_ft) = (self.eye_game, self.draw_distance_ft);
         let (mut calls, mut tris) = (0u32, 0u64);
         let shown: Vec<u32> = (0..if self.single_copy { 1 } else { 9 }).filter(|&k| k == 0 || copies[k as usize][3] != 0.0).collect();
@@ -1631,14 +1772,18 @@ impl Ground {
             calls += 1;
             tris += (r.index_count / 3) as u64;
         };
-        let fading = self.pipelines.fading.as_ref().zip(fade);
         let pl = &self.pipelines;
+        if sun && pl.sun.is_none() {
+            return (0, 0);
+        }
+        let fading = pl.fading.as_ref().zip(fade).filter(|_| !sun);
+        let (ground, boxes) = pl.sun.as_ref().filter(|_| sun).map_or((&pl.ground, &pl.boxes), |s| (&s.0, &s.1));
         // Which pipeline a run takes (0 the ground, 1 the boxes, 2 and 3 the same faded), set only where it changes.
         let pipe = |which: u8| match (which, fading) {
             (2, Some((f, _))) => &f.0,
             (3, Some((f, _))) => &f.1,
-            (1, _) | (3, None) => &pl.boxes,
-            _ => &pl.ground,
+            (1, _) | (3, None) => boxes,
+            _ => ground,
         };
         let mut set = u8::MAX;
         let mut use_pipe = |pass: &mut wgpu::RenderPass, which: u8| {
@@ -1674,8 +1819,7 @@ impl Ground {
                 }
                 // A chunk any of which lies where the far fade is: blended (`reachesFade`).
                 use_pipe(pass, if fading.is_some_and(|(_, (start, _))| away + c.radius >= start) { 2 } else { 0 });
-                let half = CHUNK_FT / 2.0;
-                let fine = near[k as usize] && fine_within.is_none_or(|r| (dx.abs() - half).max(0.0).hypot((dz.abs() - half).max(0.0)) < r);
+                let fine = near[k as usize] && fine_within.is_none_or(|r| c.edge(&copy, eye_game[0], eye_game[2]) < r);
                 run(pass, if fine { &c.fine } else { &c.coarse }, k);
             }
         }
@@ -1816,12 +1960,78 @@ mod tests {
         }
         let indices = vec![4, 5, 6, 0, 1, 2, 6, 5, 7, 2, 1, 3];
         let mesh = crate::scene::SceneMesh { positions, indices, parts: vec![crate::scene::MeshPart { first_index: 0, index_count: 12, material: Default::default() }], ..Default::default() };
-        let (out, chunks) = chunk_plain(&mesh).unwrap();
+        let PlainChunks { mesh: out, fine: chunks, coarse, side_ft } = chunk_plain(&mesh, 1).unwrap();
+        assert_eq!((side_ft, &coarse), (CHUNK_FT, &chunks));
         assert_eq!(out.indices, vec![0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
         assert_eq!(chunks.iter().map(|c| (c.row, c.col, c.first_index, c.index_count)).collect::<Vec<_>>(), vec![(0, 0, 0, 6), (1, 2, 6, 6)]);
         assert_eq!((chunks[1].low, chunks[1].high), (7.0, 12.0));
         let two = crate::scene::SceneMesh { parts: vec![mesh.parts[0], mesh.parts[0]], ..mesh };
-        assert!(chunk_plain(&two).is_none());
+        assert!(chunk_plain(&two, 1).is_none());
+    }
+
+    /// A fine grid of `grid` cells a side, 4 a cell (terrain_mesh.rs `build_fine_terrain_mesh`), its heights `h`(x, z), the
+    /// cells `held` left out.
+    fn fine_grid(grid: usize, h: &dyn Fn(f32, f32) -> f32, held: &dyn Fn(usize, usize) -> bool) -> crate::scene::SceneMesh {
+        let (mut positions, mut indices) = (Vec::new(), Vec::new());
+        for cell in 0..grid * grid {
+            let (row, col, base) = (cell / grid, cell % grid, (cell * 25) as u32);
+            for v in 0..25 {
+                let (x, z) = ((col * 32 + v % 5 * 8) as f32, (row * 32 + v / 5 * 8) as f32);
+                positions.extend([x, h(x, z), -z]);
+            }
+            for q in 0..16u32 {
+                let v = base + q / 4 * 5 + q % 4;
+                indices.extend(if held(row, col) { [base; 6] } else { [v, v + 1, v + 6, v, v + 6, v + 5] });
+            }
+        }
+        let part = crate::scene::MeshPart { first_index: 0, index_count: indices.len() as u32, material: Default::default() };
+        crate::scene::SceneMesh { positions, indices, parts: vec![part], ..Default::default() }
+    }
+
+    #[test]
+    fn a_fine_grid_has_a_coarse_level_that_covers_the_same_ground_and_keeps_its_chunks_borders() {
+        // Two chunks a side, a cell in the middle of one held by a ground box.
+        let mesh = fine_grid(64, &|x, z| (x * 0.013).sin() * 20.0 + z * 0.1, &|r, c| (r, c) == (10, 40));
+        let p = chunk_plain(&mesh, 4).unwrap();
+        assert_eq!((p.side_ft, p.fine.len(), p.coarse.len()), (1024.0, 4, 4));
+        assert_eq!(p.mesh.parts[0].index_count, (64 * 64 - 1) * 96);
+        assert_eq!(p.fine.last().map(|c| c.first_index + c.index_count), p.coarse.first().map(|c| c.first_index));
+        let at = |v: u32| glam::Vec3::from_slice(&p.mesh.positions[v as usize * 3..][..3]);
+        for (f, c) in p.fine.iter().zip(&p.coarse) {
+            assert_eq!((f.row, f.col), (c.row, c.col));
+            assert!(c.index_count * 10 < f.index_count, "{} of {}", c.index_count, f.index_count);
+            // The same area seen from above, every triangle facing up as the fine ones do.
+            let area = |g: &GroundChunk| -> f32 {
+                p.mesh.indices[g.first_index as usize..][..g.index_count as usize]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|t| {
+                        let up = (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).y / 2.0;
+                        assert!(up > 0.0, "{t:?} faces down or is a line");
+                        up
+                    })
+                    .sum()
+            };
+            assert!((area(f) - area(c)).abs() < 1.0, "{} {}", area(f), area(c));
+            // Every point of the fine level on the chunk's border is the coarse level's too.
+            let border = |g: &GroundChunk| -> std::collections::BTreeSet<[i32; 2]> {
+                p.mesh.indices[g.first_index as usize..][..g.index_count as usize].iter().map(|&v| [at(v).x as i32, -at(v).z as i32]).filter(|q| q.iter().any(|v| v % 1024 == 0)).collect()
+            };
+            assert_eq!(border(f), border(c));
+        }
+    }
+
+    #[test]
+    fn a_coarse_cell_takes_the_diagonal_nearer_its_middle() {
+        // A ridge from the first corner to the last: the diagonal along it.
+        let ridge = |v: u32| if v / 5 == v % 5 { 10.0 } else { 0.0 };
+        assert_eq!(coarse_cell(0, 4, [false; 4], &ridge).unwrap(), vec![[0, 4, 24], [0, 24, 20]]);
+        let across = |v: u32| if v / 5 + v % 5 == 4 { 10.0 } else { 0.0 };
+        assert_eq!(coarse_cell(0, 4, [false; 4], &across).unwrap(), vec![[4, 24, 20], [4, 20, 0]]);
+        // One side kept: a fan of six points' five triangles. Opposite sides kept leave no corner to fan from.
+        assert_eq!(coarse_cell(0, 4, [true, false, false, false], &ridge).unwrap().len(), 5);
+        assert!(coarse_cell(0, 4, [true, false, true, false], &ridge).is_none());
     }
 
     #[test]

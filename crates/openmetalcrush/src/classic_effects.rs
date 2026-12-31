@@ -228,7 +228,7 @@ impl ClassicEffects {
         if dt > 0.0 {
             self.frame_dt = dt.min(0.1);
         }
-        let no_dust = self.weather == 4 || self.weather == 5;
+        let no_dust = omc_rules::weather::plain_weather(self.weather) == 4 || omc_rules::weather::plain_weather(self.weather) == 5;
         let packs: Vec<f64> = trucks
             .iter()
             .map(|t| t.as_ref().map_or(1.0, |t| pack_dust(trucks.iter().flatten().filter(|o| !o.heli && (o.pos[0] - t.pos[0]).hypot(o.pos[2] - t.pos[2]) < PACK_FT).count())))

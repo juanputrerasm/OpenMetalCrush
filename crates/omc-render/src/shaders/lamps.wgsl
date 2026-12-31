@@ -110,17 +110,35 @@ fn lamp_seen_near(beam: u32, air_p: vec3<f32>, air_back: f32) -> f32 {
 // How much of beam `beam`'s light reaches the point `p` of its frame (from where its light comes from, `lamp_back`)
 // `d` feet from there, from its map: the four texels nearest its way, each lit where the point is nearer than what
 // stops that way, by `bias` feet, blended by how near each is.
-fn lamp_seen(beam: u32, p: vec3<f32>, d: f32, bias: f32) -> f32 {
+fn lamp_seen(beam: u32, p: vec3<f32>, d: f32, bias: f32, model: bool, plane: vec3<f32>) -> f32 {
     let f = lamp_texel(beam, p);
     let i0 = vec2<u32>(floor(f));
     let i1 = min(i0 + vec2<u32>(1u), vec2<u32>(LAMP_SIDE - 1u));
     let w = f - floor(f);
     let base = LAMP_HEAD + beam * LAMP_SIDE * LAMP_SIDE;
-    let far = d - bias;
-    let a = step(far, lamp_maps[base + i0.y * LAMP_SIDE + i0.x]);
-    let b = step(far, lamp_maps[base + i0.y * LAMP_SIDE + i1.x]);
-    let c = step(far, lamp_maps[base + i1.y * LAMP_SIDE + i0.x]);
-    let e = step(far, lamp_maps[base + i1.y * LAMP_SIDE + i1.x]);
+    var far = vec4<f32>(d - bias);
+    if !model {
+        // Ground only. Intersect the four map rays with the receiver plane.
+        // Use the triangle normal, not the normal perturbed by the road texture.
+        // A ray parallel to or facing away from the plane keeps the centre depth.
+        let b = lamp_beams[beam];
+        let n = vec3<f32>(dot(plane, b.x.xyz), dot(plane, b.y.xyz), dot(plane, b.z.xyz));
+        let offset = dot(p, n);
+        let xy = ((vec4<f32>(vec2<f32>(i0), vec2<f32>(i1)) + 0.5) * (2.0 / f32(LAMP_SIDE)) - 1.0) * b.shape.w;
+        let x = xy.xzxz;
+        let y = xy.yyww;
+        let cosine = (x * n.x + y * n.y + n.z) * inverseSqrt(1.0 + x*x + y*y);
+        let hit = abs(offset) / max(abs(cosine), vec4<f32>(1e-6));
+        let valid = (cosine * offset > vec4<f32>(0.0)) & (abs(cosine) > vec4<f32>(1e-6));
+        let receiver = select(vec4<f32>(d), min(hit, vec4<f32>(d)), valid);
+        // Keep a tighter legacy threshold where it already fits the plane.
+        // Allow 0.03 ft for rounding even on nearly tangent rays.
+        far = clamp(far, receiver - 0.3, receiver - 0.03);
+    }
+    let a = step(far.x, lamp_maps[base + i0.y * LAMP_SIDE + i0.x]);
+    let b = step(far.y, lamp_maps[base + i0.y * LAMP_SIDE + i1.x]);
+    let c = step(far.z, lamp_maps[base + i1.y * LAMP_SIDE + i0.x]);
+    let e = step(far.w, lamp_maps[base + i1.y * LAMP_SIDE + i1.x]);
     return mix(mix(a, b, w.x), mix(c, e, w.x), w.y);
 }
 
@@ -149,7 +167,7 @@ fn lamp_knee(x: f32) -> f32 {
 // On a model (`model`, not the ground) it levels off at `lamp_knee`'s.
 // On a camera-facing card (`card`) it is lit wherever its beams reach, their maps unread: they hold its own tree turned
 // to the sun (rt.rs `fill_still`), which crosses it down its middle.
-fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
+fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool, plane: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let count = lamp_count();
     for (var i = 0u; i < count; i++) {
@@ -180,7 +198,7 @@ fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockp
         }
         let texel = d * 2.0 * spread / f32(LAMP_SIDE);
         let slant = sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.05);
-        let seen = select(lamp_seen(i, p, d, 0.3 + 1.5 * texel * (1.0 + slant)), 1.0, card);
+        let seen = select(lamp_seen(i, p, d, 0.3 + 1.5 * texel * (1.0 + slant), model, plane), 1.0, card);
         if seen <= 0.0 {
             continue;
         }

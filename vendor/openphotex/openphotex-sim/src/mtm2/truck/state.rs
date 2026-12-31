@@ -57,6 +57,9 @@ pub struct TireState {
     /// With `support_source` 3: whether that triangle prop is a surface box (`SimBox::surface_box`; CP4 beta 0.54
     /// hotfix 4, 21).
     pub support_surface: bool,
+    /// With `support_source` 2: whether the box's face is a marked side of a loop of boxes (`SimBox::loop_sides`; beta
+    /// 0.56).
+    pub support_loop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -225,6 +228,7 @@ fn tire() -> TireState {
         prop_height: 0.0,
         support_source: None,
         support_surface: false,
+        support_loop: false,
     }
 }
 

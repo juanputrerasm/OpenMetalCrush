@@ -148,12 +148,22 @@ pub struct WallInit {
     pub psi: f64,
     #[serde(default)]
     pub matrix: Option<[f64; 9]>,
-    /// A 4x4 Evolution tree (its id): leaned when touched, not solid.
+    /// A 4x4 Evolution tree's trunk (its id): solid, and leaned when touched, about its `foot`.
     #[serde(default)]
     pub tree: Option<TreeId>,
+    #[serde(default)]
+    pub foot: Option<[f64; 3]>,
     /// A Community Patch 4 tree trunk.
     #[serde(default)]
     pub cp4_tree: bool,
+}
+
+/// `BoxInit::crush`: its number among the crush cars, and the height its hard part has when crushed, model feet.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordCrushInit {
+    pub car: usize,
+    pub sink_ft: f64,
 }
 
 /// A level box: its SIT record and what the track build adds.
@@ -162,6 +172,9 @@ pub struct WallInit {
 pub struct BoxInit {
     #[serde(flatten)]
     pub src: LevelBoxSource,
+    /// A vehicle that crushes by its model's record (Community Patch 4 beta 0.56's MCRU).
+    #[serde(default)]
+    pub crush: Option<RecordCrushInit>,
     #[serde(default)]
     pub bounds: Option<ModelBounds>,
     #[serde(default)]
@@ -398,6 +411,9 @@ pub struct StartInit {
     pub pos: [f64; 3],
     #[serde(default)]
     pub heading: Option<f64>,
+    /// A place an extension added behind the grid: where on the course it stands.
+    #[serde(skip)]
+    pub trail: Option<omc_rules::extensions::start_places::TrailSpot>,
 }
 
 /// One truck of the grid.
@@ -458,6 +474,9 @@ pub struct NetInit {
     /// An extension race's role: "owner" or "follower".
     #[serde(default)]
     pub authority: Option<String>,
+    /// A drag weekend's pass, one of several run at once in the room: each machine judges its own trucks' lanes.
+    #[serde(default)]
+    pub pass: bool,
 }
 
 /// Loose Wheels (Options, Game): off, or the mutator's payload (`{ mode: "loose-wheels", repairS }`,
@@ -527,6 +546,12 @@ pub struct SessionInit {
     pub opponent_fps: Option<f64>,
     #[serde(default)]
     pub loose_wheels: LooseWheels,
+    /// The imported mutators the player has on, with their code, and what starts their `Math.random` (sim-worker.js
+    /// `init`'s `mutators`).
+    #[serde(skip)]
+    pub mutators: Vec<omc_rules::extensions::mutators::RaceMutator>,
+    #[serde(skip)]
+    pub mutator_seed: u32,
     /// A mode's trucks at another size (Tiny trucks; crate::truck_scale): 1 unless told. Their figures stay full size.
     #[serde(default)]
     pub truck_scale: Option<f64>,
@@ -586,6 +611,9 @@ pub struct SessionInit {
     /// CP4's collision: "classic" boxes, else triangles.
     #[serde(default)]
     pub cp4_collision: Option<String>,
+    /// Community Patch 4 beta 0.56's Accurate Hit Spin, under the OpenMTM2 and CommPatch4 physics.
+    #[serde(default)]
+    pub cp4_hit_spin: bool,
     #[serde(default)]
     pub cp4_substeps_offline: bool,
     #[serde(default)]

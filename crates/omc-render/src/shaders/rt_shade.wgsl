@@ -52,7 +52,7 @@ fn rt_seen(origin: vec3<f32>, dir: vec3<f32>, reach: f32, spread: f32, pixel: ve
                 shadow = 1.0 - view.shadow.x;
             }
         }
-        rgb = lambert_foliage(rgb, n, shadow, foliage, 1.0) + vec3<f32>(f32((flags >> 12u) & 15u) / 15.0);
+        rgb = lambert_foliage(rgb, n, shadow, foliage, 1.0, false) + vec3<f32>(f32((flags >> 12u) & 15u) / 15.0);
     }
     return vec4<f32>(fog_mix(rgb, h.t), 1.0);
 }

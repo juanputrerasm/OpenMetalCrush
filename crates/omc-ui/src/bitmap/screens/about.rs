@@ -1,5 +1,5 @@
 //! About, ported from OpenMTM2 `src/ui/screens/about.js` on the original About screen's layout (MONSTER_EXE_ANALYSIS.md
-//! 1): the product's version and the installed game's build at the top right, the text box with the product's line
+//! 1): the project's and the product's names with the version and build at the top, the text box with the product's line
 //! and the original game's credit lines (`UI\LEGAL.TXT`), and the credits box rolling OpenMTM2's credits, then the
 //! game's own `CREDLIST.BMP`. When the roll is over the screen leaves by itself, as Continue does. The roll's text is
 //! in Arial at about.js `fontOf`'s sizes, the boxes' at screens.css `.stage-panel-aboutInfo` (12 px) and
@@ -11,7 +11,7 @@ use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, Align, FontKind, Ui};
 use omc_rules::about::{
-    build_kind, credit_with_name, credits_done, credits_offset, is_content_credit, openmtm2_credits, original_legal_lines, AboutText, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING,
+    credit_with_name, credits_done, credits_offset, is_content_credit, openmtm2_credits, original_legal_lines, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING,
 };
 
 const STRIP_WIDTH: f32 = 237.0;
@@ -36,29 +36,25 @@ fn line_height(k: CreditKind) -> f32 {
     }
 }
 
-/// about.js `installedVersionText`, translated.
-fn installed_version(ctx: &MenuContext) -> String {
-    match (ctx.exe_version, build_kind(ctx.exe_version)) {
-        (None, _) => ctx.tr("Monster Truck Madness 2, version unknown"),
-        (Some(v), "patch") => ctx.t("Monster Truck Madness 2, Version <<1>> (community patch)", &[v]),
-        (Some(v), "beta") => ctx.t("Monster Truck Madness 2, Version <<1>> (beta)", &[v]),
-        (Some(v), _) => ctx.t("Monster Truck Madness 2, Version <<1>>", &[v]),
-    }
+/// What the About screen writes: the two lines at the top (the project, then the product with its version and build), and
+/// the text box's paragraphs.
+struct AboutText {
+    title: [String; 2],
+    text: Vec<String>,
 }
 
-/// about.js `aboutText(t, ...)`: `omc_rules::about::about_text` in the table in force, with the product's own name.
+/// about.js `aboutText(t, ...)`: in the table in force, with the product's own name.
 fn translated_about(ctx: &MenuContext, legal_raw: Option<&str>) -> AboutText {
     let (product, version) = ctx.product;
     let legal = original_legal_lines(legal_raw);
-    let installed = installed_version(ctx);
-    // The two versions are in the box above; the text does not say them again (OMC, user 2026-12-14).
+    // The version is in the lines above; the text does not say it again (OMC, user 2026-12-14).
     let mut text = vec![ctx.t("<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.", &[product])];
     if !legal.is_empty() {
         text.push(String::new());
         text.push(ctx.tr("Original game"));
         text.extend(legal);
     }
-    AboutText { pairs: vec![(ctx.tr(product), ctx.t("Version <<1>>, build <<2>>", &[version, ctx.build])), (ctx.tr("Installed version:"), installed)], text }
+    AboutText { title: [ctx.tr("OpenMTM2 project"), ctx.t("<<1>> <<2>> build <<3>>", &[product, &format!("v{version}"), ctx.build])], text }
 }
 
 pub struct About {
@@ -82,29 +78,14 @@ impl Screen for About {
             return Nav::Bar(a);
         }
         let about = translated_about(ctx, self.legal.as_deref());
-        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 80.0], [24.0, 152.0, 340.0, 238.0]) };
+        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 40.0], [24.0, 110.0, 340.0, 280.0]) };
         if !out.art {
-            ui.panel(info);
             ui.panel(text);
         }
-        // `.about-caption` in gold, `.about-value` 16 px in, 6 px between the pairs, all at 12 px.
-        let info_font = FontKind::Px(12);
-        let mut y = info[1] + 6.0;
-        for (k, (caption, value)) in about.pairs.iter().enumerate() {
-            let cw = ui.text(info_font, info[0] + 8.0, y, caption, colors::GOLD);
-            // The product's name, version and build on one line (OMC, user 2026-12-14); the installed game's version
-            // under its caption, on up to two lines.
-            if k == 0 {
-                let x = info[0] + 8.0 + cw + 8.0;
-                ui.text_in(info_font, [x, y, info[0] + info[2] - 8.0 - x, ui.line_height(info_font)], value, colors::WHITE, Align::Left);
-                y += ui.line_height(info_font) + 6.0;
-                continue;
-            }
-            y += ui.line_height(info_font);
-            // The panel hides what does not fit (`overflow: hidden`).
-            let room = (info[1] + info[3] - y).max(0.0);
-            y += ui.paragraph(info_font, [info[0] + 24.0, y, info[2] - 32.0, room], value, colors::WHITE) - 2.0;
-            y += 6.0;
+        // `.about-title-line`: bold 13 px, 1.35 apart, with no panel under them.
+        for (i, line) in about.title.iter().enumerate() {
+            let y = info[1] + 2.0 + i as f32 * 17.55;
+            ui.text_in(FontKind::Bold, [info[0] + 8.0, y, info[2] - 16.0, ui.line_height(FontKind::Bold)], line, colors::WHITE, Align::Left);
         }
         // `.stage-panel` padding (6 px, 8 px), `.about-line` 1.35 apart, `.about-gap` 0.7 em.
         let mut y = text[1] + 7.0;

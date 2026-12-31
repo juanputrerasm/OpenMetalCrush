@@ -31,6 +31,8 @@
 #endif
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
+#else
+#import omc::view::sky_turns
 #endif
 #endif
 #ifdef VOLUMETRIC
@@ -277,7 +279,7 @@ fn snow_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.06);
     let around = atan2(way.x, -way.z) / 6.2831853;
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(sky_art)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, tracks.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
     let sky_mean = textureSampleLevel(sky_art, sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(sky_art) - 1u)).rgb;
@@ -525,12 +527,12 @@ fn lit_as_ground(c: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, d
     let back = reflect(-v, n);
     var rgb = pbr_sun_light(s, v, shadow) + pbr_indirect_light(s, v, snow_env(back, SNOW_ROUGHNESS), snow_env(back, SNOW_CLEARCOAT_ROUGHNESS));
 #ifdef POOLS
-    rgb += pbr_pools_light(s, world, v);
+    rgb += pbr_pools_light(s, world, v, geo);
 #endif
 #else
     var rgb = lambert(c, n, shadow);
 #ifdef POOLS
-    rgb += c * pools_light(world, n) / 3.14159265;
+    rgb += c * pools_light(world, n, geo) / 3.14159265;
 #endif
 #endif
     return tone(rgb);

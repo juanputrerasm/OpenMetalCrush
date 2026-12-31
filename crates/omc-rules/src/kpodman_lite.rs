@@ -838,7 +838,7 @@ mod tests {
         let files_of = |p: &str| -> Vec<String> {
             match path_key(p).as_str() {
                 k if k.ends_with("base.pod") => s(&["DATA/SUN.TXT", "MODELS/GARAGE.BIN"]),
-                k if k.ends_with("all.pod") => s(&["SOUND/ACCEL3B.WAV", "DATA/POWERBIG.480", "ART/FI480.RAW", "TRUCK/X.TRK", "MODELS/AXLE3.BIN"]),
+                k if k.ends_with("all.pod") => s(&["SOUND/ACCEL3B.WAV", "TRUCK/X.TRK", "MODELS/AXLE3.BIN"]),
                 _ => Vec::new(),
             }
         };
@@ -848,7 +848,7 @@ mod tests {
         assert_eq!(kept, ["Fixes/base.pod", "ALL.POD"]);
         assert!(required_reason("Fixes/base.pod", &list, &files_of).unwrap().contains("BASE.POD"));
         assert!(required_reason("tpark.pod", &list, &files_of).is_none());
-        assert_eq!(missing_required(&s(&["Fixes/base.pod", "tpark.pod"]), &files_of), ["Sound", "Cockpit", "Trucks"]);
+        assert_eq!(missing_required(&s(&["Fixes/base.pod", "tpark.pod"]), &files_of), ["Sound", "Trucks"]);
         // Only roles the list met are kept: without the startup files, the rest still stays.
         let (out, kept) = remove_entries(&s(&["tpark.pod", "ALL.POD"]), &s(&["all.pod", "tpark.pod"]), &files_of);
         assert_eq!((out, kept), (s(&["ALL.POD"]), s(&["ALL.POD"])));

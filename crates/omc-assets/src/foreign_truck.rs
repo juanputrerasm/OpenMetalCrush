@@ -10,16 +10,17 @@
 //! stock parts fitted to its figures.
 //!
 //! An Evolution truck's lamps are the TRK's, drawn through MTM2's lamps (`evoLights`), with its lens groups' glow.
-//! PHASE 5: an Evolution truck's bump maps as normal maps, its axle bars and shocks (the suspension art); a CPR car
-//! has no lamps.
+//! Its suspension is the one 4x42.exe makes from its TRK (`evoSuspension`, omc-rules `evo_suspension`).
+//! PHASE 5: an Evolution truck's bump maps as normal maps; a CPR car has no lamps.
 
 use crate::art::{load_art_texture, ArtOptions};
-use crate::evo_models::{decode_smf_model_kept, load_evo_model_textures, stem_upper, SmfMeshInfo};
+use crate::evo_models::{decode_smf_model_kept, load_evo_model_textures, load_evo_texture, stem_upper, SmfMeshInfo};
 use crate::model::decode_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
-use crate::render_data::{lamp_texture_key, Bounds, Model, ModelMesh, Texture, TruckLight, TruckPart, TruckRender};
+use crate::render_data::{lamp_texture_key, Bounds, Model, ModelMesh, Texture, TruckLight, TruckPart, TruckRender, TruckSuspension};
 use crate::truck::{BuiltTruck, TireSize, TruckSim};
+use omc_rules::evo_suspension::{own_suspension, EvoSuspension, SuspensionTypes, AMT_SUSPENSION, EVO_BAR_AXLE_SPAN};
 use openphotex::cpr::cmd::{cmd_face_triangles, cmd_wing_packages, parse_cpr_cmd, CMD_NORMAL_SCALE, CMD_POSITION_SCALE, CMD_UV_SCALE};
 use openphotex::cpr::garage::cpr_default_setup;
 use openphotex::evo::parts::{evo_fitted_groups, evo_group_drawn, parse_evo_parts};
@@ -32,8 +33,6 @@ use openphotex_sim::cpr::rules::CPR_CAR;
 use openphotex_sim::evo::spec::{apply_evo_parts, evo_spec_from_trk};
 use std::collections::{HashMap, HashSet};
 
-/// An Evolution truck with an axle-bar texture has its axles drawn this share of their track (`EVO_BAR_AXLE_SPAN`).
-const EVO_BAR_AXLE_SPAN: f64 = 0.93;
 /// How a lamp group is moved off the body (`EVO_LAMP_NUDGE`, game frame).
 const EVO_LAMP_NUDGE: [(&str, [f64; 3]); 9] = [
     ("BC", [0.0, 0.0, -0.04]),
@@ -250,7 +249,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         axle_rear = take_axle(&mut body, &mut body_info, |g| is(g, "AXLER"), span(a[2], a[3]), &format!("{body_name}#AXLER"));
     }
     let mut missing = HashSet::new();
-    let textures = {
+    let mut textures = {
         let models = [Some(&mut body), tire_left.as_mut(), tire_right.as_mut(), axle_front.as_mut(), axle_rear.as_mut()];
         load_evo_model_textures(view, models.into_iter().flatten(), &mut missing)
     };
@@ -276,6 +275,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         }
     }
     let (lights, light_textures) = evo_lights(view, &manifest);
+    let suspension = evo_suspension(view, &manifest, file, &body, &anchors, tire_ft, &mut textures);
     let mut parts = vec![TruckPart { role: "body".into(), model: body }];
     for (role, m) in [("tireLeft", tire_left), ("tireRight", tire_right), ("axleFront", axle_front), ("axleRear", axle_rear)] {
         if let Some(model) = m {
@@ -312,6 +312,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             anchors,
             tire_lift: None,
             missing,
+            suspension,
             lights,
             driver_head: Some(evo_driver_head(&manifest)),
             evo_engine: Some(evo_engine),
@@ -319,6 +320,55 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
         },
         textures,
     })
+}
+
+/// An Evolution truck's visible suspension (`evoSuspension`), its art added to `textures`: the bars and shocks of one with
+/// an axle-bar texture (AMT.TRK's are the game's own, whatever its manifest says: 0x5ed4b0), else the suspension the game
+/// makes from its types, which needs the shock texture.
+fn evo_suspension(view: &PodSet, manifest: &openphotex::evo::trk::EvoTrk, file: &str, body: &Model, anchors: &[Option<[f64; 3]>], tire: Option<TireSize>, textures: &mut HashMap<String, Texture>) -> Option<TruckSuspension> {
+    use openphotex::evo::trk::EvoTrkSpec;
+    let anchors: [[f64; 3]; 4] = anchors.iter().copied().collect::<Option<Vec<_>>>()?.try_into().ok()?;
+    let width = tire?.width_ft;
+    let named = |name: &Option<String>| name.as_deref().filter(|n| !matches!(stem_upper(n).as_str(), "" | "NULL")).map(|n| pod_path_title(n).to_uppercase());
+    let mut load = |title: &str| {
+        if !textures.contains_key(title) {
+            if let Some(t) = load_evo_texture(view, title) {
+                textures.insert(title.into(), t);
+            }
+        }
+        textures.contains_key(title)
+    };
+    let bars = if file == "AMT.TRK" {
+        Some((Some(AMT_SUSPENSION.0.to_string()), AMT_SUSPENSION.1.to_string(), AMT_SUSPENSION.2))
+    } else {
+        named(&manifest.bar_texture_name).map(|bar| (named(&manifest.shock_texture_name), bar, manifest.axlebar_offset.as_ref().map(xyz).unwrap_or_default()))
+    };
+    if let Some((shock, bar, axlebar)) = bars {
+        let shock = shock.unwrap_or_default();
+        load(&bar);
+        load(&shock);
+        // The low-detail body's height (0x5ff4d0); the body as drawn, without its axles, stands in for it.
+        let ys = || body.meshes.iter().flat_map(|m| m.positions.iter().skip(1).step_by(3).map(|&y| y as f64));
+        let tall = ys().fold(f64::NEG_INFINITY, f64::max) - ys().fold(f64::INFINITY, f64::min) > 7.5;
+        let evo = EvoSuspension::Bars { inner: anchors[0][0] - width / 2.0 - 0.5, axlebar, tall };
+        return Some(TruckSuspension { shock_texture_name: shock, bar_texture_name: bar, evo: Some(evo), ..Default::default() });
+    }
+    let shock = named(&manifest.shock_texture_name).filter(|t| load(t))?;
+    let number = |key: &str| match manifest.specs.get(key) {
+        Some(EvoTrkSpec::Number(n)) if n.is_finite() => Some(*n),
+        _ => None,
+    };
+    let d = SuspensionTypes::default();
+    let types = SuspensionTypes {
+        axle: [number("frontSuspType").unwrap_or(d.axle[0]), number("rearSuspType").unwrap_or(d.axle[1])],
+        spring: [number("frontSuspSpringType").unwrap_or(d.spring[0]), number("rearSuspSpringType").unwrap_or(d.spring[1])],
+    };
+    // A "Race" class truck has a floor under its body too (0x601220), from its width and length (its body's without them).
+    let race = matches!(manifest.specs.get("truckClass"), Some(EvoTrkSpec::Text(t)) if t.to_uppercase().contains("RACE")).then(|| {
+        let own = |a: usize| body.bounds.as_ref().map_or(0.0, |b| b.max[a] - b.min[a]);
+        [("truckWidth", 0), ("truckLength", 2)].map(|(key, a)| number(key).filter(|&n| n != 0.0).unwrap_or_else(|| own(a)))
+    });
+    Some(TruckSuspension { shock_texture_name: shock, evo: Some(own_suspension(types, &anchors, width, race)), ..Default::default() })
 }
 
 /// An Evolution vehicle's driver's head: its TRK's `driverHead.initBPos` (TRK version 4 and later, the Blazer's

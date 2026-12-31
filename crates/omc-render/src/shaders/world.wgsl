@@ -2,11 +2,16 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow_of, cab_sun}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_at, cab_sun}
+#ifdef SUN_PRE
+#import omc::view::sun_from
+#endif
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
+#else
+#import omc::view::sky_turns
 #endif
-#import omc::light::{lambert_foliage, tone}
+#import omc::light::{lambert_foliage, cab_tint, tone}
 #import omc::gloss::{gloss_round, shine}
 #ifdef RT_REFLECTIONS
 #import omc::rt_shade::rt_seen
@@ -23,12 +28,12 @@
 // Community Patch 3's shading (track-scene.js `modelMaterial`): a lit record's Phong, the sky it mirrors and its
 // Fresnel term, a normal map and occlusion. Only the parts that have it are drawn by this variant (renderer.rs
 // `PipeKey::cp3`), so the game's own art keeps the Lambert above.
-#import omc::light::{sun_light, ambient_light}
+#import omc::light::{sun_light, ambient_at}
 #endif
 #ifdef PBR
 // Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md): Cook-Torrance GGX, automotive clearcoat,
 // mipmapped sky IBL, tangent-space normals, packed ORM+clearcoat maps, emissive maps and weather wetness.
-#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_sky_radiance}
+#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light_at, pbr_sky_radiance}
 #ifdef POOLS
 #import omc::pbr::pbr_pools_light_of
 #endif
@@ -41,6 +46,7 @@ struct Instance {
     // z: how strongly the part shines with Glossy paint, as f32 bits (truck-object.js `userData.gloss`; 0 none).
     // OMC's wet and dirty trucks (renderer.rs `TruckGrime::words`): flag 8 a truck's part with grime, 16 one of its
     // wheels, 32 a wheel whose inner side (toward the body) is its +x; y the cover's colour and amount, w its wetness and the line on the body above which it is splashed less.
+    // Flag 64, an object of the track that snow lies on (`PROP_SNOW`): w how much of it, and when it was last moved.
     info: vec4<u32>,
 };
 
@@ -49,9 +55,16 @@ struct Instance {
 @group(1) @binding(1) var art_sampler: sampler;
 #ifdef VEG_FADE
 // Community Patch 4's vegetation (vegetation.rs, render/vegetation.js): each band [in0, in1, out0, out1] (an instance's
-// info.w), each chunk's shift to the copy of the world nearest the eye (its info.y, scene feet in x and y).
+// info.w), each chunk's shift to the copy of the world nearest the eye (its info.y, scene feet in x and y) and the middle
+// of its square (z and w). The last one's w is how far from the eye a chunk goes to the world's other side, 0 where none
+// does (and in the forest's, forest.rs, which has no such entry).
 @group(2) @binding(0) var<storage, read> veg_bands: array<vec4<f32>>;
 @group(2) @binding(1) var<storage, read> veg_shifts: array<vec4<f32>>;
+#endif
+
+#ifdef VEG_FADE
+// Over how many feet a chunk fades before it goes to the world's other side.
+const VEG_WRAP_FADE_FT: f32 = 400.0;
 #endif
 
 #ifdef CP3
@@ -106,7 +119,7 @@ fn pbr_env_sample(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.05);
     let around = atan2(way.x, -way.z) / (2.0 * PBR_WORLD_PI);
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(pbr_sky)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var sky_c = textureSampleLevel(pbr_sky, pbr_sky_sampler, uv, 0, mip).rgb;
 #endif
     let sky_mean = textureSampleLevel(pbr_sky, pbr_sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(pbr_sky) - 1u)).rgb;
@@ -163,7 +176,7 @@ struct VertexOut {
     @location(10) lamp_facing: vec3<f32>,
 #endif
 #ifdef VEG_FADE
-    // How much of the instance its band shows (`vVegFade`).
+    // How much of the instance its band shows (`vVegFade`), below 0 as it fades in with distance (a far card).
     @location(11) veg_fade: f32,
 #endif
 #ifdef CP3
@@ -242,6 +255,25 @@ fn grime_shade(down: f32, inner: f32, below: f32) -> f32 {
     return mix(1.0, 0.45, down) * mix(1.0, 0.55, inner) * mix(1.0, 0.6, below);
 }
 
+// Snow on props (OpenMTM2 render/prop-snow.js, omc-rules prop_snow.rs): an instance's flag; y of the face's normal under
+// which nothing holds and from which all does; the most of a face it covers; how long after a move it is back, seconds.
+const PROP_SNOW: u32 = 64u;
+const PROP_SNOW_UP: vec2<f32> = vec2<f32>(0.45, 0.87);
+const PROP_SNOW_MOST: f32 = 0.9;
+const PROP_SNOW_REFILL: f32 = 240.0;
+
+// How much of a point the snow covers, and how deep it lies there (0 to 1): `at` on its model, so the snow stays with a
+// prop that moves, `open` how open to the sky it is there, `up` the y of its face's normal turned to the eye, `word` the
+// instance's own (renderer.rs `prop_snow_word`).
+fn prop_snow(at: vec3<f32>, open: f32, up: f32, word: u32) -> vec2<f32> {
+    let fell = f32(word >> 8u) * 0.25;
+    let back = select(1.0, clamp((view.snow.y - fell) / PROP_SNOW_REFILL, 0.0, 1.0), fell > 0.0);
+    // Thin snow lies in patches, by a noise of the prop's own.
+    let grain = grime_noise(at * 0.6) * 0.6 + grime_noise(at * 3.0) * 0.4;
+    let deep = smoothstep(0.5 * grain, 0.5 * grain + 0.4, smoothstep(PROP_SNOW_UP.x, PROP_SNOW_UP.y, up) * min(1.0, view.snow.x * 1.6));
+    return vec2<f32>(PROP_SNOW_MOST * open * back * deep * f32(word & 255u) / 255.0, deep);
+}
+
 // Camera-facing scenery turned about its own vertical so its +z points at the camera (track-scene.js `mtmFacing`):
 // the sine and cosine of the turn from where it stands (its instance, a move without a turn, plus the world copy's
 // offset), facing as placed when the camera is right above.
@@ -300,8 +332,17 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
         let d = distance(inst.model[3].xyz + offset, view.eye.xyz);
         let rise = select(step(band.x, d), clamp((d - band.x) / (band.y - band.x), 0.0, 1.0), band.y > band.x);
         let fall = select(1.0 - step(band.z, d), 1.0 - clamp((d - band.z) / (band.w - band.z), 0.0, 1.0), band.w > band.z);
-        out.veg_fade = rise * fall;
-        if out.veg_fade <= 0.0 {
+        var shown = rise * fall;
+        // A chunk is drawn at the copy of the world nearest the eye alone: half a world off it goes to the other side, all
+        // its trees at once. It fades before, and in again there.
+        let half_world = veg_shifts[arrayLength(&veg_shifts) - 1u].w;
+        if half_world > 0.0 {
+            let shift = veg_shifts[inst.info.y];
+            let off = abs(shift.zw + shift.xy - view.eye.xz);
+            shown *= clamp((half_world - max(off.x, off.y)) / VEG_WRAP_FADE_FT, 0.0, 1.0);
+        }
+        out.veg_fade = select(shown, -shown, rise < 1.0);
+        if shown <= 0.0 {
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
     }
@@ -347,11 +388,21 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 }
 
 @fragment
+#ifdef SUN_PRE
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
+#else
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+#endif
 #ifdef VEG_FADE
-    // A fade as a dither over the picture (interleaved gradient noise).
-    if in.veg_fade < 1.0 && in.veg_fade <= fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) {
-        discard;
+    // A fade as a dither over the picture (interleaved gradient noise), another each frame where the temporal
+    // anti-aliasing gathers them. What fades in with distance takes the pixels what fades out leaves, so between a model
+    // and its card nothing behind shows through.
+    if abs(in.veg_fade) < 1.0 {
+        let at = in.clip.xy + 5.588238 * view.rt.x * view.rt.y;
+        let noise = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
+        if select(in.veg_fade <= noise, -in.veg_fade < 1.0 - noise, in.veg_fade < 0.0) {
+            discard;
+        }
     }
 #endif
     // The texture cycle (track-scene.js `cycleTexture`): its frames in consecutive layers, the one it shows now.
@@ -544,6 +595,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var shadow = 1.0;
         var occlusion = 1.0;
 #ifndef BACKDROP
+#ifdef SUN_PRE
+        // The sun's rays' start (sun_pass.wgsl): where the shadow below is read. SUN_PRE_ALL: wherever the part is lit, as
+        // a normal map (Community Patch 3's, a PBR material's) may turn the face to the sun.
+        var asks = dot(n, view.sun.xyz) > 0.0 || foliage > 0.0;
+        if (in.inst_flags & 2u) != 0u {
+            asks = asks && view.cab_shadow.x != 0.0;
+        }
+#ifdef SUN_PRE_ALL
+        asks = true;
+#endif
+        if asks {
+            return sun_from(normalize(in.normal), in.depth, (in.inst_flags & 3u) == 1u);
+        }
+#endif
 #ifdef RT_SHADOWS
         // OMC: with the ray-traced sun a camera-facing card takes the shadows of all but the cards, which stand turned to
         // the sun in the scene the rays see (view.wgsl `sun_shadow_of`), so its own does not cross it.
@@ -552,15 +617,27 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let no_sun = 3u;
 #endif
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & no_sun) == 0u {
-            shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
+            shadow = sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
         }
         // The 3D cockpit with cockpit shadows: the darker of the track's shadow and the cab's own, as Community Patch 4.
         if (in.inst_flags & 2u) != 0u && view.cab_shadow.x != 0.0 && dot(n, view.sun.xyz) > 0.0 {
-            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_of(in.world, normalize(in.normal), in.depth, false));
+            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, false));
         }
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;
 #endif
+        // Snow on props: under the light, not on what gives off light of its own; thin snow is greyer, and what is under it
+        // shows through without its colour. It is dull, as mud is, whatever it lies on.
+        if (in.inst_flags & PROP_SNOW) != 0u && view.snow.x > 0.0 && lamp == 0u && ((in.flags >> 12u) & 15u) == 0u && n.y > PROP_SNOW_UP.x {
+            let s = prop_snow(in.grime_at, clamp((length(in.grime_n) - 0.3) / 0.6, 0.0, 1.0), n.y, in.grime.y);
+            let cover = s.x * c.a;
+            rgb = mix(rgb, vec3<f32>(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), min(1.0, cover * 1.5));
+            rgb = mix(rgb, mix(vec3<f32>(0.74, 0.78, 0.85), vec3<f32>(0.9, 0.93, 0.97), s.y), cover);
+            grime_film = cover;
+#ifdef CP3
+            cp3_strength *= 1.0 - cover;
+#endif
+        }
         let albedo = rgb;
 #ifdef PBR
         let view_dir = normalize(to_eye);
@@ -597,9 +674,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             env_coat = mix(env_coat, rt_hit.rgb, rt_hit.a);
         }
 #endif
-        rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light(surf, view_dir, env_base, env_coat);
+        let in_cab = (in.inst_flags & 2u) != 0u;
+#ifdef NATURAL_LIGHT
+        if in_cab {
+            env_base = cab_tint(env_base);
+            env_coat = cab_tint(env_coat);
+        }
+#endif
+        rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light_at(surf, view_dir, env_base, env_coat, in_cab);
 #ifdef POOLS
-        rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u);
+        rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u, flat_n);
 #endif
         // Emissive from material layer scalar and optional emissive map (with automatic Dusk/Night modulation).
         let night_only = (pbr_mat.maps.w & 1u) != 0u;
@@ -626,7 +710,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let ao = select(1.0, cp3_ao, ((in.ext.x >> 17u) & 1u) != 0u);
         let cp3_nl = dot(n, view.sun.xyz);
         let irradiance = sun_light() * mix(max(cp3_nl, 0.0), abs(cp3_nl), foliage) * shadow;
-        rgb = albedo * (ambient_light(n) * ao * occlusion + irradiance) / CP3_PI;
+        rgb = albedo * (ambient_at(n, (in.inst_flags & 2u) != 0u) * ao * occlusion + irradiance) / CP3_PI;
         let spec = (in.ext.x >> 18u) & 3u;
         if spec != 0u {
             // Black, Community Patch 3's shine (`CP3_SHINE`), three.js's default 0x111111 in linear light.
@@ -641,10 +725,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             rgb += irradiance * ((f0 * (1.0 - fr) + fr) * 0.25 * d) * cp3_strength * step(1e-4, view.gloss_sun.w);
         }
 #else
-        rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
+        rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion, (in.inst_flags & 2u) != 0u);
 #endif
 #ifdef POOLS
-        rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u) / 3.14159265;
+        rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u, flat_n) / 3.14159265;
 #endif
 #ifdef GLOSS
         if gloss > 0.0 {
@@ -694,6 +778,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #ifdef START_LAMPS
     rgb += lamp_glow;
 #endif
+#ifdef SUN_PRE
+    // Nothing here takes the sun: no ray.
+    return vec2<u32>(0u);
+#else
 #ifndef BACKDROP
     // A 4x4 Evolution lens group's glow (renderer.rs `GLOW_INSTANCE`): light added to the picture, not tone mapped, and
     // dimmed by the fog's cover as the classic fog has it (atmosphere.js `classicFogDims`).
@@ -743,6 +831,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     return vec4<f32>(fog_volume(rgb, in.world, in.depth, in.clip.xy), cover);
 #else
     return vec4<f32>(fog_mix(rgb, in.depth), c.a);
+#endif
 #endif
 #endif
 }

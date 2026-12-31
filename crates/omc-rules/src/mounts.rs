@@ -54,10 +54,39 @@ pub const TRIAL_POD_NAMES: [(&str, &str); 4] = [("MUSICX.POD", "MUSIC.POD"), ("S
 /// What the game cannot run without, each by the files that stand for it: `(role, files)`, every file needed, found
 /// in whichever mounted archive holds it. A path is written as the archive's normalised names are (upper case, `/`);
 /// `*` stands for any file name in that folder, and an extension `.*` for any sound format the game plays (WAV, OGG,
-/// MP3). The files are ones both the retail archives and OpenMTM2's free pack hold. Music and the classic menus' art
-/// (UI) are not required: the game runs without them (silent; the modern menus).
-pub const REQUIRED_ROLES: [(&str, &[&str]); 4] =
-    [("Startup", &["DATA/SUN.TXT", "MODELS/GARAGE.BIN"]), ("Sound", &["SOUND/ACCEL3B.*"]), ("Cockpit", &["DATA/POWERBIG.480", "ART/FI480.RAW"]), ("Trucks", &["TRUCK/*.TRK", "MODELS/AXLE3.BIN"])];
+/// MP3). The files are ones the retail archives, the trial's and OpenMTM2's free pack all hold. Music, the cockpits and
+/// the classic menus' art (UI) are not required: the game runs without them (`GameFeatures`).
+pub const REQUIRED_ROLES: [(&str, &[&str]); 3] =
+    [("Startup", &["DATA/SUN.TXT", "MODELS/GARAGE.BIN"]), ("Sound", &["SOUND/ACCEL3B.*"]), ("Trucks", &["TRUCK/*.TRK", "MODELS/AXLE3.BIN"])];
+
+/// The 1998 menus' screens. The trial, the full game and its official patches have them all; the Community Patches'
+/// UI.POD does not (theirs are START480.BMP and so on), nor does the free pack.
+pub const CLASSIC_UI_FILES: [&str; 6] = ["UI/START.BMP", "UI/DRIVER.BMP", "UI/RACES.BMP", "UI/GARAGE.BMP", "UI/RESULTS.BMP", "UI/HALLFAME.BMP"];
+/// Community Patch 4's default 3D cockpit, its layout and its cab. The free pack has one too.
+pub const COCKPIT_3D_FILES: [&str; 2] = ["DATA/_DEFAULT_CP.CPT", "MODELS/_DEFAULT_CP.BIN"];
+
+/// What the mounted archives let the game offer (OpenMTM2 src/install/game-content.js `gameFeatures`), told by the
+/// files they hold and by nothing else: not by an archive's name, nor by which MONSTER.EXE lies beside them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GameFeatures {
+    /// The classic menus' art is there.
+    pub classic_ui: bool,
+    /// A 3D cockpit is there.
+    pub cockpit3d: bool,
+}
+
+impl GameFeatures {
+    /// By `has`: whether a file (upper case, `/`) is in some mounted archive.
+    pub fn of(has: impl Fn(&str) -> bool) -> GameFeatures {
+        GameFeatures { classic_ui: CLASSIC_UI_FILES.iter().all(|f| has(f)), cockpit3d: COCKPIT_3D_FILES.iter().all(|f| has(f)) }
+    }
+
+    /// Whether the menus are the classic ones (`resolveSkin`): only where their art is mounted, and then unless the
+    /// player chose Modern.
+    pub fn classic_menus(&self, choice: crate::settings::Skin) -> bool {
+        self.classic_ui && choice != crate::settings::Skin::Modern
+    }
+}
 
 /// The sound formats a `.*` pattern stands for (`SOUND_EXTENSIONS`).
 const SOUND_FORMATS: [&str; 3] = ["WAV", "OGG", "MP3"];
@@ -288,15 +317,28 @@ mod tests {
 
     #[test]
     fn the_roles_are_told_by_the_files_whatever_the_archive() {
-        let all = ["DATA/SUN.TXT", "MODELS/GARAGE.BIN", "SOUND/ACCEL3B.OGG", "DATA/POWERBIG.480", "ART/FI480.RAW", "TRUCK/OMNEON.TRK", "MODELS/AXLE3.BIN"];
+        let all = ["DATA/SUN.TXT", "MODELS/GARAGE.BIN", "SOUND/ACCEL3B.OGG", "TRUCK/OMNEON.TRK", "MODELS/AXLE3.BIN"];
         assert!(missing_roles(&all).is_empty(), "one merged archive meets every role");
-        assert_eq!(missing_roles(&all[..6]), ["Trucks"]);
-        assert_eq!(missing_roles(&["SOUND/ACCEL3B.TXT"]), ["Startup", "Sound", "Cockpit", "Trucks"]);
+        assert_eq!(missing_roles(&all[..4]), ["Trucks"]);
+        assert_eq!(missing_roles(&["SOUND/ACCEL3B.TXT"]), ["Startup", "Sound", "Trucks"]);
         assert!(!matches_pattern("TRUCK/*.TRK", "TRUCK/SUB/X.TRK") && !matches_pattern("TRUCK/*.TRK", "TRUCK/.TRK"));
         assert_eq!(normal_entry_name("\\data\\sun.txt"), "DATA/SUN.TXT");
         // The startup files in one archive, the rest in another, a track in a third: the first two are needed.
         let split = vec![all[..2].to_vec(), all[2..].to_vec(), vec!["WORLD/TPARK.SIT"]];
         assert_eq!(needed_archives(&split), [true, true, false]);
-        assert_eq!(roles_held(&split[1]), ["Sound", "Cockpit", "Trucks"]);
+        assert_eq!(roles_held(&split[1]), ["Sound", "Trucks"]);
+    }
+
+    #[test]
+    fn the_features_are_told_by_their_files() {
+        use crate::settings::Skin;
+        let of = |names: &[&str]| GameFeatures::of(|f| names.contains(&f));
+        let all: Vec<&str> = CLASSIC_UI_FILES.iter().chain(&COCKPIT_3D_FILES).copied().collect();
+        assert_eq!(of(&all), GameFeatures { classic_ui: true, cockpit3d: true });
+        // MTM1's UI.POD has only two of the screens, a Community Patch's other names.
+        assert!(!of(&["UI/GARAGE.BMP", "UI/RACES.BMP"]).classic_ui && !of(&["UI/START480.BMP"]).classic_ui);
+        assert!(!of(&COCKPIT_3D_FILES[..1]).cockpit3d);
+        assert!(of(&all).classic_menus(Skin::Auto) && of(&all).classic_menus(Skin::Classic) && !of(&all).classic_menus(Skin::Modern));
+        assert!(!of(&[]).classic_menus(Skin::Classic));
     }
 }

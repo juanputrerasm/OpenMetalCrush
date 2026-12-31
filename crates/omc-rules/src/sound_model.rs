@@ -172,7 +172,7 @@ pub fn skid_surface(value: i32, on_ground: bool, weather: i32) -> i32 {
         return -1;
     }
     let code = value.div_euclid(100) * 100;
-    if weather != 5 || code == 1400 {
+    if crate::weather::plain_weather(weather) != 5 || code == 1400 {
         return code;
     }
     if code == 1300 {
@@ -549,7 +549,7 @@ pub const INAUDIBLE_GAIN: f64 = 1.0 / 128.0;
 
 /// The audible range in feet (0x41f980): 1000, 500 in Fog, 300 in Dense Fog, 800 in Rain, 700 in Snow.
 pub fn sound_range(weather: i32) -> f64 {
-    match weather {
+    match crate::weather::plain_weather(weather) {
         2 => 500.0,
         3 => 300.0,
         4 => 800.0,
@@ -724,7 +724,7 @@ pub fn roof_gain(rain_gain: f64) -> f64 {
 /// Whether the rain drums on the roof: Rain (weather 4), the cockpit view, the camera not under water and open sky
 /// over it.
 pub fn rain_on_roof(weather: i32, cockpit: bool, underwater: bool, covered: bool) -> bool {
-    weather == 4 && cockpit && !underwater && !covered
+    crate::weather::plain_weather(weather) == 4 && cockpit && !underwater && !covered
 }
 
 /// A `.TR2` truck's own engine sounds (truck-build.js `engineSounds`), by the stems they are played by: none leaves the

@@ -18,7 +18,7 @@ pub fn lamps_at_start(weather_headlights: bool) -> u8 {
 /// `WeatherLook::headlights`) and, OMC only (user, 2026-12-08), Foggy, Dense Fog, Rain and Snow, where the game left
 /// them off. The weather's other lamp rules (the beams in the base look, the pools, the lit ground) stay the game's.
 pub fn weather_lamps(weather: i32) -> bool {
-    crate::weather::weather_look(weather).headlights || matches!(weather, 2..=5)
+    crate::weather::weather_look(weather).headlights || crate::weather::plain_weather(weather) >= 2
 }
 
 /// The Headlights key: normal trucks switch off/on. Trucks with auxiliary roof lights
@@ -316,10 +316,15 @@ pub fn lens_glow(light: &Lamp, level: f64, daylight: f64) -> f64 {
     level * full * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
 }
 
+/// A weather's air from a table of them; at a time of day of its own the thicker of the two.
+fn air_of(table: &[f64; 10], weather: i32) -> f64 {
+    table[crate::weather::plain_weather(weather) as usize].max(table[crate::weather::dark_of(weather) as usize])
+}
+
 /// How much there is in the air to show a beam, by weather (`BEAM_AIR`).
 pub const BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.4, 0.5, 0.55, 0.04];
 pub fn beam_air(weather: i32) -> f64 {
-    usize::try_from(weather).ok().and_then(|w| BEAM_AIR.get(w).copied()).unwrap_or(BEAM_AIR[0])
+    air_of(&BEAM_AIR, weather)
 }
 
 /// How much there is in the air to scatter a ray-traced lamp's light, by weather (OMC only, user 2026-12-17): `BEAM_AIR`
@@ -329,7 +334,7 @@ pub fn beam_air(weather: i32) -> f64 {
 /// none of (its fog is the dark, user 2026-12-18).
 pub const TRACED_BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.04, 0.04, 0.04, 0.04];
 pub fn traced_beam_air(weather: i32) -> f64 {
-    usize::try_from(weather).ok().and_then(|w| TRACED_BEAM_AIR.get(w).copied()).unwrap_or(TRACED_BEAM_AIR[0])
+    air_of(&TRACED_BEAM_AIR, weather)
 }
 
 /// How strongly a lit headlight lights the ground, against its strength in the dark (`headlightReach`).

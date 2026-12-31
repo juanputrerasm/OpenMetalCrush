@@ -336,7 +336,11 @@ impl Loader {
         self.real_sky = None;
         if visuals.sky && sky.is_some() {
             match self.build_real_sky(visuals, &key) {
-                Ok(r) => {
+                Ok(mut r) => {
+                    // The track's own sky in Clear weather's (its .TXV's colours and picture).
+                    if let (Some(s), Some((_, _, view))) = (scene.sky.as_ref().filter(|s| s.track.is_some()), &sky) {
+                        r.set_track_sky(&self.device, Some(crate::real_sky::TrackSky { view: view.clone(), tones: crate::real_sky::track_tones(s) }));
+                    }
                     bytes += r.gpu_bytes() + self.cloud_noise.as_ref().map_or(0, |n| n.bytes);
                     self.real_sky = Some(r);
                 }
@@ -463,12 +467,16 @@ impl Loader {
                 let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format, samples, defines: Vec::new() });
             }
         }
-        // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.
-        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau) {
+        // Per-object motion vectors for TAA, TAAU and ray-traced AO and GI V2, and screen-space reflections for water/puddles.
+        let motion_ms = self.post.as_ref().is_some_and(|p| p.chain.samples > 1);
+        if self.motion.as_ref().is_some_and(|m| m.depth_ms != motion_ms) {
+            self.motion = None;
+        }
+        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.needs_motion()) {
             if let Some(m) = self.motion.as_mut() {
                 m.history.reset();
             } else {
-                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64)
+                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64, motion_ms)
                     .map_err(|e| eprintln!("motion shader: {e}"))
                     .ok();
             }
@@ -636,11 +644,6 @@ impl Loader {
         // With Natural light the ground casts too, from behind, in every copy of the world (`enableSunShadows`
         // `natural`).
         let mut ground_casters: Vec<Draw> = Vec::new();
-        // OMC only (a Windows player's report, 2026-12-05): the drawn ground's fine level casts in the copy the camera is
-        // in, so a smoothed hill throws the shadow of its rounded shape; the other copies, always far, cast the
-        // game's facets. OpenMTM2 casts each chunk by the level it shows (docs/OPENMTM2_BUGS.md); the static cascades
-        // here are recorded once, so the near copy takes the fine level whole.
-        let mut ground_fine_casters: Vec<Draw> = Vec::new();
         // The ground and its boxes, drawn by ground.rs where its pipelines are built.
         let mut ground_runs = crate::ground::GroundRuns::default();
         let run_of = |dr: &Draw| crate::ground::IndexRun { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
@@ -654,14 +657,14 @@ impl Loader {
             let own = ground_pipelines.is_some() && (scene.ground == Some(k) || casts);
             // The game's own ground in chunks, so the race camera leaves out those out of view (occlusion.rs); the drawn
             // ground has its own.
-            let chunked = (own && scene.ground == Some(k) && scene.ground_levels.is_none()).then(|| crate::ground::chunk_plain(m)).flatten();
-            let m = chunked.as_ref().map_or(m, |(c, _)| c);
+            let chunked = (own && scene.ground == Some(k) && scene.ground_levels.is_none()).then(|| crate::ground::chunk_plain(m, scene.ground_sub as usize)).flatten();
+            let m = chunked.as_ref().map_or(m, |c| &c.mesh);
             for dr in geo.add(m) {
                 rt_terrain.extend(rt_draw(&dr, scene.ground == Some(k)));
                 if own && !dr.key.blended && !dr.key.double_sided {
                     if scene.ground == Some(k) {
                         match &chunked {
-                            Some((_, chunks)) => ground_runs.chunks = chunks.iter().map(|c| crate::ground::ChunkRuns::of(c, run_of(&dr), c, run_of(&dr))).collect(),
+                            Some(p) => ground_runs.chunks = p.fine.iter().zip(&p.coarse).map(|(f, c)| crate::ground::ChunkRuns::of(f, run_of(&dr), c, run_of(&dr), p.side_ft)).collect(),
                             None => ground_runs.plain = Some(run_of(&dr)),
                         }
                     } else {
@@ -688,16 +691,11 @@ impl Loader {
                 rt_terrain.extend(fine_draws.iter().filter_map(|dr| rt_draw(dr, true)));
             }
             if let Some(fine) = fine_draws.first().map(run_of) {
-                // Cast by the fine level only where it covers every chunk of the ground.
-                let whole = levels.coarse.chunks.iter().all(|c| levels.fine.chunks.iter().any(|f| f.row == c.row && f.col == c.col));
-                if self.visuals.light && whole && !ground_casters.is_empty() {
-                    ground_fine_casters = fine_draws.iter().filter(|dr| !dr.key.blended).cloned().collect();
-                }
                 ground_runs.chunks = levels
                     .fine
                     .chunks
                     .iter()
-                    .filter_map(|f| levels.coarse.chunks.iter().find(|c| c.row == f.row && c.col == f.col).map(|c| crate::ground::ChunkRuns::of(f, fine, c, coarse)))
+                    .filter_map(|f| levels.coarse.chunks.iter().find(|c| c.row == f.row && c.col == f.col).map(|c| crate::ground::ChunkRuns::of(f, fine, c, coarse, crate::ground::CHUNK_FT)))
                     .collect();
                 ground_runs.plain = None;
             }
@@ -716,7 +714,7 @@ impl Loader {
         type RtObject = (Vec<crate::rt::RtDraw>, Vec<(u32, Mat4)>, bool, bool);
         let mut rt_objects: Vec<RtObject> = Vec::new();
         let mut rt_movable: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for obj in &scene.objects {
+        for (at_object, obj) in scene.objects.iter().enumerate() {
             object_bases.push(instances.len() as u32);
             if obj.placements.is_empty() {
                 continue;
@@ -724,18 +722,22 @@ impl Loader {
             let base = instances.len() as u32;
             let reach = mesh_reach(&obj.mesh);
             let animated = obj.keyframes.as_ref().filter(|k| k.frames.len() > 1);
-            for p in &obj.placements {
+            // The snow it holds (prop_snow.rs), which what turns to the camera does not.
+            let snow = scene.prop_snow.get(at_object).filter(|_| self.visuals.on.snow && !obj.facing);
+            let flags = obj.facing as u32 | snow.map_or(0, |_| PROP_SNOW);
+            for (at_place, p) in obj.placements.iter().enumerate() {
+                let kept = snow.map(|s| prop_snow_word(s.get(at_place).copied().unwrap_or(1.0)));
                 let placed = Mat4::from_cols_array(&p.matrix);
                 let m = instance_matrix(placed, p.local_scale, obj.facing);
                 if let Some(s) = p.sit_index {
                     rt_movable.insert(instances.len() as u32);
-                    let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m };
+                    let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m, snow: kept };
                     moving.slots.entry(s).or_default().push(ms);
                 }
                 if animated.is_some() {
                     keyframed_loose.push((instances.len() as u32, m, object_draws.len(), reach * p.local_scale.iter().fold(1f32, |a, b| a.max(b.abs()))));
                 }
-                instances.push(Instance { model: m.to_cols_array(), info: [obj.facing as u32, animated.is_some() as u32, 0, 0] });
+                instances.push(Instance { model: m.to_cols_array(), info: [flags, animated.is_some() as u32, 0, kept.unwrap_or(0)] });
             }
             // The box round its placements, for Skip hidden scenery (track-scene.js `boundInstances`). Not a keyframed
             // model's: OpenMTM2 places those apart (`placeAnimatedObjects`), where occlusion.js never leaves them out.
@@ -748,6 +750,10 @@ impl Loader {
             let first_vertex = geo.vertices.len() as u32;
             let draws = geo.add(&obj.mesh);
             geo.coverage = false;
+            // What animates has no one shape to judge.
+            if snow.is_some() && animated.is_none() {
+                mark_open(&mut geo.vertices[first_vertex as usize..], &omc_rules::prop_snow::open_to_sky(&obj.mesh.positions, &obj.mesh.indices));
+            }
             if let Some(k) = animated {
                 keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
             }
@@ -788,6 +794,9 @@ impl Loader {
             let draws: Vec<Vec<Draw>> = fs.models.iter().map(|m| geo.add(&m.mesh)).collect();
             let runs = crate::forest::chunk_runs(fs, instances.len() as u32, &mut |m, facing, chunk| instances.push(Instance { model: m, info: [facing as u32, chunk, 0, 0] }));
             for r in runs.iter().filter(|r| r.lod != crate::forest::ForestLod::Card) {
+                if !self.visuals.vegetation_shadows {
+                    break;
+                }
                 for &dr in &draws[r.model] {
                     casters.push((dr, r.first_instance, r.count));
                 }
@@ -893,8 +902,8 @@ impl Loader {
         // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
         // glows.
         let glows = trucks.iter().map(|t| t.glows.len()).max().unwrap_or(0);
-        // One more for MTM2's blimp.
-        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows) + 1;
+        // One more for MTM2's blimp. As many trucks as an extension may ask for: two may share a model.
+        let truck_capacity = trucks.len().max(omc_rules::extensions::format::MOST_TRUCKS) * (TRUCK_SLOTS * 2 + glows) + 1;
         let truck_instances = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truck instances"),
             size: (truck_capacity * std::mem::size_of::<Instance>()) as u64,
@@ -905,14 +914,16 @@ impl Loader {
         // The race's scenes as the rays see them (rt.rs), each model built now.
         let rt = match (&self.rt_empty, rt_on) {
             (Some(_), true) => {
-                let mut b = crate::rt::RtBuilder::new(&geo.vertices, &geo.indices);
+                // "Ray-traced vegetation shadows" off, the plants and trees are in the scene for the reflections alone.
+                let plants_in = switches.vegetation || switches.reflections;
+                let mut b = crate::rt::RtBuilder::new(&geo.vertices, &geo.indices, scene.vegetation.as_ref().map_or(0.0, |v| v.world_ft), switches.vegetation);
                 b.terrain(&rt_terrain);
                 for (draws, placed, facing, keyframed) in &rt_objects {
                     b.object(draws, placed, *facing, *keyframed, &|slot| rt_movable.contains(&slot));
                 }
                 let at = |slot: u32| instances.get(slot as usize).map(|i| Mat4::from_cols_array(&i.model)).unwrap_or(Mat4::IDENTITY);
                 // Community Patch 4's plants that cast (vegetation.rs `casts`), chunk by chunk.
-                if let Some((vs, draws, chunks)) = &veg_parts {
+                if let Some((vs, draws, chunks)) = veg_parts.as_ref().filter(|_| plants_in) {
                     let models: Vec<Option<usize>> = vs
                         .layers
                         .iter()
@@ -923,11 +934,16 @@ impl Loader {
                         })
                         .collect();
                     for (k, c) in chunks.iter().enumerate() {
-                        b.veg_chunk(models.get(c.layer).copied().flatten(), k, (c.first_instance..c.first_instance + c.count).map(at).collect());
+                        // Grass only near the eye: farther off its shadow is less than a pixel or two. Trees wherever they
+                        // stand, past where their cards are drawn in their place too: let in by distance, their shadows
+                        // came up a square of them at a time.
+                        let grass = vs.layers[c.layer].grass;
+                        let reach = if grass { c.reach.min(crate::vegetation::GRASS_SHADOW_FT) } else { crate::vegetation::FAR };
+                        b.veg_chunk(models.get(c.layer).copied().flatten(), k, c, reach, grass, (c.first_instance..c.first_instance + c.count).map(at));
                     }
                 }
                 // 4x4 Evolution's trees as their models (the cards' runs left out: forest.rs `ForestLod`).
-                if let Some((fs, draws, runs)) = &forest_parts {
+                if let Some((fs, draws, runs)) = forest_parts.as_ref().filter(|_| plants_in) {
                     let models: Vec<Option<usize>> = draws
                         .iter()
                         .map(|ds| {
@@ -1031,6 +1047,10 @@ impl Loader {
             (Some(r), Some(layout)) if self.visuals.rt.ambient_occlusion || self.visuals.rt.gi => Some(d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rays: post"), layout, entries: &r.entries() })),
             _ => None,
         };
+        // The ray-traced sun's rays in a pass of their own (sun_pass.rs): their bits, which the view's groups bind (any
+        // buffer where the device traces and the race does not trace them so: nothing reads it).
+        let sun_bits = (rt.is_some() && rt_shadows && self.pipelines.set.key.sun_pass()).then(|| crate::sun_pass::bits(d));
+        let sun_entry = sun_bits.as_ref().or(self.rt_empty.as_ref().map(|e| e.unread())).map(|b| wgpu::BindGroupEntry { binding: crate::sun_pass::BITS_BINDING, resource: b.as_entire_binding() });
         let view_group = |inst: &wgpu::Buffer| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("view"),
@@ -1044,11 +1064,16 @@ impl Loader {
                 .into_iter()
                 .chain(atmosphere.entries())
                 .chain(rt_entries())
+                .chain(sun_entry.clone())
                 .collect::<Vec<_>>(),
             })
         };
         let static_group = view_group(&instance_buf);
         let truck_group = view_group(&truck_instances);
+        let sun_pass = sun_bits.as_ref().and_then(|b| {
+            bytes += b.size();
+            crate::sun_pass::SunPass::new(d, &mut self.shaders, b.clone()).map_err(|e| eprintln!("the sun's rays: {e}")).ok()
+        });
         let caster_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow casters"),
             size: CASTER_SLOTS as u64 * CASTER_STRIDE,
@@ -1075,51 +1100,11 @@ impl Loader {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&kept_array) },
             ],
         });
-        // A cascade's kept copy: one bundle, its caster uniform at the cascade's slot.
         casters.sort_by_key(|(dr, _, _)| (dr.key.double_sided, dr.array));
-        let shadow_bundles: Vec<(wgpu::RenderBundle, u32)> = if !shadows_on {
-            Vec::new()
-        } else {
-            (0..CASCADES)
-                .map(|i| {
-                    let mut enc = d.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-                        label: Some("shadow kept copy"),
-                        color_formats: &[],
-                        depth_stencil: Some(wgpu::RenderBundleDepthStencil { format: DEPTH, depth_read_only: false, stencil_read_only: true }),
-                        sample_count: 1,
-                        multiview: None,
-                    });
-                    enc.set_bind_group(0, &shadow_static_group, &[((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32]);
-                    enc.set_vertex_buffer(0, vertices.slice(..));
-                    enc.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    let mut last: Option<(bool, usize)> = None;
-                    for (dr, base, count) in &casters {
-                        if last != Some((dr.key.double_sided, dr.array)) {
-                            enc.set_pipeline(&self.pipelines.shadow_casters[dr.key.double_sided as usize]);
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            last = Some((dr.key.double_sided, dr.array));
-                        }
-                        enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *base..*base + count);
-                    }
-                    // The ground in each copy of the world (instance k its copy k), from behind.
-                    if !ground_casters.is_empty() {
-                        enc.set_bind_group(0, &shadow_static_group, &[((SLOT_GROUND + i) as u64 * CASTER_STRIDE) as u32]);
-                        enc.set_pipeline(&self.pipelines.ground_caster);
-                        let n_copies = if scene.single_copy { 1 } else { 9 };
-                        // The camera's copy (instance 0) by the fine level where there is one, the rest by the facets.
-                        let first_coarse = if ground_fine_casters.is_empty() { 0 } else { 1 };
-                        for dr in &ground_fine_casters {
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, 0..1);
-                        }
-                        for dr in ground_casters.iter().filter(|_| first_coarse < n_copies) {
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, first_coarse..n_copies);
-                        }
-                    }
-                    (enc.finish(&wgpu::RenderBundleDescriptor { label: None }), (casters.len() + ground_casters.len() + ground_fine_casters.len()) as u32)
-                })
-                .collect()
+        let kept_casters = KeptCasters {
+            statics: casters.into_iter().map(|(dr, base, count)| (dr, base, count, object_boxes.get(&base).copied())).collect(),
+            ground: ground_casters.clone(),
+            copies: if scene.single_copy { 1 } else { 9 },
         };
         let track_shadows = TrackShadows {
             enabled: shadows_on,
@@ -1131,7 +1116,7 @@ impl Loader {
             static_group: shadow_static_group,
             truck_group: shadow_truck_group,
             restore_group,
-            bundles: shadow_bundles,
+            casters: kept_casters,
         };
 
         // Lines: a line list.
@@ -1245,7 +1230,7 @@ impl Loader {
         // Community Patch 4's trees and grass (track-scene.js `createVegetation`), in both looks.
         let vegetation = veg_parts.filter(|(_, _, c)| !c.is_empty()).and_then(|(vs, draws, chunks)| {
             let target = crate::water::Target { format: key.format, samples: key.samples };
-            crate::vegetation::Vegetation::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, shadows_on.then_some(&self.pipelines.caster_layout), world_vertex_layout(), target, &key.defines.clone(), vs, draws, chunks)
+            crate::vegetation::Vegetation::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, (shadows_on && self.visuals.vegetation_shadows).then_some(&self.pipelines.caster_layout), world_vertex_layout(), target, &key.defines.clone(), vs, draws, chunks)
                 .map_err(|e| eprintln!("vegetation: {e}"))
                 .ok()
         });
@@ -1340,9 +1325,11 @@ impl Loader {
             collision: None,
             object_boxes,
             occlusion: None,
+            sun_solid: Vec::new(),
+            sun_pass,
             // Each shell model's placements (copy 0's: the kept copies draw those) by their instances.
             shells: shadows_on
-                .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, obj.facing as u32)).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
+                .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, instances[(object_bases[o] + k) as usize].info[0])).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
                 .flatten(),
             truck_reflection,
             rt_post,
@@ -1360,7 +1347,7 @@ impl Loader {
 
     /// The race camera's culling, after `load_track`: the boxes watched, their pipeline and the race camera's culled
     /// bundles. What is wholly out of view is always left out (three.js `frustumCulled`); `on` is Skip hidden scenery
-    /// (Options; race.js `createOcclusion` with `occlusionCulling`), which also leaves out what is hidden behind
+    /// (race.js `createOcclusion`; the game always asks for it), which also leaves out what is hidden behind
     /// something. Without indirect draws from a first instance everything is drawn.
     fn load_occlusion(&mut self, on: bool) {
         let Some(t) = self.track.as_mut() else { return };
@@ -1379,9 +1366,10 @@ impl Loader {
         let copies = if t.scenery.copies { 9 } else { 1 };
         match crate::occlusion::Occlusion::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, target, &statics, copies, t.instance_count, &chunks, t.world_ft as f32, on) {
             Ok(o) => {
-                let (solid, blend) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
+                let (solid, blend, sun_solid) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
                 t.bytes += o.bytes();
                 t.occlusion = Some((o, solid, blend));
+                t.sun_solid = sun_solid;
             }
             Err(e) => eprintln!("skip hidden scenery: {e}"),
         }

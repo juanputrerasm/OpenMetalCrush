@@ -72,7 +72,8 @@
        ]
       ]
      },
-     "A gamepad drives the same way: the left stick steers, the triggers (or the stick) are the pedals, RB and LB shift, Y calls the helicopter, X changes the camera, A the dashboard, B the map, Start pauses, D-pad up is Drive Mode and D-pad down the Emergency Brake. Options, Keys changes any key and any gamepad button."
+     "A gamepad drives the same way: the left stick steers, the triggers (or the stick) are the pedals, RB and LB shift, Y calls the helicopter, X changes the camera, A the dashboard, B the map, Start pauses, D-pad up is Drive Mode and D-pad down the Emergency Brake. Options, Keys changes any key and any gamepad button.",
+     "Extension Action (E) is for imported extensions: it does what the extension says, such as nitrous while it is held."
     ]
    },
    {
@@ -275,6 +276,7 @@
     "title": "Weather and time of day",
     "body": [
      "Each track lists the weather it allows: clear, cloudy, fog, dense fog, rain, snow, dusk, night and pitch black, or Random. Rain and snow make the ground slippery; the others change only what you can see. In the dark, switch your headlights on.",
+     "Custom... at the end of the weather list picks the weather and the time of day apart, such as rain at night.",
      "In the rain the cockpit has its own sound: the rain on the roof, out in the open."
     ]
    },
@@ -284,7 +286,7 @@
     "body": [
      "With crash damage on (Options, Game), trucks dent where they hit things, and a knock can turn a headlight askew. The Crash Damage key switches it off again, and that repairs every truck.",
      "Wheels damage (Options, Game, off at first; it needs Crash damage) lets the trucks lose wheels in any race. Hard hits, bad landings and rolls wear the wheels; a worn wheel hit again, or a violent crash, knocks one off, and a huge one tears off a whole axle. The truck limps on the bare axle end, which has no grip and drags with sparks, and the lost wheel lies on the track for every truck to hit.",
-     "The wheels go back on by themselves after the time set in Wheels back on after: 5, 8 or 12 seconds, or never. With Wheels damage on, the Crash Damage key calls the pit crew instead: the truck stands still for 2 seconds and comes back whole, dents out. The timing display's Wheels line shows what is left of the weakest wheel before it comes off; the names over the trucks show every truck's.",
+     "The wheels go back on by themselves after the time set in Wheels back on after: 5, 8 or 12 seconds, or never. With Wheels damage on, the Crash Damage key calls the pit crew instead: the truck stands still for that same time (2 seconds with never) and comes back whole, dents out. The timing display's Wheels line shows what is left of the weakest wheel before it comes off; the names over the trucks show every truck's.",
      "Wheels damage works in circuits, rallies, Summit Rumbles, drag races, free roam, tournaments and Race & Rumble, and in online rooms by the room owner's setting. It stays out of the other extra modes, classic and Community Patch 4 network games, and the Monster Truck Madness or other games' physics.",
      "Combat and Deathmatch have damage of their own, always on. Every truck has hit points for the whole truck, the engine, the gearbox and each wheel, more or fewer with the Truck toughness setting.",
      {
