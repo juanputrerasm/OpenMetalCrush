@@ -77,6 +77,49 @@ pub fn counted_frame_ms(frame_ms: f64, interval_ms: f64, refresh_ms: Option<f64>
     if refreshes >= fewest.max(1.0) && refreshes <= most { interval_ms } else { frame_ms }
 }
 
+/// The display's own refreshes: when one came, and how far apart they are, ms on the frames' clock (OMC's own: a
+/// native window is given no refresh time as a browser's animation frame is). A monitor's rate as the system lists it
+/// is a whole number on Windows, 75 for a display that refreshes 74.97 times a second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefreshClock {
+    pub at_ms: f64,
+    pub interval_ms: f64,
+}
+
+/// How far a pacing interval may be from a whole number of refreshes and still mean that number of them.
+const SAME_RATE: f64 = 0.02;
+/// The most a frame's due time is moved toward its place in the refresh, of a refresh a frame.
+const SLIDE: f64 = 0.02;
+
+impl RefreshClock {
+    /// The clock from a refresh the system told of (`vblank_ms`) and the interval it gives (`period_ms`), on a monitor
+    /// listed at `hz`; `last` is the refresh told of the time before, whose distance gives the interval more exactly
+    /// than the system's own figure. None when what it tells is not this monitor's (another rate: more than one display).
+    pub fn from_reading(vblank_ms: f64, period_ms: f64, hz: Option<f64>, last: Option<f64>) -> Option<RefreshClock> {
+        if !vblank_ms.is_finite() || !period_ms.is_finite() || period_ms <= 0.0 {
+            return None;
+        }
+        if hz.is_some_and(|hz| (1000.0 / period_ms - hz).abs() > 1.0) {
+            return None;
+        }
+        let measured = last.map(|l| vblank_ms - l).filter(|d| *d >= 500.0).map(|d| d / (d / period_ms).round());
+        let interval_ms = measured.filter(|m| (m / period_ms - 1.0).abs() < 0.002).unwrap_or(period_ms);
+        Some(RefreshClock { at_ms: vblank_ms, interval_ms })
+    }
+
+    /// How many refreshes a frame is to be shown under a pacing interval of `interval_ms`, when that is a whole number.
+    fn refreshes(&self, interval_ms: f64) -> Option<f64> {
+        let n = (interval_ms / self.interval_ms).round();
+        (n >= 1.0 && (interval_ms - n * self.interval_ms).abs() <= SAME_RATE * interval_ms).then_some(n)
+    }
+
+    /// When a frame that takes `cost_ms` from its start to its picture finished should start, ms after a refresh: so
+    /// that it is finished halfway between two, as far from both as it can be.
+    pub fn start_ms(&self, cost_ms: f64) -> f64 {
+        self.interval_ms * 0.5 - cost_ms
+    }
+}
+
 /// `createFrameLimiter`.
 #[derive(Debug, Clone)]
 pub struct FrameLimiter {
@@ -100,6 +143,27 @@ impl FrameLimiter {
             return false;
         }
         self.due = if now - self.due > interval_ms { now + interval_ms } else { self.due + interval_ms };
+        true
+    }
+
+    /// As `take`, keeping to the display's own refreshes (`clock`; OMC's own), with V-sync on. A present that does not
+    /// wait for the display (a driver's own V-sync setting, a compositor that takes only the newest picture) leaves the
+    /// pacing to this limiter, and at the listed rate its frames slip against the refreshes: for some seconds each
+    /// frame is finished right as one comes, so some are shown twice and others never, then all is even again, over and
+    /// over, with the frame rate counter steady all along. On the clock a frame comes every whole number of refreshes,
+    /// and starts so that it is finished halfway between two (`cost_ms`, what a frame takes). It is moved there a
+    /// little each frame, and only while the frames keep up. Without a clock, or with an interval that is no whole number
+    /// of refreshes, this is `take`.
+    pub fn take_on(&mut self, now: f64, interval_ms: f64, clock: Option<&RefreshClock>, cost_ms: f64) -> bool {
+        let Some((c, n)) = clock.and_then(|c| Some((c, c.refreshes(interval_ms)?))) else { return self.take(now, interval_ms) };
+        let late = now - self.due;
+        if !self.take(now, n * c.interval_ms) {
+            return false;
+        }
+        if late < 0.5 * c.interval_ms && cost_ms.is_finite() {
+            let off = (self.due - c.at_ms - c.start_ms(cost_ms)) / c.interval_ms;
+            self.due -= (off - off.round()).clamp(-SLIDE, SLIDE) * c.interval_ms;
+        }
         true
     }
 
@@ -224,5 +288,97 @@ mod tests {
         // More than half a refresh early: no refresh to keep.
         assert_eq!(refresh_time(1005.0, 1000.0, r), None);
         assert_eq!(refresh_time(1010.0, 1000.0, 0.0), None);
+    }
+
+    /// Sixty seconds of V-sync on a display refreshing `real` times a second and listed at `listed`. The present does not
+    /// wait for it, each refresh showing the newest finished frame, or it does (`waits`): each frame has a refresh of
+    /// its own, and the next is held while two are yet to be shown. The share of refreshes that did not move the
+    /// race by a refresh, and the most of them in one second. `cost`: what a frame takes, its start to its
+    /// picture, and how much that varies; `on_clock`: the pacing keeps to the display's own refreshes.
+    fn uneven(listed: f64, real: f64, cost: (f64, f64), on_clock: bool, waits: bool) -> (f64, usize) {
+        let (r, start) = (1000.0 / real, 3.7);
+        let mut seed = 9u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut limiter = FrameLimiter::default();
+        let (mut last, mut told, mut clock, mut asked) = (f64::NEG_INFINITY, None, None, f64::NEG_INFINITY);
+        // When each frame's picture is finished (or the refresh that is its own), and the time the race is drawn at.
+        let mut frames: Vec<(f64, f64)> = Vec::new();
+        let mut now = 0.0;
+        while now < 62_000.0 {
+            if on_clock && now - asked >= 1000.0 {
+                asked = now;
+                // The refreshes as the compositor tells them: a few hundredths of a ms out, its interval too.
+                let vblank = start + ((now - start) / r).floor() * r + (random() - 0.5) * 0.06;
+                clock = RefreshClock::from_reading(vblank, r + (random() - 0.5) * 0.01, Some(listed), told);
+                told = Some(vblank);
+            }
+            let interval = clock.map_or(1000.0 / listed, |c: RefreshClock| c.interval_ms);
+            if limiter.take_on(now, interval, clock.as_ref(), cost.0) {
+                let began = now + random() * 0.05;
+                last = frame_time(refresh_time(began, last, interval), last, began);
+                // Held until one of the two before it is shown.
+                let from = if waits && frames.len() >= 2 { began.max(frames[frames.len() - 2].0) } else { began };
+                let done = (from + cost.0 + (random() + random() - 1.0) * cost.1).max(frames.last().map_or(0.0, |f| f.0));
+                let own = start + ((done - start) / r).ceil().max(frames.last().map_or(0.0, |f| ((f.0 - start) / r).round() + 1.0)) * r;
+                frames.push((if waits { own } else { done }, last));
+                now = now.max(from);
+            }
+            now += 0.05;
+        }
+        let (mut at, mut shown) = (0, Vec::new());
+        for v in (2.0 * real) as usize..(61.0 * real) as usize {
+            while frames.get(at + 1).is_some_and(|f| f.0 <= start + v as f64 * r + 1e-6) {
+                at += 1;
+            }
+            shown.push(frames[at].1);
+        }
+        let bad: Vec<bool> = shown.windows(2).map(|w| (w[1] - w[0] - r).abs() > 0.35 * r).collect();
+        let worst = bad.chunks(real as usize).map(|c| c.iter().filter(|b| **b).count()).max().unwrap_or(0);
+        (bad.iter().filter(|b| **b).count() as f64 / bad.len() as f64, worst)
+    }
+
+    // A player's report (2026-12-31): V-sync on under Direct3D 12, slow motion for some seconds, then even again, over
+    // and over, with the counter steady; even all along with V-sync off.
+    #[test]
+    fn frames_keep_to_the_displays_own_refreshes_not_to_its_listed_rate() {
+        for (listed, real) in [(75.0, 74.97), (74.0, 74.97), (60.0, 59.94), (59.0, 59.94), (144.0, 143.98), (165.0, 164.8)] {
+            let r = 1000.0 / real;
+            // A quick frame, one that takes nearly a refresh, one that takes a refresh and a half (CPU, then GPU).
+            for cost in [0.3 * r, 0.97 * r, 1.5 * r] {
+                for waits in [false, true] {
+                    let (share, worst) = uneven(listed, real, (cost, 0.12 * r), true, waits);
+                    assert!(share < 0.002 && worst <= 2, "{listed} {real} {cost} {waits}: {share} {worst}");
+                }
+            }
+        }
+        // As it was, on the listed rate: whole seconds of it.
+        let (share, worst) = uneven(75.0, 74.97, (4.0, 1.6), false, false);
+        assert!(share > 0.03 && worst > 15, "{share} {worst}");
+    }
+
+    #[test]
+    fn a_limit_that_is_no_whole_number_of_refreshes_and_late_frames_are_left_as_they_were() {
+        let c = RefreshClock { at_ms: 0.0, interval_ms: 1000.0 / 74.97 };
+        let (mut a, mut b) = (FrameLimiter::default(), FrameLimiter::default());
+        // 60 on 75 Hz; then the display's own rate with each frame a whole refresh and more late.
+        for i in 0..5000 {
+            let now = i as f64 * 0.7;
+            assert_eq!(a.take(now, 1000.0 / 60.0), b.take_on(now, 1000.0 / 60.0, Some(&c), 5.0));
+        }
+        let (mut a, mut b) = (FrameLimiter::default(), FrameLimiter::default());
+        for i in 0..500 {
+            let now = i as f64 * 21.0;
+            assert!(a.take(now, c.interval_ms) && b.take_on(now, c.interval_ms, Some(&c), 5.0));
+        }
+        // 30 on 60 Hz is every other refresh, at the display's own rate.
+        let c = RefreshClock { at_ms: 0.0, interval_ms: 1000.0 / 59.94 };
+        let mut l = FrameLimiter::default();
+        let frames = (0..100_000).filter(|i| l.take_on(*i as f64 / 10.0, 1000.0 / 30.0, Some(&c), 5.0)).count();
+        assert!((frames as f64 / 10.0 - 29.97).abs() < 0.2, "{frames}");
     }
 }

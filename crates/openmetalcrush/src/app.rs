@@ -183,6 +183,12 @@ pub struct App {
     last_drawn_ms: Option<f64>,
     /// The display's refresh interval, ms, and when it was last asked of the monitor.
     refresh_ms: (Option<f64>, Option<Instant>),
+    /// The display's own refreshes with V-sync on, where the system tells of them (`display_clock`), asked with it.
+    display_clock: crate::display_clock::DisplayClock,
+    refresh_clock: Option<omc_rules::frame_limit::RefreshClock>,
+    /// What a frame takes from its start to its picture finished, ms, smoothed: its own work and the GPU's, without the
+    /// waits for the display (`FrameLimiter::take_on`).
+    frame_cost_ms: Option<f64>,
     /// Real elapsed time between redraws for the FPS counter, independent of the simulation clock.
     counted_dt: f64,
     /// The harness's weather change was made (`OMC_SHOT_WEATHER`).
@@ -406,6 +412,9 @@ impl App {
             held: (0, 0.0),
             last_drawn_ms: None,
             refresh_ms: (None, None),
+            display_clock: Default::default(),
+            refresh_clock: None,
+            frame_cost_ms: None,
             counted_dt: 0.0,
             weather_shot: false,
             heli_shots: 0,
@@ -1511,7 +1520,12 @@ impl App {
         let headset = self.run.as_ref().is_some_and(|r| r.renderer.headset_paced());
         let vsync = !headset && wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.shell.settings.vsync);
         if vsync && self.refresh_ms.1.is_none_or(|t| began.duration_since(t).as_secs_f64() >= 1.0) {
-            self.refresh_ms = (self.run.as_ref().and_then(|r| refresh_hz(&r.window)).filter(|hz| *hz > 0.0).map(|hz| 1000.0 / hz), Some(began));
+            let hz = self.run.as_ref().and_then(|r| refresh_hz(&r.window)).filter(|hz| *hz > 0.0);
+            self.refresh_clock = self.display_clock.read(self.launched, hz);
+            // The exact interval where the system tells it, else the monitor's listed rate.
+            self.refresh_ms = (self.refresh_clock.map(|c| c.interval_ms).or(hz.map(|hz| 1000.0 / hz)), Some(began));
+        } else if !vsync {
+            self.refresh_clock = None;
         }
         let last = self.last_drawn_ms;
         let refresh = vsync.then_some(()).and(self.refresh_ms.0).zip(last).and_then(|(interval, last)| omc_rules::frame_limit::refresh_time(now_ms, last, interval));
@@ -2888,6 +2902,10 @@ impl App {
             });
         }
         if !stats.skipped {
+            let cost = ((end - began).as_secs_f64() * 1e3 - stats.acquire_ms - stats.wait_ms).max(0.0) + stats.gpu.map_or(0.0, |g| g.span);
+            // A hitch says nothing of what the frames take.
+            let cost = cost.min(50.0);
+            self.frame_cost_ms = Some(self.frame_cost_ms.map_or(cost, |c| c + (cost - c) * 0.05));
             if stats.offscreen && since_first >= settle {
                 self.offscreen_frames += 1;
             }
@@ -3377,7 +3395,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested if self.run.as_ref().is_some_and(|r| r.renderer.xr_active()) => self.frame(event_loop),
             WindowEvent::RedrawRequested if self.run.is_some() => {
                 let interval = self.pacing_interval_ms();
-                if self.pacer.take(interval, self.launched) {
+                if self.pacer.take_on(interval, self.launched, self.refresh_clock.as_ref(), self.frame_cost_ms.unwrap_or(0.0)) {
                     self.frame(event_loop);
                 }
             }
@@ -4516,6 +4534,11 @@ impl FramePacer {
     /// Whether a redraw asked for now is drawn.
     pub(crate) fn take(&mut self, interval_ms: f64, launched: Instant) -> bool {
         self.limiter.take(Self::now_ms(launched), interval_ms)
+    }
+
+    /// The same on the display's own refreshes, where they are known (`FrameLimiter::take_on`).
+    pub(crate) fn take_on(&mut self, interval_ms: f64, launched: Instant, clock: Option<&omc_rules::frame_limit::RefreshClock>, cost_ms: f64) -> bool {
+        self.limiter.take_on(Self::now_ms(launched), interval_ms, clock, cost_ms)
     }
 }
 

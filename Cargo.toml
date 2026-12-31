@@ -70,6 +70,10 @@ zune-jpeg = "=0.5.15"
 # (tools/vendor-script-wasm.sh), so both games give a script the same results.
 rquickjs = "=0.15.0"
 
+# wgpu-hal 30.0.2 with wgpu 31's fix for a crash under Direct3D 12 (vendor/wgpu-hal/OMC_PATCH.md): out with wgpu 31.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+
 [profile.release]
 debug = 1
 lto = "thin"

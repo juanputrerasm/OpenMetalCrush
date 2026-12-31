@@ -6,6 +6,7 @@ mod classic_effects;
 mod cli;
 mod combat_layout;
 mod debug_scene;
+mod display_clock;
 mod drag_pass;
 mod evo_scenery;
 mod load;

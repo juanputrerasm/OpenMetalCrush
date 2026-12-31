@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.0_b2
+
+- **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
+  could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
+  taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.
+- **V-sync keeps to the display's exact refresh on Windows.** Windows lists a display's rate as a whole number, 75 for
+  one that refreshes 74.97 times a second. Where the driver or the desktop did not hold the frames back itself, the
+  pictures slipped against the display: some seconds of slow motion, then smooth again, over and over, with the frame
+  rate counter steady. The exact refresh is now asked of Windows, and a frame is timed to be finished halfway between
+  two. (`openmetalcrush` `display_clock.rs`, `omc-rules` `frame_limit.rs`)
+
 ## v0.9.0
 
 - **Extension Manager** (Options, Extensions), as in OpenMTM2: every extension in one list by name,

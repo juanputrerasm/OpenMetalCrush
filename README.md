@@ -20,7 +20,7 @@ Each release carries the version of the OpenMTM2 release it matches, feature for
 **Website:** [openmtm2.github.io/openmetalcrush](https://openmtm2.github.io/openmetalcrush/) ·
 **Download:** [latest release](https://github.com/juanputrerasm/OpenMetalCrush/releases/latest)
 
-![An eight-truck race on Farm Road 29 in OpenMetalCrush](https://openmtm2.github.io/img/omc-tpark.jpg)
+![A 23-truck race through the autumn trees of Terramar Speedway, seen from the 3D cockpit in OpenMetalCrush 0.9.0](https://openmtm2.github.io/img/omc-v090.jpg)
 
 ---
 
@@ -177,6 +177,7 @@ Tags name the OpenMTM2 version and the build: `v0.7.5_b1` is the first build of 
 | `crates/omc-net` | multiplayer transports and sessions: online rooms, DirectPlay, CP3 UDP |
 | `crates/mtmnet` | the game's packets, the room protocol and the track checksum, shared with the OpenMTM2 server |
 | `vendor/openphotex` | OpenPhotex's Rust port: Terminal Reality formats and the MTM2 simulation |
+| `vendor/wgpu-hal` | wgpu's GPU layer with one crash fix for Direct3D 12 from a later wgpu (`OMC_PATCH.md` there) |
 
 ## Development
 
