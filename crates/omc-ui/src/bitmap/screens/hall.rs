@@ -70,6 +70,7 @@ impl Screen for Hall {
             })
             .collect();
         let entry = rows.get(self.selected).map(|e| (*e).clone());
+        let replay_id = entry.as_ref().and_then(|e| e.replay.clone()).filter(|id| ctx.data.has_hall_replay(id));
         let table = [29.0, 264.0, 582.0, 124.0];
         if !out.art {
             ui.panel(table);
@@ -95,7 +96,6 @@ impl Screen for Hall {
             self.selected = k;
         }
         let mut race = false;
-        let mut replay = None;
         if let Some(e) = entry.clone() {
             // `.stage-panel-hallInfo` and `.stage-panel-hallStats`: 15 px Arial on 25 px lines in the Winner's Circle's
             // yellow, the labels white (hall.js `showSelected`).
@@ -114,7 +114,6 @@ impl Screen for Hall {
             }
             // A saved race of the human-driven truck can be watched again (OMC only): press Enter, double-click the
             // row, or click Replay. Race runs a live race against it as a ghost.
-            let replay_id = e.replay.clone().filter(|id| ctx.data.has_hall_replay(id));
             let info = replay_id.as_deref().and_then(|id| ctx.data.hall_replay_info(id)).copied();
             // The main race settings a ghost race loads, shown before the player clicks Race (OMC only): the laps,
             // the weather from the replay header, and the physics from its conditions block.
@@ -139,17 +138,24 @@ impl Screen for Hall {
                 ui.text_shadowed(sfont, sx + w, 209.0, &value, yellow, HARD_SHADOW);
                 sx += w + ui.text_width(sfont, &value) + 10.0;
             }
-            if let Some(id) = replay_id {
-                if ui.button("hall.race", [345.0, 226.0, 118.0, 24.0], &ctx.tr("Race"), ButtonStyle::Normal, true) {
-                    race = true;
-                }
-                if ui.button("hall.replay", [471.0, 226.0, 120.0, 24.0], &ctx.tr("Replay"), ButtonStyle::Normal, true) {
-                    play = true;
-                }
-                replay = Some(id);
-            }
         }
-        if let Some(id) = replay {
+        // Race and Replay sit left of Continue on the bottom row; the blank classic key art keeps their four
+        // states (normal, pressed, hover, disabled) in the classic menus, and the modern bar style otherwise.
+        let can_run = replay_id.is_some();
+        let race_rect = if out.art { [270.0, 410.0, 115.0, 40.0] } else { [270.0, 408.0, 115.0, 44.0] };
+        let replay_rect = if out.art { [390.0, 410.0, 115.0, 40.0] } else { [390.0, 408.0, 115.0, 44.0] };
+        let (style, sheet) = if out.art {
+            (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
+        } else {
+            (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
+        };
+        if ui.button_art("hall.race", race_rect, &ctx.tr("Race"), style, can_run, "STARTOFF", sheet.as_ref()) {
+            race = true;
+        }
+        if ui.button_art("hall.replay", replay_rect, &ctx.tr("Replay"), style, can_run, "STARTOFF", sheet.as_ref()) {
+            play = true;
+        }
+        if let Some(id) = replay_id {
             if race {
                 ctx.actions.push(MenuAction::HallRace(id));
             } else if play {
@@ -198,6 +204,10 @@ mod tests {
         assert_eq!((hall.track, hall.selected), (1, 0));
     }
 
+    // Race and Replay sit just left of Continue on the Hall's bottom row.
+    const RACE_BTN: [f32; 2] = [327.5, 430.0];
+    const REPLAY_BTN: [f32; 2] = [447.5, 430.0];
+
     #[test]
     fn an_entry_with_a_saved_replay_plays_it_and_one_without_does_not() {
         let mut h = Harness::new();
@@ -210,27 +220,31 @@ mod tests {
         let net = NetView::default();
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("OTHER.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        // Opening Hall on OTHER selects that empty board: TPARK's saved replay buttons are not on it.
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([404.0, 238.0]), "", vec![]);
+        // Opening Hall on OTHER selects that board with no saved recordings: Race and Replay stay drawn, disabled.
+        assert!(h.texts.iter().any(|t| t == "Race") && h.texts.iter().any(|t| t == "Replay"));
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert!(actions.is_empty());
-        // The icon's route opens on TPARK's board, whose entry has the buttons.
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
+        assert!(actions.is_empty());
+        // The icon's route opens on TPARK's board, whose entry has a saved recording.
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([404.0, 238.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallRace("abc-1".into())]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([530.0, 238.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
-        // Remove the saved replay file: the buttons disappear and neither click asks for one.
+        // Remove the saved replay file: the buttons are disabled and neither click asks for one.
         h.data.hall_replays.remove("abc-1");
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([404.0, 238.0]), "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Race") && h.texts.iter().any(|t| t == "Replay"));
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert!(actions.is_empty());
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([530.0, 238.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
         assert!(actions.is_empty());
         // Remove the link itself too.
         h.data.hall.entries[0].replay = None;
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([530.0, 238.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
         assert!(actions.is_empty());
     }
 }
