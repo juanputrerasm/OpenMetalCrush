@@ -5,6 +5,7 @@
 use super::results::{short_time, winner_color, winner_stat};
 use super::Screen;
 use crate::bitmap::context::{MenuAction, MenuContext, PreviewRequest};
+use crate::bitmap::draw::Image;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, inside, Align, ButtonStyle, FontKind, Ui, HARD_SHADOW};
@@ -95,7 +96,7 @@ impl Screen for Hall {
             ui.fill([hdr[0], hdr[1] + hdr[3] - 2.0, hdr[2], 2.0], [28, 38, 48, 255]);
             let mut x = table[0] + 4.0;
             for (h, w) in heads.iter().zip(widths) {
-                ui.text_in_shadowed(FontKind::ArialItalicPx(11, true), [x, hdr[1], w - 6.0, hdr[3]], &ctx.tr(h), [244, 241, 232, 255], Align::Left, HARD_SHADOW);
+                ui.text_in_shadowed(FontKind::Button, [x, hdr[1], w - 6.0, hdr[3]], &ctx.tr(h), [244, 241, 232, 255], Align::Left, HARD_SHADOW);
                 x += w;
             }
         }
@@ -119,10 +120,9 @@ impl Screen for Hall {
         let pressed = ui.input.pressed && !ui.shut();
         let mut icon_action: Option<MenuAction> = None;
         let mut tip: Option<([f32; 4], String)> = None;
-        let clip = ui.clip_push(table);
         for (vis, k) in (top..rows.len()).take(drawn).enumerate() {
             let row_y = table[1] + vis as f32 * row_h;
-            if row_y >= table[1] + table[3] {
+            if row_y + row_h > table[1] + table[3] {
                 break;
             }
             let icon_y = (row_y + (row_h - 10.0) / 2.0).round();
@@ -152,7 +152,6 @@ impl Screen for Hall {
                 }
             }
         }
-        ui.clip_pop(clip);
         if let Some((anchor, text)) = tip {
             draw_hall_tooltip(ui, anchor, &text);
         }
@@ -214,12 +213,12 @@ impl Screen for Hall {
         let key_y = if out.art { 410.0 } else { 408.0 };
         let key_h = if out.art { 40.0 } else { 44.0 };
         let race_rect = [388.0, key_y, 115.0, key_h];
-        let (style, sheet) = if out.art {
-            (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
-        } else {
-            (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
-        };
-        if ui.button_art("hall.race", race_rect, &ctx.tr("Race Ghost"), style, can_run, "STARTOFF", sheet.as_ref()) {
+        if out.art {
+            let sheet = ctx.art.ui_image("HLFOVAL");
+            if oval_key(ui, "hall.race", race_rect, &ctx.tr("Race Ghost"), can_run, sheet.as_ref()) {
+                race = true;
+            }
+        } else if ui.button_art("hall.race", race_rect, &ctx.tr("Race Ghost"), ButtonStyle::Bar { current: false, go: false, primary: false }, can_run, "STARTOFF", None) {
             race = true;
         }
         if let Some(action) = icon_action {
@@ -233,6 +232,40 @@ impl Screen for Hall {
         }
         Nav::Stay
     }
+}
+
+/// A four-state oval blank key with its label drawn over it (normal, pressed, hover, disabled). The `HLFOVAL`
+/// sheet is the high-resolution classic blank oval shipped with the menus.
+fn oval_key(ui: &mut Ui, key: &str, rect: [f32; 4], label: &str, enabled: bool, sheet: Option<&Image>) -> bool {
+    let hover = enabled && ui.hovered(rect);
+    let pressed = ui.button_art(key, rect, label, ButtonStyle::Hotspot, enabled, "STARTOFF", None);
+    let down = enabled && hover && ui.input.down;
+    let (frame, color) = if !enabled {
+        (3, [76, 76, 80, 255])
+    } else if pressed || down {
+        (1, [0, 0, 255, 255])
+    } else if hover {
+        (2, [0, 0, 255, 255])
+    } else {
+        (0, [16, 16, 18, 255])
+    };
+    if let Some(img) = sheet {
+        let fh = img.height as f32 / 4.0;
+        ui.image(img, [0.0, frame as f32 * fh, img.width as f32, fh], rect, true);
+    } else {
+        let (top, bottom, edge) = if !enabled {
+            ([92, 96, 100, 255], [62, 66, 70, 255], [70, 74, 78, 255])
+        } else if pressed || down {
+            ([196, 204, 214, 255], [118, 128, 140, 255], [90, 240, 110, 255])
+        } else if hover {
+            ([176, 184, 194, 255], [104, 114, 126, 255], [226, 232, 240, 255])
+        } else {
+            ([150, 156, 164, 255], [88, 94, 102, 255], [208, 212, 218, 255])
+        };
+        ui.round_box(rect, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
+    }
+    ui.text_in(FontKind::Button, rect, label, color, Align::Centre);
+    pressed
 }
 
 /// A small right-pointing triangle for a Hall of Fame row's View Replay icon, in a 10 x 10 pixel box.
@@ -293,6 +326,23 @@ mod tests {
             mode: "circuit".into(), difficulty: 1, laps: 1, points: 900.0, time: 60.0, fastest_lap: 20.0,
             date: "2026-12-18".into(), replay: replay.map(String::from),
         }
+    }
+
+    fn hover(screen: &mut dyn Screen, h: &mut Harness, net: &NetView, at: [f32; 2]) {
+        use crate::bitmap::draw::DrawList;
+        use crate::bitmap::ui::{Fonts, Input, Skin, StageMap, Ui};
+        let fonts = Fonts::default();
+        let mut out = DrawList::default();
+        let mut state = std::mem::take(&mut h.state);
+        h.now += 16.0;
+        let input = Input { pointer: Some(at), now_ms: h.now, ..Default::default() };
+        h.with(net, |ctx| {
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Modern);
+            screen.ui(&mut ui, ctx);
+            ui.finish();
+        });
+        h.state = state;
+        h.texts = out.texts;
     }
 
     #[test]
@@ -361,14 +411,14 @@ mod tests {
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
         // Row 0 has the recording: its play icon explains its action on hover.
-        h.frame_hover(screen.as_mut(), &net, [599.0, 272.0]);
+        hover(screen.as_mut(), &mut h, &net, [599.0, 272.0]);
         assert!(h.texts.iter().any(|t| t == "Watch this replay"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Race this ghost"));
         // Clicking the row play icon launches that row's replay.
         let (_, actions) = h.frame(screen.as_mut(), &net, Some([599.0, 272.0]), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
         // Row 1 has no recording: its play icon is disabled and says so.
-        h.frame_hover(screen.as_mut(), &net, [599.0, 287.0]);
+        hover(screen.as_mut(), &mut h, &net, [599.0, 287.0]);
         assert!(h.texts.iter().any(|t| t == "No recording for this entry"), "{:?}", h.texts);
         let (_, actions) = h.frame(screen.as_mut(), &net, Some([599.0, 287.0]), "", vec![]);
         assert!(actions.is_empty());
