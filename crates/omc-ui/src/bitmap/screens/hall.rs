@@ -139,21 +139,23 @@ impl Screen for Hall {
                 sx += w + ui.text_width(sfont, &value) + 10.0;
             }
         }
-        // Replay (a compact rectangular key) sits to the left of Ghost Race, both left of Continue on the bottom
-        // row. The blank classic key art keeps their four states (normal, pressed, hover, disabled) in the classic
-        // menus, and the modern bar style is the fallback otherwise.
+        // Replay and Ghost Race are oval keys like Continue, evenly spaced in the bottom row to its left. The blank
+        // classic key art keeps their four states (normal, pressed, hover, disabled) in the classic menus, and the
+        // modern bar style is the fallback otherwise.
         let can_run = replay_id.is_some();
-        let race_rect = if out.art { [390.0, 410.0, 115.0, 40.0] } else { [390.0, 408.0, 115.0, 44.0] };
-        let replay_rect = [302.0, 414.0, 80.0, 32.0];
-        let (style, race_sheet, replay_sheet) = if out.art {
-            (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"), ctx.art.ui_image("GNAVBTN"))
+        let key_y = if out.art { 410.0 } else { 408.0 };
+        let key_h = if out.art { 40.0 } else { 44.0 };
+        let replay_rect = [268.0, key_y, 115.0, key_h];
+        let race_rect = [388.0, key_y, 115.0, key_h];
+        let (style, sheet) = if out.art {
+            (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
-            (ButtonStyle::Bar { current: false, go: false, primary: false }, None, None)
+            (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
-        if ui.button_art("hall.replay", replay_rect, &ctx.tr("Replay"), style, can_run, "STARTOFF", replay_sheet.as_ref()) {
+        if ui.button_art("hall.replay", replay_rect, &ctx.tr("View Replay"), style, can_run, "STARTOFF", sheet.as_ref()) {
             play = true;
         }
-        if ui.button_art("hall.race", race_rect, &ctx.tr("Ghost Race"), style, can_run, "STARTOFF", race_sheet.as_ref()) {
+        if ui.button_art("hall.race", race_rect, &ctx.tr("Ghost Race"), style, can_run, "STARTOFF", sheet.as_ref()) {
             race = true;
         }
         if let Some(id) = replay_id {
@@ -205,9 +207,9 @@ mod tests {
         assert_eq!((hall.track, hall.selected), (1, 0));
     }
 
-    // Replay (compact rectangular key) sits left of Ghost Race on the Hall's bottom row, before Continue.
-    const REPLAY_BTN: [f32; 2] = [342.0, 430.0];
-    const RACE_BTN: [f32; 2] = [447.5, 430.0];
+    // Replay and Ghost Race sit evenly spaced left of Continue on the Hall's bottom row.
+    const REPLAY_BTN: [f32; 2] = [325.5, 430.0];
+    const RACE_BTN: [f32; 2] = [445.5, 430.0];
 
     #[test]
     fn an_entry_with_a_saved_replay_plays_it_and_one_without_does_not() {
@@ -221,8 +223,8 @@ mod tests {
         let net = NetView::default();
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("OTHER.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        // Opening Hall on OTHER selects that board with no saved recordings: Ghost Race and Replay stay drawn, disabled.
-        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "Replay"));
+        // Opening Hall on OTHER selects that board with no saved recordings: Ghost Race and View Replay stay drawn, disabled.
+        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "View Replay"));
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert!(actions.is_empty());
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
@@ -237,7 +239,7 @@ mod tests {
         // Remove the saved replay file: the buttons are disabled and neither click asks for one.
         h.data.hall_replays.remove("abc-1");
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "Replay"));
+        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "View Replay"));
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert!(actions.is_empty());
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
