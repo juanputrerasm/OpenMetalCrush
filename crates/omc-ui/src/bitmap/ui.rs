@@ -1672,6 +1672,30 @@ impl<'a> Ui<'a> {
         self.fill([x - 1.5, r[1] + 13.0, 1.5, 1.0], ink);
     }
 
+    /// A small gold trophy (12 x 12 stage pixels, with a one-pixel shade) for a track with a saved Hall of Fame
+    /// recording. The handles, bowl, stem and stepped base read as a cup.
+    fn trophy(&mut self, x: f32, y: f32) {
+        const SHAPES: [(f32, f32, f32, f32); 15] = [
+            (0.0, 1.0, 1.0, 3.0), (1.0, 1.0, 1.0, 1.0), (1.0, 3.0, 1.0, 1.0),
+            (11.0, 1.0, 1.0, 3.0), (10.0, 1.0, 1.0, 1.0), (10.0, 3.0, 1.0, 1.0),
+            (2.0, 0.0, 8.0, 1.0), (2.0, 1.0, 8.0, 3.0), (3.0, 4.0, 6.0, 1.0), (4.0, 5.0, 4.0, 1.0),
+            (5.0, 6.0, 2.0, 2.0),
+            (4.0, 8.0, 4.0, 1.0), (3.0, 9.0, 6.0, 1.0), (2.0, 10.0, 8.0, 1.0), (1.0, 11.0, 10.0, 1.0),
+        ];
+        for &(dx, dy, w, h) in &SHAPES {
+            self.fill([x + dx - 1.0, y + dy - 1.0, w + 2.0, h + 2.0], [0, 0, 0, 140]);
+        }
+        for &(dx, dy, w, h) in &SHAPES {
+            self.fill([x + dx, y + dy, w, h], GOLD);
+        }
+        for &(dx, dy, w, h) in &[(2.0, 0.0, 8.0, 1.0), (2.0, 1.0, 1.0, 3.0), (4.0, 5.0, 2.0, 1.0), (5.0, 6.0, 1.0, 2.0), (2.0, 10.0, 8.0, 1.0)] {
+            self.fill([x + dx, y + dy, w, h], [0xff, 0xf2, 0xb0, 255]);
+        }
+        for &(dx, dy, w, h) in &[(9.0, 1.0, 1.0, 3.0), (8.0, 4.0, 1.0, 1.0), (1.0, 11.0, 10.0, 1.0)] {
+            self.fill([x + dx, y + dy, w, h], [0xb0, 0x7f, 0x1e, 255]);
+        }
+    }
+
     /// `select_captioned` in its own font, for its box and its list (OMC: the CPR garage's choices in the size of their
     /// labels, user 2026-12-14).
     #[allow(clippy::too_many_arguments)]
@@ -1921,8 +1945,8 @@ impl<'a> Ui<'a> {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, &[])
     }
 
-    /// `list_in`, with a small gold icon at the right of each row whose `marks` entry is true. Clicking a row's
-    /// icon reports `ListEvent::icon_clicked` instead of picking the row; the last column leaves room for it.
+    /// `list_in`, with a small gold trophy just left of each marked row (outside the list box) whose `marks` entry
+    /// is true. Clicking a row's trophy reports `ListEvent::icon_clicked` instead of picking the row.
     #[allow(clippy::too_many_arguments)]
     pub fn list_in_marks(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool, marks: &[bool]) -> ListEvent {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, marks)
@@ -2004,25 +2028,28 @@ impl<'a> Ui<'a> {
         }
         top = top.clamp(0.0, max_top);
         let body = [r[0], r[1], r[2] - if illustrated && n > visible { gutter } else { 0.0 }, r[3]];
+        let mark_w = if marks.iter().any(|&m| m) && !standings { 15.0 } else { 0.0 };
+        if enabled && mark_w > 0.0 && self.click_in([r[0] - mark_w, r[1], mark_w, r[3]]) {
+            if let Some(p) = p {
+                let k = top.floor() as usize + ((p[1] - r[1]) / row_h).floor().max(0.0) as usize;
+                if k < n && marks.get(k).copied().unwrap_or(false) {
+                    ev.icon_clicked = Some(k);
+                }
+            }
+        }
         if enabled && self.click_in(body) {
             self.state.focus = Some(id);
             if let Some(p) = p {
                 let k = top.floor() as usize + ((p[1] - r[1]) / row_h).floor().max(0.0) as usize;
                 if k < n {
-                    // The icon hotspot sits just left of the scroll bar's strip.
-                    let icon_hit = marks.get(k).copied().unwrap_or(false) && p[0] >= r[0] + body[2] - 30.0 && p[0] < r[0] + body[2] - 12.0;
-                    if icon_hit {
-                        ev.icon_clicked = Some(k);
-                    } else {
-                        ev.clicked = Some(k);
-                        let now = self.input.now_ms;
-                        if let Some((lid, at, lk)) = self.state.last_click {
-                            if lid == id && lk == k && now - at < 450.0 {
-                                ev.activated = Some(k);
-                            }
+                    ev.clicked = Some(k);
+                    let now = self.input.now_ms;
+                    if let Some((lid, at, lk)) = self.state.last_click {
+                        if lid == id && lk == k && now - at < 450.0 {
+                            ev.activated = Some(k);
                         }
-                        self.state.last_click = Some((id, now, k));
                     }
+                    self.state.last_click = Some((id, now, k));
                 }
             }
         }
@@ -2030,7 +2057,6 @@ impl<'a> Ui<'a> {
         // Drawn.
         let first = top.floor() as usize;
         let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
-        let marks_active = marks.iter().any(|&m| m);
         for (vis, k) in (first..n).take(drawn).enumerate() {
             let start = self.out.over.len();
             let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
@@ -2056,24 +2082,19 @@ impl<'a> Ui<'a> {
             }
             let last = rows[k].len().saturating_sub(1);
             for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
-                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } - if marks_active { 20.0 } else { 0.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
                 let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
                 self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);
                 x += w;
             }
-            if marks.get(k).copied().unwrap_or(false) {
-                // A small gold trophy for a track with a saved Hall of Fame recording (OMC only; nothing fancy).
-                let (c, ix, iy) = (GOLD, rr[0] + rr[2] - 26.0, rr[1] + ((rr[3] - 10.0) / 2.0).round());
-                self.fill([ix + 2.0, iy, 6.0, 3.0], c);
-                self.fill([ix + 1.0, iy + 2.0, 1.0, 2.0], c);
-                self.fill([ix + 8.0, iy + 2.0, 1.0, 2.0], c);
-                self.fill([ix + 4.0, iy + 3.0, 2.0, 3.0], c);
-                self.fill([ix + 2.0, iy + 6.0, 6.0, 2.0], c);
-                self.fill([ix + 1.0, iy + 9.0, 8.0, 1.0], c);
+            if mark_w > 0.0 && marks.get(k).copied().unwrap_or(false) {
+                // A gold trophy just left of the row's track icon (outside the list box), for a track with a saved
+                // Hall of Fame recording (OMC only).
+                self.trophy(r[0] - mark_w, rr[1] + ((rr[3] - 12.0) / 2.0).round());
             }
-            // Clip the partial last row, including the icon, to the bottom of the art.
+            // Clip the partial last row, including the trophy and icon, to the bottom of the art.
             if vis >= visible {
-                let clip = self.map.to_window(body);
+                let clip = self.map.to_window([r[0] - mark_w, r[1], r[2] + mark_w, r[3]]);
                 for quad in &mut self.out.over[start..] {
                     let c = quad.clip.get_or_insert(clip);
                     c[3] = c[3].min(clip[1] + clip[3] - c[1]).max(0.0);

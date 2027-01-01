@@ -999,9 +999,9 @@ mod tests {
         ]
     }
 
-    // Modern stage geometry for the track list's first row: its icon hotspot is 286..304, around y 158..173.
-    const ICON_ROW_0: [f32; 2] = [295.4, 165.0];
-    const ICON_ROW_1: [f32; 2] = [295.0, 180.0];
+    // Modern stage geometry for the track list's first row: its trophy hotspot is x 14..29, at y 119..144.
+    const ICON_ROW_0: [f32; 2] = [21.0, 140.0];
+    const ICON_ROW_1: [f32; 2] = [21.0, 155.0];
 
     #[test]
     fn a_saved_hof_recording_shows_an_icon_that_opens_its_track_s_hall_board() {
