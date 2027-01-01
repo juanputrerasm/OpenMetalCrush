@@ -60,16 +60,25 @@ impl Screen for Hall {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                vec![
+                let points = if e.points > 0.0 { (e.points as i64).to_string() } else { String::new() };
+                let mut row = vec![
                     ctx.tr(&ordinal(i as u32 + 1)),
                     e.name.clone(),
                     ctx.catalog.truck_name(&e.truck),
                     skill(ctx, e.difficulty),
-                    if e.points > 0.0 { (e.points as i64).to_string() } else { String::new() },
-                    if e.time > 0.0 { time(e.time) } else { String::new() },
-                    if e.fastest_lap > 0.0 { time(e.fastest_lap) } else { String::new() },
-                    String::new(),
-                ]
+                    points,
+                ];
+                if out.art {
+                    // The classic art has one Time column and its original header: show the saved lap time there.
+                    // Older entries without a lap keep showing their race time.
+                    let seconds = if e.fastest_lap > 0.0 { e.fastest_lap } else { e.time };
+                    row.push(if seconds > 0.0 { time(seconds) } else { String::new() });
+                } else {
+                    row.push(if e.time > 0.0 { time(e.time) } else { String::new() });
+                    row.push(if e.fastest_lap > 0.0 { time(e.fastest_lap) } else { String::new() });
+                    row.push(String::new());
+                }
+                row
             })
             .collect();
         let entry = rows.get(self.selected).map(|e| (*e).clone());
@@ -77,29 +86,18 @@ impl Screen for Hall {
         let recording: Vec<Option<String>> = rows.iter().map(|e| e.replay.clone().filter(|id| ctx.data.has_hall_replay(id))).collect();
         let replay_id = recording.get(self.selected).cloned().flatten();
         let table = [29.0, 264.0, 582.0, 124.0];
-        let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time", "Fast Lap"];
-        let widths = [56.0, 100.0, 120.0, 100.0, 58.0, 52.0, 64.0];
+        let modern_widths = [56.0, 100.0, 120.0, 100.0, 58.0, 52.0, 64.0];
         if !out.art {
             ui.panel(table);
+            let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time", "Fast Lap"];
             let mut x = table[0] + 3.0;
             // `.stage-modern .hall-results th`: 9 px, bold, gold. Fast Lap leaves the right end for the row play icon.
-            for (h, w) in heads.iter().zip(widths) {
+            for (h, w) in heads.iter().zip(modern_widths) {
                 ui.text(FontKind::PxBold(9), x, table[1] - 12.0, &ctx.tr(h), colors::GOLD);
                 x += w;
             }
-        } else {
-            // The art's header has no Fast Lap column: repaint its header bar to fit the extra column.
-            let hdr = [table[0], table[1] - 18.0, table[2], 18.0];
-            ui.fill(hdr, [54, 68, 82, 255]);
-            ui.fill([hdr[0], hdr[1], hdr[2], 2.0], [104, 120, 134, 255]);
-            ui.fill([hdr[0], hdr[1] + 2.0, hdr[2], 3.0], [78, 94, 108, 255]);
-            ui.fill([hdr[0], hdr[1] + hdr[3] - 2.0, hdr[2], 2.0], [28, 38, 48, 255]);
-            let mut x = table[0] + 4.0;
-            for (h, w) in heads.iter().zip(widths) {
-                ui.text_in_shadowed(FontKind::Button, [x, hdr[1], w - 6.0, hdr[3]], &ctx.tr(h), [244, 241, 232, 255], Align::Left, HARD_SHADOW);
-                x += w;
-            }
         }
+        let widths: &[f32] = if out.art { &[54.0, 120.0, 149.0, 125.0, 60.0] } else { &modern_widths };
         let reveal = std::mem::take(&mut self.reveal);
         let ev = if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", k + 1));
