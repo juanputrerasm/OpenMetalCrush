@@ -385,6 +385,7 @@ mod tests {
             replay: true,
             note: None,
             hall: None,
+            mutators: Vec::new(),
         };
         let catalog = Catalog::default();
         let mut off = data();

@@ -115,6 +115,9 @@ fn plain_name(name: &str) -> bool {
 
 /// `uiImage`: `UI\<name>.BMP` as RGBA, or `None` when the install lacks it.
 pub fn ui_image(vfs: &PodSet, name: &str) -> Option<Image> {
+    if name.eq_ignore_ascii_case("HLFOVAL") {
+        return crate::image::decode_png_rgba(include_bytes!("../assets/hall_oval.png")).ok();
+    }
     if !plain_name(name) {
         return None;
     }
