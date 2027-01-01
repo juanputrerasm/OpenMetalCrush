@@ -66,6 +66,7 @@ impl Screen for Hall {
                     skill(ctx, e.difficulty),
                     if e.points > 0.0 { (e.points as i64).to_string() } else { String::new() },
                     if e.time > 0.0 { time(e.time) } else { String::new() },
+                    if e.fastest_lap > 0.0 { time(e.fastest_lap) } else { String::new() },
                     String::new(),
                 ]
             })
@@ -75,17 +76,29 @@ impl Screen for Hall {
         let recording: Vec<Option<String>> = rows.iter().map(|e| e.replay.clone().filter(|id| ctx.data.has_hall_replay(id))).collect();
         let replay_id = recording.get(self.selected).cloned().flatten();
         let table = [29.0, 264.0, 582.0, 124.0];
+        let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time", "Fast Lap"];
+        let widths = [56.0, 106.0, 128.0, 108.0, 48.0, 52.0, 52.0];
         if !out.art {
             ui.panel(table);
-            let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time"];
             let mut x = table[0] + 3.0;
-            // `.stage-modern .hall-results th`: 9 px, bold, gold. Time leaves the right end for the row play icon.
-            for (h, w) in heads.iter().zip([58.0, 116.0, 149.0, 125.0, 60.0, 54.0]) {
+            // `.stage-modern .hall-results th`: 9 px, bold, gold. Fast Lap leaves the right end for the row play icon.
+            for (h, w) in heads.iter().zip(widths) {
                 ui.text(FontKind::PxBold(9), x, table[1] - 12.0, &ctx.tr(h), colors::GOLD);
                 x += w;
             }
+        } else {
+            // The art's header has no Fast Lap column: repaint its header bar to fit the extra column.
+            let hdr = [table[0], table[1] - 18.0, table[2], 18.0];
+            ui.fill(hdr, [54, 68, 82, 255]);
+            ui.fill([hdr[0], hdr[1], hdr[2], 2.0], [104, 120, 134, 255]);
+            ui.fill([hdr[0], hdr[1] + 2.0, hdr[2], 3.0], [78, 94, 108, 255]);
+            ui.fill([hdr[0], hdr[1] + hdr[3] - 2.0, hdr[2], 2.0], [28, 38, 48, 255]);
+            let mut x = table[0] + 4.0;
+            for (h, w) in heads.iter().zip(widths) {
+                ui.text_in_shadowed(FontKind::ArialItalicPx(11, true), [x, hdr[1], w - 6.0, hdr[3]], &ctx.tr(h), [244, 241, 232, 255], Align::Left, HARD_SHADOW);
+                x += w;
+            }
         }
-        let widths = [58.0, 116.0, 149.0, 125.0, 60.0, 54.0];
         let reveal = std::mem::take(&mut self.reveal);
         let ev = if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", k + 1));
@@ -114,8 +127,8 @@ impl Screen for Hall {
             }
             let icon_y = (row_y + (row_h - 10.0) / 2.0).round();
             let hit_y = (row_y + (row_h - 14.0) / 2.0).round();
-            let play_draw = [body_right - 13.0, icon_y, 10.0, 10.0];
-            let play_hit = [body_right - 15.0, hit_y, 14.0, 14.0];
+            let play_draw = [body_right - 17.0, icon_y, 10.0, 10.0];
+            let play_hit = [body_right - 19.0, hit_y, 14.0, 14.0];
             let id = recording.get(k).and_then(|r| r.as_deref());
             let selected_row = k == self.selected;
             let base = if selected_row { colors::WHITE } else if out.art { [16, 16, 18, 255] } else { colors::TEXT };
@@ -348,16 +361,16 @@ mod tests {
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
         // Row 0 has the recording: its play icon explains its action on hover.
-        h.frame_hover(screen.as_mut(), &net, [603.0, 272.0]);
+        h.frame_hover(screen.as_mut(), &net, [599.0, 272.0]);
         assert!(h.texts.iter().any(|t| t == "Watch this replay"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Race this ghost"));
         // Clicking the row play icon launches that row's replay.
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([603.0, 272.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some([599.0, 272.0]), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
         // Row 1 has no recording: its play icon is disabled and says so.
-        h.frame_hover(screen.as_mut(), &net, [603.0, 287.0]);
+        h.frame_hover(screen.as_mut(), &net, [599.0, 287.0]);
         assert!(h.texts.iter().any(|t| t == "No recording for this entry"), "{:?}", h.texts);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([603.0, 287.0]), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some([599.0, 287.0]), "", vec![]);
         assert!(actions.is_empty());
     }
 }
