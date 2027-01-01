@@ -8,3 +8,5 @@
 # graphify's local knowledge graph (graphify update .).
 /graphify-out/
 /target-linux/
+# Local PR screenshot drafts.
+/.pr/
