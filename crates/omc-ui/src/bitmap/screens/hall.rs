@@ -77,7 +77,7 @@ impl Screen for Hall {
         let replay_id = recording.get(self.selected).cloned().flatten();
         let table = [29.0, 264.0, 582.0, 124.0];
         let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time", "Fast Lap"];
-        let widths = [56.0, 106.0, 128.0, 108.0, 48.0, 52.0, 52.0];
+        let widths = [56.0, 100.0, 120.0, 100.0, 58.0, 52.0, 64.0];
         if !out.art {
             ui.panel(table);
             let mut x = table[0] + 3.0;
