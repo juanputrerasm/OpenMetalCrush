@@ -1932,6 +1932,11 @@ impl<'a> Ui<'a> {
         self.state.scroll.insert(Id::of(key), row as f32);
     }
 
+    /// The first row a scrolling list (`list_rows`) is currently showing.
+    pub fn list_scroll_top(&self, key: &str) -> usize {
+        self.state.scroll.get(&Id::of(key)).copied().unwrap_or(0.0).floor().max(0.0) as usize
+    }
+
     /// A scrolling list of rows (`<table role=listbox>`): columns at `cols` (their widths, the last takes the rest),
     /// the selected row lit. A click picks a row, a double click (or A on the focused list) activates it; the D-pad
     /// moves the selection while the list has the focus; the wheel scrolls it.
