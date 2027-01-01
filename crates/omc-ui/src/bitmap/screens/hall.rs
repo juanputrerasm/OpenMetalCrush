@@ -78,13 +78,13 @@ impl Screen for Hall {
             ui.panel(table);
             let heads = ["Place", "Player", "Truck", "Skill Level", "Points", "Time"];
             let mut x = table[0] + 3.0;
-            // `.stage-modern .hall-results th`: 9 px, bold, gold. Player starts after the two row icons.
-            for (h, w) in heads.iter().zip([72.0, 102.0, 149.0, 125.0, 60.0, 80.0]) {
+            // `.stage-modern .hall-results th`: 9 px, bold, gold. Player starts after the row's play icon.
+            for (h, w) in heads.iter().zip([58.0, 116.0, 149.0, 125.0, 60.0, 80.0]) {
                 ui.text(FontKind::PxBold(9), x, table[1] - 12.0, &ctx.tr(h), colors::GOLD);
                 x += w;
             }
         }
-        let widths = [72.0, 102.0, 149.0, 125.0, 60.0];
+        let widths = [58.0, 116.0, 149.0, 125.0, 60.0];
         let reveal = std::mem::take(&mut self.reveal);
         let ev = if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", k + 1));
@@ -93,9 +93,10 @@ impl Screen for Hall {
             ui.list_rows(FontKind::Px(11), "hall.table", table, &cells, &widths, Some(self.selected), true, reveal, None, &[])
         };
 
-        // A Ghost (race the recording as a ghost) and a Play (watch the replay) icon on each row, between the place
-        // and the player's name. They are part of the scrolling rows, so they are drawn and hit-tested with the
-        // list's current top row; hover shows what each does, and a row without a saved recording has both disabled.
+        // A Play icon on each row to watch its replay, between the place and the player's name. It is part of the
+        // scrolling rows, so it draws and hit-tests with the list's current top row; hover says what it does, and a
+        // row without a saved recording shows it disabled. The bottom Race Ghost key handles racing the selected row,
+        // so there is no duplicate ghost icon here.
         let row_h = if out.art { 25.0 } else { ui.line_height(FontKind::Px(11)) + 3.0 };
         let top = ui.list_scroll_top("hall.table");
         let visible = ((table[3] / row_h).floor() as usize).max(1);
@@ -112,33 +113,25 @@ impl Screen for Hall {
             }
             let icon_y = (row_y + (row_h - 10.0) / 2.0).round();
             let hit_y = (row_y + (row_h - 14.0) / 2.0).round();
-            let ghost_draw = [table[0] + 43.0, icon_y, 10.0, 10.0];
-            let play_draw = [table[0] + 57.0, icon_y, 10.0, 10.0];
-            let ghost_hit = [table[0] + 41.0, hit_y, 14.0, 14.0];
-            let play_hit = [table[0] + 55.0, hit_y, 14.0, 14.0];
+            let play_draw = [table[0] + 43.0, icon_y, 10.0, 10.0];
+            let play_hit = [table[0] + 41.0, hit_y, 14.0, 14.0];
             let id = recording.get(k).and_then(|r| r.as_deref());
             let selected_row = k == self.selected;
             let base = if selected_row { colors::WHITE } else if out.art { [16, 16, 18, 255] } else { colors::TEXT };
             let off = if out.art { [86, 86, 90, 255] } else { [0x70, 0x76, 0x80, 255] };
             let hot = if out.art { [0, 92, 196, 255] } else { colors::GOLD };
             let over = pointer.filter(|p| inside(table, *p));
-            let ghost_hot = id.is_some() && over.is_some_and(|p| inside(ghost_hit, p));
             let play_hot = id.is_some() && over.is_some_and(|p| inside(play_hit, p));
-            draw_ghost_icon(ui, ghost_draw, if id.is_none() { off } else if ghost_hot { hot } else { base });
             draw_play_icon(ui, play_draw, if id.is_none() { off } else if play_hot { hot } else { base });
             if let Some(p) = over {
-                if inside(ghost_hit, p) {
-                    tip = Some((ghost_hit, ctx.tr(if id.is_some() { "Race this ghost" } else { "No recording for this entry" })));
-                } else if inside(play_hit, p) {
+                if inside(play_hit, p) {
                     tip = Some((play_hit, ctx.tr(if id.is_some() { "Watch this replay" } else { "No recording for this entry" })));
                 }
             }
             if pressed && icon_action.is_none() {
                 if let Some(p) = over {
                     if let Some(id) = id {
-                        if inside(ghost_hit, p) {
-                            icon_action = Some(MenuAction::HallRace(id.to_string()));
-                        } else if inside(play_hit, p) {
+                        if inside(play_hit, p) {
                             icon_action = Some(MenuAction::HallReplay(id.to_string()));
                         }
                     }
@@ -150,7 +143,7 @@ impl Screen for Hall {
             draw_hall_tooltip(ui, anchor, &text);
         }
 
-        let mut play = ev.activated.is_some() && icon_action.is_none();
+        let play = ev.activated.is_some() && icon_action.is_none();
         if icon_action.is_none() {
             if let Some(k) = ev.clicked.or(ev.activated) {
                 self.selected = k;
@@ -200,23 +193,19 @@ impl Screen for Hall {
                 sx += w + ui.text_width(sfont, &value) + 10.0;
             }
         }
-        // Replay and Ghost Race are oval keys like Continue, evenly spaced in the bottom row to its left. The blank
-        // classic key art keeps their four states (normal, pressed, hover, disabled) in the classic menus, and the
-        // modern bar style is the fallback otherwise.
+        // Race Ghost is the oval key like Continue, near it on the bottom row. The blank classic key art keeps its
+        // four states (normal, pressed, hover, disabled) in the classic menus, and the modern bar style is the
+        // fallback otherwise. Each row's Play icon is the only View Replay control.
         let can_run = replay_id.is_some();
         let key_y = if out.art { 410.0 } else { 408.0 };
         let key_h = if out.art { 40.0 } else { 44.0 };
-        let replay_rect = [268.0, key_y, 115.0, key_h];
         let race_rect = [388.0, key_y, 115.0, key_h];
         let (style, sheet) = if out.art {
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
-        if ui.button_art("hall.replay", replay_rect, &ctx.tr("View Replay"), style, can_run, "STARTOFF", sheet.as_ref()) {
-            play = true;
-        }
-        if ui.button_art("hall.race", race_rect, &ctx.tr("Ghost Race"), style, can_run, "STARTOFF", sheet.as_ref()) {
+        if ui.button_art("hall.race", race_rect, &ctx.tr("Race Ghost"), style, can_run, "STARTOFF", sheet.as_ref()) {
             race = true;
         }
         if let Some(action) = icon_action {
@@ -230,23 +219,6 @@ impl Screen for Hall {
         }
         Nav::Stay
     }
-}
-
-/// A small ghost silhouette for a Hall of Fame row's Ghost Race icon, in a 10 x 10 pixel box.
-fn draw_ghost_icon(ui: &mut Ui, r: [f32; 4], color: [u8; 4]) {
-    const GHOST: [&str; 10] = [
-        "...####...",
-        "..######..",
-        ".########.",
-        "##########",
-        "##..##..##",
-        "##..##..##",
-        "##########",
-        "##########",
-        "#.##..##.#",
-        ".#.#..#.#.",
-    ];
-    draw_pixels(ui, r, &GHOST, color);
 }
 
 /// A small right-pointing triangle for a Hall of Fame row's View Replay icon, in a 10 x 10 pixel box.
@@ -324,8 +296,7 @@ mod tests {
         assert_eq!((hall.track, hall.selected), (1, 0));
     }
 
-    // Replay and Ghost Race sit evenly spaced left of Continue on the Hall's bottom row.
-    const REPLAY_BTN: [f32; 2] = [325.5, 430.0];
+    // Race Ghost sits just left of Continue on the Hall's bottom row.
     const RACE_BTN: [f32; 2] = [445.5, 430.0];
 
     #[test]
@@ -340,36 +311,31 @@ mod tests {
         let net = NetView::default();
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("OTHER.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        // Opening Hall on OTHER selects that board with no saved recordings: Ghost Race and View Replay stay drawn, disabled.
-        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "View Replay"));
+        // Opening Hall on OTHER selects that board with no saved recordings: Race Ghost stays drawn, disabled.
+        assert!(h.texts.iter().any(|t| t == "Race Ghost"));
+        assert!(!h.texts.iter().any(|t| t == "View Replay"));
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
-        assert!(actions.is_empty());
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
         assert!(actions.is_empty());
         // The icon's route opens on TPARK's board, whose entry has a saved recording.
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallRace("abc-1".into())]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
-        assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
-        // Remove the saved replay file: the buttons are disabled and neither click asks for one.
+        // Remove the saved replay file: Race Ghost is disabled and no click asks for a race.
         h.data.hall_replays.remove("abc-1");
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Ghost Race") && h.texts.iter().any(|t| t == "View Replay"));
+        assert!(h.texts.iter().any(|t| t == "Race Ghost"));
         let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
-        assert!(actions.is_empty());
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
         assert!(actions.is_empty());
         // Remove the link itself too.
         h.data.hall.entries[0].replay = None;
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some(REPLAY_BTN), "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some(RACE_BTN), "", vec![]);
         assert!(actions.is_empty());
     }
 
     #[test]
-    fn row_ghost_and_play_icons_act_on_their_row_and_explain_themselves_on_hover() {
+    fn row_play_icon_acts_on_its_row_and_explains_itself_on_hover() {
         let mut h = Harness::new();
         h.catalog.tracks = vec![CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() }];
         h.data.hall.entries.push(entry(Some("abc-1")));
@@ -380,18 +346,14 @@ mod tests {
         let net = NetView::default();
         let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, ctx));
         h.frame(screen.as_mut(), &net, None, "", vec![]);
-        // Row 0 has the recording: its icons explain their actions on hover.
+        // Row 0 has the recording: its play icon explains its action on hover.
         h.frame_hover(screen.as_mut(), &net, [77.0, 272.0]);
-        assert!(h.texts.iter().any(|t| t == "Race this ghost"), "{:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t == "Watch this replay"));
-        h.frame_hover(screen.as_mut(), &net, [91.0, 272.0]);
-        assert!(h.texts.iter().any(|t| t == "Watch this replay"));
-        // Clicking each row icon launches that row's action.
+        assert!(h.texts.iter().any(|t| t == "Watch this replay"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Race this ghost"));
+        // Clicking the row play icon launches that row's replay.
         let (_, actions) = h.frame(screen.as_mut(), &net, Some([77.0, 272.0]), "", vec![]);
-        assert_eq!(actions, vec![MenuAction::HallRace("abc-1".into())]);
-        let (_, actions) = h.frame(screen.as_mut(), &net, Some([91.0, 272.0]), "", vec![]);
         assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
-        // Row 1 has no recording: its icons are disabled and say so.
+        // Row 1 has no recording: its play icon is disabled and says so.
         h.frame_hover(screen.as_mut(), &net, [77.0, 287.0]);
         assert!(h.texts.iter().any(|t| t == "No recording for this entry"), "{:?}", h.texts);
         let (_, actions) = h.frame(screen.as_mut(), &net, Some([77.0, 287.0]), "", vec![]);
