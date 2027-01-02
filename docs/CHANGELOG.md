@@ -27,7 +27,7 @@
   for its type. **Sound file preference** (Options, Sound) picks whose file plays when MTM's and Evolution's have the same name.
 - **Trucks no longer shake against walls and posts under the OpenMTM2 physics** (PR #74 by och-dx). The original lets a truck up
   to 3 inches into a wall, then pushes it out at once, over and over; MTM1, MTM2, CommPatch4 and the other physics keep
-  that. Narrow posts stop the truck where its body or tires meet them. Not in OpenMTM2 yet.
+  that. Narrow posts stop the truck where its body or tires meet them.
 - **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
   could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
   taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.
