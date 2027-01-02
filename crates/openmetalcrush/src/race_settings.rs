@@ -103,6 +103,7 @@ pub fn apply_to_init(init: &mut SessionInit, s: &Settings, demo: bool, player: O
         heli_segment_start: s.cp4_heli_segment_start,
         cpu_self_right: s.cp4_cpu_self_right,
         low_speed_neutral: s.cp4_low_speed_neutral,
+        flip_hold: s.cp4_flip_hold,
     };
     init.steering_response = Some(s.steering_response as f64);
     init.steer_curve_mode = Some(if s.steer_model == SteerModel::Expo { 1 } else { 0 });

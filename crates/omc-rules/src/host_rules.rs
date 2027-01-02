@@ -12,12 +12,14 @@ use crate::settings::Settings;
 use serde_json::{Map, Value};
 
 /// The settings the owner decides for the room (`HOST_RULE_KEYS`).
-pub const HOST_RULE_KEYS: [&str; 16] = [
+pub const HOST_RULE_KEYS: [&str; 17] = [
     "physics", "aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks", "shiftInAuto", "checkpointHeli", "difficulty", "cp4Collision",
     // Community Patch 4 beta 0.55's race rules (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24).
     "cp4DragNoHeli", "cp4DragStayCrashed", "cp4DragSidewaysDq", "cp4HeliSegmentStart", "cp4CpuSelfRight", "cp4LowSpeedNeutral",
     // Beta 0.56's Accurate Hit Spin (OpenMTM2 docs/CP4_056_FEATURES.md 5.2, 8.2).
     "cp4HitSpin",
+    // Hotfix 5's flip count-down (OpenMTM2 docs/CP4_056_HOTFIX5.md).
+    "cp4FlipHold",
 ];
 
 /// A value a rule may carry (`ruleValue`): a boolean, a string or a finite number.

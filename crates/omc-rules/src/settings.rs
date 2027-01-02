@@ -687,6 +687,9 @@ pub struct Settings {
     pub cp4_heli_segment_start: bool,
     pub cp4_cpu_self_right: bool,
     pub cp4_low_speed_neutral: bool,
+    /// Beta 0.56 hotfix 5: the player's flip count-down keeps running through bounces shorter than 1 s (OpenMTM2
+    /// docs/CP4_056_HOTFIX5.md; a host rule online).
+    pub cp4_flip_hold: bool,
     pub race_line: bool,
     pub drag_beams: bool,
     pub cpx_walls: bool,
@@ -987,6 +990,7 @@ impl Default for Settings {
             cp4_heli_segment_start: false,
             cp4_cpu_self_right: false,
             cp4_low_speed_neutral: false,
+            cp4_flip_hold: false,
             race_line: false,
             drag_beams: true,
             cpx_walls: false,
@@ -1537,6 +1541,7 @@ pub fn no_cp4_rules(s: &mut Settings) {
     s.cp4_heli_segment_start = false;
     s.cp4_cpu_self_right = false;
     s.cp4_low_speed_neutral = false;
+    s.cp4_flip_hold = false;
     s.cp4_hit_spin = false;
 }
 

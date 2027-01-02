@@ -508,6 +508,8 @@ pub struct Cp4Rules055 {
     pub cpu_self_right: bool,
     /// From 1st, rolling forward, Neutral and Reverse only at 30 mph or slower.
     pub low_speed_neutral: bool,
+    /// Beta 0.56 hotfix 5: the player's flip count-down keeps running through bounces shorter than 1 s.
+    pub flip_hold: bool,
 }
 
 /// The session's init payload.

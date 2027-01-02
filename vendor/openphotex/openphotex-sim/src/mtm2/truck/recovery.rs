@@ -30,6 +30,9 @@ pub const ANCHOR_FT: f64 = 30.0;
 pub const ANCHOR_S: f64 = 5.0;
 /// The count-down it then sets: just past `STUCK_LIMIT_S`, so the helicopter lifts at once.
 pub const ANCHOR_HELI_TIMER: f64 = -5.01;
+/// CP4 beta 0.56 hotfix 5's `flip_hold`: the longest gap between contacts, s, and cos(roll) * cos(pitch) of 60 degrees.
+pub const FLIP_GAP_S: f64 = 1.0;
+pub const FLIP_LEAN_COS: f64 = 0.5;
 /// How far on from the nearest course point a righted computer truck faces under `cpu_self_right`, ft.
 pub const SELF_RIGHT_LOOK_FT: f64 = 100.0;
 
@@ -64,6 +67,11 @@ pub struct RecoveryContext {
     pub cpu_self_right: bool,
     /// Under `cpu_self_right`, the point a righted computer truck faces (the nearest course point 100 ft on).
     pub face_target: Option<Point3>,
+    /// Community Patch 4 beta 0.56 hotfix 5 (OpenMTM2 CP4_056_HOTFIX5.md), an option: the player's flip count-down
+    /// keeps running while the truck leans more than 60 degrees over and has been off its hull contacts for less than
+    /// `FLIP_GAP_S`, so a truck rocking or bouncing on its side or roof is righted too. Without it every step without
+    /// a contact counts back up.
+    pub flip_hold: bool,
 }
 
 /// What the stuck checks did.
@@ -216,6 +224,7 @@ pub fn update_stuck(
     }
     if rc.player {
         if s.heli_timer <= 0.0 && contacts > 0 && no_wheel_down(s) {
+            s.flip_gap = 0.0;
             if s.heli_timer > STUCK_LIMIT_S {
                 s.heli_timer -= dt;
                 if s.heli_timer >= STUCK_LIMIT_S {
@@ -224,6 +233,12 @@ pub fn update_stuck(
                 if reset_truck(s, rc, contacts) {
                     return Some(RecoveryAction::Reset);
                 }
+            }
+        } else if rc.flip_hold && flip_held(s, rc) {
+            s.flip_gap += dt;
+            // Never past the limit in the air: the reset needs a contact.
+            if s.heli_timer - dt > STUCK_LIMIT_S {
+                s.heli_timer -= dt;
             }
         } else {
             s.heli_timer += dt;
@@ -236,6 +251,12 @@ pub fn update_stuck(
         return Some(RecoveryAction::Lift);
     }
     if at_rest { at_rest_action(s, p, ground, rc, contacts) } else { None }
+}
+
+/// `flip_hold`: a count-down under way, the truck well over, and its last contact less than `FLIP_GAP_S` ago.
+fn flip_held(s: &Mtm2TruckState, rc: &RecoveryContext) -> bool {
+    s.heli_timer < 0.0 && s.heli_timer > STUCK_LIMIT_S && s.flip_gap < FLIP_GAP_S && !rc.autopilot
+        && s.euler[1].cos() * s.euler[0].cos() < FLIP_LEAN_COS
 }
 
 /// CP4 beta 0.55's stuck test for an autopilot truck, in place of the speed count: leaving a circle of `ANCHOR_FT`

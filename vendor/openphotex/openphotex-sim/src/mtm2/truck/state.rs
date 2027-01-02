@@ -173,6 +173,8 @@ pub struct Mtm2TruckState {
     /// where the truck was last anchored (x, z) and how long it has stayed within `ANCHOR_FT` of it; None until the
     /// test runs (the TS's `stuckAnchor`).
     pub stuck_anchor: Option<StuckAnchor>,
+    /// Seconds since the last hull contact of a flip count-down (recovery.rs `flip_hold`).
+    pub flip_gap: f64,
     /// The moving surface's velocity (world, ft/s) at each contact point (20.5), None until a keyframed box's contact
     /// first sets one (the TS's `contactVel`); see `set_contact_vel`.
     pub contact_vel: Option<[f64; 48]>,
@@ -293,6 +295,7 @@ pub fn create_truck_state(pos: &[f64; 3], heading: f64, gear: i32, params: Optio
         },
         collision_frame: 0.0,
         stuck_anchor: None,
+        flip_gap: 0.0,
         contact_vel: None,
         support_vel: None,
     }

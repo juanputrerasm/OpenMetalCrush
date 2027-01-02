@@ -5,6 +5,9 @@
 - **MTM2.2 trucks in one `.TRK`**, the format's new form: one file that older games show in one piece and this one with its
   parts, flags and engine sounds. `.TR2` trucks go on working. Where both are there, the `.TRK` is used if it has parts.
   Community Patch 4's axle entries are read but not drawn yet (OpenMTM2's `docs/DESTRUCTIBLE_TRUCKS.md`).
+- **Rocking trucks flip back** (Options, Advanced, CP4; off by default), from Community Patch 4 beta 0.56 hotfix 5: the 5 second
+  count that turns your overturned truck back onto its wheels keeps going while the truck rocks or bounces on its side or
+  roof. Under the OpenMTM2 and CommPatch4 physics (`cp4_flip_hold`).
 - **Hood view for every truck**, from Community Patch 4: the camera sits over the back of the hood, at a height worked out from
   the truck's own body. It comes after the cockpit on the Camera key, in every camera system and in replays, and can join
   the short view cycle. 4x4 Evolution vehicles keep the Hood view they had (`cameras.rs` `cp4_hood_eye`).

@@ -2280,6 +2280,13 @@ impl Session {
                 t.recovery.cpu_self_right = true;
             }
         }
+        // Beta 0.56 hotfix 5's flip count-down (OpenPhotex recovery `flip_hold`, OpenMTM2 docs/CP4_056_HOTFIX5.md), for the
+        // player's truck.
+        if world.cp4_rules_055.flip_hold && !drag_mode && (cp4_model || init.rules.as_deref() == Some("omtm2")) {
+            for t in trucks.iter_mut() {
+                t.recovery.flip_hold = true;
+            }
+        }
         let mut drag = if drag_mode {
             let r = race_init.expect("a drag race");
             let used = [0, 1].map(|lane| (0..init.trucks.len()).any(|i| lane_of(i) == lane));
@@ -3010,6 +3017,7 @@ fn create_truck(
         pro_lift: world.ai_behaviour == AiBehaviour::Omtm2,
         missed_lift: world.ai_behaviour == AiBehaviour::Mtm1,
         cpu_self_right: false,
+        flip_hold: false,
         face_target: None,
     };
     // Shift gears in automatic (Advanced, OMTM2): the player's box takes LB / RB and the keys.
