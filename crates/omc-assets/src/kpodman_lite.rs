@@ -121,10 +121,20 @@ pub fn pod_contents(path: &Path) -> Option<PodContents> {
         c.tracks.push(marked_track_name(&name, si3, rules));
         c.track_titles.push(e.title.clone());
     }
-    // A destructible truck's `.TR2` stands for the `.TRK` beside it, as in the catalogue.
+    // Of a `.TRK` and a `.TR2` of one name one stands for both, as in the catalogue: the `.TRK` if it has parts itself.
     let names: Vec<&str> = entries.iter().map(|e| e.normalized_name.as_str()).collect();
-    let twinned = |n: &str| n.strip_suffix(".TRK").is_some_and(|stem| names.contains(&format!("{stem}.TR2").as_str()));
-    for e in entries.iter().filter(|e| e.normalized_name.ends_with(".TR2") || (e.normalized_name.ends_with(".TRK") && !twinned(&e.normalized_name))) {
+    let beside = |n: &str, own: &str, other: &str| n.strip_suffix(own).map(|stem| format!("{stem}{other}")).filter(|n| names.contains(&n.as_str()));
+    let whole: Vec<&str> = entries
+        .iter()
+        .filter(|e| beside(&e.normalized_name, ".TRK", ".TR2").is_some() && openphotex::truck::tr2::is_mtm_truck_with_parts(&read(e)))
+        .map(|e| e.normalized_name.as_str())
+        .collect();
+    let listed = |n: &str| match (beside(n, ".TRK", ".TR2"), beside(n, ".TR2", ".TRK")) {
+        (Some(_), _) => whole.contains(&n),
+        (_, Some(trk)) => !whole.contains(&trk.as_str()),
+        _ => n.ends_with(".TRK") || n.ends_with(".TR2"),
+    };
+    for e in entries.iter().filter(|e| listed(&e.normalized_name)) {
         let bytes = read(e);
         let name = match parse_truck_manifest(&bytes, Some(&e.title)) {
             Ok(TruckManifest::Mtm(m)) => m.truck_name,

@@ -6,7 +6,7 @@
 //! 2. A CPR car opens with "truckName" like an MTM1 truck, but carries a helmet or pace-car label no truck has.
 //! 3. MTM2 opens with an "MTM2..." header; MTM1 with the bare "truckName" label.
 //!
-//! A .TR2 is only ever MTM2.2, so its name settles it before any of them.
+//! A .TR2, the earlier form of an MTM2.2 truck, is only ever that, so its name settles it before any of them.
 
 use super::common::{truck_manifest_lines, truck_manifest_text_lines};
 use super::cpr_car::{is_cpr_car_lines, parse_cpr_car_lines, CprCar};

@@ -219,7 +219,7 @@ Silent updates to v0.7.5, ported under the same version:
   `crush_effects` are `car-crush.js` and `crush-effects.js`, and a test holds them to the same figures. `openmetalcrush`
   `crushed_cars` gives each car a model of its own whose vertices the renderer is sent (`omc-render` `Keyframes::live`),
   so shadows, mirrors and ray tracing see the dents. The bits and dust are drawn with the extension modes'.
-- **Destructible trucks (`.TR2`, OpenMTM2's docs/DESTRUCTIBLE_TRUCKS.md, not in a release yet):** done. `omc-rules`
+- **Destructible trucks (MTM2.2 `.TRK` and the older `.TR2`, OpenMTM2's docs/DESTRUCTIBLE_TRUCKS.md, not in a release yet):** done. `omc-rules`
   `truck_files` and `truck_parts` (the hinge turn, the crush), `omc-sim` `truck_parts` (when a part hangs and comes
   off), `openmetalcrush` `truck_damage` (the pose) and `loose_parts`. Departures, all in drawing:
   - The parts are vertices and indices of the one body mesh, not models of their own. A part that is off is folded to

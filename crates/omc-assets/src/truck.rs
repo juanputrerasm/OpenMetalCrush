@@ -5,9 +5,10 @@
 //! `TRUCK\<name>.TRK` names the parts: the body `MODELS\<truckModelBaseName>.BIN`, the tires `<tireModelBaseName>16L`
 //! and `16R` (Community Patch 3's per-corner `16FR` .. `16RL` where present; an MTM1 TRK names one whole tire model),
 //! the axle and the drive shaft. The wheel anchors are the TRK's `static_bpos` values in body feet (FR, FL, RR, RL).
-//! A destructible truck, `TRUCK\<name>.TR2` (OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md), is a TRK whose body is a frame, with
-//! up to 16 parts of its own models that can come off (`TruckRender::destructible`); it may also fly flags
-//! (`TruckRender::flags`) and name engine sounds of its own (`TruckRender::engine_sounds`).
+//! An MTM2.2 truck (OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md) also names a frame, drawn in the body's place with up to 16
+//! parts of their own models that can come off (`TruckRender::destructible`); it may also fly flags
+//! (`TruckRender::flags`) and name engine sounds of its own (`TruckRender::engine_sounds`). The format's earlier form,
+//! `TRUCK\<name>.TR2`, names the frame as its body.
 //!
 //! Departures: OpenMTM2 keeps built trucks between builds (`cachedTruckRender`); nothing is kept here, each build
 //! reads its trucks.
@@ -150,7 +151,7 @@ fn destructible_parts(vfs: &PodSet, manifest: &MtmTrk) -> Vec<DestructiblePart> 
     manifest.parts.par_iter().enumerate().map(of).collect()
 }
 
-/// A `.TR2`'s flags with their pictures (`truckFlags`), and the files missing: one without its picture or its place is
+/// An MTM2.2 truck's flags with their pictures (`truckFlags`), and the files missing: one without its picture or its place is
 /// left out and named.
 fn truck_flags(vfs: &PodSet, manifest: &MtmTrk, palettes: &PaletteResolver) -> (Vec<TruckFlag>, Vec<Texture>, Vec<String>) {
     let mut art: Vec<Texture> = Vec::new();
@@ -180,7 +181,7 @@ fn truck_flags(vfs: &PodSet, manifest: &MtmTrk, palettes: &PaletteResolver) -> (
     (flags, art, missing)
 }
 
-/// A `.TR2`'s own engine sounds by the stems they are played by (`truckEngineSounds`), and the files missing: one
+/// An MTM2.2 truck's own engine sounds by the stems they are played by (`truckEngineSounds`), and the files missing: one
 /// without a usable file is left to the game and named.
 fn truck_engine_sounds(vfs: &PodSet, manifest: &MtmTrk) -> (Option<EngineSounds>, Vec<String>) {
     let named = &manifest.engine_sounds;
@@ -276,10 +277,10 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         return Some(built);
     }
     let title = pod_path_title(trk_name);
-    let manifest = read_manifest(vfs, &title)?;
+    let mut manifest = read_manifest(vfs, &title)?;
     let tire_base = manifest.tire_model_base_name.clone().unwrap_or_default();
     let names: Vec<(&str, Option<String>)> = vec![
-        ("body", manifest.truck_model_base_name.clone()),
+        ("body", manifest.frame_model_name().map(str::to_string)),
         ("tireLeft", Some(format!("{tire_base}16L"))),
         ("tireRight", Some(format!("{tire_base}16R"))),
         ("tireFR", Some(format!("{tire_base}16FR"))),
@@ -292,6 +293,15 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
     let mut parts: Vec<(String, Option<Model>)> =
         names.par_iter().map(|(role, name)| (role.to_string(), model(vfs, name.as_deref()))).collect();
     let has = |parts: &[(String, Option<Model>)], role: &str| parts.iter().any(|(r, m)| r == role && m.is_some());
+    // A frame without its model: the whole body in one piece, without the parts.
+    let missing_frame = if has(&parts, "body") { None } else { manifest.truck_frame_model_base_name.clone() };
+    if missing_frame.is_some() {
+        manifest.into_one_piece();
+        let whole = model(vfs, manifest.truck_model_base_name.as_deref());
+        if let Some((_, m)) = parts.iter_mut().find(|(role, _)| role == "body") {
+            *m = whole;
+        }
+    }
     if !has(&parts, "tireLeft") && !has(&parts, "tireRight") && !has(&parts, "tireFR") && !tire_base.is_empty() {
         let whole = model(vfs, Some(&tire_base));
         for (role, m) in parts.iter_mut() {
@@ -414,6 +424,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         let title = pod_path_title(name);
         format!("MODELS\\{}", if title.ends_with(".BIN") { title } else { format!("{title}.BIN") })
     };
+    missing.extend(missing_frame.as_deref().map(model_file));
     if let Some(body) = manifest.truck_model_base_name.as_deref().filter(|n| !n.is_empty()) {
         if !has(&parts, "body") {
             missing.push(model_file(body));
@@ -751,6 +762,42 @@ mod tests {
         let blue = generated_mtm1_lamp_art("MTM1-BEACON-BLUE.RAW");
         assert!(blue.rgba.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0));
         assert!(blue.rgba.chunks_exact(4).any(|p| p[2] > 0));
+    }
+
+    // The format's sample truck, from the site's repository beside this one; nothing to test without it.
+    #[test]
+    fn an_mtm22_trk_is_its_frame_and_parts_or_its_whole_body() {
+        use crate::install::mount_file_as;
+        use openphotex::pod::{parse_pod, write_pod1, Pod1Entry};
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openmtm2.github.io/proposals/examples/TDESTR21.POD");
+        let Ok(bytes) = std::fs::read(&sample) else { return };
+        let dir = std::env::temp_dir().join(format!("omc-mtm22-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The sample without the files named.
+        let without = |gone: &[&str]| {
+            let pod = parse_pod(&bytes).unwrap();
+            let entries: Vec<Pod1Entry> = pod.entries.iter().filter(|e| !gone.contains(&e.title.as_str()))
+                .map(|e| Pod1Entry { name: &e.name, data: &bytes[e.offset as usize..][..e.length as usize], palette_name: None }).collect();
+            let path = dir.join("T.POD");
+            std::fs::write(&path, write_pod1("test", &entries).unwrap()).unwrap();
+            PodSet::new(vec![mount_file_as(&path, "T.POD", "MTM2").unwrap()])
+        };
+        let listed = |vfs: &PodSet| crate::catalog::build_catalog(vfs).trucks.iter().map(|t| (t.file.clone(), t.twin)).collect::<Vec<_>>();
+        let build = |vfs: &PodSet, file: &str| build_truck_render(vfs, file, &PaletteResolver::new(vfs, "MTM2", None)).unwrap().render;
+        let body = |t: &TruckRender| t.parts.iter().find(|p| p.role == "body").map(|p| p.model.name.clone());
+
+        let vfs = without(&[]);
+        assert_eq!(listed(&vfs), [("TDESTR21.TRK".to_string(), false)]);
+        for file in ["TDESTR21.TRK", "TDESTR21.TR2"] {
+            let t = build(&vfs, file);
+            assert_eq!((body(&t).as_deref(), t.destructible.len(), t.flags.len(), t.engine_sounds.is_some()), (Some("TOTDES_BASE.BIN"), 12, 2, true), "{file}");
+        }
+        // The .TR2 alone, and the frame's model missing.
+        assert_eq!(listed(&without(&["TDESTR21.TRK"])), [("TDESTR21.TR2".to_string(), false)]);
+        let t = build(&without(&["TOTDES_BASE.BIN"]), "TDESTR21.TRK");
+        assert_eq!((body(&t).as_deref(), t.destructible.len(), t.flags.len()), (Some("TOTDESTR.BIN"), 0, 0));
+        assert!(t.missing.iter().any(|m| m == "MODELS\\TOTDES_BASE.BIN"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

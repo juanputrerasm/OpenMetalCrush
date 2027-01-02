@@ -1,13 +1,15 @@
-//! Ports `src/truck/tr2.ts`: what an MTM2.2 truck (TRUCK\\<name>.TR2) adds to a TRK: the destructible parts, with the
-//! defaults that come from a part's model, the flags and the engine sounds; and which manifests an archive offers.
+//! Ports `src/truck/tr2.ts`: what an MTM2.2 truck adds to a TRK: the frame and the destructible parts, with the defaults
+//! that come from a part's model, the flags, the engine sounds and the axle entries; and which manifests an archive
+//! offers.
 //!
-//! The format is the open specification "Destructible trucks: the .TR2 truck manifest (MTM2.2)" (openmtm2.github.io,
-//! proposals/destructible-trucks-tr2.md); section numbers below are its own. When a part hangs or comes off is each
-//! engine's rule (6.5) and is not here. See docs/TRUCKS.md.
+//! The format is the open specification "MTM2.2 trucks" (openmtm2.github.io, proposals/destructible-trucks-tr2.md);
+//! section numbers below are its own. Its trucks are `TRUCK\\<name>.TRK`; the earlier form of it, `TRUCK\\<name>.TR2`, is
+//! read too (5.8). When a part hangs or comes off is each engine's rule (6.5) and is not here. See docs/TRUCKS.md.
 
+use super::mtm_trk::MtmTrk;
 use super::common::{js_parse_float, js_parse_int, or_zero, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// A truck may name up to 16 parts; a reader ignores the rest (6.2). `MTM_MAX_PARTS`.
 pub const MTM_MAX_PARTS: usize = 16;
@@ -128,10 +130,111 @@ pub struct MtmPartBox {
     pub max: Vec3,
 }
 
-/// Whether a file name is a `.TR2`: the extension, not the header, is what makes a truck MTM2.2 (5.2). `isTr2Name`.
+/// Whether a file name is a `.TR2`, the earlier form of an MTM2.2 truck, which is read and no longer written (5.8).
+/// `isTr2Name`.
 pub fn is_tr2_name(name: &str) -> bool {
     let b = crate::text::js_trim(name).as_bytes();
     b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".TR2")
+}
+
+/// One end's axle entries (5.6), all for show; `None` is an entry the file leaves out. Points are body axes, ft, x
+/// mirrored. `MtmTrkAxle`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtmTrkAxle {
+    /// The axle's own model. Always `None` on the front axle, whose model is `axle_model_name`.
+    pub model_name: Option<String>,
+    /// The link bar's point on the body.
+    pub axlebar_offset: Option<Vec3>,
+    /// The second bar's point on the body.
+    pub axlebar_midpoint: Option<Vec3>,
+    /// The link bar's end on the axle.
+    pub axlebar_axle_end: Option<Vec3>,
+    /// The second bar's end on the axle.
+    pub axlebar2_axle_end: Option<Vec3>,
+    /// Always `None` on the second rear axle.
+    pub driveshaft_pos: Option<Vec3>,
+    pub shock_top: Option<Vec3>,
+    pub shock_bottom: Option<Vec3>,
+    /// Between the two shocks of a side, ft; 0 is one shock a side.
+    pub shock_spacing: Option<f64>,
+    pub link_bar_model_name: Option<String>,
+    pub link_bar2_model_name: Option<String>,
+    pub shock_model_name: Option<String>,
+}
+
+/// `MtmTrkAxles`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtmTrkAxles {
+    pub front: MtmTrkAxle,
+    pub rear: MtmTrkAxle,
+    pub rear_axle2: MtmTrkAxle,
+    /// Where the second rear axle is drawn, z, ft; `None` draws none, whatever `rear_axle2` holds.
+    pub rear_axle2_position: Option<f64>,
+}
+
+enum AxleSlot<'a> {
+    Point(&'a mut Option<Vec3>),
+    Number(&'a mut Option<f64>, f64, f64),
+    Model(&'a mut Option<String>),
+}
+
+impl MtmTrkAxles {
+    /// Where an axle label's value goes, `None` for any other label. `MTM_AXLE_LABELS`.
+    fn slot(&mut self, label: &str) -> Option<AxleSlot<'_>> {
+        let (axle, entry, end) = match label {
+            "rearAxleModelName" => return Some(AxleSlot::Model(&mut self.rear.model_name)),
+            "rearAxle2Position" => return Some(AxleSlot::Number(&mut self.rear_axle2_position, -100.0, 100.0)),
+            "rearAxle2ModelName" => return Some(AxleSlot::Model(&mut self.rear_axle2.model_name)),
+            _ => {
+                if let Some(entry) = label.strip_prefix("rearAxle2") {
+                    (&mut self.rear_axle2, entry, 2)
+                } else if let Some(entry) = label.strip_prefix("rear") {
+                    (&mut self.rear, entry, 1)
+                } else {
+                    (&mut self.front, label.strip_prefix("front")?, 0)
+                }
+            }
+        };
+        Some(match entry {
+            "AxlebarOffset" => AxleSlot::Point(&mut axle.axlebar_offset),
+            "AxlebarMidpoint" => AxleSlot::Point(&mut axle.axlebar_midpoint),
+            "AxlebarAxleEnd" => AxleSlot::Point(&mut axle.axlebar_axle_end),
+            "Axlebar2AxleEnd" => AxleSlot::Point(&mut axle.axlebar2_axle_end),
+            "DriveshaftPos" if end < 2 => AxleSlot::Point(&mut axle.driveshaft_pos),
+            "ShockTop" => AxleSlot::Point(&mut axle.shock_top),
+            "ShockBottom" => AxleSlot::Point(&mut axle.shock_bottom),
+            "ShockSpacing" => AxleSlot::Number(&mut axle.shock_spacing, 0.0, 10.0),
+            "LinkBarModelName" => AxleSlot::Model(&mut axle.link_bar_model_name),
+            "LinkBar2ModelName" => AxleSlot::Model(&mut axle.link_bar2_model_name),
+            "ShockModelName" => AxleSlot::Model(&mut axle.shock_model_name),
+            _ => return None,
+        })
+    }
+
+    /// Apply one axle entry; a bad value leaves the entry out (5.6). `readAxleKey`.
+    pub fn read(&mut self, label: &str, value: &str) {
+        let n: Vec<f64> = value.split(',').map(js_parse_float).collect();
+        let within = |k: usize, low: f64, high: f64| n.get(k).copied().filter(|v| *v >= low && *v <= high).map(or_zero);
+        match self.slot(label) {
+            Some(AxleSlot::Point(to)) => {
+                let at = |k| within(k, -100.0, 100.0);
+                *to = at(0).zip(at(1)).zip(at(2)).map(|((x, y), z)| Vec3 { x, y, z });
+            }
+            Some(AxleSlot::Number(to, low, high)) => *to = within(0, low, high),
+            Some(AxleSlot::Model(to)) => {
+                let named = !value.is_empty() && value.encode_utf16().count() <= 63 && !value.contains(|c: char| c.is_whitespace() || matches!(c, '\\' | '/' | ':'));
+                *to = named.then(|| value.to_string());
+            }
+            None => {}
+        }
+    }
+}
+
+/// Whether a manifest label is an axle entry.
+pub fn is_axle_key(label: &str) -> bool {
+    (label.starts_with("front") || label.starts_with("rear")) && MtmTrkAxles::default().slot(label).is_some()
 }
 
 /// Whether a manifest label belongs to the part block it is in (6.2): `/^part[A-Z]\w*$/`. `isPartKey`.
@@ -245,16 +348,46 @@ fn or_one(v: f64) -> f64 {
     if v == 0.0 || v.is_nan() { 1.0 } else { v }
 }
 
-/// The truck and car manifests among an archive's normalized entry names, by index and in its own order:
-/// `TRUCK/*.TRK`, `TRUCK/*.TR2` and `VEHICLE/*.CAR`. Of a `.TRK` and a `.TR2` with one stem only the `.TR2` is listed:
-/// the `.TRK` is there for older readers (5.1). `findTruckManifests`.
-pub fn find_truck_manifests<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
-    let is_tr2 = |n: &str| n.starts_with("TRUCK/") && n.ends_with(".TR2");
-    let tr2: HashSet<&str> = names.iter().map(AsRef::as_ref).filter(|n| is_tr2(n)).collect();
-    let listed = |n: &str| {
-        is_tr2(n)
-            || (n.starts_with("VEHICLE/") && n.ends_with(".CAR"))
-            || (n.starts_with("TRUCK/") && n.strip_suffix(".TRK").is_some_and(|stem| !tr2.contains(format!("{stem}.TR2").as_str())))
+impl MtmTrk {
+    /// The model an MTM2.2 truck's parts go around: the frame it names, or the body of one that names none (6.1).
+    /// `mtmFrameModelName`.
+    pub fn frame_model_name(&self) -> Option<&str> {
+        self.truck_frame_model_base_name.as_deref().or(self.truck_model_base_name.as_deref())
+    }
+
+    /// As it is shown when its frame's model is missing: the whole body in one piece, without the parts and without the
+    /// flags fixed to them (6.1). `mtmTruckInOnePiece`.
+    pub fn into_one_piece(&mut self) {
+        self.truck_frame_model_base_name = None;
+        self.parts.clear();
+        self.flags.retain(|f| f.part.is_none());
+    }
+}
+
+/// Whether a manifest is an MTM2.2 truck that names parts, which is what puts a `.TRK` before a `.TR2` of its name
+/// (5.8). `isMtmTruckWithParts`.
+pub fn is_mtm_truck_with_parts(bytes: &[u8]) -> bool {
+    let lines = super::common::truck_manifest_lines(bytes);
+    lines.first().is_some_and(|l| l.to_uppercase().starts_with("MTM2.2")) && lines.iter().any(|l| l == "truckPartModelBaseName")
+}
+
+/// The truck and car manifests of an archive, as indices of its normalized entry names, in its own order:
+/// `TRUCK/*.TRK`, `TRUCK/*.TR2` and `VEHICLE/*.CAR`. Of a `.TRK` and a `.TR2` with one stem only one is listed: the
+/// `.TRK` if it names parts itself, and otherwise the `.TR2` (5.8). `has_parts` tells that of a `.TRK` beside a `.TR2`,
+/// by its index (`is_mtm_truck_with_parts`). `findTruckManifests`.
+pub fn find_truck_manifests<S: AsRef<str>>(names: &[S], has_parts: impl Fn(usize) -> bool) -> Vec<usize> {
+    let truck = |n: &str, ext: &str| n.strip_prefix("TRUCK/").and_then(|n| n.strip_suffix(ext)).map(str::to_string);
+    let mut twins: HashMap<String, bool> = names.iter().filter_map(|n| truck(n.as_ref(), ".TR2")).map(|stem| (stem, false)).collect();
+    for (i, n) in names.iter().enumerate() {
+        if let Some(whole) = truck(n.as_ref(), ".TRK").and_then(|stem| twins.get_mut(&stem)) {
+            *whole |= has_parts(i);
+        }
+    }
+    // A `.TR2` is listed unless its `.TRK` has parts, and a `.TRK` unless its `.TR2` is.
+    let listed = |n: &str| match (truck(n, ".TR2"), truck(n, ".TRK")) {
+        (Some(stem), _) => twins.get(&stem) == Some(&false),
+        (_, Some(stem)) => twins.get(&stem) != Some(&false),
+        _ => n.starts_with("VEHICLE/") && n.ends_with(".CAR"),
     };
     names.iter().enumerate().filter(|(_, n)| listed(n.as_ref())).map(|(i, _)| i).collect()
 }
@@ -266,7 +399,21 @@ mod tests {
     #[test]
     fn one_truck_of_a_pair() {
         let names = ["TRUCK/A.TRK", "TRUCK/A.TR2", "TRUCK/B.TRK", "TRUCK/C.TR2", "VEHICLE/D.CAR", "DATA/A.TRK", "MODELS/A.BIN"];
-        assert_eq!(find_truck_manifests(&names), [1, 2, 3, 4]);
+        assert_eq!(find_truck_manifests(&names, |_| false), [1, 2, 3, 4]);
+        // The .TRK when it names parts itself. Only one beside a .TR2 is asked about.
+        assert_eq!(find_truck_manifests(&names, |i| { assert_eq!(i, 0); true }), [0, 2, 3, 4]);
+        assert!(is_mtm_truck_with_parts(b"MTM2.2 truckName\r\nX\r\ntruckPartModelBaseName\r\nhood\r\n"));
+        assert!(!is_mtm_truck_with_parts(b"MTM2.1 truckName\r\nX\r\ntruckPartModelBaseName\r\nhood\r\n") && !is_mtm_truck_with_parts(b"MTM2.2 truckName\r\nX\r\n"));
+    }
+
+    #[test]
+    fn whole_body_or_frame() {
+        let text = ["MTM2.2 truckName", "X", "truckModelBaseName", "body", "truckFrameModelBaseName", "frame", "truckPartModelBaseName", "hood",
+            "truckFlagTextureName", "a", "truckFlagTextureName", "b", "flagPart", "0"];
+        let mut trk = crate::truck::mtm_trk::parse_mtm_trk_lines(&text, Some("X.TRK")).unwrap();
+        assert_eq!((trk.frame_model_name(), trk.parts.len(), trk.flags.len()), (Some("frame"), 1, 2));
+        trk.into_one_piece();
+        assert_eq!((trk.frame_model_name(), trk.parts.len(), trk.flags.len(), trk.flags[0].texture_name.as_str()), (Some("body"), 0, 1, "a"));
     }
 
     #[test]

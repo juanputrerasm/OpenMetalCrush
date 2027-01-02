@@ -127,8 +127,9 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
     omc_rules::catalog::key_tracks(&mut tracks);
 
     let mut trucks = Vec::new();
-    // Of a `.TR2` (a destructible truck, OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md) and a `.TRK` of one name, only the `.TR2`
-    // is listed.
+    // Of a `.TRK` and a `.TR2` (the earlier form of an MTM2.2 truck, OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md) of one name,
+    // only one is listed (`pair_twins`).
+    let mut with_parts = std::collections::HashSet::new();
     let manifests: Vec<_> = vfs.list(&[".TRK", ".TR2"]).into_iter().filter(|h| family_is_mtm(h.mount.family.as_deref())).collect();
     let reads: Vec<_> = manifests.par_iter().map(|h| h.mount.source.read(h.entry)).collect();
     for (hit, bytes) in manifests.iter().zip(reads) {
@@ -142,6 +143,9 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             }
         };
         if let TruckManifest::Mtm(m) = manifest {
+            if !m.parts.is_empty() {
+                with_parts.insert(hit.path.to_uppercase());
+            }
             trucks.push(CatalogTruck {
                 path: hit.path.clone(),
                 pod: hit.mount.name.clone(),
@@ -154,7 +158,7 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             });
         }
     }
-    pair_twins(&mut trucks);
+    pair_twins(&mut trucks, &with_parts);
     trucks.extend(mtm1_apart_trucks(vfs));
     trucks.extend(foreign_trucks(vfs, &mut problems));
     Catalog { tracks, trucks, problems, set_aside: Vec::new() }
@@ -313,15 +317,19 @@ fn tv_levels(vfs: &PodSet, problems: &mut Vec<String>) -> Vec<CatalogTrack> {
     out
 }
 
-/// One truck of a `.TR2` and the `.TRK` beside it, marked `twin`. Those that read, so a `.TR2` that does not leaves its
-/// `.TRK` listed.
-fn pair_twins(trucks: &mut Vec<CatalogTruck>) {
+/// One truck of a `.TR2` and the `.TRK` beside it: the `.TRK` if it has parts itself (`with_parts`, paths in upper case),
+/// otherwise the `.TR2`, marked `twin`. Those that read, so a `.TR2` that does not leaves its `.TRK` listed.
+fn pair_twins(trucks: &mut Vec<CatalogTruck>, with_parts: &std::collections::HashSet<String>) {
     let paths: std::collections::HashSet<String> = trucks.iter().map(|t| t.path.to_uppercase()).collect();
     let mut dropped = std::collections::HashSet::new();
     for t in trucks.iter_mut().filter(|t| is_tr2_file(&t.path)) {
         let twin = trk_twin(&t.path).to_uppercase();
-        t.twin = paths.contains(&twin);
-        dropped.insert(twin);
+        if with_parts.contains(&twin) {
+            dropped.insert(t.path.to_uppercase());
+        } else {
+            t.twin = paths.contains(&twin);
+            dropped.insert(twin);
+        }
     }
     trucks.retain(|t| !dropped.contains(&t.path.to_uppercase()));
 }

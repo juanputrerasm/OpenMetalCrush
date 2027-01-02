@@ -374,12 +374,12 @@ fn parts_from(changes: &[MtmReplayParts], time: f64) -> Vec<MtmReplayParts> {
     before.into_iter().filter(|c| c.off != 0 || c.hanging != 0).map(|c| MtmReplayParts { time, ..c }).chain(changes.iter().filter(|c| c.time >= time).cloned()).collect()
 }
 
-/// A replay for the game itself, which knows no `.TR2` (`classicTrucks`): each destructible truck by its `.TRK` twin.
-/// None when one has none in the catalogue's `trucks`: the game could not load it.
+/// A replay for the game itself, which knows no `.TR2` (`classicTrucks`): each such truck by the `.TRK` of its
+/// name. None when one has none in the catalogue's `trucks`: the game could not load it.
 pub fn classic_trucks(mut replay: MtmReplay, trucks: &[CatalogTruck]) -> Option<MtmReplay> {
     for v in &mut replay.vehicles {
         if is_tr2_file(&v.truck) {
-            listed_truck(trucks, &v.truck).filter(|t| t.twin)?;
+            listed_truck(trucks, &v.truck).filter(|t| t.twin || !is_tr2_file(&t.file))?;
             v.truck = trk_twin(&v.truck);
         }
     }
@@ -1075,5 +1075,8 @@ mod tests {
         let out = classic_trucks(of(vec![truck("A.TR2"), truck("C.TRK")]), &list).unwrap();
         assert_eq!(out.vehicles, [truck("A.TRK"), truck("C.TRK")]);
         assert!(classic_trucks(of(vec![truck("B.TR2")]), &list).is_none());
+        // Recorded when the pair's .TR2 was listed, and its .TRK has parts of its own now.
+        let now = [CatalogTruck { file: "B.TRK".into(), ..Default::default() }];
+        assert_eq!(classic_trucks(of(vec![truck("B.TR2")]), &now).unwrap().vehicles[0].truck, "B.TRK");
     }
 }

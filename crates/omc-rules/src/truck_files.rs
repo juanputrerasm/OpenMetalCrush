@@ -1,8 +1,8 @@
-//! A truck's file: `TRUCK\<name>.TRK`, or `TRUCK\<name>.TR2` for a destructible truck (MTM2.2, openphotex `truck/tr2.rs`).
+//! A truck's file: `TRUCK\<name>.TRK`, or `TRUCK\<name>.TR2` in the earlier form of MTM2.2 (openphotex `truck/tr2.rs`).
 //! Ports OpenMTM2 `src/shared/truck-files.js`.
 //!
-//! A truck is known by its file with the extension, and of a pair with one name only the `.TR2` is listed; the `.TRK` is
-//! its twin for older games. So a name from elsewhere (a driver's last truck, another player's, a replay's) can be the
+//! A truck is known by its file with the extension, and of a pair with one name only one is listed: the `.TRK` if it has
+//! parts itself, otherwise the `.TR2`, whose `.TRK` is then its twin for older games. So a name from elsewhere (a driver's last truck, another player's, a replay's) can be the
 //! other one's of a pair.
 
 use crate::catalog::CatalogTruck;
@@ -14,7 +14,7 @@ fn split(file: &str) -> Option<&str> {
     (ext.eq_ignore_ascii_case(".TRK") || ext.eq_ignore_ascii_case(".TR2")).then(|| &file[..at])
 }
 
-/// Whether a name is a destructible truck's (`isTr2File`).
+/// Whether a name is a `.TR2`'s (`isTr2File`).
 pub fn is_tr2_file(file: &str) -> bool {
     split(file).is_some() && file.ends_with('2')
 }
@@ -29,7 +29,7 @@ pub fn truck_file_name(file: &str) -> String {
     if split(file).is_some() { file.to_string() } else { format!("{file}.TRK") }
 }
 
-/// The `.TRK` beside a `.TR2` (the same truck for a game that knows no parts); any other file as it is (`trkTwin`).
+/// The `.TRK` beside a `.TR2` (the same truck, for a game that reads no `.TR2`); any other file as it is (`trkTwin`).
 pub fn trk_twin(file: &str) -> String {
     if is_tr2_file(file) { format!("{}.TRK", truck_stem(file)) } else { file.to_string() }
 }
