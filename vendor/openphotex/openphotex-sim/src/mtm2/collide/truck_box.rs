@@ -84,9 +84,11 @@ pub fn collide_truck_box(
     let mut pair = Pair { pushable, touch: None, m_eff: if pushable { b.mass } else { mt }, on_box: None, on_truck: None };
     // Community Patch 4 tests a box with a usable shape by its triangles (cp4/truck_tri.rs).
     let tri = triangle_box(b, rules);
+    let post = !tri && rules.is_some_and(|r| r.swept_posts)
+        && super::post::post_body(s, p, b, &mut pair);
     if tri {
         tri_hull_points(s, b, &mut pair, dt, rules);
-    } else {
+    } else if !post {
         hull_points(s, b, &mut pair, dt);
     }
     // Wheels, tires 13 to 16 (FR, FL, RR, RL), sides -1, +1, -1, +1.
@@ -98,7 +100,11 @@ pub fn collide_truck_box(
             tri_tire_wall(s, p, b, i, &mut pair, dt, rules);
         } else {
             wheel_suspension(s, p, b, i, side, &mut pair.touch);
-            tire_contact_point(s, p, b, i, &mut pair, dt);
+            if post {
+                super::post::wheel(s, p, b, i, &mut pair);
+            } else {
+                tire_contact_point(s, p, b, i, &mut pair, dt);
+            }
         }
     }
     if b.mass > 0.0 && !truck_box_separated(s, p, b, dt, rules) {
@@ -139,9 +145,11 @@ pub fn collide_truck_immovable_box(
     }
     let tri = triangle_box(b, rules);
     let mut hull = Pair { pushable: false, touch: None, m_eff: truck_mass(p), on_box: None, on_truck: None };
+    let post = !tri && rules.is_some_and(|r| r.swept_posts)
+        && super::post::post_body(s, p, b, &mut hull);
     if tri {
         tri_hull_points(s, b, &mut hull, dt, rules);
-    } else {
+    } else if !post {
         hull_points(s, b, &mut hull, dt);
     }
     let mut touch: Touch = hull.touch;
@@ -154,7 +162,11 @@ pub fn collide_truck_immovable_box(
             tri_tire_wall(s, p, b, i, &mut pair, dt, rules);
         } else {
             wheel_suspension(s, p, b, i, side, &mut pair.touch);
-            tire_contact_point(s, p, b, i, &mut pair, dt);
+            if post {
+                super::post::wheel(s, p, b, i, &mut pair);
+            } else {
+                tire_contact_point(s, p, b, i, &mut pair, dt);
+            }
         }
         touch = pair.touch;
     }

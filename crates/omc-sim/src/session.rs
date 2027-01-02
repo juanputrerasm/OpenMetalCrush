@@ -1801,7 +1801,14 @@ impl Session {
             // while the truck still rolls forward, pushed props that come out of the ground as they travel, loops built of
             // flat boxes that hold a truck, and a limit on how far an edge throws a wheel.
             _ if init.rules.as_deref() == Some("omtm2") => {
-                Mtm2Rules { auto_shift_torque: Some(1.0), reverse_torque_rpm: Some(800.0), sunk_props: Some(true), box_loops: Some(true), edge_depth_radii: Some(2.0), ..sim_rules(init.rules.as_deref()).clone() }
+                Mtm2Rules {
+                    auto_shift_torque: Some(1.0), reverse_torque_rpm: Some(800.0), sunk_props: Some(true),
+                    box_loops: Some(true), edge_depth_radii: Some(2.0),
+                    // OMTM2 and MTM2 share RulesId::Mtm2. Only the resolved OMTM2 mode opts in.
+                    projected_obstacle_skin: true,
+                    swept_posts: true,
+                    ..sim_rules(init.rules.as_deref()).clone()
+                }
             }
             _ => sim_rules(init.rules.as_deref()).clone(),
         };

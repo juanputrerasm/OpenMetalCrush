@@ -6,6 +6,7 @@ pub mod box_step;
 pub mod edges;
 pub mod faces;
 pub mod moving_object;
+mod post;
 pub mod ramp;
 pub mod top_crush;
 pub mod truck_box;
