@@ -1418,7 +1418,7 @@ impl OptionsPanel {
             }
             4 => {
                 toggle(ui, &t.s("Terrain overlap"), &mut s.terrain_overlap, h("The ground tiles overlap by two pixels, as Monster Truck Madness 2 draws them. Off, they meet edge to edge, as MTM1 draws them. Some HD texture packs need it on. From the next race").as_deref());
-                toggle(ui, &t.s("Trucks' own engine sounds"), &mut s.truck_engine_sounds, h("Trucks made for MTM2.2 (.TR2) can bring their own engine and gear change sounds. Off, every truck keeps Monster Truck Madness 2's").as_deref());
+                toggle(ui, &t.s("Trucks' own engine sounds"), &mut s.truck_engine_sounds, h("Trucks made for MTM2.2 can bring their own engine and gear change sounds. Off, every truck keeps Monster Truck Madness 2's").as_deref());
                 toggle(ui, &t.s("Shift gears in automatic"), &mut s.shift_in_auto, h("With Automatic gears: the shift keys and a gamepad's LB and RB still change gear, to shift down before a corner. The chosen gear holds until the engine reaches its redline or drops too low, then the automatic box takes over again. Not in the games").as_deref());
                 toggle(ui, &t.s("OpenMTM2 font in-game"), &mut s.system_font, h("Every text in the race, the replays and the fly-bys (the timing board, the messages, the names, the map, the gauges and the loading screen) in OpenMTM2's own font instead of the game's bitmap fonts. Not in the games").as_deref());
                 s.hud_text_size = s.hud_text_size.clamp(HUD_TEXT_SIZE_MIN, HUD_TEXT_SIZE_MAX);
