@@ -526,6 +526,8 @@ pub struct Settings {
     /// OMC's local Options window height. Saved independently of the options draft.
     pub options_window_height: u32,
     pub pod_window_height: u32,
+    /// Which settings categories are shared by all players (Options, Data, Settings).
+    pub shared_settings: crate::player_settings::SharedSettings,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -857,6 +859,7 @@ impl Default for Settings {
             skin: Skin::Auto,
             options_window_height: OPTIONS_DEFAULT_HEIGHT,
             pod_window_height: OPTIONS_DEFAULT_HEIGHT,
+            shared_settings: Default::default(),
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,
@@ -1451,6 +1454,7 @@ pub fn options_file(settings: &Settings, exported_iso: &str) -> String {
         m.remove("omcMounts");
         m.remove("optionsWindowHeight");
         m.remove("podWindowHeight");
+        m.remove("sharedSettings");
     }
     let file = OptionsFile { format: OPTIONS_FILE_FORMAT, version: SETTINGS_VERSION, exported: exported_iso, settings: s };
     format!("{}\n", serde_json::to_string_pretty(&file).unwrap_or_default())
@@ -1473,6 +1477,7 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
     settings.remove("omcMounts");
     settings.remove("optionsWindowHeight");
     settings.remove("podWindowHeight");
+    settings.remove("sharedSettings");
     Ok(Settings::migrate(Value::Object(settings)))
 }
 

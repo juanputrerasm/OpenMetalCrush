@@ -61,10 +61,14 @@ impl Drivers {
     }
 
     fn commit(&mut self, ctx: &mut MenuContext) {
-        let error = ctx.data.profiles.select_or_add_driver(&self.name);
+        let before = ctx.data.profiles.current;
+        let error = ctx.data.select_player(&self.name);
         self.message = error.unwrap_or_default();
         if self.message.is_empty() {
             ctx.data.dirty.profiles = true;
+            if ctx.data.profiles.current != before {
+                *ctx.race_config = None;
+            }
         }
         if ctx.data.profiles.current_driver().last_truck.is_none() {
             ctx.data.profiles.current_driver_mut().last_truck = ctx.trucks_shown().first().map(|t| t.file.clone());

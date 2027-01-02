@@ -482,6 +482,23 @@ impl Game {
                 drag_weekend: None,
                 dirty: Default::default(),
             });
+            // Each player keeps their own settings: existing profiles take the settings in use, then the
+            // current player's settings are put to use.
+            let live = self.panels.as_ref().map(|p| p.settings.clone()).unwrap_or_default();
+            let prefer_live = self.panels.as_ref().is_some_and(|p| p.storage.has_saved_settings());
+            if let Some(d) = self.data.as_mut() {
+                d.settings = live.clone();
+                d.ensure_profile_settings(prefer_live);
+                let active = d.settings.clone();
+                if let Some(p) = self.panels.as_mut() {
+                    let mut next = p.settings.clone();
+                    omc_rules::player_settings::apply_snapshot(&mut next, &active);
+                    if next != p.settings {
+                        p.settings = next;
+                        d.dirty.settings = true;
+                    }
+                }
+            }
             // A dev switch for the hidden menu pictures (`OMC_SHOT_TRUCK=<file>` with `--menu ... --shot`): the driver's
             // truck for this run only, never saved (the profiles are not marked changed).
             if let (Some(t), Some(d)) = (std::env::var("OMC_SHOT_TRUCK").ok(), self.data.as_mut()) {
@@ -599,6 +616,8 @@ impl Game {
         self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let data = self.data.as_mut().expect("the player's data");
         self.panels.as_mut().expect("the panels").settings = std::mem::take(&mut data.settings);
+        // Keep the active player's profile in step with whatever the screen changed.
+        data.sync_current_profile_settings();
         self.save_data();
         (out, actions, preview)
     }
@@ -606,7 +625,12 @@ impl Game {
     /// What the screens changed, written to the config folder.
     fn save_data(&mut self) {
         let (Some(data), Some(panels)) = (self.data.as_mut(), self.panels.as_ref()) else { return };
-        let d = std::mem::take(&mut data.dirty);
+        let mut d = std::mem::take(&mut data.dirty);
+        if d.settings || d.profiles {
+            if omc_rules::player_settings::sync_current_driver(&mut data.profiles, &panels.settings) {
+                d.profiles = true;
+            }
+        }
         let report = |r: Result<(), String>| {
             if let Err(e) = r {
                 eprintln!("{}: {e}", crate::product::NAME);

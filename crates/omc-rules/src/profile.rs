@@ -5,6 +5,7 @@
 //! The CART Precision Racing setup (`cpr`, `game/cpr-garage.js` `cleanCprSetup`) is kept as the JSON it was stored as:
 //! its Garage panel is not ported yet (it waits for CPR's own model in OpenMTM2 too).
 
+use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -51,6 +52,9 @@ pub struct Driver {
     pub last_truck: Option<String>,
     pub races: u32,
     pub wins: u32,
+    /// The player's own settings (skill, race choices, game options), kept as the JSON OpenMTM2 stores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,7 +126,7 @@ pub fn clean(garage: &Garage) -> Garage {
 
 pub fn new_driver(name: &str) -> Driver {
     let n = clean_name(name);
-    Driver { name: if n.is_empty() { DEFAULT_DRIVER_NAME.into() } else { n }, garage: default_garage(), last_truck: None, races: 0, wins: 0 }
+    Driver { name: if n.is_empty() { DEFAULT_DRIVER_NAME.into() } else { n }, garage: default_garage(), last_truck: None, races: 0, wins: 0, settings: None }
 }
 
 pub fn empty_profiles() -> Profiles {
@@ -144,6 +148,7 @@ pub fn normalize_profiles(raw: Option<&Value>) -> Profiles {
                 last_truck: d.get("lastTruck").and_then(Value::as_str).map(String::from),
                 races: count("races"),
                 wins: count("wins"),
+                settings: d.get("settings").filter(|v| v.is_object()).map(|v| Settings::migrate(v.clone())),
             }
         })
         .collect();
@@ -290,5 +295,17 @@ mod tests {
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["drivers"][1]["lastTruck"], Value::Null);
         assert_eq!(normalize_profiles(Some(&v)), p);
+    }
+
+    #[test]
+    fn a_drivers_settings_round_trip() {
+        let mut p = empty_profiles();
+        let mut s = Settings::default();
+        s.difficulty = 2;
+        p.drivers[0].settings = Some(s.clone());
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["drivers"][0]["settings"]["difficulty"], 2);
+        let back = normalize_profiles(Some(&v));
+        assert_eq!(back.drivers[0].settings.as_ref().map(|s| s.difficulty), Some(2));
     }
 }

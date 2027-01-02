@@ -3471,7 +3471,7 @@ impl App {
         let t = |tag: &str, args: &[String]| strings.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>());
         {
             let catalog = self.menu_race.as_ref().map(|m| m.catalog.clone()).unwrap_or_default();
-            let driver = omc_rules::profile::Driver { name: self.names.first().cloned().unwrap_or_default(), garage: omc_rules::profile::default_garage(), last_truck: None, races: 0, wins: 0 };
+            let driver = omc_rules::profile::Driver { name: self.names.first().cloned().unwrap_or_default(), garage: omc_rules::profile::default_garage(), last_truck: None, races: 0, wins: 0, settings: None };
             let mut random = || 0.5;
             let mut env = crate::net::Env { settings: &self.shell.settings, driver: &driver, catalog: &catalog, race_config: None, t: &t, random: &mut random };
             rn.net.borrow_mut().update(&mut env);
