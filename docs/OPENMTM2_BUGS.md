@@ -344,6 +344,23 @@ keeps the art's places wherever the art has the control.
 
 ## Open
 
+### Slow contact with a vertical obstacle repeatedly pushes the truck backwards
+
+- **OpenPhotex:** `src/sim/mtm2/truck/dynamics.ts` (`postStepTruck`), and the corresponding Rust
+  `post_step_truck`. Stored contact depths are in the normal direction, but the test for correction uses
+  a fixed vertical ground skin of 0.25 ft, then subtracts a skin projected onto the normal.
+- **What happens:** vertical wall contacts are allowed to accumulate nearly three inches of overlap before a
+  whole-depth correction. Continuing to move into the wall produces abrupt backward steps at low speed.
+- **Proposed OMC fix:** for stored contacts with nonnegative normal Y, use the same projected threshold
+  (`normalY * SKIN`) as the existing correction. A vertical wall has no skin; its positive overlap is
+  corrected that step. Flat ground, the separate ground-probe path, underside contacts and the force law are
+  unchanged. This is not a new collision shape or an impact damping change.
+- **Verification:** the corresponding change was made first in OpenPhotex's TypeScript and Rust sources on
+  2efe299. The TypeScript test `a shallow horizontal wall overlap is removed on the same step` fails before
+  and passes after. The Rust source here is copied from that candidate; the matching TypeScript expression is
+  `const threshold = ny >= 0 ? ny * SKIN : SKIN;` and the push expression tests `st > threshold`.
+  The race-session regression `stock_wall_contact.rs` exercises straight and oblique low-speed approaches.
+
 ### Light objects never move, pushed objects stutter, and two Evolution tracks lose their course
 
 - **OpenMTM2:** the vendored `sim/mtm2/collide/box.js` (`dynamic: mass >= 1`), `src/ui/screens/race.js` (level boxes

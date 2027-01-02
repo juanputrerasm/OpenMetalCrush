@@ -744,7 +744,11 @@ pub fn post_step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn
         s.water_depths[j] = pr.water;
         let push = if pr.depth * pr.normal[1] <= s.depths[j] || j >= 12 {
             let (st, ny) = (s.depths[j], s.normals[j * 3 + 1]);
-            if st > SKIN || st < 0.0 { st - ny * SKIN } else { 0.0 }
+            // Project the vertical ground skin onto the stored contact normal.
+            // A vertical wall has no allowance; do not accumulate 0.25 ft
+            // of penetration before pushing out. Keep the underside rule.
+            let threshold = if ny >= 0.0 { ny * SKIN } else { SKIN };
+            if st > threshold || st < 0.0 { st - ny * SKIN } else { 0.0 }
         } else {
             s.depths[j] = pr.depth * pr.normal[1];
             set_contact_vel(s, j, None);
