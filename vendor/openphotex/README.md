@@ -11,3 +11,8 @@ Pending OpenPhotex sync (base 2efe299). The candidate adds the default-off
 in Rust. The stored-contact threshold in `postStepTruck` becomes
 `ground.rules?.projectedObstacleSkin && ny >= 0 ? ny * SKIN : SKIN`.
 Only OMC's resolved OMTM2 rules enable it. See the stock_wall_contact regression in omc-sim.
+
+The Rust candidate also adds a default-off `swept_posts` flag for OMTM2.
+For upright static posts narrower than the truck, the body envelope and
+tires are swept separately. The post sweep is pending TypeScript parity.
+See the stock_post tests for the geometry and low-speed release cases.

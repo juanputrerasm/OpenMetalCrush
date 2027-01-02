@@ -142,6 +142,9 @@ pub struct Mtm2Rules {
     /// Project the skin onto stored obstacle normals only when the host opts in.
     #[serde(default)]
     pub projected_obstacle_skin: bool,
+    /// Sweep the body and tires against narrow upright static posts.
+    #[serde(default)]
+    pub swept_posts: bool,
     /// Box models off their vertical centre shift the collision box (10.6); the host builds the boxes.
     #[serde(default)]
     pub off_centre_collision: Option<bool>,
@@ -230,6 +233,7 @@ const fn base_rules(
         drag_cpu_steer_slew: None, sonic_tire_cf: None, sonic_straight_brake: None, sonic_curve_speed: None,
         impulse_cap: None, bottom_prop_share: None, small_prop_ratio: None, off_centre_collision: None, auto_shift_torque: None, reverse_torque_rpm: None, sunk_props: None, hit_spin: None, box_loops: None, edge_depth_radii: None,
         projected_obstacle_skin: false,
+        swept_posts: false,
         collision_mode: None, triangles: None,
     }
 }

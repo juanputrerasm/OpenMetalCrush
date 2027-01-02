@@ -20,7 +20,7 @@ fn scene(rules: &str, pole: bool, angle: f64) -> Session {
         [-3.67, -4., -5.67],
     ]
     .map(|p| p.map(|v| v * scale));
-    let half = if pole { 5.0 } else { 50.0 }; // broad post avoids the unrelated thin-pole corner geometry
+    let half = if pole { 5.0 } else { 50.0 }; // narrow posts are exercised in stock_post.rs
     let init = json!({
         "heights": vec![50u8;65536], "clr":vec![0u16;65536], "textureValues":vec![0i32;64],
         "weather":0,"difficulty":1,"rules":rules,
@@ -127,5 +127,6 @@ fn projection_follows_the_resolved_mode() {
         assert_eq!(resolved, expected);
         let race = scene(resolved.as_str(), false, 0.);
         assert_eq!(race.world.rules.projected_obstacle_skin, expected == Physics::Omtm2);
+        assert_eq!(race.world.rules.swept_posts, expected == Physics::Omtm2);
     }
 }

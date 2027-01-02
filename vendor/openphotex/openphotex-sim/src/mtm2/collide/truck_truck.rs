@@ -235,7 +235,7 @@ fn respond(
 }
 
 /// A tire's half axis in body axes (§14.20): `(w/2)(cos d cos a, cos d sin a, sin d)`.
-fn half_axis(s: &Mtm2TruckState, p: &Mtm2TruckParams, wheel: usize) -> V3 {
+pub(super) fn half_axis(s: &Mtm2TruckState, p: &Mtm2TruckParams, wheel: usize) -> V3 {
     let front = wheel < 2;
     let a = s.axles[if front { 0 } else { 1 }].articulation;
     let d = if front { s.controls.steer } else { s.controls.rear_steer };

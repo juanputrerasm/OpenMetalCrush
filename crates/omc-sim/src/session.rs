@@ -1806,6 +1806,7 @@ impl Session {
                     box_loops: Some(true), edge_depth_radii: Some(2.0),
                     // OMTM2 and MTM2 share RulesId::Mtm2. Only the resolved OMTM2 mode opts in.
                     projected_obstacle_skin: true,
+                    swept_posts: true,
                     ..sim_rules(init.rules.as_deref()).clone()
                 }
             }
