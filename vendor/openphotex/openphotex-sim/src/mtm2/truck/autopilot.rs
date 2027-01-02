@@ -214,8 +214,16 @@ fn distance_to_end_line(seg: &CourseStraight, n: &V3, x: f64, z: f64) -> f64 {
     let (mut nx, mut nz) = (fx - n[0], fz - n[2]);
     let nl = hypot2(nx, nz);
     if nl == 0.0 {
-        nx = 0.0;
-        nz = 0.0;
+        // Repaired courses can join two straights with a shared point (a connector straight in place of an arc).
+        // Use the end line itself (perpendicular to the current straight) instead of a degenerate zero line.
+        let hl = hypot2(u[0], u[2]);
+        if hl > 1e-9 {
+            nx = -u[2] / hl;
+            nz = u[0] / hl;
+        } else {
+            nx = 1.0;
+            nz = 0.0;
+        }
     } else {
         nx /= nl;
         nz /= nl;

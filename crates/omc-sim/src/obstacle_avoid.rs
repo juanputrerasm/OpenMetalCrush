@@ -8,6 +8,7 @@
 
 use openphotex_sim::mtm2::{hypot2, max, min, to_int32, Mtm2TruckState, SimBox};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Avoid {
     /// How far ahead the truck looks: its speed for this long, within these bounds (feet).
     pub look_s: f64,
@@ -29,6 +30,12 @@ pub struct Avoid {
     /// Ground box cells, feet, and the samples along the look.
     pub cell_ft: f64,
     pub sample_ft: f64,
+}
+
+impl Default for Avoid {
+    fn default() -> Self {
+        AVOID
+    }
 }
 
 pub const AVOID: Avoid = Avoid {
@@ -111,8 +118,7 @@ pub fn ground_box_walls(
 /// The way to steer clear for a truck among `obstacles`: (steer, ease), `steer` the wheel to add (positive right),
 /// `ease` the share of the throttle to keep. `aim`, a point down the course, picks the side when a thing stands dead
 /// ahead. Nothing ahead: (0, 1).
-pub fn avoid_obstacles(state: &Mtm2TruckState, obstacles: &[Circle], aim: Option<&[f64; 3]>) -> (f64, f64) {
-    let t = &AVOID;
+pub fn avoid_obstacles(state: &Mtm2TruckState, obstacles: &[Circle], aim: Option<&[f64; 3]>, t: &Avoid) -> (f64, f64) {
     let none = (0.0, 1.0);
     if obstacles.is_empty() {
         return none;

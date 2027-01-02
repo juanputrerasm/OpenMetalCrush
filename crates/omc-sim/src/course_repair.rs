@@ -9,7 +9,10 @@
 //! gets both joins rebuilt as fillets of equal legs; a join one arc cannot make becomes a straight from the first
 //! straight's end to the next one's start. A course with no such join comes back as it was.
 
-use openphotex_sim::mtm2::{build_arc, hypot2, min, max, wrap_angle, CourseArc, CourseBuildOptions, CourseSegment, CourseStraight};
+use openphotex_sim::mtm2::{
+    build_arc, hypot2, hypot3, max, min, next_segment_index, segment_eta, wrap_angle, AutopilotContext, CourseArc,
+    CourseBuildOptions, CourseSegment, CourseStraight, Mtm2TruckParams, Mtm2TruckState,
+};
 use std::f64::consts::PI;
 
 /// An arc whose span differs from its straights' turn by more than this turns the wrong way round, radians.
@@ -70,6 +73,17 @@ fn unreachable(course: &[CourseSegment], k: usize) -> bool {
     end_line_along(course, k) < entry_along(course, k) - course[k].dec_point()
 }
 
+/// An arc whose fillet radius dwarfs the gap it spans: two nearly parallel straights meet far away, so the game
+/// builder returns a near-straight curve of tens of thousands of feet radius and a huge corner speed. Its tangent
+/// points do not line up with the straights. A connector straight is the honest shape for that gap.
+fn giant_arc(course: &[CourseSegment], k: usize) -> bool {
+    let CourseSegment::Arc(a) = &course[k] else { return false };
+    let n = course.len();
+    let (Some(s), Some(t)) = (straight(course, k - 1), straight(course, (k + 1) % n)) else { return false };
+    let chord = hypot2(t.start[0] - s.end[0], t.start[2] - s.end[2]);
+    chord > 0.5 && a.radius > 500.0 && a.radius > chord * 16.0 && a.speed > 250.0 * 5280.0 / 3600.0
+}
+
 /// The joins the autopilot cannot drive (slot indices of the arcs, each once, in order).
 pub fn course_faults(course: &[CourseSegment]) -> Vec<usize> {
     let n = course.len();
@@ -78,7 +92,7 @@ pub fn course_faults(course: &[CourseSegment]) -> Vec<usize> {
     }
     let mut out = Vec::new();
     for k in (1..n).step_by(2) {
-        if loops_back(course, k) {
+        if loops_back(course, k) || giant_arc(course, k) {
             out.push(k);
         }
     }
@@ -189,7 +203,7 @@ pub fn repair_course(course: Vec<CourseSegment>, ground: &dyn Fn(f64, f64) -> f6
                 continue;
             }
             let before = out[k];
-            let arc = if pass == 0 && !loops_back(&out, k) { even_fillet(&out, k, ground, options) } else { None };
+            let arc = if pass == 0 && !giant_arc(&out, k) && !loops_back(&out, k) { even_fillet(&out, k, ground, options) } else { None };
             if let Some(arc) = arc {
                 out[k] = CourseSegment::Arc(arc);
                 // Still turning the wrong way round, or no better: a straight instead.
@@ -207,6 +221,7 @@ pub fn repair_course(course: Vec<CourseSegment>, ground: &dyn Fn(f64, f64) -> f6
             repaired.push(k);
         }
     }
+    fix_connector_speeds(&mut out, &connectors, ground, options);
     repaired.sort_unstable();
     repaired.dedup();
     (out, repaired)
@@ -235,6 +250,141 @@ pub fn bridge_broken_joins(course: Vec<CourseSegment>, ground: &dyn Fn(f64, f64)
     (out, slots)
 }
 
+/// `connector` takes both corners with the touching-straights rule. When the connector continues in the same
+/// direction as the straight beside it, the two legs are opposite rays, so the rule degenerates to a huge or
+/// non-finite speed. A collinear join has no corner: the connector inherits the next straight's target speed and
+/// the previous straight inherits the connector's.
+fn fix_connector_speeds(
+    out: &mut [CourseSegment], connectors: &[bool], ground: &dyn Fn(f64, f64) -> f64, options: &CourseBuildOptions,
+) {
+    const COLLINEAR: f64 = (2.0 * PI) / 180.0;
+    let n = out.len();
+    for _ in 0..2 {
+        for k in (1..n).rev() {
+            if !connectors[k] {
+                continue;
+            }
+            let (Some(conn), Some(next)) = (out[k].as_straight().copied(), out[(k + 1) % n].as_straight().copied()) else { continue };
+            let (cu, _) = axis(&conn);
+            let (tu, _) = axis(&next);
+            let turn_c = wrap_angle(heading(tu[0], tu[1]) - heading(cu[0], cu[1]));
+            let conn_speed = if turn_c.abs() < COLLINEAR && next.speed.is_finite() && next.speed > 0.0 {
+                next.speed
+            } else if conn.speed.is_finite() && conn.speed > 0.0 {
+                conn.speed
+            } else {
+                next.speed
+            };
+            if let CourseSegment::Straight(s) = &mut out[k] {
+                s.speed = conn_speed;
+            }
+            let pk = (k + n - 1) % n;
+            let Some(prev) = out[pk].as_straight().copied() else { continue };
+            let (pu, _) = axis(&prev);
+            let turn_b = wrap_angle(heading(cu[0], cu[1]) - heading(pu[0], pu[1]));
+            let speed_in = if turn_b.abs() < COLLINEAR {
+                conn_speed
+            } else {
+                let corner_b = build_arc(&prev.start, &prev.end, &conn.end, false, false, ground, options);
+                if corner_b.speed.is_finite() && corner_b.speed > 0.0 { corner_b.speed } else { conn_speed }
+            };
+            if let CourseSegment::Straight(s) = &mut out[pk] {
+                s.speed = speed_in;
+            }
+        }
+    }
+}
+
+/// The game's `distanceToEndLine` with a normal for a straight followed by a straight that starts on its line
+/// (a connector repaired from a bad arc). The original projection gives `F == n`, a zero vector, and returns
+/// 999999, so the truck never advances. Use the line across the straight instead.
+fn distance_to_end_line_fixed(seg: &CourseStraight, n: &[f64; 3], x: f64, z: f64) -> f64 {
+    let (st, e) = (seg.start, seg.end);
+    let d = [e[0] - st[0], e[1] - st[1], e[2] - st[2]];
+    let l = hypot3(d[0], d[1], d[2]);
+    let u = if l == 0.0 { [0.0, 1.0, 0.0] } else { [d[0] / l, d[1] / l, d[2] / l] };
+    let t = u[0] * (n[0] - st[0]) + u[1] * (n[1] - st[1]) + u[2] * (n[2] - st[2]);
+    let (fx, fz) = (u[0] * t + st[0], u[2] * t + st[2]);
+    let (mut nx, mut nz) = (fx - n[0], fz - n[2]);
+    let nl = hypot2(nx, nz);
+    if nl == 0.0 {
+        let hl = hypot2(u[0], u[2]);
+        if hl > 1e-9 {
+            nx = -u[2] / hl;
+            nz = u[0] / hl;
+        } else {
+            nx = 1.0;
+            nz = 0.0;
+        }
+    } else {
+        nx /= nl;
+        nz /= nl;
+    }
+    let (ax, az) = (fx + nx * 200.0, fz + nz * 200.0);
+    let (bx, bz) = (fx - nx * 200.0 - ax, fz - nz * 200.0 - az);
+    let (px, pz) = (x - ax, z - az);
+    let bl = hypot2(bx, bz);
+    if bl == 0.0 { 999999.0 } else { (px * bz - pz * bx).abs() / bl }
+}
+
+fn segment_gain(difficulty: i32) -> f64 {
+    match difficulty {
+        0 => 0.5,
+        2 => 1.0,
+        _ => 0.75,
+    }
+}
+
+/// `advance_autopilot_segment` with the connector-straight end-line fix. Repaired courses may put two straights in a
+/// row, so the next segment's start can lie exactly on the current straight's line.
+pub fn advance_repair_autopilot_segment(s: &mut Mtm2TruckState, ctx: &AutopilotContext<'_>, p: Option<&Mtm2TruckParams>) -> bool {
+    let course = ctx.course;
+    if course.is_empty() {
+        return false;
+    }
+    let Some(seg) = ctx.segment(s.ap.segment) else { return false };
+    let (x, z) = (s.pos[0], s.pos[2]);
+    let distance = match &seg {
+        CourseSegment::Arc(a) => {
+            let (ex, ez) = (a.exit_angle.sin() * a.radius * 2.0, a.exit_angle.cos() * a.radius * 2.0);
+            let (rx, rz) = (x - a.centre[0], z - a.centre[2]);
+            if ex * rx + ez * rz <= 0.0 {
+                a.dec_point * 2.0
+            } else {
+                let l = hypot2(ex, ez);
+                if l == 0.0 { 999999.0 } else { (rx * ez - rz * ex).abs() / l }
+            }
+        }
+        CourseSegment::Straight(st) => {
+            let ni = next_segment_index(course, s.ap.segment, ctx.reversed) % course.len();
+            let next = ctx.segment(ni).expect("in range");
+            let n = match &next {
+                CourseSegment::Arc(a) => a.centre,
+                CourseSegment::Straight(ns) => ns.start,
+            };
+            distance_to_end_line_fixed(st, &n, x, z)
+        }
+    };
+    if !(distance < seg.dec_point()) {
+        return false;
+    }
+    s.ap.integral = 0.0;
+    s.ap.segments_passed += 1;
+    s.ap.segment = next_segment_index(course, s.ap.segment, ctx.reversed);
+    let Some(entered) = ctx.segment(s.ap.segment) else { return true };
+    if let CourseSegment::Straight(_) = entered {
+        let mut bonus = 0.0;
+        if ctx.rubber_band && ctx.difficulty != 2 && ctx.place.unwrap_or(99.0) <= 2.0 {
+            let vz = s.bvel[2];
+            bonus = (((vz - vz.trunc()) * 5.0) / ctx.place.unwrap_or(1.0)).trunc() * 0.1;
+        }
+        s.ap.gain = segment_gain(ctx.difficulty) - bonus;
+    }
+    if let Some(p) = p {
+        s.ap.eta = segment_eta(s, p, &entered, ctx.height);
+    }
+    true
+}
 #[cfg(test)]
 mod tests {
     // From OpenMTM2's tests/course-repair.test.mjs.
@@ -450,4 +600,72 @@ mod tests {
         }
         assert!(repaired > 0);
     }
+    fn course_straight(a: [f64; 2], b: [f64; 2]) -> CourseStraight {
+        CourseStraight {
+            ctype: 1, cspeed_type: 0, start: [a[0], 0.0, a[1]], end: [b[0], 0.0, b[1]], dec_point: 30.0,
+            speed: 30.0, speed_limit: 0.0, track_width: 32.0, last_entry: false,
+        }
+    }
+
+    #[test]
+    fn a_connector_straight_end_line_is_across_the_straight_not_999999() {
+        let s0 = course_straight([0.0, 0.0], [100.0, 0.0]);
+        let connector = course_straight([100.0, 0.0], [200.0, 0.0]);
+        let at_start = distance_to_end_line_fixed(&s0, &connector.start, 0.0, 0.0);
+        let at_end = distance_to_end_line_fixed(&s0, &connector.start, 95.0, 0.0);
+        assert!((at_start - 100.0).abs() < 1e-6, "{at_start}");
+        assert!((at_end - 5.0).abs() < 1e-6, "{at_end}");
+    }
+
+    #[test]
+    fn a_connector_straight_advances_the_autopilot_at_its_end() {
+        let s0 = course_straight([0.0, 0.0], [100.0, 0.0]);
+        let connector = course_straight([100.0, 0.0], [200.0, 0.0]);
+        let s1 = course_straight([200.0, 0.0], [300.0, 0.0]);
+        let course = vec![CourseSegment::Straight(s0), CourseSegment::Straight(connector), CourseSegment::Straight(s1), CourseSegment::Straight(s0)];
+        let mut state = openphotex_sim::mtm2::create_truck_state(&[95.0, 0.0, 0.0], 0.0, 0, None);
+        state.ap.segment = 0;
+        let flat = |_: f64, _: f64| 0.0;
+        let ctx = AutopilotContext::new(&course, &flat, 1.0 / 60.0, 2);
+        assert!(advance_repair_autopilot_segment(&mut state, &ctx, None));
+        assert_eq!(state.ap.segment, 1);
+    }
+
+    #[test]
+    fn a_near_parallel_gap_is_flagged_and_repaired_as_a_connector() {
+        // Monte's near-parallel pair (straight 42 to straight 44): a 1,278 ft gap between almost collinear straights.
+        let s0 = course_straight([7586.0, 5843.0], [7577.0, 6376.0]);
+        let s1 = course_straight([7580.0, 7654.0], [7588.0, 8152.0]);
+        let flat = |_: f64, _: f64| 0.0;
+        let opts = CourseBuildOptions { sonic_track: false, grip_k: Some(1.75) };
+        let giant = openphotex_sim::mtm2::arc_between(&s0, &s1, &flat, &opts);
+        assert!(giant.radius > 5000.0, "near-parallel fillet radius {}", giant.radius);
+        let course = vec![
+            CourseSegment::Straight(s0), CourseSegment::Arc(giant),
+            CourseSegment::Straight(s1), CourseSegment::Arc(giant),
+        ];
+        assert!(course_faults(&course).contains(&1));
+        let (repaired, slots) = repair_course(course, &flat, &opts);
+        assert!(slots.contains(&1));
+        let join = repaired[1].as_straight().expect("connector straight");
+        assert_eq!((join.start[0], join.start[2]), (7577.0, 6376.0));
+        assert_eq!((join.end[0], join.end[2]), (7580.0, 7654.0));
+    }
+
+    #[test]
+    fn a_collinear_connector_inherits_the_next_straights_speed() {
+        let s0 = course_straight([0.0, 0.0], [100.0, 0.0]);
+        let mut connector = course_straight([100.0, 0.0], [200.0, 0.0]);
+        connector.speed = 9999.0;
+        let s1 = course_straight([200.0, 0.0], [300.0, 0.0]);
+        let mut course = vec![CourseSegment::Straight(s0), CourseSegment::Straight(connector), CourseSegment::Straight(s1), CourseSegment::Straight(s0)];
+        // Make the next straight carry its own target speed (35 ft/s).
+        if let CourseSegment::Straight(s) = &mut course[2] { s.speed = 35.0; }
+        let flat = |_: f64, _: f64| 0.0;
+        let opts = CourseBuildOptions { sonic_track: false, grip_k: Some(1.75) };
+        fix_connector_speeds(&mut course, &[false, true, false, false], &flat, &opts);
+        assert_eq!(course[1].speed(), 35.0);
+        assert_eq!(course[0].speed(), 35.0);
+    }
+
 }

@@ -22,6 +22,7 @@ pub mod ai_speed;
 pub mod box_pairs;
 pub mod course_ground;
 pub mod course_repair;
+pub mod course_torus;
 pub mod course_route;
 pub mod cp4_limits;
 pub mod cp4_shift;

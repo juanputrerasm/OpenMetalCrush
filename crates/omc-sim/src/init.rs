@@ -663,6 +663,9 @@ pub struct SessionInit {
     pub steer_expo: Option<f64>,
     #[serde(default)]
     pub steer_speed_sens: Option<f64>,
+    /// ai-lab tuning over the computer drivers (None: the game's own figures).
+    #[serde(default)]
+    pub ai_tuning: Option<crate::cpu_pace::AiTuning>,
     #[serde(default)]
     pub trucks: Vec<TruckInit>,
     #[serde(default)]
