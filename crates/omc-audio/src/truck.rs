@@ -92,7 +92,7 @@ fn progressive_wall_levels() {
 }
 #[test]
 fn evo_fades() {
-    for name in ["EV2_I4_1000", "EV2_V6_1000", "EV2_V8_1000"] {
+    for name in ["EV2_2000RPM", "EV2_I4_5000", "EV2_V6_5000"] {
         for load in [0., 0.5, 1.] {
             let mut prev = evo_levels(name, 500., load).1;
             for r in 501..=6500 {
@@ -104,16 +104,15 @@ fn evo_fades() {
         }
     }
 }
-// EVO2 only has steady low/high recordings for the small engines.
+// The optional enhanced EVO2 bank has steady low/high recordings for the small engines; retail has generic RPM loops.
 // Use equal-power fades. The mixer measures each source loop independently.
-fn evo_levels(idle: &str, rpm: f64, throttle: f64) -> ([f64; 3], [f64; 3]) {
+fn evo_levels(mid_sample: &str, rpm: f64, throttle: f64) -> ([f64; 3], [f64; 3]) {
     let r = rpm.clamp(450., 9500.);
     let load = throttle.clamp(0., 1.);
     // Extend the V8 overlap on both sides of the original transition.
     // Keep the pitch anchors independent of recording loudness.
-    let (bases, low, mid, hi) = match idle {
-        "EV2_I4_1000" => ([1000., 5000., 5000.], 900., 5000., 5000.),
-        "EV2_V6_1000" => ([1000., 5000., 5000.], 900., 5000., 5000.),
+    let (bases, low, mid, hi) = match mid_sample {
+        "EV2_I4_5000" | "EV2_V6_5000" => ([1000., 5000., 5000.], 900., 5000., 5000.),
         _ => ([1000., 2000., 4000.], 800., 2300., 4000.),
     };
     let j = usize::from(r > mid && hi > mid);
@@ -427,17 +426,11 @@ impl TruckAudio {
                     "EV2_DRIVE-BRIDGE",
                 ]);
             }
-            // One the install cannot play leaves the game's.
-            for bank in &mut self.own {
-                let Some(b) = bank else { continue };
-                if b.idle.as_deref().is_some_and(|n| n.starts_with("EV2_"))
-                    && [&b.idle, &b.run, &b.throttle].iter().any(|n| !n.as_deref().is_some_and(|s| m.has_sample(s)))
-                {
-                    *bank = None;
-                }
-            }
+            // Each custom clip is optional. Keep contextual EVO requests
+            // even when the file is absent; the source tries equivalents,
+            // and an unavailable individual loop is simply silent.
             for (_, name) in self.own.iter_mut().flatten().flat_map(|o| o.all()) {
-                if name.as_deref().is_some_and(|n| n != NO_SOUND && !m.has_sample(n)) {
+                if name.as_deref().is_some_and(|n| n != NO_SOUND && !n.starts_with("EV2_") && !m.has_sample(n)) {
                     *name = None;
                 }
             }
@@ -840,7 +833,7 @@ impl TruckAudio {
                 state.0 += (s.rpm - state.0) * (1. - (-dt / 0.045).exp());
                 state.1 += (s.throttle - state.1) * (1. - (-dt / 0.08).exp());
                 let state = *state;
-                let (rates, gains) = evo_levels(self.engine_sample(i, "STARTIDL").unwrap_or_default(), state.0, state.1);
+                let (rates, gains) = evo_levels(self.engine_sample(i, "M1-2-M2").unwrap_or_default(), state.0, state.1);
                 for k in 0..3 {
                     levels[k].rate = rates[k];
                     levels[k].gain = gains[k] * if player { 1.0 } else { 0.85 };
@@ -1134,6 +1127,23 @@ mod tests {
         assert!(!m.playing(idle) && m.playing(others));
         t.update(&mut m, DT, &both(6), [0.0; 3], Some(10.0), false);
         assert_eq!(m.names()[9..], ENGINE_LOOPS);
+    }
+
+    #[test]
+    fn missing_evo_engine_slots_do_not_disable_the_other_slots_or_effects() {
+        let mut m = RecordingMixer::new();
+        m.missing.insert("EV2_1000RPM".into());
+        m.missing.insert("EV2_4000RPM".into());
+        let own = EngineSounds {
+            idle: Some("EV2_1000RPM".into()), run: Some("EV2_2000RPM".into()),
+            throttle: Some("EV2_4000RPM".into()), second_gear: Some("EV2_2NDGEAR".into()), third_gear: None,
+        };
+        let mut t = trucks().with_engine_sounds(vec![Some(own)]);
+        t.update(&mut m, DT, &frame(TruckSound { rpm: 2100., speed: 70., ..sound() }), [0.; 3], Some(10.), false);
+        assert!(t.evo(0));
+        assert!(m.names().iter().any(|n| n == "EV2_2000RPM"));
+        assert!(!m.names().iter().any(|n| n == "STARTIDL"));
+        assert!(m.names().iter().any(|n| n == "EV2_WIND"));
     }
 
     #[test]

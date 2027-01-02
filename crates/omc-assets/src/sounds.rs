@@ -7,7 +7,8 @@
 //! are not the format its name says is passed over. The `.KLP` loop points stay the WAV's stem's, counted in the
 //! file's own samples.
 
-use crate::pod_set::PodSet;
+use crate::pod_set::{Hit, Mount, PodSet};
+use omc_rules::settings::SoundPreference;
 use omc_rules::sound_model::{lenient_klp, KlpLoop};
 use openphotex::audio::probe::{audio_sample_rate, detect_audio_format, AudioFormat};
 use openphotex::mtm::sit::{MtmSit, BOX_MOVING};
@@ -69,8 +70,53 @@ pub struct FoundSound {
     pub source_rate: Option<u32>,
 }
 
-/// The first usable file for a stem (`findSound`): `only` one extension, or `prefer` one first.
-pub fn find_sound(vfs: &PodSet, stem: &str, only: Option<&str>, prefer: Option<&str>) -> Option<FoundSound> {
+/// A source hint is used only to resolve ambiguous filenames. It never
+/// classifies an archive, renames entries, or prevents any sound being found.
+/// Untagged effect-only add-ons keep POD priority. An explicit game folder or
+/// a single relevant motor recording is enough to prefer a source in Auto.
+fn source_rank(m: &Mount, evo: bool) -> u8 {
+    let has = |stem: &str| {
+        let path = format!("SOUND/{stem}.WAV");
+        m.archive.entries.iter().any(|e| e.normalized_name == path)
+    };
+    let evo_hint = m.game.as_deref().is_some_and(|g| g.starts_with("EVO"))
+        || ["1000RPM", "2000RPM", "4000RPM", "I4_1000", "V6_1000", "V8_1000", "ENG_STOCK"].iter().any(|n| has(n));
+    let mtm_hint = ["STARTIDL", "M1-2-M2", "ACCEL3B"].iter().any(|n| has(n));
+    // Both or neither is neutral; only a clearly opposite source falls back.
+    u8::from(if evo { mtm_hint && !evo_hint } else { evo_hint && !mtm_hint })
+}
+
+fn clip_hits<'a>(vfs: &'a PodSet, path: &str, evo: bool) -> Vec<Hit<'a>> {
+    let mut hits = vfs.find_all(path);
+    if hits.len() > 1 {
+        hits.sort_by_key(|h| source_rank(h.mount, evo));
+    }
+    hits
+}
+
+fn loop_in(m: &Mount, stem: &str) -> Option<KlpLoop> {
+    let path = format!("SOUND/{stem}.KLP");
+    let entry = m.archive.entries.iter().find(|e| e.normalized_name == path)?;
+    let bytes = m.source.read(entry).ok()?;
+    loop_data(&bytes)
+}
+
+fn loop_data(bytes: &[u8]) -> Option<KlpLoop> {
+    match parse_klp(bytes) {
+        Some(klp) => klp.loops.first().map(|l| KlpLoop { start: l.start, end: l.end }),
+        None => lenient_klp(bytes),
+    }
+}
+
+/// Resolve any single clip. The EV2_ prefix is a request context and cache
+/// identity, not a physical directory prefix or a complete-bank requirement.
+fn resolve_clip(vfs: &PodSet, stem: &str, only: Option<&str>, prefer: Option<&str>, preference: SoundPreference) -> Option<(FoundSound, Option<KlpLoop>)> {
+    let (qualified, raw) = stem.strip_prefix("EV2_").map_or((false, stem), |s| (true, s));
+    let evo = match preference {
+        SoundPreference::Auto => qualified,
+        SoundPreference::Mtm => false,
+        SoundPreference::Evo => true,
+    };
     let mut order: Vec<&'static str> = Vec::new();
     match (only, prefer) {
         (Some(o), _) => order.extend(SOUND_EXTENSIONS.iter().copied().filter(|e| e.eq_ignore_ascii_case(o))),
@@ -80,45 +126,87 @@ pub fn find_sound(vfs: &PodSet, stem: &str, only: Option<&str>, prefer: Option<&
         }
         (None, None) => order.extend(SOUND_EXTENSIONS),
     }
+    // Explicit prefixed custom names remain valid. Otherwise every mounted
+    // occurrence of the actual name is eligible, including other games.
+    let names = if qualified { vec![stem, raw] } else { vec![raw] };
     for extension in order {
-        let Ok(Some(bytes)) = vfs.read(&format!("SOUND\\{stem}.{extension}")) else { continue };
-        let Some(format) = detect_audio_format(&bytes).map(format_name) else { continue };
-        if !format.eq_ignore_ascii_case(extension) {
-            continue;
+        for &name in &names {
+            for hit in clip_hits(vfs, &format!("SOUND/{name}.{extension}"), evo) {
+                let Ok(bytes) = hit.mount.source.read(hit.entry) else { continue };
+                let Some(format) = detect_audio_format(&bytes).map(format_name) else { continue };
+                if !format.eq_ignore_ascii_case(extension) { continue; }
+                let source_rate = audio_sample_rate(&bytes);
+                // Loop points belong to the selected sample. Preserve the
+                // original separate loop-point overlay for unqualified sounds.
+                let klp = loop_in(hit.mount, name)
+                    .or_else(|| if !qualified { klp_loop(vfs, name) } else { None });
+                return Some((FoundSound { bytes, format, extension, source_rate }, klp));
+            }
         }
-        let source_rate = audio_sample_rate(&bytes);
-        return Some(FoundSound { bytes, format, extension, source_rate });
     }
     None
 }
 
-/// A stem's `.KLP` first loop (`SOUND\<stem>.KLP`, read strictly, else leniently as ACCEL3B.KLP needs).
+pub fn find_sound(vfs: &PodSet, stem: &str, only: Option<&str>, prefer: Option<&str>) -> Option<FoundSound> {
+    resolve_clip(vfs, stem, only, prefer, SoundPreference::Auto).map(|(f, _)| f)
+}
+
+/// A stem's KLP first loop, for generic callers.
 pub fn klp_loop(vfs: &PodSet, stem: &str) -> Option<KlpLoop> {
-    let bytes = vfs.read(&format!("SOUND\\{stem}.KLP")).ok().flatten()?;
-    match parse_klp(&bytes) {
-        Some(klp) => klp.loops.first().map(|l| KlpLoop { start: l.start, end: l.end }),
-        None => lenient_klp(&bytes),
+    vfs.read(&format!("SOUND/{stem}.KLP")).ok().flatten().and_then(|b| loop_data(&b))
+}
+
+/// Known equivalent effect names, tried only when the requested filename
+/// cannot be played. No unrelated clip or synthesized stand-in is invented.
+fn equivalents(stem: &str) -> &'static [&'static str] {
+    match stem {
+        "STARTIDL" => &["EV2_1000RPM", "EV2_ENG_IDLE3"],
+        "M1-2-M2" => &["EV2_2000RPM", "EV2_ENG_STOCK"],
+        "ACCEL3B" => &["EV2_4000RPM", "EV2_ENG_HIGH"],
+        "EV2_1000RPM" | "EV2_I4_1000" | "EV2_V6_1000" | "EV2_V8_1000" => &["STARTIDL"],
+        "EV2_2000RPM" => &["M1-2-M2"],
+        "EV2_4000RPM" | "EV2_I4_5000" | "EV2_V6_5000" => &["ACCEL3B"],
+        "CRASH1" => &["EV2_HIT-METAL1", "EV2_HIT-METAL2"],
+        "EV2_HIT-METAL1" | "EV2_HIT-METAL2" => &["CRASH1"],
+        "SUSPEN1" | "SUSPEN3" | "SUSPEN5" => &["EV2_SUSPENSION_03"],
+        "SUSPEN6" => &["EV2_SUSPENSION_03_1"],
+        "EV2_SUSPENSION_03" => &["SUSPEN5", "SUSPEN3", "SUSPEN1"],
+        "EV2_SUSPENSION_03_1" => &["SUSPEN6", "SUSPEN5"],
+        "SKID-C2" => &["EV2_SKID-C1", "EV2_SKID_01"],
+        "SKID-D1" | "SKID-D2" | "SKID-D" | "SKID-G1" | "SKID-G2" | "SKID-G3"
+        | "SPINROC1" | "SPINROC2" | "SPINROC3" => &["EV2_SPINDIR2"],
+        "SPINICE" => &["EV2_GROUND_SNOW2"],
+        "EV2_SKID-C1" | "EV2_SKID_01" => &["SKID-C2"],
+        "EV2_SPINDIR2" => &["SKID-D1", "SKID-D2"],
+        "EV2_GROUND_SNOW2" => &["SPINICE"],
+        "SPLASH1" => &["EV2_WATER_SPLASH_01"],
+        "EV2_WATER_SPLASH_01" => &["SPLASH1"],
+        "WTR-ABV1" => &["EV2_WATER-WADING_01"],
+        "EV2_WATER-WADING_01" => &["WTR-ABV1"],
+        "BRIDGE1" => &["EV2_DRIVE-BRIDGE"],
+        "EV2_DRIVE-BRIDGE" => &["BRIDGE1"],
+        "HORN" | "HORN1" => &["EV2_TRUCK-HORN"],
+        "EV2_TRUCK-HORN" => &["HORN", "HORN1"],
+        _ => &[],
     }
 }
 
-/// The asset worker's `sound`: the file for a name as the game writes it and its loop; `only_wav` asks for the game's
-/// own file when a replacement does not decode. A classic MTM2 song no archive has plays OpenMTM2's stand-in
-/// (`song_stand_in`, v0.8.0), with the stand-in's own loop.
-pub fn sound(vfs: &PodSet, name: &str, only_wav: bool) -> Option<(FoundSound, Option<KlpLoop>)> {
+pub fn sound_with_preference(vfs: &PodSet, name: &str, only_wav: bool, preference: SoundPreference) -> Option<(FoundSound, Option<KlpLoop>)> {
+    if name.trim().is_empty() { return None; }
     let stem = sound_stem(name);
-    if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
-        return None;
-    }
-    if stem.starts_with("EV2_") {
-        return Some((find_sound(vfs, &stem, Some("WAV"), None)?, None));
-    }
+    if stem.is_empty() || stem == "NULL" || !stem.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) { return None; }
     let only = only_wav.then_some("WAV");
-    if let Some(found) = find_sound(vfs, &stem, only, named_extension(name)) {
-        return Some((found, klp_loop(vfs, &stem)));
+    if let Some(found) = resolve_clip(vfs, &stem, only, named_extension(name), preference) { return Some(found); }
+    for alias in equivalents(&stem) {
+        if let Some(found) = resolve_clip(vfs, alias, only, None, preference) { return Some(found); }
     }
     let stand_in = song_stand_in(&stem).filter(|_| !only_wav)?;
-    let found = find_sound(vfs, stand_in, None, None)?;
-    Some((found, klp_loop(vfs, stand_in)))
+    resolve_clip(vfs, stand_in, None, None, preference)
+}
+
+/// Automatic source preference for asset and test callers.
+pub fn sound(vfs: &PodSet, name: &str, only_wav: bool) -> Option<(FoundSound, Option<KlpLoop>)> {
+    sound_with_preference(vfs, name, only_wav, SoundPreference::Auto)
 }
 
 /// A tracker module's bytes (`MUSIC\<stem>.MOD`, else `SOUND\<stem>.MOD`), the asset worker's `mod`.
@@ -193,22 +281,77 @@ mod tests {
         PodSet::new(vec![Mount { name: "SOUNDS".into(), archive: parse_pod(&bytes).unwrap(), family: None, game: None, source: Box::new(BytesSource(bytes)) }])
     }
     #[test]
-    fn effect_archive_identified_by_content_only() {
-        let files = [
-            ("SOUND\\I4_1000.WAV", wav()),
-            ("SOUND\\V6_5000.WAV", wav()),
-            ("SOUND\\V8_1000.WAV", wav()),
+    fn optional_profiles_and_partial_effects_without_bank_detection() {
+        let stock = [
+            ("SOUND\\1000RPM.WAV", wav()),
+            ("SOUND\\2000RPM.WAV", wav()),
+            ("SOUND\\4000RPM.WAV", wav()),
             ("SOUND\\SKID_01.WAV", wav()),
             ("SOUND\\VORTEC_IDLE_LOOP02.WAV", wav()),
             ("SOUND\\2NDGEAR.WAV", wav()),
         ];
-        let bank = vfs(&files);
-        assert!(has_evo2_bank(&bank));
-        assert!(bank.find("SOUND/EV2_2NDGEAR.WAV").is_some());
-        assert!(bank.find("SOUND/2NDGEAR.WAV").is_none());
-        let partial = vfs(&files[1..]);
-        assert!(!has_evo2_bank(&partial));
-        assert!(partial.find("SOUND/2NDGEAR.WAV").is_some());
+        let bank = vfs(&stock);
+        assert!(bank.find("SOUND/2NDGEAR.WAV").is_some());
+        assert!(bank.find("SOUND/EV2_2NDGEAR.WAV").is_none());
+        assert!(sound(&bank, "EV2_2NDGEAR", false).is_some());
+        for kind in [3, 6, 7, 8, 0] {
+            let s = evo2_engine_sounds(&bank, kind).unwrap();
+            assert_eq!(s.idle.as_deref(), Some("EV2_1000RPM"));
+            assert_eq!(s.run.as_deref(), Some("EV2_2000RPM"));
+            assert_eq!(s.throttle.as_deref(), Some("EV2_4000RPM"));
+        }
+        let partial = vfs(&[("SOUND\\SKID_01.WAV", wav()), ("SOUND\\2000RPM.WAV", wav())]);
+        assert!(sound(&partial, "EV2_SKID_01", false).is_some());
+        assert!(sound(&partial, "EV2_1000RPM", false).is_none());
+        assert!(sound(&partial, "M1-2-M2", false).is_some());
+        assert!(sound(&partial, "EV2_2000RPM", false).is_some());
+
+        let extra = [
+            ("SOUND\\I4_1000.WAV", wav()), ("SOUND\\I4_5000.WAV", wav()),
+            ("SOUND\\V6_1000.WAV", wav()), ("SOUND\\V6_5000.WAV", wav()),
+            ("SOUND\\V8_1000.WAV", wav()),
+        ];
+        let mut enhanced = stock.to_vec();
+        enhanced.extend(extra);
+        let enhanced = vfs(&enhanced);
+        for (kind, low, high) in [(3, "EV2_I4_1000", "EV2_I4_5000"), (6, "EV2_V6_1000", "EV2_V6_5000"), (7, "EV2_V6_1000", "EV2_V6_5000"), (8, "EV2_V8_1000", "EV2_4000RPM")] {
+            let s = evo2_engine_sounds(&enhanced, kind).unwrap();
+            assert_eq!(s.idle.as_deref(), Some(low));
+            assert_eq!(s.throttle.as_deref(), Some(high));
+        }
+        let partial_i4 = vfs(&[("SOUND\\I4_1000.WAV", wav())]);
+        let s = evo2_engine_sounds(&partial_i4, 3).unwrap();
+        assert_eq!(s.idle.as_deref(), Some("EV2_I4_1000"));
+        assert_eq!(s.run.as_deref(), Some("EV2_2000RPM"));
+        assert_eq!(s.throttle.as_deref(), Some("EV2_4000RPM"));
+    }
+
+    #[test]
+    fn duplicate_paths_keep_contextual_preferences_in_either_order() {
+        let make = |name: &str, anchor: &str, payload: Vec<u8>| {
+            let w = wav();
+            let entries = [
+                Pod1Entry { name: anchor, data: &w, palette_name: None },
+                Pod1Entry { name: "SOUND\\2NDGEAR.WAV", data: &payload, palette_name: None },
+            ];
+            let bytes = write_pod1("neutral", &entries).unwrap();
+            Mount { name: name.into(), archive: parse_pod(&bytes).unwrap(), family: None, game: None, source: Box::new(BytesSource(bytes)) }
+        };
+        let stock = wav();
+        let mut evo = wav(); evo.extend([1, 2]);
+        for reverse in [false, true] {
+            let mut mounts = vec![make("SOUND.POD", "SOUND\\STARTIDL.WAV", stock.clone()), make("SOUND.POD", "SOUND\\1000RPM.WAV", evo.clone())];
+            if reverse { mounts.reverse(); }
+            let bank = PodSet::new(mounts);
+            assert_eq!(sound(&bank, "2NDGEAR", false).unwrap().0.bytes, stock);
+            assert_eq!(sound(&bank, "EV2_2NDGEAR", false).unwrap().0.bytes, evo);
+            assert_eq!(sound_with_preference(&bank, "2NDGEAR", false, SoundPreference::Evo).unwrap().0.bytes, evo);
+            assert_eq!(sound_with_preference(&bank, "EV2_2NDGEAR", false, SoundPreference::Mtm).unwrap().0.bytes, stock);
+            assert!(sound(&bank, "DOESNOTEXIST", false).is_none());
+        }
+        let bank = PodSet::new(vec![make("ANY.POD", "SOUND\\1000RPM.WAV", evo.clone())]);
+        assert_eq!(sound(&bank, "2NDGEAR", false).unwrap().0.bytes, evo);
+        assert!(sound(&bank, "STARTIDL", false).is_some());
     }
 
     fn le32(n: u32) -> [u8; 4] {
@@ -320,14 +463,25 @@ mod tests {
     }
 }
 
-// Distinguish the retail EVO2 effects archive from MTM and EVO1.
-// The POD1 comment is a tool signature and conveys no game identity.
-pub(crate) fn evo2_bank(a: &openphotex::pod::PodArchive) -> bool {
-    ["SOUND/I4_1000.WAV", "SOUND/V6_5000.WAV", "SOUND/V8_1000.WAV", "SOUND/SKID_01.WAV", "SOUND/VORTEC_IDLE_LOOP02.WAV"]
-        .iter()
-        .all(|name| a.entries.iter().any(|e| &e.normalized_name == name))
-}
-
-pub fn has_evo2_bank(vfs: &PodSet) -> bool {
-    vfs.find("SOUND/EV2_I4_1000.WAV").is_some()
+/// Request the EVO engine profile, independently of which files are mounted.
+/// Each optional enhanced recording is selected individually; the generic
+/// RPM slots and all effects are resolved by the same per-sample fallback.
+pub fn evo2_engine_sounds(vfs: &PodSet, kind: i32) -> Option<omc_rules::sound_model::EngineSounds> {
+    let has = |stem: &str| SOUND_EXTENSIONS.iter().any(|ext|
+        vfs.find(&format!("SOUND/{stem}.{ext}")).is_some()
+            || vfs.find(&format!("SOUND/EV2_{stem}.{ext}")).is_some());
+    let (low, high) = match kind {
+        3 => ("I4_1000", Some("I4_5000")),
+        6 | 7 => ("V6_1000", Some("V6_5000")),
+        _ => ("V8_1000", None),
+    };
+    let low = if has(low) { low } else { "1000RPM" };
+    let (mid, high) = if let Some(high) = high.filter(|s| has(s)) { (high, high) } else { ("2000RPM", "4000RPM") };
+    Some(omc_rules::sound_model::EngineSounds {
+        idle: Some(format!("EV2_{low}")),
+        run: Some(format!("EV2_{mid}")),
+        throttle: Some(format!("EV2_{high}")),
+        second_gear: Some("EV2_2NDGEAR".into()),
+        third_gear: Some("EV2_3RDGEAR".into()),
+    })
 }

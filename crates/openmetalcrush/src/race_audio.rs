@@ -66,7 +66,7 @@ pub fn mark_knocks<'a>(knocks: &mut Vec<Knocks>, seq: u64, sounds: impl Iterator
 }
 
 /// The mounted install as the mixer reads it (the asset worker's `sound` and `mod`).
-pub struct PodSounds(pub PodSet);
+pub struct PodSounds(pub PodSet, pub omc_rules::settings::SoundPreference);
 
 impl SampleSource for PodSounds {
     fn sound(&self, name: &str, only_wav: bool) -> Option<SoundFile> {
@@ -74,7 +74,7 @@ impl SampleSource for PodSounds {
             let bytes = omc_assets::extension_store::extension_sound(&self.0, name)?;
             return Some(SoundFile { bytes, format: "wav", source_rate: None, klp: None });
         }
-        let (found, klp) = omc_assets::sounds::sound(&self.0, name, only_wav)?;
+        let (found, klp) = omc_assets::sounds::sound_with_preference(&self.0, name, only_wav, self.1)?;
         Some(SoundFile { bytes: found.bytes, format: found.format, source_rate: found.source_rate, klp })
     }
     fn module(&self, name: &str) -> Option<Vec<u8>> {
@@ -155,7 +155,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
     let engine_sounds = entrants.iter().map(|(file, _)| build.render.trucks.iter().find(|t| t.file.eq_ignore_ascii_case(file)).and_then(|t| t.engine_sounds.clone())).collect();
     let (ra0, ra1) = (build.sim.ra0.as_deref(), build.sim.ra1.as_deref());
     RaceSound {
-        evo_bank: build.render.game.starts_with("EVO") && omc_assets::sounds::has_evo2_bank(vfs),
+        evo_bank: build.render.game.starts_with("EVO"),
         vfs: Some(vfs.clone()),
         ambient: omc_assets::sounds::ambience(vfs, build.sounds.ambient.unwrap_or(0)),
         music: build.render.music_name.clone(),
@@ -181,6 +181,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
 pub struct GameSound {
     pub audio: Audio,
     pub settings: SoundSettings,
+    source_pods: Option<PodSet>,
     pub jukebox: Option<Jukebox>,
     race: Option<RaceAudio>,
     jukebox_file: Option<PathBuf>,
@@ -193,7 +194,7 @@ impl GameSound {
     /// heard. The jukebox plays on where it was left when it was on (`resumeIfOn`).
     pub fn new(vfs: Option<PodSet>, settings: SoundSettings, quiet: bool) -> GameSound {
         let source: Box<dyn SampleSource> = match vfs.clone() {
-            Some(v) => Box::new(PodSounds(v)),
+            Some(v) => Box::new(PodSounds(v, settings.file_preference)),
             None => Box::new(omc_audio::mixer::NoSamples),
         };
         let mut audio = if quiet { Audio::mock(source, settings.volumes) } else { Audio::new(source, settings.volumes) };
@@ -205,7 +206,25 @@ impl GameSound {
             j.resume_if_on(&mut audio);
             j
         });
-        GameSound { audio, settings, jukebox, race: None, jukebox_file, jukebox_rows: Vec::new() }
+        GameSound { audio, settings, source_pods: vfs, jukebox, race: None, jukebox_file, jukebox_rows: Vec::new() }
+    }
+
+    /// The mounted archives changed; keep the current sound preference.
+    pub fn reload_source(&mut self, vfs: PodSet) {
+        self.audio.set_source(Box::new(PodSounds(vfs.clone(), self.settings.file_preference)));
+        self.source_pods = Some(vfs);
+    }
+
+    /// Use the saved preference in the menus and on entering the next race.
+    /// Existing active races keep their selected source for the current race.
+    pub fn apply_settings(&mut self, settings: SoundSettings) {
+        if self.settings.file_preference != settings.file_preference {
+            if let Some(v) = self.source_pods.clone() {
+                self.audio.set_source(Box::new(PodSounds(v, settings.file_preference)));
+            }
+        }
+        self.settings = settings;
+        self.audio.set_volumes(settings.volumes);
     }
 
     /// Whether the jukebox plays in place of the game's music.
@@ -337,8 +356,7 @@ impl AppAudio {
         let s = SoundSettings::from(settings);
         let vfs = race.vfs.clone();
         let sound = self.sound.get_or_insert_with(|| GameSound::new(vfs, s, quiet));
-        sound.settings = s;
-        sound.audio.set_volumes(s.volumes);
+        sound.apply_settings(s);
         if race.install.is_some() {
             self.install.clone_from(&race.install);
         }
@@ -351,10 +369,10 @@ impl AppAudio {
     /// same): the master, effects and music volumes and the mute (OpenMTM2's options panel calls `setVolumes` live).
     pub fn set_volumes(&mut self, settings: &omc_rules::settings::Settings) {
         let Some(sound) = self.sound.as_mut() else { return };
-        let now = SoundSettings::from(settings);
+        let mut now = SoundSettings::from(settings);
+        now.file_preference = sound.settings.file_preference;
         if sound.settings != now {
-            sound.settings = now;
-            sound.audio.set_volumes(now.volumes);
+            sound.apply_settings(now);
         }
     }
 
@@ -956,7 +974,7 @@ mod tests {
             return;
         }
         let Ok(install) = omc_assets::install::mount_install(&folder) else { return };
-        let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone())), omc_audio::settings::Volumes::default());
+        let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone(), Default::default())), omc_audio::settings::Volumes::default());
         for name in ["STARTIDL", "M1-2-M2", "ACCEL3B", "SKID-D1", "HORN1", "YEEHAW", "CRASH1", "airhorn.wav", "check2.wav", "SPLASH1", "WTR-ABV1", "SPLASH"] {
             assert!(audio.has_sample(name), "{name}");
         }
@@ -977,7 +995,7 @@ mod tests {
             return;
         }
         let Ok(install) = omc_assets::install::mount_install(&folder) else { return };
-        let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone())), omc_audio::settings::Volumes::default());
+        let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone(), Default::default())), omc_audio::settings::Volumes::default());
         let mut voices = Vec::new();
         for (name, rate) in [("STARTIDL", 1.0), ("M1-2-M2", 1.3), ("ACCEL3B", 0.8), ("FARM", 1.0)] {
             let o = PlayOptions { random_start: true, ..PlayOptions::looped(0.5) }.rate(rate).at(Some([30.0, 0.0, 0.0]));

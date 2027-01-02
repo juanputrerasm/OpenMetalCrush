@@ -458,6 +458,17 @@ impl Default for NetSettings {
     }
 }
 
+/// Which source to prefer for ambiguous sound filenames. Automatic uses
+/// the requesting vehicle or track's sound context; each sample may fall back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundPreference {
+    #[default]
+    Auto,
+    Mtm,
+    Evo,
+}
+
 /// The volumes, 0 to 1, and the switches of the Sound page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -468,13 +479,14 @@ pub struct SoundSettings {
     pub muted: bool,
     /// Community Patch 3: the announcer on a surround system's centre speaker.
     pub centre_commentary: bool,
+    pub file_preference: SoundPreference,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl Default for SoundSettings {
     fn default() -> Self {
-        SoundSettings { master: 1.0, effects: 1.0, music: 0.8, muted: false, centre_commentary: true, extra: Map::new() }
+        SoundSettings { master: 1.0, effects: 1.0, music: 0.8, muted: false, centre_commentary: true, file_preference: SoundPreference::Auto, extra: Map::new() }
     }
 }
 

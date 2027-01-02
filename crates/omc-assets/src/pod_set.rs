@@ -96,17 +96,7 @@ impl PodSet {
     pub fn new(mounts: Vec<Mount>) -> Self {
         let tables = mounts
             .into_iter()
-            .map(|mut mount| {
-                // Namespace in the in-memory directory only. Same key
-                // is used by the mixer so duplicate names can never share samples.
-                if crate::sounds::evo2_bank(&mount.archive) {
-                    eprintln!("OpenMetalCrush: EVO2 sound bank mounted from {}", mount.name);
-                    for e in &mut mount.archive.entries {
-                        if let Some(stem) = e.normalized_name.strip_prefix("SOUND/") {
-                            e.normalized_name = format!("SOUND/EV2_{stem}");
-                        }
-                    }
-                }
+            .map(|mount| {
                 let (mut by_path, mut in_order) = (HashMap::new(), Vec::new());
                 for (i, entry) in mount.archive.entries.iter().enumerate() {
                     if !by_path.contains_key(&entry.normalized_name) {
@@ -200,6 +190,16 @@ impl PodSet {
             let t = &self.tables[i];
             t.by_path.get(&key).map(|&e| Hit { mount: &t.mount, entry: &t.mount.archive.entries[e], path: key.clone() })
         })
+    }
+
+    /// Every mounted occurrence of a single path, in normal lookup order.
+    /// Sound resolution may pick another source when a sample is missing or bad.
+    pub fn find_all(&self, path: &str) -> Vec<Hit<'_>> {
+        let key = normalize_pod_path(path);
+        self.order.iter().filter_map(|&i| {
+            let t = &self.tables[i];
+            t.by_path.get(&key).map(|&e| Hit { mount: &t.mount, entry: &t.mount.archive.entries[e], path: key.clone() })
+        }).collect()
     }
 
     /// The bytes of `path`, `None` when no mount has it.

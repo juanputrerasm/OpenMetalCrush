@@ -315,25 +315,9 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
             suspension,
             lights,
             driver_head: Some(evo_driver_head(&manifest)),
-            engine_sounds: crate::sounds::has_evo2_bank(view).then(|| {
-                // The six cylinder bank also covers the straight six. EVO2
-                // supplies no steady V10 sample or V8_5000.
-                let kind = match manifest.specs.get("eng.type") {
-                    Some(openphotex::evo::trk::EvoTrkSpec::Number(n)) => *n as i32,
-                    _ => 0,
-                };
-                let [low, mid, high] = match kind {
-                    3 => ["I4_1000", "I4_5000", "I4_5000"],
-                    6 | 7 => ["V6_1000", "V6_5000", "V6_5000"],
-                    _ => ["V8_1000", "2000RPM", "4000RPM"],
-                };
-                omc_rules::sound_model::EngineSounds {
-                    idle: Some(format!("EV2_{low}")),
-                    run: Some(format!("EV2_{mid}")),
-                    throttle: Some(format!("EV2_{high}")),
-                    second_gear: Some("EV2_2NDGEAR".into()),
-                    third_gear: Some("EV2_3RDGEAR".into()),
-                }
+            engine_sounds: crate::sounds::evo2_engine_sounds(view, match manifest.specs.get("eng.type") {
+                Some(openphotex::evo::trk::EvoTrkSpec::Number(n)) => *n as i32,
+                _ => 0,
             }),
             evo_engine: Some(evo_engine),
             ..Default::default()

@@ -123,7 +123,7 @@ impl MenuSound {
     /// started again (`menuMusic.reload`) and the jukebox's list read again (`jukebox.reload`).
     pub fn reload(&mut self, vfs: &PodSet, catalog: &Catalog) {
         let Some(s) = self.sound.as_mut() else { return };
-        s.audio.set_source(Box::new(crate::race_audio::PodSounds(vfs.clone())));
+        s.reload_source(vfs.clone());
         s.jukebox_rows = jukebox_rows(vfs, catalog);
         match s.jukebox.as_mut() {
             Some(j) => j.reload(&mut s.audio, crate::race_audio::jukebox_items(vfs)),
@@ -147,8 +147,7 @@ impl MenuSound {
         let now = SoundSettings::from(settings);
         if self.applied != Some(now) {
             self.applied = Some(now);
-            s.settings = now;
-            s.audio.set_volumes(now.volumes);
+            s.apply_settings(now);
         }
         s.jukebox_tick();
         let jukebox = s.jukebox_on();
