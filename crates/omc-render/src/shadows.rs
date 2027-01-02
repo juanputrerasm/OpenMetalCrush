@@ -175,12 +175,14 @@ pub struct Cascade {
     pub serial: u64,
     /// What moves, as last drawn over the kept copy: patches, or None for the whole map.
     pub drawn: Option<Vec<[u32; 4]>>,
+    // Caster indices in the last dynamic overlay, in draw order.
+    members: Vec<usize>,
 }
 
 /// What a cascade does this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Plan {
-    /// Drawn this frame at all.
+    /// Scheduled draw before checking camera-dependent caster membership.
     pub draw: bool,
     /// Its kept copy is drawn afresh first.
     pub rebuild: bool,
@@ -366,6 +368,18 @@ impl Cascades {
         }
         self.dynamic = false;
         plans
+    }
+
+    /// Update just the dynamic layer on a change of band membership. A camera
+    /// turn can change view depth with no caster motion or shadow refit.
+    pub fn refresh_overlay(&mut self, i: usize, plan: Plan, shown: &[usize]) -> bool {
+        let members = &mut self.cascades[i].members;
+        if !plan.draw && members.as_slice() == shown {
+            return false;
+        }
+        members.clear();
+        members.extend_from_slice(shown);
+        true
     }
 
     /// Which of `casters` cascade `i` draws over its kept copy: those its light reaches whose shadow can fall in its
@@ -654,6 +668,42 @@ mod tests {
         let fit = c.cascades[0].fit.unwrap();
         assert!((fit.lx - eye.dot(bx)).abs() < fit.radius * 0.01, "fitted to the new sun's way");
         assert!(c.update(eye, fov, 16.0 / 9.0, 4096.0, dusk).iter().all(|p| !p.draw));
+    }
+
+    #[test]
+    fn camera_turn_updates_stationary_casters_and_clears_old_shadows() {
+        let eye = Vec3::ZERO;
+        let mut c = Cascades::new(8192.0).natural();
+        let caster = Caster { center: Vec3::NEG_Z * 160.0, radius: 1.0 };
+        for (step, (forward, visible, redraw)) in [
+            (Vec3::NEG_Z, false, true),
+            (Vec3::new(0.6, 0.0, -0.8), true, true),
+            (Vec3::new(0.6, 0.0, -0.8), true, false),
+            (Vec3::NEG_Z, false, true),
+        ].into_iter().enumerate() {
+            let plan = c.update(eye, 1.2, 1.8, 4096.0, Vec3::NEG_Y)[0];
+            assert_eq!(plan.rebuild, step == 0);
+            let (shown, _) = c.overlay(0, &[caster], eye, forward, 4096.0);
+            assert_eq!(!shown.is_empty(), visible);
+            assert_eq!(c.refresh_overlay(0, plan, &shown), redraw, "step {step}");
+        }
+    }
+
+    #[test]
+    fn camera_turn_swaps_casters_without_changing_the_count() {
+        let mut c = Cascades::new(8192.0);
+        let casters = [
+            Caster { center: Vec3::new(-120.0, 0.0, -560.0), radius: 4.0 },
+            Caster { center: Vec3::new(120.0, 0.0, -560.0), radius: 4.0 },
+        ];
+        for (step, (x, expected, redraw)) in [(0.6, 0, true), (-0.6, 1, true), (-0.6, 1, false)].into_iter().enumerate() {
+            c.moved(false);
+            let plan = c.update(Vec3::ZERO, 1.2, 1.8, 4096.0, Vec3::NEG_Y)[0];
+            assert_eq!(plan.rebuild, step == 0);
+            let (shown, _) = c.overlay(0, &casters, Vec3::ZERO, Vec3::new(x, 0.0, -0.8), 4096.0);
+            assert_eq!(shown, [expected]);
+            assert_eq!(c.refresh_overlay(0, plan, &shown), redraw, "step {step}");
+        }
     }
 
     #[test]
