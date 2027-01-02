@@ -1,6 +1,6 @@
 //! Which imported mutators a race runs (OpenMTM2 `src/game/extensions/mutators.js`). Pure.
 
-use super::format::{effective_settings, read_translations, why_not, with_truck, Affects, ImportedManifest, InstalledExtension, GRID_TRUCKS};
+use super::format::{safe_extension_key_defaults, effective_settings, read_translations, why_not, with_truck, Affects, ImportedManifest, InstalledExtension, GRID_TRUCKS};
 use crate::catalog::CatalogTrack;
 use crate::settings::Settings;
 use serde_json::{Map, Value};
@@ -26,6 +26,7 @@ pub fn in_conflict(a: &ImportedManifest, b: &ImportedManifest) -> bool {
 /// A mutator as a race runs it, its settings as its code is given them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RaceMutator {
+    pub api: u32,
     pub id: String,
     pub name: String,
     pub affects: Affects,
@@ -73,12 +74,18 @@ pub fn mutators_for(records: &[InstalledExtension], settings: &Settings, version
     }
     let language = settings.language.as_deref().unwrap_or_default();
     let run = |(m, words): (&ImportedManifest, Option<&str>)| RaceMutator {
+        api: m.api,
         id: m.id.clone(),
         name: m.name.clone(),
         affects: m.affects,
         max_trucks: m.max_trucks,
         rules: m.rules.clone(),
-        settings: effective_settings(&m.settings, settings.extensions.get(&m.id)),
+        settings: {
+            let stored = settings.extensions.get(&m.id);
+            let mut values = effective_settings(&m.settings, stored);
+            safe_extension_key_defaults(&m.settings, stored, settings, &mut values);
+            values
+        },
         truck_settings: settings.extension_trucks.get(&m.id).and_then(Value::as_object).into_iter().flatten()
             .map(|(file, own)| (file.clone(), effective_settings(&m.settings, Some(&with_truck(&m.settings, settings.extensions.get(&m.id), Some(own))))))
             .collect(),

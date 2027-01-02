@@ -22,7 +22,7 @@
   // What does not change of each truck in a race (`vehicle`).
   const vehicles = [], NOTHING = {};
   const VEHICLES = ["mtm", "evo", "cpr"];
-  let ext = null, before = null, after = null, setup = null, line = null, start = null, show = null, touch = null, paint = null;
+  let ext = null, before = null, after = null, setup = null, line = null, start = null, show = null, touch = null, paint = null, attitude = null;
   // The format's draft functions, which no version runs yet: code that counts on one is refused, not run without it.
   const later = ["start", "tick", "beforeTruckStep", "drive", "held", "touch", "finish", "view", "netState", "applyNet"];
   const hook = (name) => {
@@ -165,6 +165,26 @@
     B[36] = truck.gear + 3; B[37] = truck.rpm; B[38] = truck.pitchMoment; B[39] = truck.driving ? 1 : 0; B[84] = placeOf(TRANSFERS, truck.transfer);
     for (let i = 0, k = 48; i < 4; i++, k += 11) { const w = wheels[i]; B[k] = w.spin; B[k + 1] = w.force; B[k + 2] = w.sideForce; }
   }
+  // API 2: bounded angular acceleration on a stock truck, before its normal step.
+  const ATTITUDE = LETTERS + LETTERS_MOST;
+  const controls = {}, rates = [0, 0, 0], acceleration = [0, 0, 0], cg = [0,0,0];
+  function attitudeAssist() {
+    seen();
+    truck.pitch = B[ATTITUDE]; truck.roll = B[ATTITUDE + 1]; truck.upright = B[ATTITUDE + 2];
+    for (let i = 0; i < 3; i++) { rates[i] = B[ATTITUDE + 3 + i]; acceleration[i] = 0; }
+    truck.rates = rates; truck.angularAcceleration = acceleration;
+    truck.hullContact = B[ATTITUDE + 6] !== 0;
+    controls.key = B[ATTITUDE + 7] !== 0;
+    controls.stickX = B[ATTITUDE + 8]; controls.stickY = B[ATTITUDE + 9];
+    controls.keyX = B[ATTITUDE + 10]; controls.keyY = B[ATTITUDE + 11];
+    truck.attitudeInput = controls;
+    // Optional appended geometry; the old API 2 offsets above are unchanged.
+    for (let i=0;i<3;i++) cg[i]=B[ATTITUDE+12+i];
+    truck.centerOfGravity=cg;
+    for (let i=0;i<4;i++) truck.wheels[i].y=B[ATTITUDE+15+i];
+    attitude.call(ext, truck, game);
+    for (let i = 0; i < 3; i++) B[87+i] = truck.angularAcceleration[i];
+  }
   return {
     // Which functions it has, a bit for each stage: 1 beforeDrive, 2 afterDrive, 4 setupTruck, 8 driveline, 16 startPlace,
     // 32 effects, 64 contact, 128 hud.
@@ -180,7 +200,8 @@
       show = hook("effects");
       touch = hook("contact");
       paint = hook("hud");
-      return (before ? 1 : 0) + (after ? 2 : 0) + (setup ? 4 : 0) + (line ? 8 : 0) + (start ? 16 : 0) + (show ? 32 : 0) + (touch ? 64 : 0) + (paint ? 128 : 0);
+      attitude = hook("attitudeAssist");
+      return (before ? 1 : 0) + (after ? 2 : 0) + (setup ? 4 : 0) + (line ? 8 : 0) + (start ? 16 : 0) + (show ? 32 : 0) + (touch ? 64 : 0) + (paint ? 128 : 0) + (attitude ? 256 : 0);
     },
     settings(json) {
       const given = parse(json);
@@ -200,6 +221,7 @@
       known();
       if (stage === 5) return effects();
       if (stage === 7) return hud();
+      if (stage === 8) return attitudeAssist();
       if (stage === 2) {
         const { springs = [0, 0], dampers = [0, 0] } = vehicles[B[24]] ?? NOTHING;
         truck.weight = B[26]; truck.springScale = truck.damperScale = 1; truck.gears = B[29]; truck.springs = [...springs]; truck.dampers = [...dampers];

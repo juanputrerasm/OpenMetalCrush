@@ -109,6 +109,13 @@ impl KeyboardInput {
         self.shift_modifier = held;
     }
 
+    /// Only key codes that the extension action selector can bind, not text input.
+    pub fn extension_keys(&self) -> Vec<String> {
+        let mut keys: Vec<_> = self.down.iter().filter(|k| crate::extensions::format::extension_key_valid(k)).cloned().collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// Whether `code` is down.
     pub fn is_down(&self, code: &str) -> bool {
         self.down.contains(code)

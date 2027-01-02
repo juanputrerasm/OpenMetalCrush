@@ -292,3 +292,17 @@ fn a_hud_is_drawn_with_shapes_measured_from_the_screens_edges() {
     s.block()[slot::GEAR] = 6.0;
     assert_eq!(s.call(Stage::Hud).unwrap_err(), "it gave a number that cannot be used");
 }
+
+#[test]
+fn attitude_stage_is_optional_and_checks_outputs() {
+    use crate::{Script, Stage, slot};
+    let mut s = Script::new("export default { attitudeAssist(t) { t.angularAcceleration[1] = t.attitudeInput.stickY * 3; } }", 1).unwrap();
+    assert!(s.has(Stage::Attitude));
+    s.block()[slot::ATTITUDE + 9] = 0.5;
+    s.call(Stage::Attitude).unwrap();
+    assert_eq!(s.block()[slot::ATTITUDE_PITCH_ACCEL], 1.5);
+    let mut bad = Script::new("export default { attitudeAssist(t) { t.angularAcceleration[0] = NaN; } }", 1).unwrap();
+    bad.block()[slot::ATTITUDE_ROLL_ACCEL] = 0.25;
+    assert!(bad.call(Stage::Attitude).is_err());
+    assert_eq!(bad.block()[slot::ATTITUDE_ROLL_ACCEL], 0.25);
+}
