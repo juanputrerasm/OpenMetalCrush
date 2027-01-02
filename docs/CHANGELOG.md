@@ -18,9 +18,13 @@
 - **Crashes and the suspension sound apart** (PR #64 by och-dx), for every truck: a crash is as loud as the hit is hard, and the
   suspension thumps only near the end of its travel. Engines, tires, crashes and suspension are balanced separately, and a hard
   hit lowers your engine for a moment. Replays keep the sounds they had.
-- **4x4 Evolution 2's own recordings** (PR #64) for its vehicles' engines and tires, when its `SOUND.POD` is mounted beside MTM2's
-  ([VEHICLE_AUDIO.md](VEHICLE_AUDIO.md)). Only a `SOUND.POD` with the `I4_1000`, `V6_5000` and `V8_1000` recordings is
-  recognized; a retail one dated September 2001 lacks them and is mounted as before.
+- **4x4 Evolution 2's own recordings** (PRs #64 and #75 by och-dx) for its vehicles' engines and tires, when its `SOUND.POD` is
+  mounted beside MTM2's ([VEHICLE_AUDIO.md](VEHICLE_AUDIO.md)). Each recording is looked for by itself, so an archive
+  with only some of them works too, a retail one among them. An object whose own sound is missing makes the standard one
+  for its type. **Sound file preference** (Options, Sound) picks whose file plays when MTM's and Evolution's have the same name.
+- **Trucks no longer shake against walls and posts under the OpenMTM2 physics** (PR #74 by och-dx). The original lets a truck up
+  to 3 inches into a wall, then pushes it out at once, over and over; MTM1, MTM2, CommPatch4 and the other physics keep
+  that. Narrow posts stop the truck where its body or tires meet them. Not in OpenMTM2 yet.
 - **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
   could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
   taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.

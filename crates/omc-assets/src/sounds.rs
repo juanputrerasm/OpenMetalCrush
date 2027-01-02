@@ -302,6 +302,8 @@ mod tests {
         }
         let partial = vfs(&[("SOUND\\SKID_01.WAV", wav()), ("SOUND\\2000RPM.WAV", wav())]);
         assert!(sound(&partial, "EV2_SKID_01", false).is_some());
+        // An equivalent clip does not count as the recording: a hit object then makes its type's sound.
+        assert!(has_evo2_clip(&partial, "SKID_01") && !has_evo2_clip(&partial, "HIT-METAL3") && !has_evo2_clip(&partial, "1000RPM"));
         assert!(sound(&partial, "EV2_1000RPM", false).is_none());
         assert!(sound(&partial, "M1-2-M2", false).is_some());
         assert!(sound(&partial, "EV2_2000RPM", false).is_some());
@@ -463,13 +465,16 @@ mod tests {
     }
 }
 
+/// Whether a mounted archive has this recording under its own name (no equivalents).
+pub fn has_evo2_clip(vfs: &PodSet, stem: &str) -> bool {
+    SOUND_EXTENSIONS.iter().any(|ext| vfs.find(&format!("SOUND/{stem}.{ext}")).is_some() || vfs.find(&format!("SOUND/EV2_{stem}.{ext}")).is_some())
+}
+
 /// Request the EVO engine profile, independently of which files are mounted.
 /// Each optional enhanced recording is selected individually; the generic
 /// RPM slots and all effects are resolved by the same per-sample fallback.
 pub fn evo2_engine_sounds(vfs: &PodSet, kind: i32) -> Option<omc_rules::sound_model::EngineSounds> {
-    let has = |stem: &str| SOUND_EXTENSIONS.iter().any(|ext|
-        vfs.find(&format!("SOUND/{stem}.{ext}")).is_some()
-            || vfs.find(&format!("SOUND/EV2_{stem}.{ext}")).is_some());
+    let has = |stem: &str| has_evo2_clip(vfs, stem);
     let (low, high) = match kind {
         3 => ("I4_1000", Some("I4_5000")),
         6 | 7 => ("V6_1000", Some("V6_5000")),

@@ -1093,7 +1093,8 @@ pub(crate) fn build_evo_track(
             Some(stem)
         };
         for b in &mut movers {
-            b.hit_sound = clip(b.sit_index, "soundEffectWavName");
+            // A name no archive has is left out, so the object makes its type's standard sound instead of none.
+            b.hit_sound = clip(b.sit_index, "soundEffectWavName").filter(|stem| crate::sounds::has_evo2_clip(vfs, stem));
         }
         for (i, b) in sit.boxes.iter().enumerate() {
             if b.position.len() < 3 {

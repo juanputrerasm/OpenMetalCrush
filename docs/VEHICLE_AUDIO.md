@@ -4,7 +4,7 @@
 
 Keep the MTM sound archive mounted. In POD Manager, add the original SOUND.POD from your own 4x4 Evolution 2 installation. If you prefer to keep a copy in the game folder, give it another name such as EVOSOUND.POD and mount it once. No archive contents need editing.
 
-The loader recognizes the effects archive by its entries. It separates its sound names in memory so gear changes and other common names keep working in MTM regardless of mount order. The archive supplies engine and tire sounds for both generations of Evolution vehicles, even on an MTM track. An Evolution track can also use its rain, thunder and named object sounds. No recordings are bundled.
+Each recording is looked for by itself in every mounted archive, so an archive with only some of them works too. Where MTM and Evolution have a sound of the same name, each vehicle plays its own game's regardless of mount order; Sound file preference (Options, Sound) can put one game first. The archive supplies engine and tire sounds for both generations of Evolution vehicles, even on an MTM track. An Evolution track can also use its rain, thunder and named object sounds. An object whose named sound no archive has makes the standard sound for its type. No recordings are bundled.
 
 With Trucks' own engine sounds enabled, engine type selects a four, six or eight cylinder bank. Straight sixes share the V6 recordings. V10s and unrecognized types use the V8 bank. Switching the option off restores the base motor and gear sounds while keeping tire and environmental effects. Without this archive the base sounds remain available.
 

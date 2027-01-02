@@ -12,6 +12,7 @@ mod common;
 
 use common::compare;
 
+use omc_assets::pod_set::PodSet;
 use omc_assets::session::{init_parts, session_init, InitOptions};
 use omc_assets::track::{build_track, BuildOptions, TrackBuild};
 use serde_json::{Map, Value};
@@ -101,7 +102,13 @@ fn track_builds_match_openmtm2_inits() {
             eprintln!("{name:<18} skipped: its files are not present");
             continue;
         };
-        let (rust, side) = rust_init(build, rules, t.vehicles.clone());
+        let (mut rust, side) = rust_init(build, rules, t.vehicles.clone());
+        if t.game.is_some_and(|(g, _)| g.starts_with("EVO")) {
+            // The sounds 4x4 Evolution objects name are OMC's own; OpenMTM2 plays their type's (`evo_object_sounds`).
+            for b in rust["boxes"].as_array_mut().unwrap() {
+                b["hitSound"] = Value::Null;
+            }
+        }
         let fixture: Value = serde_json::from_slice(&std::fs::read(common::fixtures().join("sim").join(name).join("init.json")).unwrap()).unwrap();
         if checked == 0 {
             // The comparison sees a change: a number of a box, and a value of a typed array.
@@ -125,6 +132,24 @@ fn track_builds_match_openmtm2_inits() {
     }
     eprintln!("{checked} cases checked");
     assert!(failures.is_empty(), "inits differ:\n{}", failures.join("\n"));
+}
+
+/// An object keeps the sound it names only where an archive has it; without one its type's sound plays, not silence.
+#[test]
+fn evo_object_sounds() {
+    let t = common::ref_track("QUARRY").unwrap();
+    let dir = common::games().join("evo2");
+    if !dir.join("SOUND.POD").exists() || common::retail().is_none() {
+        eprintln!("no 4x4 Evolution 2 or no MTM2 install");
+        return;
+    }
+    for with in [true, false] {
+        let mut mounts = common::retail().unwrap();
+        mounts.extend(omc_assets::install::mount_game_folder(&dir, "EVO2").unwrap().into_iter().filter(|m| with || !m.name.to_uppercase().ends_with("SOUND.POD")));
+        let build = build_track(&PodSet::new(mounts).scoped("EVO2"), t.sit.unwrap(), &BuildOptions::default()).unwrap();
+        let named = build.sim.boxes.iter().filter(|b| b.hit_sound.as_deref() == Some("HIT-METAL3")).count();
+        assert_eq!(named > 0, with, "{named} objects, the archive mounted: {with}");
+    }
 }
 
 mod traces {
