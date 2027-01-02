@@ -6,6 +6,19 @@
 //! Rule names are the settings' keys as OpenMTM2 stores them (camelCase); an extension's settings travel as
 //! `ext.<extension id>.<key>`. The settings are read and written through their stored JSON, so a rule is the same
 //! value in both games.
+//!
+//! Every `Settings` key must be classified here:
+//! - `HOST_RULE_KEYS` are the room owner's rules, sent to every player online. `AI_RULE_KEYS` is the subset that only
+//!   tunes computer trucks, so it is not saved in replay conditions.
+//! - `EXTRA_RACE_RULE_KEYS` are simulation or driving options shared in replay/event conditions that are not room
+//!   rules. Along with the non-AI `HOST_RULE_KEYS`, these are the shared race rules restored from a replay.
+//! - `LOCAL_SETTING_KEYS` are player-local preferences (camera, input, graphics, audio, UI, network setup, ...). They
+//!   are never shared or saved in race conditions.
+//!
+//! An option that changes how the race runs (physics, rules, laps, grip, driving aids) belongs in the first two
+//! groups; only what changes what this player sees or hears locally belongs in `LOCAL_SETTING_KEYS`. When adding a
+//! `Settings` field, add its camelCase JSON key to one of these lists. The `every_setting_is_classified` test
+//! serializes `Settings::default()` and fails, naming the key, if it is missing or listed twice.
 
 use crate::extension_settings::{extension_by_id, settings_for_extension, EXTENSIONS};
 use crate::settings::Settings;
@@ -18,6 +31,83 @@ pub const HOST_RULE_KEYS: [&str; 16] = [
     "cp4DragNoHeli", "cp4DragStayCrashed", "cp4DragSidewaysDq", "cp4HeliSegmentStart", "cp4CpuSelfRight", "cp4LowSpeedNeutral",
     // Beta 0.56's Accurate Hit Spin (OpenMTM2 docs/CP4_056_FEATURES.md 5.2, 8.2).
     "cp4HitSpin",
+];
+
+/// Host rules that tune only computer trucks or their driver: a fair race against a recorded truck does not need
+/// them, though a room still sends them to its host.
+pub const AI_RULE_KEYS: [&str; 4] = ["aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks"];
+
+/// Simulation and driving options shared for a fair replay race that are not room host rules (the room sends
+/// Wheels damage separately, and these stay with each player online). `difficulty` stays a shared rule for rooms and
+/// events: in MTM2 it changes the player's transfer ratio, Rookie analog steering and the friction circle above
+/// Rookie as well as the computer trucks. A live ghost race keeps the driver's own skill level (see
+/// `RaceConditions::apply_to_ghost_settings`).
+pub const EXTRA_RACE_RULE_KEYS: [&str; 14] = [
+    "heliResponse", "crashDamage", "looseWheels", "looseWheelsRepairS", "autoShift", "steeringResponse", "steerModel", "steerRange",
+    "steerExpo", "steerSpeedSens", "fullAutopilot", "autoStage", "cprSkill", "cp4SubstepsOffline",
+];
+
+/// How a `Settings` key is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingClass {
+    /// Shared with the room by an online host, and saved in replay/event conditions when it shapes the race.
+    SharedRaceRule,
+    /// Sent by an online host for the computer trucks only; not saved in replay conditions.
+    AiHostRule,
+    /// Player-local preference, never shared or saved in race conditions.
+    Local,
+}
+
+/// The class of a `Settings` key, or `None` when a new field has not been classified yet. Every key in
+/// `Settings::default()` must return `Some`; the `every_setting_is_classified` test enforces this.
+pub fn setting_class(key: &str) -> Option<SettingClass> {
+    if AI_RULE_KEYS.contains(&key) {
+        Some(SettingClass::AiHostRule)
+    } else if HOST_RULE_KEYS.contains(&key) || EXTRA_RACE_RULE_KEYS.contains(&key) {
+        Some(SettingClass::SharedRaceRule)
+    } else if LOCAL_SETTING_KEYS.contains(&key) {
+        Some(SettingClass::Local)
+    } else {
+        None
+    }
+}
+
+/// Whether a setting is a shared race rule for a fair replay race (a room rule other than the AI-only keys, or one of
+/// the extra simulation rules). A new shared rule added to either list is saved in replay conditions automatically.
+pub fn is_shared_race_rule(key: &str) -> bool {
+    setting_class(key) == Some(SettingClass::SharedRaceRule)
+}
+
+/// `Settings` keys that are this player's own preferences or machine state, never shared as room rules or saved in
+/// replay conditions. See the module docs for how to classify a new option.
+pub const LOCAL_SETTING_KEYS: [&str; 214] = [
+    "aa", "advancedFollowHill", "aiHorn", "aiNames", "aiSfxReduce", "aiSpeedDrag", "aiSpeedRumble", "aiYeeHaw",
+    "ambientOcclusion", "autoFullscreen", "backdrops", "balancedFollowHill", "bindings", "cameraClearance", "cameraFollowSlope", "cameraFovZoom",
+    "cameraSystem", "cameraTilt", "cameraTiltSwap", "cameraTurn", "cameraZoom", "captionBar", "chaseFov", "chaseMirror",
+    "chaseMirrorSize", "cloudCover", "cloudQuality", "cloudSize", "cockpitLook", "commentary", "commentaryTruckNames", "cp3Commentary",
+    "cp4GroundBoxDetail", "cp4NormalMapStrength", "cp4ShadowShells", "cp4TerrainNormalAlways", "cp4TerrainNormalStrength", "cp4VegetationShadows", "cp4WaterNormalAlways", "cp4WaterNormalStrength",
+    "cp4WaterfallDroplets", "cp4Waterfalls", "cpxWalls", "dashboard", "defaultCircuitLaps", "defaultCircuitLapsOn", "defaultOpponents", "defaultRallyLaps",
+    "defaultRallyLapsOn", "defaultSummitMinutes", "defaultSummitMinutesOn", "detailLevel", "developer", "disabledExtensions", "dragBeams", "dragRoster",
+    "dragRosterSize", "dragSplitScreen", "drawCells", "dustAmount", "dustEffects", "enhancedWater", "evoEngineCounters", "evoForest",
+    "evoForestModelFt", "evoGrass", "evoGrassRange", "evoLife", "evoParticles", "extensionTrucks", "extensions", "finder",
+    "flyControls", "fpsCounter", "fpsLimit", "fpsLimitValue", "freeLook", "freeLookDrag", "freeLookHold", "freeLookInvert",
+    "gameMode", "glossyPaint", "graphics", "graphicsApi", "greyDust", "groundBoxGrain", "groundDetail", "hdWeather",
+    "hudTextSize", "inertiaLens", "introVideos", "kookyHorn", "language", "laps", "lensEffects", "lighting",
+    "look", "mapCheckpoint", "mapLineWidth", "mapStyle", "mapTransparency", "menuMusic", "minimap", "mirrorOn",
+    "momentaryCockpitLookBack", "momentaryExternalLookBack", "mouseWheelFovZoom", "mouseWheelZoom", "mouseWheelZoomReverse", "mtm1EarthSky", "mtm1NoOverlap", "mtm1Particles",
+    "mtm1Sounds", "mtm1TrucksApart", "mtm2Blimp", "nameTransparency", "names", "naturalLight", "net", "nightGlow",
+    "nightSky", "omcMounts", "openMapMode", "openMapZoom", "opponentTrucks", "opponents", "optionsWindowHeight", "originalBackdrops",
+    "padAxisBindings", "padBindings", "padDeadZone", "padPedals", "padRumble", "padRumbleLevel", "padRumbleStrength", "padSteering",
+    "pbrAutoMaps", "pbrMaterialStrength", "pbrMaterials", "pbrPacks", "pipelineCache", "podWindowHeight", "raceLine", "rainPuddles",
+    "randomClouds", "realisticCrush", "realisticSky", "realisticWater", "reflections", "renderScale", "replayEffects", "replayFreeLook",
+    "resultVideos", "richParticles", "rtAmbientOcclusion", "rtGi", "rtGiQuality", "rtLampShadows", "rtReflections", "rtShadows",
+    "rtVegetationShadows", "saveHallReplays", "screenSpaceReflections", "sharpness", "shortViewCycle", "shortViews", "showHiddenTracks", "skin",
+    "skipStartScreen", "snowCover", "soloChat", "sound", "sparkAmount", "sparks", "startPlace", "sunFlare",
+    "systemFont", "taau", "teamPicks", "terrainDetail", "terrainOverlap", "terrainSmoothing", "textCommentary", "textureSize",
+    "timeOfDay", "timingHud", "tireTracks", "trackAiSpeeds", "trackFilter", "trackFilterOpen", "trackLengths", "trackType",
+    "trackTypeOpen", "truckEngineSounds", "truckGrime", "truckLamps", "truckReflections", "txvFog", "txvSky", "txvSkyImage",
+    "units", "version", "view", "volumetricWeather", "vr", "vsync", "waterReflections", "waterSplash",
+    "weather", "weatherAmount", "wheel", "wording", "zModeCameras", "zModeZoom",
 ];
 
 /// A value a rule may carry (`ruleValue`): a boolean, a string or a finite number.
@@ -128,5 +218,55 @@ mod tests {
         assert_eq!((kept.view, kept.difficulty), (4, me.difficulty));
         assert!(!kept.extensions.contains_key("nope"));
         assert_eq!(with_host_rules(&me, None), me);
+    }
+
+    #[test]
+    fn shared_race_rules_leave_out_only_the_ai_host_rules() {
+        for key in HOST_RULE_KEYS {
+            assert_eq!(is_shared_race_rule(key), !AI_RULE_KEYS.contains(&key), "{key}");
+        }
+        // Difficulty stays a shared room/event rule: MTM2 changes the player's transfer ratio, Rookie analog steering
+        // and the friction circle above Rookie with it; ghost races preserve the live driver's own difficulty.
+        assert!(is_shared_race_rule("difficulty"));
+        for key in ["heliResponse", "looseWheelsRepairS", "crashDamage", "cp4DragNoHeli"] {
+            assert!(is_shared_race_rule(key), "{key}");
+        }
+        assert!(!is_shared_race_rule("view"));
+        assert!(!is_shared_race_rule("cameraSystem"));
+    }
+
+    #[test]
+    fn every_setting_is_classified() {
+        use std::collections::BTreeSet;
+        let all = Settings::default().to_value();
+        let keys: BTreeSet<&str> = all.as_object().expect("Settings serializes as an object").keys().map(String::as_str).collect();
+        for key in &keys {
+            let class = setting_class(key).unwrap_or_else(|| panic!(
+                "Settings option `{key}` is not classified in host_rules.rs. Add its JSON key to HOST_RULE_KEYS \
+                 (shared room rule), EXTRA_RACE_RULE_KEYS (shared replay/event simulation rule), or \
+                 LOCAL_SETTING_KEYS (player-local preference)."
+            ));
+            if class == SettingClass::AiHostRule {
+                assert!(HOST_RULE_KEYS.contains(key), "AI_RULE_KEYS entry `{key}` must also be in HOST_RULE_KEYS");
+            }
+        }
+        for (name, list) in [("HOST_RULE_KEYS", &HOST_RULE_KEYS[..]), ("EXTRA_RACE_RULE_KEYS", &EXTRA_RACE_RULE_KEYS[..]), ("LOCAL_SETTING_KEYS", &LOCAL_SETTING_KEYS[..])] {
+            for key in list {
+                assert!(keys.contains(key), "{name} lists `{key}`, which is not a Settings key");
+            }
+        }
+        for (a_name, a) in [("HOST_RULE_KEYS", &HOST_RULE_KEYS[..]), ("EXTRA_RACE_RULE_KEYS", &EXTRA_RACE_RULE_KEYS[..])] {
+            for (b_name, b) in [("EXTRA_RACE_RULE_KEYS", &EXTRA_RACE_RULE_KEYS[..]), ("LOCAL_SETTING_KEYS", &LOCAL_SETTING_KEYS[..])] {
+                if a_name == b_name {
+                    continue;
+                }
+                for key in a {
+                    assert!(!b.contains(key), "`{key}` is listed in both {a_name} and {b_name}");
+                }
+            }
+        }
+        for key in AI_RULE_KEYS {
+            assert!(HOST_RULE_KEYS.contains(&key), "AI-only rule `{key}` must also be a host rule");
+        }
     }
 }

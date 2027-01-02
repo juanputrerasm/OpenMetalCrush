@@ -790,20 +790,22 @@ impl Renderer {
                     }
                     inst.push(Instance { model: lp.matrix.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_BODY.to_bits(), 0] });
                 }
-                if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
-                    if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
-                        let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
-                        let base = inst.len() as u32;
-                        let shine = [crate::light_rig::GLOSS_BODY, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_GEAR, crate::light_rig::GLOSS_GEAR];
-                        for (k, m) in std::iter::once(body).chain(wheels).chain(axles).enumerate() {
-                            inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine[k].to_bits(), 0] });
-                        }
-                        ghost_draws.extend(model.body.iter().map(|dr| (dr, base)));
-                        for (k, wd) in model.wheels.iter().enumerate() {
-                            ghost_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
-                        }
-                        for (k, ad) in model.axles.iter().enumerate() {
-                            ghost_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+                if !f.race.ghosts.is_empty() && self.extension.as_ref().and_then(|e| e.ghost_pipeline(false)).is_some() {
+                    for g in f.race.ghosts {
+                        if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
+                            let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
+                            let base = inst.len() as u32;
+                            let shine = [crate::light_rig::GLOSS_BODY, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_GEAR, crate::light_rig::GLOSS_GEAR];
+                            for (k, m) in std::iter::once(body).chain(wheels).chain(axles).enumerate() {
+                                inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine[k].to_bits(), 0] });
+                            }
+                            ghost_draws.extend(model.body.iter().map(|dr| (dr, base)));
+                            for (k, wd) in model.wheels.iter().enumerate() {
+                                ghost_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
+                            }
+                            for (k, ad) in model.axles.iter().enumerate() {
+                                ghost_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+                            }
                         }
                     }
                 }

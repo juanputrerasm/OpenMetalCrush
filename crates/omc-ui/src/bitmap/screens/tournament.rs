@@ -143,6 +143,7 @@ impl TournamentScreen {
             drag: None,
             net: None,
             game_mode: String::new(),
+            ghost: None,
         }));
         Ok(false)
     }
@@ -170,6 +171,7 @@ impl TournamentScreen {
             time: 0.0,
             fastest_lap: 0.0,
             date: ctx.today.clone(),
+            replay: None,
         };
         let rank = add_entry(&mut ctx.data.hall, entry).unwrap_or(0);
         t.run.hall = Some(rank);

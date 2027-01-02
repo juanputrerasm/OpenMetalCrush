@@ -298,6 +298,8 @@ pub struct App {
     pane_lasers: crate::vr_pane::PaneLasers,
     /// Whether the race's pane was up last frame: the lasers are armed when it comes up (`PaneLasers::arm`).
     pane_was_up: bool,
+    /// Recorded runs raced against live as see-through ghosts.
+    ghosts: Vec<crate::ghost_race::LiveGhost>,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,
     /// The pause menu, the console's desk, GOLD, the free camera and the GOLD prompt.
@@ -493,6 +495,7 @@ impl App {
             kept_load: None,
             pane_lasers: crate::vr_pane::PaneLasers::default(),
             pane_was_up: false,
+            ghosts: Vec::new(),
             pad_settings: crate::race_settings::PadSettings::of(&omc_rules::settings::Settings::default()),
             pause_menu: Default::default(),
             pause_pad: Default::default(),
@@ -611,6 +614,7 @@ impl App {
             extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
             surface_boxes: Some(self.surface_boxes.clone()),
             truck_scale: self.truck_scale(),
+            conditions: self.replay_setup.conditions.clone(),
         })
     }
 
@@ -1200,6 +1204,12 @@ impl App {
         (settings, visuals)
     }
 
+    /// Adds a recorded run to race against as a see-through ghost, with its truck's model index among the race's built
+    /// trucks and name.
+    pub(crate) fn add_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, model: usize, world_ft: f64, truck_name: String) {
+        self.ghosts.push(crate::ghost_race::LiveGhost::new(replay, model, world_ft).with_truck_name(truck_name));
+    }
+
     /// The race's track and what it draws besides onto the GPU, on a thread of the renderer's (`Renderer::begin_race_load`)
     /// while the window that is already open (the menus', `screens`) goes on drawing its loading board; `attach` starts
     /// the race once it is in. The settings are the race's: the graphics Auto picks and a stored preset's switches are
@@ -1247,9 +1257,11 @@ impl App {
         let extension = {
             let dress = self.mode.as_ref().and_then(|m| m.dress.clone()).or(race.mode_dress.clone());
             let time_attack = self.mode.as_ref().is_some_and(|m| m.manifest.id == "time-attack");
+            // The ghost pipeline serves Time Attack's best lap and a ghost race's recorded runs.
+            let ghost = time_attack || !self.ghosts.is_empty();
             // Wheels damage draws its loose wheels and stubs as Combat does (`{ looseWheels: !!looseWheels }`).
             let loose_wheels = race.session.mutator().is_some();
-            let (scene, mut needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
+            let (scene, mut needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, ghost);
             self.race_scene = scene;
             // The crushed cars' bits and dust are drawn as Combat's debris and smoke.
             self.crushed = race.crushed.take();
@@ -2436,6 +2448,41 @@ impl App {
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
+        // The ghost trucks: recorded runs on the drawn session clock, else Time Attack's best lap. Their pose uses the
+        // trucks' drawn time, not the last tick's time, or they step at tick cadence.
+        let ghost_time = omc_rules::draw_time::drawn_time(frame.time, alpha, STEP);
+        let human_driver = self.names.first().map(String::as_str).unwrap_or("");
+        let mut ghost_list: Vec<(usize, omc_rules::extensions::time_attack::GhostFrame)> = Vec::new();
+        let mut map_ghosts: Vec<crate::race_hud::MapGhost> = Vec::new();
+        let mut ghost_huds: Vec<race_hud::HudTruck> = Vec::new();
+        for g in &self.ghosts {
+            if let Some(mut f) = g.frame(ghost_time) {
+                if let (Some(ground), Some(seat)) = (self.ground.as_deref(), self.seats.get(g.model())) {
+                    f = crate::ghost_race::seat_frame(f, ground, seat, ground.ice_level_ft(self.weather));
+                }
+                let map = g.map_ghost(f, human_driver);
+                let at = shown.first().map_or(f.pose.pos, |p| nearest_copy(f.pose.pos, p.pos, w));
+                ghost_huds.push(race_hud::HudTruck {
+                    hidden: crate::name_sight::truck_hidden(camera.position, at, race_hud::BODY_UP_FT, race_hud::TAG_ABOVE_FT, &sight_height, self.world_ft, &self.sight_boxes),
+                    pos: at,
+                    heading: map.heading,
+                    truck_name: map.truck_name.clone(),
+                    driver: map.driver.clone(),
+                });
+                map_ghosts.push(map);
+                ghost_list.push((g.model(), f));
+            }
+        }
+        if ghost_list.is_empty() {
+            let lap_time = frame.race.as_ref().and_then(|r| r.trucks.first()).map(|t| t.lap_time).unwrap_or(0.0);
+            if let Some(mut g) = self.mode.as_ref().and_then(|m| m.ghost_pose(lap_time)) {
+                let model = self.slot_models.first().copied().unwrap_or(0);
+                if let (Some(ground), Some(seat)) = (self.ground.as_deref(), self.seats.get(model)) {
+                    g = crate::ghost_race::seat_frame(g, ground, seat, ground.ice_level_ft(self.weather));
+                }
+                ghost_list.push((model, g));
+            }
+        }
         let mut hud = self.race_hud.build(&HudState {
             race,
             results: frame.results.as_ref(),
@@ -2445,6 +2492,7 @@ impl App {
             dt: if self.paused { 0.0 } else { dt },
             camera,
             trucks: if fly_by { &[] } else { &hud_trucks },
+            ghosts: if fly_by { &[] } else { &ghost_huds },
             watched: target,
             player: (!self.watching).then_some(0),
             speed_ft: watched.map(|t| t.speed).unwrap_or(0.0),
@@ -2476,6 +2524,7 @@ impl App {
             cockpit3d: looks.cockpit3d,
             extensions: if fly_by || self.watching { &[] } else { &frame.hud },
             mirror: looks.hud_mirror,
+            map_ghosts: if fly_by { Vec::new() } else { map_ghosts },
         });
         if let (Some(preview), Some(player)) = (&frame.heli_preview, shown.first()) {
             use crate::sim_thread::HeliPreview;
@@ -2531,8 +2580,6 @@ impl App {
                 Some(g) => g.ground_at(x, z),
                 None => terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0),
             };
-            let lap_time = frame.race.as_ref().and_then(|r| r.trucks.first()).map(|t| t.lap_time).unwrap_or(0.0);
-            let ghost = self.mode.as_ref().and_then(|m| m.ghost_pose(lap_time)).map(|g| (self.slot_models.first().copied().unwrap_or(0), g));
             let sf = crate::race_scene::SceneFrame {
                 state: frame.race.as_ref().and_then(|r| r.extension.as_ref()),
                 wheels: frame.wheels.as_ref(),
@@ -2545,7 +2592,7 @@ impl App {
                 dt: if self.paused { 0.0 } else { dt },
                 world_ft: self.world_ft,
                 floor_at: &floor,
-                ghost,
+                ghosts: &ghost_list,
                 extra: self.crushed.as_ref().map(|c| &c.extra),
             };
             rs.frame(&mut run.renderer, &sf);
@@ -2595,8 +2642,8 @@ impl App {
                 rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
                 ground_lit: omc_rules::weather::weather_look(self.scene_weather).headlights,
-                // What the extension mode does to the trucks, its loose wheels and Time Attack's ghost (race_scene).
-                ghost: self.race_scene.as_ref().and_then(|s| s.ghost).filter(|_| !fly_by),
+                // What the extension mode does to the trucks, its loose wheels and see-through ghosts (race_scene).
+                ghosts: if fly_by { &[] } else { self.race_scene.as_ref().map_or(&[][..], |s| s.ghost.as_slice()) },
                 truck_looks: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.looks),
                 loose_tires: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.loose),
                 loose_parts: &self.loose_parts.drawn,
@@ -3594,7 +3641,10 @@ impl App {
 
 /// The instant replay's hooks (`crate::replay`): race.js `showInstantReplay`, and a replay file played at once.
 impl App {
-    fn open_replay(&mut self, replay: openphotex::mtm::replay::MtmReplay, slot_models: Vec<usize>, names: Vec<String>, in_race: bool) {
+    fn open_replay(
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, slot_models: Vec<usize>, names: Vec<String>, in_race: bool,
+        conditions: Option<omc_rules::race_conditions::RaceConditions>,
+    ) {
         let r = &self.replay_setup;
         self.audio.open_replay(slot_models.len(), in_race);
         // "Replay effects" (replay.js): dust, tracks and sparks read off the film, and the sun's shadows; off, a replay
@@ -3629,6 +3679,7 @@ impl App {
         let hood_eyes = slot_models.iter().map(|&m| self.hood_eyes.get(m).copied().flatten()).collect();
         let mut view = crate::replay::ReplayView::new(replay, slot_models, names, &r.boxes, &r.gates, self.rig.clone(), self.world_ft, in_race, o);
         view.set_hood_eyes(hood_eyes);
+        view.set_conditions(conditions);
         view.effects = effects;
         view.classic = classic;
         view.opened();
@@ -3684,7 +3735,7 @@ impl App {
     fn open_replay_file(&mut self) {
         if let Some(f) = self.replay_setup.file.take() {
             self.set_paused(true);
-            self.open_replay(f.replay, f.slot_models, f.names, false);
+            self.open_replay(f.replay, f.slot_models, f.names, false, f.conditions);
         }
     }
 
@@ -4057,7 +4108,10 @@ impl App {
     fn show_instant_replay(&mut self) {
         let taken = self.run.as_ref().and_then(|r| crate::replay::take_replay(&r.sim, Some(crate::replay::INSTANT_REPLAY_S)));
         match taken {
-            Some(replay) if !replay.records.is_empty() => self.open_replay(replay, self.slot_models.clone(), self.names.clone(), true),
+            Some(replay) if !replay.records.is_empty() => {
+                let conditions = self.replay_setup.conditions.clone();
+                self.open_replay(replay, self.slot_models.clone(), self.names.clone(), true, conditions);
+            }
             _ => self.flash(self.t("There is no replay to show.")),
         }
     }

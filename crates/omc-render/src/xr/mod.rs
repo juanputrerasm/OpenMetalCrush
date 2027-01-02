@@ -377,19 +377,25 @@ impl XrSession {
         match self {
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
             XrSession::OpenXr(oxr) => oxr.apply_haptic(h),
-            XrSession::Mock(_) => {}
+            XrSession::Mock(_) => {
+                let _ = h;
+            }
         }
     }
 
     pub fn set_mock_pose(&mut self, pos_m: [f32; 3], yaw: f32, pitch: f32) {
-        if let XrSession::Mock(m) = self {
-            m.set_head_pose(pos_m, yaw, pitch);
+        match self {
+            XrSession::Mock(m) => m.set_head_pose(pos_m, yaw, pitch),
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+            XrSession::OpenXr(_) => {}
         }
     }
 
     pub fn set_mock_trigger(&mut self, pressed: bool) {
-        if let XrSession::Mock(m) = self {
-            m.set_trigger(pressed);
+        match self {
+            XrSession::Mock(m) => m.set_trigger(pressed),
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+            XrSession::OpenXr(_) => {}
         }
     }
 }

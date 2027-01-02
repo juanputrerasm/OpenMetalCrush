@@ -71,6 +71,7 @@ pub fn run_pass(ctx: &mut MenuContext, lane: usize) {
         drag: Some(pass),
         net: None,
         game_mode: String::new(),
+        ghost: None,
     }));
 }
 

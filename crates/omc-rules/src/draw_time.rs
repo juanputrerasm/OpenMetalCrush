@@ -24,6 +24,13 @@ pub fn draw_alpha(alpha: f64, t_ms: Option<f64>, step_s: Option<f64>, draw_ms: f
     alpha + ahead.min(((draw_ms - t_ms) / 1000.0 / step_s).max(0.0))
 }
 
+/// The session time a frame draws `trucks` at: the newest simulation time carried back one step to its `previous`
+/// pose, then forward by the draw alpha (`0` is previous, `1` is current, over `1` is carried ahead). The drawn pose
+/// and recorded ghosts share this clock.
+pub fn drawn_time(frame_time: f64, alpha: f64, step_s: f64) -> f64 {
+    frame_time + (alpha.clamp(0.0, 2.0) - 1.0) * step_s
+}
+
 #[cfg(test)]
 mod tests {
     // OpenMTM2 tests/draw-time.test.mjs.
@@ -33,6 +40,16 @@ mod tests {
     const FRAME: f64 = 1000.0 / 60.0;
     fn da(alpha: f64, t: f64, draw: f64) -> f64 {
         draw_alpha(alpha, Some(t), Some(STEP), draw, DRAW_AHEAD_STEPS)
+    }
+
+    #[test]
+    fn the_drawn_time_runs_from_the_previous_pose_through_the_current_one() {
+        // At the current pose (`alpha = 1`) the drawn time is the simulation time; half a step ahead is carried on.
+        assert_eq!(drawn_time(10.0, 1.0, STEP), 10.0);
+        assert!((drawn_time(10.0, 0.0, STEP) - (10.0 - STEP)).abs() < 1e-12);
+        assert!((drawn_time(10.0, 1.5, STEP) - (10.0 + 0.5 * STEP)).abs() < 1e-12);
+        // A carried-on answer is capped at one step past the newest simulation time.
+        assert!((drawn_time(10.0, 5.0, STEP) - (10.0 + STEP)).abs() < 1e-12);
     }
 
     #[test]

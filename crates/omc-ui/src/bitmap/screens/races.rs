@@ -465,6 +465,9 @@ impl Screen for Races {
             }
         }
         let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t, art)]).collect();
+        // Tracks with a saved Hall of Fame recording that can be raced against as a ghost get a small icon; clicking
+        // it opens the Hall of Fame on that track.
+        let replay_marks: Vec<bool> = tracks.iter().map(|t| ctx.data.track_has_hall_replay(&t.file)).collect();
         let at = tracks.iter().position(|t| t.key() == self.track);
         // Reveal on entry, selection and filtering, leaving the wheel free between changes.
         let selection = at.map(|k| (self.track.clone(), k, tracks.len()));
@@ -479,11 +482,13 @@ impl Screen for Races {
                 .or_else(|| ctx.art.ui_image("TN-NEW"))
         };
         let ev = if art {
-            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[114.0], at, true, reveal, Some(&mut icon))
+            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[114.0], at, true, reveal, Some(&mut icon), &replay_marks)
         } else {
-            // The types start under the word Type; a row's own margin is 3 px.
-            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[list_r[2] - type_w + TYPE_INSET - 3.0], at, true, reveal, None)
+            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[list_r[2] - type_w + TYPE_INSET - 3.0], at, true, reveal, None, &replay_marks)
         };
+        if let Some(k) = ev.icon_clicked {
+            nav = Nav::Go(Route::Hall { track: Some(tracks[k].file.clone()), selected: None });
+        }
         if let Some(k) = ev.clicked {
             let f = tracks[k].key().to_string();
             self.choose_track(ctx, &f);
@@ -917,7 +922,10 @@ fn zoom_dialog(ui: &mut Ui, ctx: &mut MenuContext, map: &str, text: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::net_kit::test_support::Harness;
+    use crate::bitmap::net::NetView;
+    use crate::bitmap::screens::make;
+    use crate::bitmap::screens::net_kit::test_support::Harness;
+    use omc_rules::hall_of_fame::HallEntry;
 
     #[test]
     fn accepting_a_track_focuses_go_until_the_next_press() {
@@ -981,5 +989,74 @@ mod tests {
         h.frame(&mut menu, &net, None, "", Vec::new());
         assert!(shown(&h, "Format version") && shown(&h, "Monster Truck Madness 2"), "{:?}", h.texts);
         h.with(&net, |ctx| assert!(menu.back(ctx) && !menu.details));
+    }
+
+    fn entry(track: &str, replay: Option<&str>) -> HallEntry {
+        HallEntry {
+            name: "Ann".into(),
+            truck: "BIGFOOT.TRK".into(),
+            track: track.into(),
+            track_name: track.into(),
+            mode: "circuit".into(),
+            difficulty: 1,
+            laps: 1,
+            points: 0.0,
+            time: 60.0,
+            fastest_lap: 20.0,
+            date: "2026-12-18".into(),
+            replay: replay.map(String::from),
+        }
+    }
+
+    fn tracks() -> Vec<CatalogTrack> {
+        vec![
+            CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() },
+            CatalogTrack { file: "OTHER.SIT".into(), name: "Other Track".into(), race_type: "circuit".into(), ..Default::default() },
+        ]
+    }
+
+    // Modern stage geometry for the track list's first two rows: a marked row's trophy sits before its name, at
+    // x 32..51, the first row at y 119..134.
+    const ICON_ROW_0: [f32; 2] = [41.0, 126.0];
+    const ICON_ROW_1: [f32; 2] = [41.0, 141.0];
+
+    #[test]
+    fn a_saved_hof_recording_shows_an_icon_that_opens_its_track_s_hall_board() {
+        let mut h = Harness::new();
+        h.catalog.tracks = tracks();
+        h.data.set_extra("lastTrack", serde_json::Value::String("OTHER.SIT".into()));
+        h.data.hall.entries.push(entry("TPARK.SIT", Some("abc-1")));
+        h.data.hall_replays.insert("abc-1".into(), crate::bitmap::context::HallReplayInfo { weather: 0, physics: None, difficulty: None });
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Races, ctx));
+        h.frame(screen.as_mut(), &net, None, "", vec![]);
+        assert_eq!(h.race_config.as_ref().map(|c| c.track.as_str()), Some("OTHER.SIT"));
+        // Clicking TPARK's icon opens the Hall of Fame on TPARK, without picking the row.
+        let (nav, actions) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_0), "", vec![]);
+        assert!(actions.is_empty());
+        assert_eq!(nav, Nav::Go(Route::Hall { track: Some("TPARK.SIT".into()), selected: None }));
+        assert_eq!(h.race_config.as_ref().map(|c| c.track.as_str()), Some("OTHER.SIT"), "icon click does not select the row");
+        // Clicking the row's text still picks the track as before.
+        let (nav, _) = h.frame(screen.as_mut(), &net, Some([100.0, 165.0]), "", vec![]);
+        assert_eq!(nav, Nav::Stay);
+        // The other track has no recording: its icon area is an ordinary row click.
+        let (nav, _) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_1), "", vec![]);
+        assert_eq!(nav, Nav::Stay);
+    }
+
+    #[test]
+    fn a_hof_entry_whose_replay_file_is_missing_shows_no_icon() {
+        let mut h = Harness::new();
+        h.catalog.tracks = tracks();
+        h.data.hall.entries.push(entry("TPARK.SIT", Some("abc-1")));
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Races, ctx));
+        h.frame(screen.as_mut(), &net, None, "", vec![]);
+        let (nav, _) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_0), "", vec![]);
+        assert_eq!(nav, Nav::Stay, "no replay file: the icon click is just picking the track");
+        // Once the file is there, the same icon opens the Hall of Fame on the track.
+        h.data.hall_replays.insert("abc-1".into(), crate::bitmap::context::HallReplayInfo { weather: 0, physics: None, difficulty: None });
+        let (nav, _) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_0), "", vec![]);
+        assert_eq!(nav, Nav::Go(Route::Hall { track: Some("TPARK.SIT".into()), selected: None }));
     }
 }

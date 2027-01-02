@@ -114,6 +114,7 @@ pub fn merge_high_scores(hall: &mut Hall, boards: &[MtmHighScoreTrack], catalog:
                 time: e.time,
                 fastest_lap: 0.0,
                 date: iso_date(&e.date, today),
+                replay: None,
             };
             let same = hall.entries.iter().any(|h| h.track == entry.track && h.mode == entry.mode && h.name == entry.name && h.time == entry.time && h.points == entry.points);
             if !same && add_entry(hall, entry).is_some() {

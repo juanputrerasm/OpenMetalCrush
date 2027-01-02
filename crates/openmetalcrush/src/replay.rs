@@ -28,12 +28,14 @@ use omc_render::fog::track_fog;
 use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
+use omc_rules::race_conditions::{append_conditions, parse_conditions, RaceConditions};
 use omc_rules::replay::{classic_trucks, ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
+
 use omc_rules::replay_gates::{Gate, Passed, ReplayGates};
 use omc_rules::replay_sound::{ReplayExtras, ReplaySound};
 use omc_rules::sound_model::TruckSound;
 use omc_sim::session::Advance;
-use openphotex::mtm::replay::{parse_mtm_replay, write_mtm_replay, MtmReplay, MtmReplayVehicle};
+use openphotex::mtm::replay::{parse_mtm_replay_text, write_mtm_replay, MtmReplay, MtmReplayVehicle};
 use openphotex_sim::mtm2::{terrain_height_at, Mtm2Terrain};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,6 +55,8 @@ pub struct RaceReplay {
     pub boxes: Vec<usize>,
     pub gates: Vec<Gate>,
     pub file: Option<ReplayFile>,
+    /// The race conditions the recording was made under (`OpenMTM2 conditions` block).
+    pub conditions: Option<RaceConditions>,
 }
 
 /// A replay loaded from a file.
@@ -71,17 +75,23 @@ pub struct ReplayFile {
     pub surface_boxes: Option<Vec<usize>>,
     /// The size a mode raced its trucks at (Tiny trucks; race.js `Object.assign(replay, { truckScale })`); 1 from a file.
     pub truck_scale: f64,
+    /// The race conditions saved in the replay's trailing `OpenMTM2 conditions` block, when it has one.
+    pub conditions: Option<RaceConditions>,
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
-/// each entrant's truck and driver, and the track's box table.
-pub fn race_replay(sit: &str, weather: i32, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint]) -> RaceReplay {
+/// each entrant's truck and driver, and the track's box table. `detail_level` is the race's scenery detail level
+/// (Options' Detail, or an extension's locked level), as the game's recorder keeps it
+/// (`extension?.detailLevel ?? settings.detailLevel ?? 2`): the replay is drawn and built with it.
+pub fn race_replay_with_detail(
+    sit: &str, weather: i32, detail_level: f64, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint],
+) -> RaceReplay {
     let level = sit.rsplit(['\\', '/']).next().unwrap_or(sit).to_lowercase();
     RaceReplay {
         config: RecorderConfig {
             level,
             weather: weather as f64,
-            detail_level: 2.0,
+            detail_level,
             vehicles: vehicles.into_iter().map(|(truck, driver)| MtmReplayVehicle { truck, driver }).collect(),
             originals: table.originals.clone(),
             boxes: (!table.boxes.is_empty()).then(|| table.boxes.clone()),
@@ -90,6 +100,7 @@ pub fn race_replay(sit: &str, weather: i32, vehicles: Vec<(String, String)>, tab
         boxes: table.boxes.clone(),
         gates: checkpoints.iter().map(|c| Gate { position: c.gate.position, size: c.gate.size, matrix: c.gate.matrix }).collect(),
         file: None,
+        conditions: None,
     }
 }
 
@@ -137,10 +148,46 @@ pub fn take_replay(sim: &crate::sim_thread::SimHandle, last_seconds: Option<f64>
     rx.recv_timeout(Duration::from_secs(2)).ok()
 }
 
-/// A `.rpl` file read (replay.js `openReplay`).
-pub fn load_rpl(path: &Path) -> Result<MtmReplay, String> {
+/// The text of a replay file, with its `OpenMTM2 conditions` block appended when it has one (classic MTM2
+/// reads only the records before it and ignores the trailing block).
+pub fn replay_text(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> String {
+    let mut text = write_mtm_replay(replay);
+    if let Some(c) = conditions {
+        append_conditions(&mut text, c);
+    }
+    text
+}
+
+/// A replay file's bytes as the games read them: Windows-1252. Anything outside that encoding is written as `?` so a
+/// non-Latin name cannot make the whole replay unsavable.
+pub fn replay_bytes(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> Vec<u8> {
+    let text = replay_text(replay, conditions);
+    if let Ok(bytes) = openphotex::text::encode_windows1252(&text) {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        let mut buf = [0u8; 4];
+        match openphotex::text::encode_windows1252(ch.encode_utf8(&mut buf)) {
+            Ok(bytes) => out.extend(bytes),
+            Err(_) => out.push(b'?'),
+        }
+    }
+    out
+}
+
+/// A replay's bytes and its conditions block (`None` for a replay saved before the block existed).
+pub fn read_replay(bytes: &[u8]) -> Result<(MtmReplay, Option<RaceConditions>), String> {
+    let text = openphotex::text::decode_latin1(bytes);
+    let replay = parse_mtm_replay_text(&text).ok_or_else(|| "not a replay".to_string())?;
+    let conditions = parse_conditions(&text);
+    Ok((replay, conditions))
+}
+
+/// A `.rpl` file read with its conditions block (replay.js `openReplay`).
+pub fn load_rpl_file(path: &Path) -> Result<(MtmReplay, Option<RaceConditions>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_mtm_replay(&bytes).ok_or_else(|| format!("{}: not a replay", path.display()))
+    read_replay(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Where a saved replay goes: the Downloads folder, as a browser's download, else the working folder.
@@ -153,8 +200,8 @@ fn save_folder() -> PathBuf {
 }
 
 /// Save the whole replay, or (`ring`) only its last 2240 records, as many as the game's own replay holds (replay.js
-/// `save`). Returns the file written.
-pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
+/// `save`), with its conditions block when it has one. Returns the file written.
+pub fn save_rpl_with_conditions(replay: &MtmReplay, ring: bool, conditions: Option<&RaceConditions>) -> Result<PathBuf, String> {
     let out = if ring { ring_replay(replay) } else { replay.clone() };
     let lower = replay.level.to_lowercase();
     let stem = lower.strip_suffix(".sit").map(|_| &replay.level[..replay.level.len() - 4]).unwrap_or(&replay.level);
@@ -166,7 +213,7 @@ pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
         path = folder.join(format!("{stem} ({n}).rpl"));
         n += 1;
     }
-    std::fs::write(&path, write_mtm_replay(&out)).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, replay_bytes(&out, conditions)).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -295,6 +342,7 @@ pub struct FilmFrame {
 /// The playback screen (replay.js `mount`).
 pub struct ReplayView {
     replay: MtmReplay,
+    conditions: Option<RaceConditions>,
     playback: Playback,
     /// The catalogue's .TR2 trucks (`save`).
     tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
@@ -358,6 +406,11 @@ impl ReplayView {
         self.strings = strings;
     }
 
+    /// The race conditions the loaded replay carried (so saving it again keeps them).
+    pub fn set_conditions(&mut self, conditions: Option<RaceConditions>) {
+        self.conditions = conditions;
+    }
+
     /// `slot_models[i]`: the model vehicle i is drawn with; `rig`: the race's cameras as they are; `o` the rest.
     #[allow(clippy::too_many_arguments)]
     pub fn new(replay: MtmReplay, slot_models: Vec<usize>, names: Vec<String>, boxes: &[usize], gates: &[Gate], rig: CameraRig, world_ft: f64, in_race: bool, o: ReplayOptions) -> ReplayView {
@@ -390,6 +443,7 @@ impl ReplayView {
         // A Summit Rumble has no checkpoints: its gates are empty.
         ReplayView {
             replay,
+            conditions: None,
             playback,
             tr2_trucks: o.tr2_trucks,
             slot_models,
@@ -523,7 +577,8 @@ impl ReplayView {
             self.say(text, 4.0);
             return;
         };
-        match save_rpl(&replay, ring) {
+        match save_rpl_with_conditions(&replay, ring, self.conditions.as_ref()) {
+
             Ok(_) => {
                 let text = self.strings.tr("Replay saved");
                 self.say(text, 2.0);
@@ -1106,9 +1161,26 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tpark.rpl");
         std::fs::write(&path, write_mtm_replay(&replay)).unwrap();
-        let back = load_rpl(&path).unwrap();
+        let (back, _) = load_rpl_file(&path).unwrap();
         assert_eq!(back.records.len(), replay.records.len());
-        assert!(load_rpl(&dir.join("missing.rpl")).is_err());
+        assert!(load_rpl_file(&dir.join("missing.rpl")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replay_file_keeps_non_ascii_names_in_windows_1252() {
+        let mut r = ReplayRecorder::new(RecorderConfig { level: "tpark.sit".into(), vehicles: vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "José 😀".into() }], ..Default::default() });
+        r.update(0.0, &[TruckSnap::default()], &[], &|_| 0, None, None);
+        let replay = r.build(None);
+        let bytes = replay_bytes(&replay, None);
+        assert!(bytes.windows(4).any(|w| w == b"Jos\xe9"), "the name is encoded as Windows-1252");
+        assert!(!bytes.windows(2).any(|w| w == [0xc3, 0xa9]), "not UTF-8");
+        let dir = std::env::temp_dir().join(format!("omc-replay-latin1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tpark.rpl");
+        std::fs::write(&path, &bytes).unwrap();
+        let (back, _) = load_rpl_file(&path).unwrap();
+        assert_eq!(back.vehicles[0].driver, "José ?");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

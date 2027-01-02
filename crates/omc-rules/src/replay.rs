@@ -444,6 +444,46 @@ pub fn ring_replay(replay: &MtmReplay) -> MtmReplay {
     out
 }
 
+/// A copy of a race replay with only its human-driven truck (`slot`, 0 for the player's in a race recording) kept,
+/// as the Hall of Fame stores one when Options' Save Hall of Fame replays is on: the truck is vehicle 0 of a
+/// one-vehicle replay, and the moved track objects and top-crush states remain so the run plays on its own track.
+/// Samples and Parallel penalties are filtered to that truck too; `None` when the replay has no such vehicle.
+pub fn human_truck_replay(replay: &MtmReplay, slot: usize) -> Option<MtmReplay> {
+    let vehicle = replay.vehicles.get(slot)?.clone();
+    let mut out = replay.clone();
+    out.vehicles = vec![vehicle];
+    out.records = replay
+        .records
+        .iter()
+        .filter_map(|r| {
+            if r.kind != 0 {
+                return Some(r.clone());
+            }
+            if r.number.max(0.0) as usize != slot {
+                return None;
+            }
+            let mut truck = r.clone();
+            truck.number = 0.0;
+            Some(truck)
+        })
+        .collect();
+    out.samples = replay.samples.as_ref().map(|samples| {
+        samples
+            .iter()
+            .filter(|p| p.number.max(0.0) as usize == slot)
+            .map(|p| MtmReplaySample { number: 0.0, ..p.clone() })
+            .collect::<Vec<_>>()
+    }).filter(|samples| !samples.is_empty());
+    out.penalties = replay.penalties.as_ref().map(|penalties| {
+        penalties
+            .iter()
+            .filter(|p| p.slot.max(0.0) as usize == slot)
+            .map(|p| MtmReplayPenalty { slot: 0.0, ..p.clone() })
+            .collect::<Vec<_>>()
+    }).filter(|penalties| !penalties.is_empty());
+    Some(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OrdF64(f64);
 impl Eq for OrdF64 {}
@@ -595,6 +635,11 @@ fn matrix_of(angles: [f64; 3]) -> [f64; 9] {
 }
 
 impl Playback {
+    /// The session time (seconds) of the recording's first frame: where playback's `t = 0` lies on the race's clock.
+    pub fn start_time(&self) -> f64 {
+        self.first_ticks / TPS
+    }
+
     /// `boxes`: the game's box table as the recorder's (the file's object numbers count it); `world_ft` the world the
     /// film was made on, for the nearest copy.
     pub fn new(replay: &MtmReplay, boxes: Option<&[usize]>, world_ft: f64) -> Playback {
@@ -1075,5 +1120,39 @@ mod tests {
         let out = classic_trucks(of(vec![truck("A.TR2"), truck("C.TRK")]), &list).unwrap();
         assert_eq!(out.vehicles, [truck("A.TRK"), truck("C.TRK")]);
         assert!(classic_trucks(of(vec![truck("B.TR2")]), &list).is_none());
+    }
+
+    #[test]
+    fn the_human_truck_is_saved_alone_with_the_moved_objects_and_can_be_played() {
+        let vehicles = vec![
+            MtmReplayVehicle { truck: "YOU.TRK".into(), driver: "You".into() },
+            MtmReplayVehicle { truck: "CPU.TRK".into(), driver: "Cpu".into() },
+        ];
+        let mut r = ReplayRecorder::new(RecorderConfig { level: "tpark.sit".into(), vehicles, ..Default::default() });
+        let moved = vec![MovedBox { sit_index: 1, pos: [4.0, 5.0, 6.0], euler: [0.0; 3] }];
+        for k in 0..=120 {
+            let t = k as f64 / 60.0;
+            let poses = [
+                TruckSnap { pos: [t * 10.0, 0.0, 0.0], bvel: [0.0, 0.0, 10.0], ..Default::default() },
+                TruckSnap { pos: [t * 5.0, 0.0, 5.0], bvel: [0.0, 0.0, 5.0], ..Default::default() },
+            ];
+            r.update(t, &poses, if k == 10 { &moved } else { &[] }, NO, None, Some(&[100.0, 250.0]));
+        }
+        let full = r.build(None);
+        let one = human_truck_replay(&full, 0).unwrap();
+        assert_eq!(one.vehicles, vec![MtmReplayVehicle { truck: "YOU.TRK".into(), driver: "You".into() }]);
+        assert!(one.records.iter().filter(|r| r.kind == 0).all(|r| r.number == 0.0));
+        assert!(one.samples.iter().flatten().all(|p| p.number == 0.0));
+        assert_eq!(one.records.iter().filter(|r| r.kind == 0).count(), full.records.iter().filter(|r| r.kind == 0 && r.number == 0.0).count());
+        assert!(one.records.iter().any(|r| r.kind == 1), "moved track objects stay");
+        assert_eq!(one.penalties.as_ref().unwrap().iter().map(|p| (p.slot, p.total_ms)).collect::<Vec<_>>(), [(0.0, 100.0)]);
+        assert!(human_truck_replay(&full, 2).is_none());
+        // The saved text is a one-truck replay the playback screen reads again.
+        let back = parse_mtm_replay_text(&write_mtm_replay(&one)).unwrap();
+        assert_eq!(back.vehicles.len(), 1);
+        let play = Playback::new(&back, None, 8192.0);
+        assert_eq!(play.vehicle_count, 1);
+        let truck = play.at(0.75).trucks[0].unwrap();
+        assert!((truck.pos[0] - 10.0).abs() < 1.0, "{}", truck.pos[0]);
     }
 }

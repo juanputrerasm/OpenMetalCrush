@@ -26,13 +26,13 @@ use omc_rules::catalog::Catalog;
 use omc_rules::loading_bar::{race_and_skill, race_info_lines, RaceInfo, LOAD_MESSAGES, LOAD_STEPS};
 use omc_rules::menu_data::race_type_name;
 use omc_rules::winners::ResultRow;
-use omc_ui::bitmap::context::{Art, GameData, MenuAction, MenuContext, PreviewRequest, RaceConfig, RaceRequest, RaceResults};
+use omc_ui::bitmap::context::{Art, GameData, GhostRaceParams, MenuAction, MenuContext, PreviewRequest, RaceConfig, RaceRequest, RaceResults};
 use omc_ui::bitmap::draw::{DrawList, Image};
 use omc_ui::bitmap::font::{Font, Glyph};
 use omc_ui::bitmap::menus::{Menus, Route};
 use omc_ui::bitmap::nav::{Dir, NavPress, PadNav};
 use omc_ui::bitmap::screens::loading::{self, Board};
-use omc_ui::bitmap::screens::results::take_results;
+use omc_ui::bitmap::screens::results::take_results_with;
 use omc_ui::bitmap::ui::{Fonts, Input, Key, Skin, StageMap, Ui, UiState};
 use omc_ui::panels::{PanelAction, Screen as PanelScreen};
 use std::collections::{HashMap, HashSet};
@@ -252,6 +252,8 @@ pub struct Game {
     fonts: Fonts,
     data: Option<GameData>,
     user: UserData,
+    /// Whether `hall.json` loaded cleanly. A damaged Hall file must not let a later save prune saved replays.
+    hall_prunable: bool,
     race_config: Option<RaceConfig>,
     results: Option<RaceResults>,
     menus: Option<Menus>,
@@ -408,6 +410,7 @@ impl Game {
             fonts: Fonts::default(),
             data: None,
             user: UserData::new(&crate::storage::config_dir()),
+            hall_prunable: true,
             race_config: None,
             results: None,
             menus: None,
@@ -468,14 +471,19 @@ impl Game {
                 t
             })
             .collect();
+        let hall_replays = self.user.hall_replay_infos();
         if let Some(d) = self.data.as_mut() {
             d.stock_tournaments = stock;
             d.own_tournaments = self.user.tournaments(&self.catalog);
+            d.hall_replays = hall_replays;
         } else {
+            let (hall, hall_ok) = self.user.hall_state();
+            self.hall_prunable = hall_ok;
             self.data = Some(GameData {
                 settings: Default::default(),
                 profiles: self.user.profiles(),
-                hall: self.user.hall(),
+                hall,
+                hall_replays,
                 own_tournaments: self.user.tournaments(&self.catalog),
                 stock_tournaments: stock,
                 tournament: self.user.tournament_run(),
@@ -619,7 +627,16 @@ impl Game {
             report(self.user.write("profiles", &serde_json::to_value(&data.profiles).unwrap_or_default()));
         }
         if d.hall {
-            report(self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default()));
+            let saved = self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default());
+            if saved.is_ok() {
+                // Only remove replay files that the committed Hall no longer references; a failed write or a damaged
+                // Hall load leaves unreferenced replays in place as recoverable orphans.
+                if self.hall_prunable {
+                    self.user.prune_hall_replays(&data.hall);
+                }
+                data.hall_replays = self.user.hall_replay_infos();
+            }
+            report(saved);
         }
         if d.tournaments {
             report(self.user.save_tournaments(&data.own_tournaments, data.stock_tournaments.len()));
@@ -1023,9 +1040,14 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, r.track, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
+                Some(r) => self.start_replay(r.replay, r.track, Some(r.names), r.extension, r.surface_boxes, r.truck_scale, r.conditions),
                 None => self.alert_tag("There is no replay to show.", &[]),
             },
+            MenuAction::HallReplay(id) => match self.user.read_hall_replay_file(&id) {
+                Ok((r, conditions)) => self.start_replay(r, None, None, None, None, 1.0, conditions),
+                Err(_) => self.alert_tag("There is no replay to show.", &[]),
+            },
+            MenuAction::HallRace(id) => self.start_hall_race(&id),
             MenuAction::Alert(m) => self.alert(&m),
             MenuAction::OpenFile { purpose, title, extensions } => {
                 let title = self.panels.as_ref().map(|p| p.strings().tr(title)).unwrap_or_default();
@@ -1263,8 +1285,8 @@ impl Game {
                 }
             },
             // Options, Instant Replay: a saved replay played on its track.
-            PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None, None, None, 1.0),
+            PanelAction::Replay(path) => match crate::replay::load_rpl_file(&path) {
+                Ok((r, conditions)) => self.start_replay(r, None, None, None, None, 1.0, conditions),
                 Err(e) => self.alert(&e),
             },
             PanelAction::ToggleVr => {
@@ -1377,8 +1399,13 @@ impl Game {
         self.prepare_graphics(weather);
         let (Some(vfs), Some(panels), Some(data)) = (self.vfs.clone(), self.panels.as_ref(), self.data.as_ref()) else { return };
         // A network race runs by the owner's rules over this player's settings, for that race only (race.js
-        // `raceRules`, game/host-rules.js `withHostRules`).
-        let settings = omc_rules::host_rules::with_host_rules(&panels.settings, req.net.as_ref().and_then(|n| n.rules.as_ref()));
+        // `raceRules`, game/host-rules.js `withHostRules`); a Hall of Fame ghost race by the recording's own race
+        // conditions (physics, rescue rules, start position: `RaceConditions`), while keeping the live driver's own
+        // difficulty.
+        let mut settings = omc_rules::host_rules::with_host_rules(&panels.settings, req.net.as_ref().and_then(|n| n.rules.as_ref()));
+        if let Some(c) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()) {
+            c.apply_to_ghost_settings(&mut settings);
+        }
         let name = data.profiles.current_driver().name.clone();
         let catalog = self.catalog.clone();
         let track = catalog.track(&req.track).cloned();
@@ -1559,9 +1586,11 @@ impl Game {
         args.backdrops = settings.backdrops;
         args.shot = None;
         args.bench = None;
+        let world_ft = race.world_ft;
         let mut app = Box::new(App::new(args, self.launched, race, times));
         app.shell.settings = settings;
         let tournament = self.data.as_ref().and_then(|d| d.tournament.as_ref()).map(|t| t.run.clone());
+        let replay_only = self.side.replaying;
         if self.side.replaying {
             self.side.replaying = false;
             app.menu_flow = Some(MenuFlow { replay_only: true, ..Default::default() });
@@ -1573,6 +1602,38 @@ impl Game {
         } else {
             app.menu_race_from(request, built.clone(), &self.catalog, tournament);
             app.resume = self.side.resume.take();
+        }
+        // Ghost races (Hall of Fame recordings and other recorded runs): each recorded run follows the race's session
+        // clock as a see-through (soft) ghost.
+        if let Some(g) = request.ghost.as_ref().filter(|_| !replay_only) {
+            let model_for = |truck: &str| {
+                built
+                    .ghost_models
+                    .iter()
+                    .find(|(t, _)| t.eq_ignore_ascii_case(truck))
+                    .or_else(|| built.ghost_models.first())
+                    .map_or(0, |(_, m)| *m)
+            };
+            let mut add = |replay: openphotex::mtm::replay::MtmReplay, truck: &str| {
+                let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
+                let truck_name = self.catalog.truck_name(&file);
+                app.add_ghost(&replay, model_for(truck), world_ft, truck_name);
+            };
+            let primary = if let Some(text) = &g.replay_text {
+                crate::replay::read_replay(text.as_bytes()).ok().map(|(r, _)| r)
+            } else {
+                self.user.read_hall_replay_file(&g.replay_id).ok().map(|(r, _)| r)
+            };
+            match primary {
+                Some(replay) => add(replay, &g.truck),
+                None => eprintln!("{}: the ghost replay could not be read", crate::product::NAME),
+            }
+            for extra in &g.extra {
+                match crate::replay::read_replay(extra.replay_text.as_bytes()) {
+                    Ok((replay, _)) => add(replay, &extra.truck),
+                    Err(e) => eprintln!("{}: a ghost replay could not be read: {e}", crate::product::NAME),
+                }
+            }
         }
         Ok(app)
     }
@@ -1628,12 +1689,23 @@ impl Game {
             self.side.last_replay = r.app.last_replay();
         }
         let left_race = r.app.left_race();
+        let save_replays = r.app.shell.settings.save_hall_replays;
+        let human_slot = r.built.player_slot.unwrap_or(0);
         // Time Attack's best lap, banked on leaving (race.js `bankTimeAttack`: `addEntry` then `saveHall`).
-        if let (Some(entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
-            if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry).is_some() {
-                data.dirty.hall = true;
+        let mut banked_replay = None;
+        let mut banked_added = false;
+        if let (Some(mut entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
+            if save_replays {
+                entry.replay = Some(omc_rules::hall_of_fame::replay_id(&entry, &data.hall));
             }
-            self.save_data();
+            if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry.clone()).is_some() {
+                data.dirty.hall = true;
+                banked_added = true;
+                banked_replay = entry.replay;
+            }
+        }
+        if let Some(id) = banked_replay {
+            self.store_hall_replay(&id, human_slot);
         }
         let detached = r.app.detach();
         self.vr = std::mem::take(&mut r.app.vr);
@@ -1656,6 +1728,9 @@ impl Game {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.ui_state.reset();
+        if banked_added {
+            self.save_data();
+        }
         let pass = r.request.net.as_ref().is_some_and(|n| n.pass);
         if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some(), pass) {
             return;
@@ -1705,11 +1780,19 @@ impl Game {
                     row.left = left_race;
                 }
                 let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None, mutators: r.built.mutators.clone() };
+                let want_replay = save_replays && self.side.last_replay.is_some();
+                let mut taken_entry = None;
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
-                    let taken = take_results(data, &self.catalog, &res, &today);
+                    let taken = take_results_with(data, &self.catalog, &res, &today, want_replay);
                     res.note = taken.note;
                     res.hall = taken.hall;
+                    taken_entry = taken.entry;
+                }
+                if let Some(entry) = taken_entry {
+                    if let Some(id) = entry.replay {
+                        self.store_hall_replay(&id, human_slot);
+                    }
                 }
                 self.save_data();
                 self.results = Some(res);
@@ -1917,8 +2000,9 @@ impl Game {
             drag: None,
             net: None,
             game_mode: String::new(),
+            ghost: None,
         };
-        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
+        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
         // Built on a worker thread behind the loading board, as a race; a fly-by has no skill.
         let strings = panels.strings();
         let (race, _) = race_and_skill(&t.name, -1, &|tag, args| strings.t(tag, args));
@@ -1936,9 +2020,127 @@ impl Game {
         self.phase = Phase::Loading(Box::new(Loading { request, rx, board, art, began: Instant::now(), race: None, syncing: false }));
     }
 
+    /// Save the human-driven truck (`slot`) of the last race's replay for the Hall of Fame entry whose replay key is
+    /// `id`; a missing recording or a failed write clears the entry's replay link, so the Hall of Fame shows no replay.
+    /// A written file is kept even if its metadata cannot be read back, and never overwrites an existing replay.
+    fn store_hall_replay(&mut self, id: &str, slot: usize) {
+        let requested = id;
+        let referenced: Vec<String> = self
+            .data
+            .as_ref()
+            .into_iter()
+            .flat_map(|d| d.hall.entries.iter().filter_map(|e| e.replay.clone()))
+            .filter(|r| r != requested)
+            .collect();
+        let id = self.user.free_hall_replay_id(requested, &referenced);
+        let (single, conditions) = match self.side.last_replay.as_ref() {
+            Some(f) => (omc_rules::replay::human_truck_replay(&f.replay, slot), f.conditions.clone()),
+            None => (None, None),
+        };
+        let written = single
+            .filter(|r| !r.records.is_empty())
+            .is_some_and(|r| {
+                if let Err(e) = self.user.write_hall_replay_with_conditions(&id, &r, conditions.as_ref()) {
+                    eprintln!("{}: {e}", crate::product::NAME);
+                    false
+                } else {
+                    true
+                }
+            });
+        if let Some(data) = self.data.as_mut() {
+            if id != requested {
+                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(requested)) {
+                    e.replay = Some(id.clone());
+                }
+            }
+            if written {
+                if let Some(info) = self.user.hall_replay_info(&id) {
+                    data.hall_replays.insert(id.clone(), info);
+                } else {
+                    // The file was written: do not drop its link or let pruning delete it just because metadata
+                    // could not be read back.
+                    data.hall_replays.remove(&id);
+                }
+            } else {
+                data.hall_replays.remove(&id);
+                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(id.as_str())) {
+                    e.replay = None;
+                }
+            }
+        }
+    }
+
+    /// A live race against a saved Hall of Fame recording as a see-through ghost (`MenuAction::HallRace`): the
+    /// entry's track, mode, laps, truck and race conditions, with the recorded human-driven truck.
+    fn start_hall_race(&mut self, id: &str) {
+        let (replay, conditions) = match self.user.read_hall_replay_file(id) {
+            Ok(r) => r,
+            Err(_) => return self.alert_tag("There is no replay to show.", &[]),
+        };
+        let Some(entry) = self.data.as_ref().and_then(|d| d.hall.entries.iter().find(|e| e.replay.as_deref() == Some(id)).cloned()) else {
+            return self.alert_tag("There is no replay to show.", &[]);
+        };
+        let Some(track) = self.catalog.track(&entry.track).cloned() else {
+            return self.alert_tag("<<1>> is not installed.", &[&entry.track]);
+        };
+        let mode = if entry.is_time_attack() || entry.mode.is_empty() { track.race_type.clone() } else { entry.mode.clone() };
+        let game_mode = if entry.is_time_attack() { "time-attack".to_string() } else { String::new() };
+        let laps = entry.ghost_race_laps();
+        // A ghost race uses the live driver's own skill level, not the recording's: a Rookie racing a Professional
+        // ghost stays Rookie, and a Professional racing a Rookie ghost keeps the Professional handling and grip.
+        let difficulty = self.data.as_ref().map_or(1, |d| d.settings.difficulty);
+        // The player races with the truck and Garage setup they chose in Driver Check-in and the Garage, not the
+        // recorded entry's truck; only the ghost itself keeps the recorded truck's model.
+        let (truck, setup) = match self.data.as_ref() {
+            Some(d) => {
+                let driver = d.profiles.current_driver();
+                let last = driver.last_truck.as_deref();
+                let truck = self
+                    .catalog
+                    .trucks
+                    .iter()
+                    .find(|t| !t.hidden && Some(t.file.as_str()) == last)
+                    .or_else(|| self.catalog.trucks.iter().find(|t| !t.hidden))
+                    .map(|t| t.file.clone())
+                    .unwrap_or_else(|| entry.truck.clone());
+                (truck, Some(driver.garage.clone()))
+            }
+            None => (entry.truck.clone(), None),
+        };
+        let ghost_truck = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.clone());
+        let request = RaceRequest {
+            track: entry.track.clone(),
+            mode,
+            laps,
+            difficulty,
+            opponents: Vec::new(),
+            weather: Some(replay.weather.max(0.0) as u32),
+            free_roam: false,
+            truck,
+            setup,
+            demo: false,
+            spectator: false,
+            tournament: false,
+            ai_speed: None,
+            drag: None,
+            net: None,
+            game_mode,
+            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new() }),
+        };
+        // A ghost race starts outside the normal Races flow: leave Hall off the stack beneath the Winner's Circle, or
+        // its Hall of Fame link / Continue would walk back into a second Hall instead of the normal race screens.
+        self.run_menus(|menus, _, ctx| {
+            if let Some(m) = menus.as_mut() {
+                m.reset_to(Route::Races, ctx);
+            }
+        });
+        self.start_loading(request);
+    }
+
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
     fn start_replay(
         &mut self, replay: openphotex::mtm::replay::MtmReplay, track: Option<String>, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
+        conditions: Option<omc_rules::race_conditions::RaceConditions>,
     ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
@@ -1946,7 +2148,7 @@ impl Game {
         // The race's own track, else the one a saved replay names, which is its file alone.
         let tracks = &self.catalog.tracks;
         let track = track.and_then(|k| omc_rules::catalog::track_by_key(tracks, &k)).or_else(|| omc_rules::catalog::replay_track(tracks, &replay.level)).cloned();
-        match crate::replay_race::build(&vfs, &settings, replay, track.as_ref(), names, extension, surface_boxes, truck_scale) {
+        match crate::replay_race::build(&vfs, &settings, replay, track.as_ref(), names, extension, surface_boxes, truck_scale, conditions) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();
@@ -1970,8 +2172,9 @@ impl Game {
                     drag: None,
                     net: None,
                     game_mode: String::new(),
+                    ghost: None,
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

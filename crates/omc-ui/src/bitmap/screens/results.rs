@@ -11,7 +11,7 @@ use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, Align, FontKind, Ui, HARD_SHADOW};
 use omc_rules::catalog::Catalog;
-use omc_rules::hall_of_fame::{add_entry, HallEntry};
+use omc_rules::hall_of_fame::{add_entry, replay_id, HallEntry};
 use omc_rules::profile::record_race;
 use omc_rules::race_points::{race_points, series_place_points, PointsRow};
 use omc_rules::race_setup::ordinal;
@@ -35,16 +35,23 @@ pub fn points_of(rows: &[ResultRow], laps: u32, summit: bool) -> Vec<u32> {
         .collect()
 }
 
-/// What taking a race's results gave: the Winner's Circle's note and the Hall of Fame board and row the race took.
+/// What taking a race's results gave: the Winner's Circle's note, the Hall of Fame board and row the race took, and
+/// the Hall of Fame entry added (with its replay key when it was given one).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TakenResults {
     pub note: Option<String>,
     pub hall: Option<HallFocus>,
+    pub entry: Option<HallEntry>,
 }
-
 /// The race was run: counted for the driver, a tournament's event recorded, a Hall of Fame place taken. Run once per
 /// race; returns the note the screen shows ("Hall of Fame: 2nd on Farm Road 29.") and the place it highlights.
 pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str) -> TakenResults {
+    take_results_with(data, catalog, results, today, false)
+}
+
+/// `take_results`, and (`save_replay`) the Hall of Fame entry added with a key for its saved replay of the
+/// human-driven truck, when the result took a place. The caller writes the replay file under that key.
+pub fn take_results_with(data: &mut GameData, catalog: &Catalog, results: &RaceResults, today: &str, save_replay: bool) -> TakenResults {
     let req = &results.request;
     let summit = req.mode == "summit";
     // An extension race shows its score as the points, and takes no Hall of Fame place (results.js).
@@ -77,7 +84,7 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
     if let Some(me) = me.filter(|m| !m.left && !req.demo && !req.spectator && !extension && !mutated && (summit || (m.finished && !m.dq && m.race_time > 0.0))) {
         let track = catalog.track(&req.track);
         let i = results.rows.iter().position(|r| std::ptr::eq(r, me)).unwrap_or(0);
-        let entry = HallEntry {
+        let mut entry = HallEntry {
             name: data.profiles.current_driver().name.clone(),
             truck: req.truck.clone(),
             track: req.track.clone(),
@@ -89,11 +96,16 @@ pub fn take_results(data: &mut GameData, catalog: &Catalog, results: &RaceResult
             time: if summit { req.laps as f64 * 60.0 } else { me.race_time },
             fastest_lap: me.best,
             date: today.to_string(),
+            replay: None,
         };
-        if let Some(rank) = add_entry(&mut data.hall, entry) {
+        if save_replay {
+            entry.replay = Some(replay_id(&entry, &data.hall));
+        }
+        if let Some(rank) = add_entry(&mut data.hall, entry.clone()) {
             data.dirty.hall = true;
             out.note = Some(note_part("Hall of Fame: <<1>> on <<2>>.", &[&ordinal(rank as u32), track.map(|t| t.name.as_str()).unwrap_or("")]));
             out.hall = Some(HallFocus { track: req.track.clone(), selected: rank - 1 });
+            out.entry = Some(entry);
         }
     }
     if let Some(l) = results.rows.iter().find(|r| r.lost_on_penalties) {
@@ -250,7 +262,7 @@ impl Screen for Results {
         let player_row = sorted.iter().position(|r| r.player);
         if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", sorted[k].place));
-            ui.list_rows(FontKind::Px(12), "results.table", table, &cells, &COLS[..6], player_row, true, self.reveal_player, Some(&mut icon));
+            ui.list_rows(FontKind::Px(12), "results.table", table, &cells, &COLS[..6], player_row, true, self.reveal_player, Some(&mut icon), &[]);
             self.reveal_player = false;
         } else {
             ui.list_in(FontKind::Px(10), "results.table", table, &cells, &COLS[..6], player_row, true);
@@ -325,14 +337,13 @@ mod tests {
         let summit = vec![ResultRow { place: 1, score: 31.6, ..Default::default() }];
         assert_eq!(points_of(&summit, 5, true), [32]);
     }
-
     #[test]
     fn a_fifth_place_opens_the_hall_on_its_row() {
         use crate::bitmap::screens::net_kit::test_support::data;
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(),
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
         };
         let results = RaceResults {
             request: req,
@@ -348,7 +359,7 @@ mod tests {
             d.hall.entries.push(HallEntry {
                 name: format!("A{i}"), truck: "BIGFOOT.TRK".into(), track: "TPARK.SIT".into(), track_name: "Farm Road 29".into(),
                 mode: "circuit".into(), difficulty: 1, laps: 1, points: 0.0, time: 60.0, fastest_lap: 10.0 + i as f64,
-                date: "2026-12-18".into(),
+                date: "2026-12-18".into(), replay: None,
             });
         }
         let taken = take_results(&mut d, &catalog, &results, "2026-12-18");
@@ -358,5 +369,33 @@ mod tests {
         let taken = take_results(&mut d, &catalog, &RaceResults { mutators: vec!["MTM Drivetrain".into()], ..results }, "2026-12-18");
         assert_eq!((taken.hall, d.hall.entries.len()), (None, entries), "a race with a mutator on takes no place");
         assert!(taken.note.is_some_and(|n| n.starts_with("Raced with") && n.ends_with("MTM Drivetrain")));
+    }
+
+    #[test]
+    fn a_hall_place_takes_a_replay_key_only_when_asked() {
+        use crate::bitmap::screens::net_kit::test_support::data;
+        let req = crate::bitmap::context::RaceRequest {
+            track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
+            free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
+        };
+        let results = RaceResults {
+            request: req,
+            rows: vec![ResultRow { place: 1, name: "Ann".into(), truck_name: "Bigfoot".into(), file: "BIGFOOT.TRK".into(), player: true, finished: true, race_time: 60.0, best: 20.0, ..Default::default() }],
+            replay: true,
+            note: None,
+            hall: None,
+            mutators: Vec::new(),
+        };
+        let catalog = Catalog::default();
+        let mut off = data();
+        let plain = take_results_with(&mut off, &catalog, &results, "2026-12-18", false);
+        assert_eq!(plain.entry.unwrap().replay, None);
+        let mut on = data();
+        let saved = take_results_with(&mut on, &catalog, &results, "2026-12-18", true);
+        let entry = saved.entry.unwrap();
+        assert_eq!(entry.replay, Some(replay_id(&entry, &omc_rules::hall_of_fame::empty_hall())));
+        assert_eq!(on.hall.entries.iter().filter(|e| e.replay == entry.replay).count(), 1);
+        assert!(on.dirty.hall);
     }
 }

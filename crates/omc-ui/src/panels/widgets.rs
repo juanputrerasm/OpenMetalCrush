@@ -282,7 +282,7 @@ mod tests {
             let mut bars = Vec::new();
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width + 20.0, 600.0))), ..Default::default() };
             let mut out = ctx.run_pass(input, |ctx| {
-                egui::Area::new(egui::Id::new("lighting-sliders")).show(ctx, |ui| {
+                egui::Area::new(egui::Id::unique("lighting-sliders")).show(ctx, |ui| {
                     ui.set_min_width(width);
                     ui.set_max_width(width);
                     option_columns(ui, false, |ui| {

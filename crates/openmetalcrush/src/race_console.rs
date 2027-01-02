@@ -837,7 +837,7 @@ mod tests {
         let mut cx = ConsoleCx::default();
         c.run(&mut cx, "restart", &t);
         assert!(desk.borrow().requests.is_empty(), "no request: started from the command line");
-        desk.borrow_mut().request = Some(RaceRequest { track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 3, difficulty: 1, opponents: vec!["GRAVEDIG.TRK".into()], weather: None, free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false, ai_speed: None, drag: None, net: None, game_mode: String::new() });
+        desk.borrow_mut().request = Some(RaceRequest { track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 3, difficulty: 1, opponents: vec!["GRAVEDIG.TRK".into()], weather: None, free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false, ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None });
         c.run(&mut cx, "kickbot", &t);
         c.run(&mut cx, "skill sonic", &t);
         c.run(&mut cx, "weather rain", &t);

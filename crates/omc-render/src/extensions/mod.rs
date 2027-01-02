@@ -47,9 +47,9 @@ pub struct ExtensionScene {
 }
 
 impl ExtensionScene {
-    /// From the race's `dress` (none: the track's race), whether Loose Wheels rides on it (`looseWheels`), and whether it
-    /// is Time Attack (its ghost truck).
-    pub fn new(dress: Option<&Value>, loose_wheels: bool, time_attack: bool) -> ExtensionScene {
+    /// From the race's `dress` (none: the track's race), whether Loose Wheels rides on it (`looseWheels`), and whether
+    /// the race draws a see-through ghost truck (Time Attack's best lap or a Hall of Fame recording).
+    pub fn new(dress: Option<&Value>, loose_wheels: bool, ghost: bool) -> ExtensionScene {
         let mode = dress.and_then(|d| d.get("mode")).and_then(Value::as_str).unwrap_or("");
         let colour = dress.and_then(|d| d.get("marker")).and_then(Value::as_str).or((mode == "tag").then_some(omc_rules::extensions::tag::IT_COLOUR));
         // The boards are the track's own models (`party_scene::board_models`, added before it loads); the glass is drawn here.
@@ -61,7 +61,7 @@ impl ExtensionScene {
             running: omc_rules::extensions::uses_combat_damage(mode).then(CombatScene::new),
             // Loose Wheels (a mutator beside any mode) draws its wheels, stubs and parts as Combat does.
             wheels: loose_wheels.then(CombatScene::new),
-            ghost: time_attack,
+            ghost,
             marker_now: Vec::new(),
         }
     }

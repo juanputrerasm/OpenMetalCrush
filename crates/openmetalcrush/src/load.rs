@@ -86,10 +86,14 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     times.lap("mount", &mut clock);
 
-    // A saved replay to play (`--replay`): its track, weather and trucks (replay.js `levelPath`).
-    let replay_file = match &args.replay {
-        Some(p) => Some(crate::replay::load_rpl(Path::new(p))?),
-        None => None,
+    // A saved replay to play (`--replay`): its track, weather and trucks (replay.js `levelPath`), and its saved
+    // race conditions when it has them.
+    let (replay_file, replay_conditions) = match &args.replay {
+        Some(p) => {
+            let (replay, conditions) = crate::replay::load_rpl_file(Path::new(p))?;
+            (Some(replay), conditions)
+        }
+        None => (None, None),
     };
     let sit = match (replay_file.as_ref().map(|r| omc_rules::replay::level_path(&r.level)).or(args.track.clone()).as_ref(), addon_sit) {
         (Some(t), _) => sit_path(t),
@@ -122,8 +126,20 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     };
     let dump_materials = args.dump_materials.as_ref().map(PathBuf::from);
     let pbr_active = settings.pbr_materials;
-    let o = TrackRace { time_of_day: Default::default(), heli_response: settings.heli_response, sit: &sit, scope: None, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, crush_models: true, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(&settings), system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
-    track_race(&vfs, o, times)
+    // A replay builds with its recorded detail level (`replay.js`: `replay.detailLevel ?? settings.detailLevel`).
+    let detail_level = replay_file.as_ref().map(|r| r.detail_level).unwrap_or_else(|| {
+        let extension = args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id);
+        extension.and_then(|m| m.detail_level).map(|d| d as f64).unwrap_or(settings.detail_level as f64)
+    });
+    let o = TrackRace { time_of_day: Default::default(), heli_response: settings.heli_response, sit: &sit, scope: None, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, detail_level, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, realistic_crush: settings.realistic_crush, crush_models: true, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(&settings), system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level), pbr: pbr_active.then_some(pbr.clone()).flatten(), dump_materials: dump_materials.zip(pbr) };
+    let (mut race, times) = track_race(&vfs, o, times)?;
+    if let Some(conditions) = replay_conditions.clone() {
+        race.replay.conditions = Some(conditions.clone());
+        if let Some(f) = race.replay.file.as_mut() {
+            f.conditions = Some(conditions);
+        }
+    }
+    Ok((race, times))
 }
 
 /// A track raced (or a replay played) without the menus' entrants: the SIT's grid, the player's truck in slot 0.
@@ -144,6 +160,9 @@ pub struct TrackRace<'a> {
     pub heli_response: omc_rules::settings::HeliResponse,
     pub difficulty: i32,
     pub look: Look,
+    /// Scenery detail level: boxes above its priority are not drawn and may not collide (`detailLevel`). A replay uses
+    /// its recorded level (`replay.detail_level`), not the current Options choice.
+    pub detail_level: f64,
     pub install: Option<PathBuf>,
     /// The ground tiles' overlap (the console's `overlap`); None: the track's own.
     pub tile_overlap: Option<bool>,
@@ -219,7 +238,8 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     truck_files.extend(replay_file.iter().flat_map(|r| r.vehicles.iter().map(|v| v.truck.clone())));
     let race_type = t.mode.clone().unwrap_or_else(|| "circuit".into());
     let race_line_mode = race_type.clone();
-    let mut build = build_track(&home, &sit, &BuildOptions { truck_files, weather, time_of_day: t.time_of_day, tile_overlap: t.tile_overlap, race_type: race_type.clone(), visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, txv_ambience: t.txv_ambience, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
+    let detail_level = t.detail_level;
+    let mut build = build_track(&home, &sit, &BuildOptions { truck_files, weather, time_of_day: t.time_of_day, tile_overlap: t.tile_overlap, race_type: race_type.clone(), detail_level, visuals: t.visuals, hd_texture_limit: t.texture_size as usize, smooth_tiles: t.look == Look::Enhanced, waterfalls: t.waterfalls, veg_grass: t.veg_grass, original_backdrops: t.original_backdrops, txv_ambience: t.txv_ambience, ..Default::default() }).map_err(|e| format!("{sit}: {e}"))?;
     // Community Patch 4's 3D cockpits (worker/cockpit3d.js), shown where a mounted archive has them.
     omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
     if !build.problems.is_empty() {
@@ -411,7 +431,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     effects.evo_track = build.render.game.starts_with("EVO");
     effects.autumn = sit.rsplit(['\\', '/']).next().unwrap_or("").to_uppercase().starts_with("AUTUMN");
     sound.install = t.install.clone();
-    let mut replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
+    let mut replay = crate::replay::race_replay_with_detail(&sit, weather, detail_level, entrants, &build.replay, &build.sim.checkpoints);
     replay.file = replay_file.map(|r| crate::replay::ReplayFile {
         track: None,
         slot_models: replay_slot_models.unwrap_or_default(),
@@ -420,6 +440,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         extension: None,
         surface_boxes: replay_surfaces,
         truck_scale: 1.0,
+        conditions: None,
     });
     // A replay-only race's HUD names its vehicles (replay.js `truckTitle(replay.vehicles[i].truck)`), not the SIT
     // grid's trucks: the replay screen reads them for the Truck list and name tags (app.rs `open_replay`).

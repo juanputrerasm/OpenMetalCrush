@@ -105,6 +105,7 @@ pub mod test_support {
             settings: Default::default(),
             profiles: omc_rules::profile::normalize_profiles(Some(&serde_json::json!({ "drivers": [{ "name": "Ann" }] }))),
             hall: omc_rules::hall_of_fame::empty_hall(),
+            hall_replays: Default::default(),
             own_tournaments: Vec::new(),
             stock_tournaments: Vec::new(),
             tournament: None,

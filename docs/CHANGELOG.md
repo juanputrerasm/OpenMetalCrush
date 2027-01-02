@@ -297,6 +297,16 @@
   ground boxes' `.RA0`/`.RA1` cells and the bounding boxes of static models at least 32 ft across, with no triangle
   scan; only huge cover shelters, not poles, signs or truck-sized props. Without a ground map the cover alone is bound
   as one 256 x 256 half-float texture.
+
+### Hall of Fame
+
+- **Hall of Fame replays:** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
+  from every race that enters the Hall of Fame. On the Hall of Fame, pick an entry and press Enter, double-click it,
+  or click Replay to watch that run again. Off by default; replays are removed when their entry leaves its board.
+  Saved replays keep a trailing `OpenMTM2 conditions` block (ignored by classic MTM2 and Community Patch 3) with the
+  resolved physics model, shared race rules, start position, helicopter settings, wheel repair time and driving
+  options, so a replay reloaded later has its race conditions. Replays saved before this block still load.
+
 ## v0.8.2
 
 ### Classic menus

@@ -185,6 +185,7 @@ impl RaceMode {
             time: best,
             fastest_lap: best,
             date: date.into(),
+            replay: None,
         })
     }
 }

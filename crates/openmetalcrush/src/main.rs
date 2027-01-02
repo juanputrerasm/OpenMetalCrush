@@ -23,6 +23,7 @@ mod net_weekend;
 mod pads;
 mod fly_by;
 mod game_folder;
+mod ghost_race;
 mod gold;
 mod hitch_log;
 mod hud_art;

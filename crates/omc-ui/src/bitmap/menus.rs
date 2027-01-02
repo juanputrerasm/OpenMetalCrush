@@ -74,11 +74,27 @@ impl Menus {
         self.stack.last().expect("a screen")
     }
 
-    /// `router.go`: the screen on top of the stack, or in place of the current one.
+    /// `router.go`: the screen on top of the stack, or in place of the current one. Replacing a screen with the one
+    /// already beneath it keeps a single copy instead of stacking duplicates (the Winner's Circle's Continue back to
+    /// Races, or Hall under Hall after a race started from it).
     pub fn go(&mut self, route: Route, replace: bool, ctx: &mut MenuContext) {
         if replace {
             self.stack.pop();
+            if self.stack.last() == Some(&route) {
+                self.screen = screens::make(&route, ctx);
+                self.ui.reset();
+                return;
+            }
         }
+        self.screen = screens::make(&route, ctx);
+        self.stack.push(route);
+        self.ui.reset();
+    }
+
+    /// Drops the stack and shows `route` alone: the app resets the menus behind a race that started outside the normal
+    /// Races flow (a Hall of Fame ghost race), so the Winner's Circle and its links lead back to the normal screens.
+    pub fn reset_to(&mut self, route: Route, ctx: &mut MenuContext) {
+        self.stack.clear();
         self.screen = screens::make(&route, ctx);
         self.stack.push(route);
         self.ui.reset();
@@ -292,6 +308,7 @@ impl Menus {
                     drag: None,
                     net: None,
                     game_mode: game_mode.clone(),
+                    ghost: None,
                 };
                 self.confirm = Some((SPECTATOR_WARNING.into(), req));
                 return;
@@ -316,6 +333,7 @@ impl Menus {
             drag: None,
             net: None,
             game_mode,
+            ghost: None,
         }));
     }
 
@@ -344,6 +362,7 @@ impl Menus {
             drag: None,
             net: None,
             game_mode: String::new(),
+            ghost: None,
         }));
     }
 }
@@ -382,7 +401,6 @@ pub fn modal_box(ui: &mut Ui, strings: &omc_rules::strings::Strings, message: &s
     }
     pressed
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,7 +415,7 @@ mod tests {
             request: RaceRequest {
                 track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
                 free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-                ai_speed: None, drag: None, net: None, game_mode: String::new(),
+                ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
             },
             rows: Vec::new(),
             replay: false,
@@ -450,5 +468,35 @@ mod tests {
         assert!(menus.quit_ask && details(&frame(&mut h, &mut menus, None)));
         frame(&mut h, &mut menus, Some([355.0, 303.0]));
         assert!(!menus.quit_ask && details(&frame(&mut h, &mut menus, None)));
+    }
+
+    #[test]
+    fn the_results_links_do_not_stack_duplicates_after_a_hall_ghost_race() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        // A ghost race resets the menus behind it to Races; the Winner's Circle comes on top of that.
+        let mut m = h.with(&net, |ctx| {
+            let mut m = Menus::new(Route::Races, ctx);
+            m.go(Route::Hall { track: Some("TPARK.SIT".into()), selected: None }, false, ctx);
+            m.reset_to(Route::Races, ctx);
+            m.go(Route::Results, false, ctx);
+            m
+        }).0;
+        // Winner's Circle's Hall of Fame button, then Hall's Continue (Back): back to Races, not a second Hall.
+        h.with(&net, |ctx| m.navigate(BarAction::Hall, ctx));
+        assert_eq!(m.route(), &Route::Hall { track: None, selected: None });
+        assert_eq!(m.stack, vec![Route::Races, Route::Hall { track: None, selected: None }]);
+        h.with(&net, |ctx| m.navigate(BarAction::Back, ctx));
+        assert_eq!(m.route(), &Route::Races);
+        assert_eq!(m.stack, vec![Route::Races]);
+        // Winner's Circle's Continue replaces its screen with Races without stacking another Races.
+        let mut m = h.with(&net, |ctx| {
+            let mut m = Menus::new(Route::Races, ctx);
+            m.go(Route::Results, false, ctx);
+            m
+        }).0;
+        h.with(&net, |ctx| m.navigate(BarAction::Continue, ctx));
+        assert_eq!(m.route(), &Route::Races);
+        assert_eq!(m.stack, vec![Route::Races]);
     }
 }

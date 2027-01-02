@@ -194,8 +194,8 @@ pub struct RaceDraw<'a> {
     pub rear_pools: &'a [PoolLight],
     /// The classic look's ground is lit (weather-scene.js `set`: its lit twin in the weathers that light the lamps).
     pub ground_lit: bool,
-    /// Time Attack's see-through ghost truck (race.js `ghostTruck`), drawn with the extension scene's pipeline.
-    pub ghost: Option<TruckDraw>,
+    /// See-through ghost trucks (race.js `ghostTruck`), drawn with the extension scene's pipeline.
+    pub ghosts: &'a [TruckDraw],
     /// A mode's say over each truck's wheels and axles (combat-scene.js `setTire`, `setAxle`), by `FrameInput::trucks`.
     pub truck_looks: &'a [crate::extensions::combat_scene::TruckLook],
     /// The loose wheels (combat-scene.js: a truck's own tire drawn on its own).
@@ -3194,21 +3194,23 @@ impl Renderer {
             }
             // Time Attack's ghost (race.js `ghostTruck`): the player's truck at the ghost's pose, see-through, casting no
             // shadow; its body, wheels and axles.
-            if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
-                if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
-                    let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
-                    let base = inst.len() as u32;
-                    // It takes the sun's shadow and shines as the trucks do (the materials cloned), casting none.
-                    let shine = [crate::light_rig::GLOSS_BODY, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_GEAR, crate::light_rig::GLOSS_GEAR];
-                    for (k, m) in std::iter::once(body).chain(wheels).chain(axles).enumerate() {
-                        inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine[k].to_bits(), 0] });
-                    }
-                    ghost_draws.extend(model.body.iter().map(|dr| (dr, base)));
-                    for (k, wd) in model.wheels.iter().enumerate() {
-                        ghost_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
-                    }
-                    for (k, ad) in model.axles.iter().enumerate() {
-                        ghost_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+            if !f.race.ghosts.is_empty() && self.extension.as_ref().and_then(|e| e.ghost_pipeline(false)).is_some() {
+                for g in f.race.ghosts {
+                    if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
+                        let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
+                        let base = inst.len() as u32;
+                        // It takes the sun's shadow and shines as the trucks do (the materials cloned), casting none.
+                        let shine = [crate::light_rig::GLOSS_BODY, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_TIRE, crate::light_rig::GLOSS_GEAR, crate::light_rig::GLOSS_GEAR];
+                        for (k, m) in std::iter::once(body).chain(wheels).chain(axles).enumerate() {
+                            inst.push(Instance { model: m.to_cols_array(), info: [0, 0, shine[k].to_bits(), 0] });
+                        }
+                        ghost_draws.extend(model.body.iter().map(|dr| (dr, base)));
+                        for (k, wd) in model.wheels.iter().enumerate() {
+                            ghost_draws.extend(wd.iter().map(|dr| (dr, base + 1 + k as u32)));
+                        }
+                        for (k, ad) in model.axles.iter().enumerate() {
+                            ghost_draws.extend(ad.iter().map(|dr| (dr, base + 5 + k as u32)));
+                        }
                     }
                 }
             }

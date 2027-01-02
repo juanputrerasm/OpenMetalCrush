@@ -1020,6 +1020,7 @@ impl Net {
             // The room's mode (`roomMode(e.mode)`): rooms only, not in a CP4 room. A mode whose runtime is not ported
             // yet is raced as the track (docs/PARITY.md, Phase 7).
             game_mode: if rooms && !cp4 { omc_rules::extensions::room_mode(&e.mode, track).filter(|m| omc_rules::extensions::is_ported(m)).unwrap_or("").to_string() } else { String::new() },
+            ghost: None,
         };
         self.out.push(NetOut::StartRace(Box::new(req)));
     }

@@ -82,6 +82,7 @@ pub mod pbr_ruts;
 pub mod ploughed_snow;
 pub mod pod_catalog;
 pub mod profile;
+pub mod race_conditions;
 pub mod race_end;
 pub mod race_line;
 pub mod race_points;

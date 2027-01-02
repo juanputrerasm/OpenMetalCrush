@@ -358,6 +358,8 @@ pub const SOFT_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 3.0, color: [0,
 pub const INFO_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 2.0, color: [0, 0, 0, 255] };
 /// `text-shadow: 1px 1px 0 #000` (the Winner's Circle's and the Hall of Fame's lines).
 pub const HARD_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [0, 0, 0, 255] };
+/// `text-shadow: 1px 1px 0 #fff` (classic blank keys' labels, matching the stock Continue key art).
+pub const WHITE_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [255, 255, 255, 190] };
 
 /// What a combo box did this frame (`Ui::combo`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -380,6 +382,8 @@ pub struct ListEvent {
     pub clicked: Option<usize>,
     /// A double click, or A / Enter on the focused list.
     pub activated: Option<usize>,
+    /// A row's side icon was clicked (`list_in_marks`); the row itself was not picked.
+    pub icon_clicked: Option<usize>,
 }
 
 /// A frame of the controls.
@@ -935,6 +939,11 @@ impl<'a> Ui<'a> {
         self.text_in_with(k, r, text, color, align, Some(shadow));
     }
 
+    /// A classic blank key's label, centred with the light drop shadow of the stock Continue key art.
+    pub fn blank_key_label(&mut self, font: FontKind, r: Rect, label: &str, color: [u8; 4]) {
+        self.text_in_shadowed(font, r, label, color, Align::Centre, WHITE_SHADOW);
+    }
+
     /// Text at `(x, y)`. In the game's bitmap fonts it takes a dark edge so it reads over the art; the page's own text
     /// has none (screens.css), so the system fonts draw it plain.
     pub fn text(&mut self, k: FontKind, x: f32, y: f32, text: &str, color: [u8; 4]) -> f32 {
@@ -1027,6 +1036,50 @@ impl<'a> Ui<'a> {
 
     pub fn button_art(&mut self, key: &str, r: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str, sheet: Option<&Image>) -> bool {
         self.button_art_hit(key, r, r, label, style, enabled, sound, sheet)
+    }
+
+    /// A classic four-state oval blank key with its label drawn over it (normal, pressed, hover, disabled), matching
+    /// the stock Continue key's lettering and light drop shadow. Unlike a `Hotspot` this draws no hover box of its own,
+    /// so the transparent corners of the oval art stay clean. Returns whether it was pressed.
+    pub fn classic_oval_key(&mut self, key: &str, r: Rect, label: &str, enabled: bool, sheet: Option<&Image>) -> bool {
+        #[cfg(test)]
+        self.out.texts.push(label.to_string());
+        let id = Id::of(key);
+        let focused = enabled && self.focusable(id, r);
+        let hover = enabled && self.hovered(r);
+        let (clicked, activated) = if enabled { self.button_pointer(id, r, "STARTOFF") } else { (false, false) };
+        let held = self.state.held_button.is_some_and(|(owner, _)| owner == id);
+        let accepted = enabled && self.accepted(id);
+        let pressed = activated || accepted;
+        if accepted && !clicked {
+            self.state.sounds.push(("STARTOFF", 0.6));
+        }
+        if clicked {
+            self.state.focus = Some(id);
+        }
+        let lit = hover || (focused && self.state.keyboard);
+        let frame = if !enabled { 3 } else if held || accepted || clicked { 1 } else if lit { 2 } else { 0 };
+        let color = if !enabled { [76, 76, 80, 255] } else if lit || pressed { [0, 0, 255, 255] } else { [16, 16, 18, 255] };
+        if let Some(img) = sheet {
+            let fh = img.height as f32 / 4.0;
+            self.image(img, [0.0, frame as f32 * fh, img.width as f32, fh], r, true);
+        } else {
+            let (top, bottom, edge) = if !enabled {
+                ([92, 96, 100, 255], [62, 66, 70, 255], [70, 74, 78, 255])
+            } else if held || accepted || clicked {
+                ([196, 204, 214, 255], [118, 128, 140, 255], [90, 240, 110, 255])
+            } else if lit {
+                ([176, 184, 194, 255], [104, 114, 126, 255], [226, 232, 240, 255])
+            } else {
+                ([150, 156, 164, 255], [88, 94, 102, 255], [208, 212, 218, 255])
+            };
+            self.round_box(r, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
+        }
+        self.blank_key_label(FontKind::ButtonPrimary, r, label, color);
+        if focused && sheet.is_none() {
+            self.focus_ring(r);
+        }
+        pressed
     }
 
     /// A separate pointer rectangle lets a painted label share its button's actions and hover state.
@@ -1670,6 +1723,28 @@ impl<'a> Ui<'a> {
         self.fill([x - 1.5, r[1] + 13.0, 1.5, 1.0], ink);
     }
 
+    /// A simple single-colour trophy for a track with a saved Hall of Fame recording, matching OpenMTM2's SVG icon.
+    /// Hovering turns it blue like the classic menu keys' blue hover lettering.
+    fn trophy(&mut self, x: f32, y: f32, hovered: bool, classic: bool, selected: bool) {
+        const SHAPES: [(f32, f32, f32, f32); 15] = [
+            (0.0, 1.0, 1.0, 3.0), (1.0, 1.0, 1.0, 1.0), (1.0, 3.0, 1.0, 1.0),
+            (11.0, 1.0, 1.0, 3.0), (10.0, 1.0, 1.0, 1.0), (10.0, 3.0, 1.0, 1.0),
+            (2.0, 0.0, 8.0, 1.0), (2.0, 1.0, 8.0, 3.0), (3.0, 4.0, 6.0, 1.0), (4.0, 5.0, 4.0, 1.0),
+            (5.0, 6.0, 2.0, 2.0),
+            (4.0, 8.0, 4.0, 1.0), (3.0, 9.0, 6.0, 1.0), (2.0, 10.0, 8.0, 1.0), (1.0, 11.0, 10.0, 1.0),
+        ];
+        let color = if hovered {
+            [0, 0, 255, 255]
+        } else if classic && !selected {
+            [0x8a, 0x65, 0x00, 255]
+        } else {
+            GOLD
+        };
+        for &(dx, dy, w, h) in &SHAPES {
+            self.fill([x + dx, y + dy, w, h], color);
+        }
+    }
+
     /// `select_captioned` in its own font, for its box and its list (OMC: the CPR garage's choices in the size of their
     /// labels, user 2026-12-14).
     #[allow(clippy::too_many_arguments)]
@@ -1906,6 +1981,11 @@ impl<'a> Ui<'a> {
         self.state.scroll.insert(Id::of(key), row as f32);
     }
 
+    /// The first row a scrolling list (`list_rows`) is currently showing.
+    pub fn list_scroll_top(&self, key: &str) -> usize {
+        self.state.scroll.get(&Id::of(key)).copied().unwrap_or(0.0).floor().max(0.0) as usize
+    }
+
     /// A scrolling list of rows (`<table role=listbox>`): columns at `cols` (their widths, the last takes the rest),
     /// the selected row lit. A click picks a row, a double click (or A on the focused list) activates it; the D-pad
     /// moves the selection while the list has the focus; the wheel scrolls it.
@@ -1916,12 +1996,19 @@ impl<'a> Ui<'a> {
     /// `list` written in `font`.
     #[allow(clippy::too_many_arguments)]
     pub fn list_in(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool) -> ListEvent {
-        self.list_rows(font, key, r, rows, cols, selected, enabled, false, None)
+        self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, &[])
+    }
+
+    /// `list_in`, with a small gold trophy before each marked row's name (after its track icon) whose `marks` entry is
+    /// true. Clicking a row's trophy reports `ListEvent::icon_clicked` instead of picking the row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_in_marks(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool, marks: &[bool]) -> ListEvent {
+        self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, marks)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn list_rows(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>,
-        enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>) -> ListEvent {
+        enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>, marks: &[bool]) -> ListEvent {
         let illustrated = icon.is_some();
         let standings = illustrated && matches!(key, "results.table" | "hall.table");
         let id = Id::of(key);
@@ -1995,6 +2082,19 @@ impl<'a> Ui<'a> {
         }
         top = top.clamp(0.0, max_top);
         let body = [r[0], r[1], r[2] - if illustrated && n > visible { gutter } else { 0.0 }, r[3]];
+        let first = top.floor() as usize;
+        let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
+        let mark_w = if marks.iter().any(|&m| m) && !standings { 19.0 } else { 0.0 };
+        let mark_x = r[0] + if illustrated { 38.0 } else { 3.0 };
+        if enabled && mark_w > 0.0 {
+            for (vis, k) in (first..n).take(drawn).enumerate() {
+                if !marks.get(k).copied().unwrap_or(false) { continue; }
+                if self.click_in([mark_x, r[1] + vis as f32 * row_h, mark_w, row_h]) {
+                    ev.icon_clicked = Some(k);
+                    break;
+                }
+            }
+        }
         if enabled && self.click_in(body) {
             self.state.focus = Some(id);
             if let Some(p) = p {
@@ -2013,8 +2113,6 @@ impl<'a> Ui<'a> {
         }
         self.state.scroll.insert(id, top);
         // Drawn.
-        let first = top.floor() as usize;
-        let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
         for (vis, k) in (first..n).take(drawn).enumerate() {
             let start = self.out.over.len();
             let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
@@ -2038,16 +2136,29 @@ impl<'a> Ui<'a> {
                 }
                 x = rr[0] + if standings { cols[0] } else { 38.0 };
             }
+            let marked = mark_w > 0.0 && marks.get(k).copied().unwrap_or(false);
+            let slot_x = x;
+            if marked { x += mark_w; }
             let last = rows[k].len().saturating_sub(1);
             for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
-                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                let mut w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                if marked && c == 0 && c != last { w = (w - mark_w).max(0.0); }
                 let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
                 self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);
                 x += w;
             }
-            // Clip the partial last row, including the icon, to the bottom of the art.
+            if marked {
+                // A trophy in the row before the track name, after its icon (a track with a saved Hall of Fame
+                // recording). Its 16 x 16 hover box sits in the 19 px slot before the name.
+                let hover_h = rr[3].min(16.0);
+                let hy = rr[1] + ((rr[3] - hover_h) / 2.0).round();
+                let hover = enabled && self.hovered([slot_x, hy, 16.0, hover_h]);
+                let ty = hy + ((hover_h - 12.0) / 2.0).round();
+                self.trophy(slot_x + 2.0, ty, hover, illustrated, Some(k) == selected);
+            }
+            // Clip the partial last row, including the trophy and icon, to the bottom of the art.
             if vis >= visible {
-                let clip = self.map.to_window(body);
+                let clip = self.map.to_window([r[0], r[1], body[2], r[3]]);
                 for quad in &mut self.out.over[start..] {
                     let c = quad.clip.get_or_insert(clip);
                     c[3] = c[3].min(clip[1] + clip[3] - c[1]).max(0.0);
@@ -2270,7 +2381,7 @@ mod tests {
         let rows = vec![vec!["Track".to_string()]; 30];
         let mut seen = Vec::new();
         ui.list_rows(FontKind::Px(12), "tracks", [42.0, 141.0, 274.0, 189.0], &rows, &[], Some(22), true, true,
-            Some(&mut |k| { seen.push(k); None }));
+            Some(&mut |k| { seen.push(k); None }), &[]);
         ui.finish();
         assert_eq!(seen, [16, 17, 18, 19, 20, 21, 22, 23]);
         let last = out.over.iter().find(|q| q.dst == [43.0, 316.0, 32.0, 24.0]).unwrap();

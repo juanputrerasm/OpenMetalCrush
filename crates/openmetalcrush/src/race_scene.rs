@@ -22,7 +22,7 @@ pub struct RaceScene {
     pub looks: Vec<TruckLook>,
     pub loose: Vec<LooseTire>,
     pub sparks: Vec<SparkTouch>,
-    pub ghost: Option<TruckDraw>,
+    pub ghost: Vec<TruckDraw>,
 }
 
 /// What a frame of the race gives the scene.
@@ -43,19 +43,20 @@ pub struct SceneFrame<'a> {
     pub world_ft: f64,
     /// The ground a debris shard lands on (`tireFloor`).
     pub floor_at: &'a dyn Fn(f64, f64, f64) -> f64,
-    /// Time Attack's ghost: the player's truck model and the ghost's pose for this lap time.
-    pub ghost: Option<(usize, omc_rules::extensions::time_attack::GhostFrame)>,
+    /// The ghost trucks: each one's model and pose (Time Attack's best lap, Hall of Fame recordings, Mudroom ghosts).
+    pub ghosts: &'a [(usize, omc_rules::extensions::time_attack::GhostFrame)],
     /// The crushed cars' bits and dust (`crushed_cars`), drawn with the mode's.
     pub extra: Option<&'a omc_render::extensions::gpu::ExtensionFrame>,
 }
 
 impl RaceScene {
     /// The scene for a race's mode (`dress`), built where the mode draws anything, and what the renderer builds pipelines
-    /// for as the race loads (`RaceLoad::extension`).
-    pub fn new(dress: Option<&Value>, loose_wheels: bool, time_attack: bool) -> (Option<RaceScene>, Needs) {
-        let scene = ExtensionScene::new(dress, loose_wheels, time_attack);
+    /// for as the race loads (`RaceLoad::extension`). `ghost` builds the see-through ghost truck pipeline (Time Attack
+    /// or a Hall of Fame ghost race).
+    pub fn new(dress: Option<&Value>, loose_wheels: bool, ghost: bool) -> (Option<RaceScene>, Needs) {
+        let scene = ExtensionScene::new(dress, loose_wheels, ghost);
         let needs = scene.needs();
-        (needs.any().then(|| RaceScene { scene, looks: Vec::new(), loose: Vec::new(), sparks: Vec::new(), ghost: None }), needs)
+        (needs.any().then(|| RaceScene { scene, looks: Vec::new(), loose: Vec::new(), sparks: Vec::new(), ghost: Vec::new() }), needs)
     }
 
     /// A replay's frame: the dressing alone (replay.js never calls `update` or `updateMarker`).
@@ -72,7 +73,7 @@ impl RaceScene {
         let inside_it = f.in_cab && it_pose.is_some_and(|(i, _)| i == f.target);
         // A dev check (not stored): `OMC_DEBUG_SCENE=1` prints the arrow's truck and where it is, now and then.
         if std::env::var_os("OMC_DEBUG_SCENE").is_some() && (f.time * 2.0).fract() < f.dt * 2.0 {
-            eprintln!("extension scene: arrow over {it} at {:?}, camera {:?}, ghost {:?}", it_pose.map(|p| p.1), f.camera.position, f.ghost.map(|g| g.1.pose.pos));
+            eprintln!("extension scene: arrow over {it} at {:?}, camera {:?}, ghosts {}", it_pose.map(|p| p.1), f.camera.position, f.ghosts.len());
         }
         self.scene.update_marker(it_pose.filter(|_| !inside_it).map(|(_, p)| p), &camera, f.time);
         let poses: Vec<Option<DrawnPose>> = f.shown.iter().map(|p| Some(DrawnPose { pos: p.pos, matrix: p.matrix, scale: p.scale })).collect();
@@ -89,13 +90,17 @@ impl RaceScene {
         self.loose = draw.loose;
         self.sparks = draw.sparks;
         renderer.upload_extension_scene(&frame);
-        // Time Attack's ghost at the copy nearest the player's truck, shown only while it has a pose.
-        self.ghost = f.ghost.map(|(model, g)| {
-            let at = f.shown.first().map_or(g.pose.pos, |p| omc_render::frame::nearest_copy(g.pose.pos, p.pos, world_ft));
-            TruckDraw {
-                model,
-                pose: TruckPose { pos: at, matrix: g.matrix, axles: g.pose.axles, steer: g.pose.steer, rear_steer: g.pose.rear_steer, tire_angles: g.pose.tires, scale: 1.0 },
-            }
-        });
+        // Each ghost truck at the copy nearest the player's truck, shown only while it has a pose.
+        self.ghost = f
+            .ghosts
+            .iter()
+            .map(|(model, g)| {
+                let at = f.shown.first().map_or(g.pose.pos, |p| omc_render::frame::nearest_copy(g.pose.pos, p.pos, world_ft));
+                TruckDraw {
+                    model: *model,
+                    pose: TruckPose { pos: at, matrix: g.matrix, axles: g.pose.axles, steer: g.pose.steer, rear_steer: g.pose.rear_steer, tire_angles: g.pose.tires, scale: 1.0 },
+                }
+            })
+            .collect();
     }
 }

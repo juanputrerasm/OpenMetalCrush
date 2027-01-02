@@ -42,6 +42,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         rules: "omtm2".into(),
         difficulty: 2,
         look,
+        detail_level: settings.detail_level as f64,
         install: Some(crate::game_folder::game_folder(&settings.mounts)),
         tile_overlap,
         mode: None,

@@ -185,6 +185,7 @@ pub(crate) fn race(g: &GameCtx, weekend: &Value, weather: i32, track: &CatalogTr
             pass: true,
         }),
         game_mode: String::new(),
+        ghost: None,
     })
 }
 

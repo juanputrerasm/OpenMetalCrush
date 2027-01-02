@@ -336,7 +336,8 @@
     "title": "Points and the Hall of Fame",
     "body": [
      "A race pays 900, 700, 500, 400, 300, 200, 150 and 100 points for the places. In a race of more than one lap the fastest lap earns 100 more, and the winner 100 divided by the number of laps.",
-     "The Hall of Fame keeps the best results of every track. Options, Data imports the game's own drivers and Hall of Fame (player.pro and MTM2 High Scores from its folder) and saves {product}'s in the same files."
+     "The Hall of Fame keeps the best results of every track. Options, Data imports the game's own drivers and Hall of Fame (player.pro and MTM2 High Scores from its folder) and saves {product}'s in the same files.",
+     "With Save Hall of Fame replays on (Options, Game), each race that takes a Hall of Fame place keeps a replay of the truck you drove. On the Hall of Fame, pick an entry and press Enter or double-click it, or click Replay, to watch that run again."
     ]
    }
   ]
@@ -537,6 +538,7 @@
     "body": [
      "Every race is recorded. Pause and choose Instant Replay, or click Instant Replay in the Winner's Circle, to play it with the VCR buttons from any truck and any view.",
      "Save keeps the whole replay as a .rpl file with {product}'s extra detail, which Community Patch 3 plays as well. Save to classic MTM2 keeps only the last 2240 records, as much as Monster Truck Madness 2 itself plays back. Options, Instant Replay opens a saved one, the game's included.",
+     "Saved replays also keep the race conditions that affect the physics: the resolved physics model, shared and CP4 race rules, difficulty, start position, helicopter settings, wheel damage repair time and driving options. AI-only options are left out. Classic MTM2 ignores this trailing block; replays saved before it still load.",
      "Free mouse look, off at first, lets the mouse turn the outside cameras; the wheel zooms either way."
     ]
    }

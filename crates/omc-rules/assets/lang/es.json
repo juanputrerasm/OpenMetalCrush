@@ -9318,5 +9318,17 @@
  {
   "tag": "Use the setting for all trucks",
   "text": "Usar el ajuste de todos los camiones"
+ },
+ {
+  "tag": "Save Hall of Fame replays",
+  "text": "Guardar repeticiones del Salón de la Fama"
+ },
+ {
+  "tag": "Keep a replay of the truck you drove from every race that takes a Hall of Fame place, so you can watch it again from the Hall of Fame: pick the entry and press Enter, double-click it, or click Replay. Off by default",
+  "text": "Guarda una repetición del camión que condujiste en cada carrera que entra en el Salón de la Fama, para verla otra vez desde el Salón de la Fama: elige la entrada y pulsa Enter, haz doble clic en ella o haz clic en Repetición. Desactivado por defecto"
+ },
+ {
+  "tag": "Replay",
+  "text": "Repetición"
  }
 ]
