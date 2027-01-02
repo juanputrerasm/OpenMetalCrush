@@ -139,6 +139,9 @@ pub struct Mtm2Rules {
     /// beta 0.56: 2); the host gives it to the edge tests (`EdgeContext::max_depth_radii`).
     #[serde(default)]
     pub edge_depth_radii: Option<f64>,
+    /// Project the skin onto stored obstacle normals only when the host opts in.
+    #[serde(default)]
+    pub projected_obstacle_skin: bool,
     /// Box models off their vertical centre shift the collision box (10.6); the host builds the boxes.
     #[serde(default)]
     pub off_centre_collision: Option<bool>,
@@ -226,6 +229,7 @@ const fn base_rules(
         rest_needs_contacts: None, surface_at_point: None, ai_grip: None, drag_cpu_grip: None,
         drag_cpu_steer_slew: None, sonic_tire_cf: None, sonic_straight_brake: None, sonic_curve_speed: None,
         impulse_cap: None, bottom_prop_share: None, small_prop_ratio: None, off_centre_collision: None, auto_shift_torque: None, reverse_torque_rpm: None, sunk_props: None, hit_spin: None, box_loops: None, edge_depth_radii: None,
+        projected_obstacle_skin: false,
         collision_mode: None, triangles: None,
     }
 }

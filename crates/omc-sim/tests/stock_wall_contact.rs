@@ -33,7 +33,6 @@ fn scene(rules: &str, pole: bool, angle: f64) -> Session {
 
 #[test]
 fn creep_against_wall_or_pole() {
-    let mut worst: f64 = 0.;
     for rules in ["mtm1", "mtm2", "omtm2", "cp4", "evo1", "evo2", "cpr"] {
         for pole in [false, true] {
             for angle in [0_f64, 0.18] {
@@ -70,17 +69,16 @@ fn creep_against_wall_or_pole() {
                     "{rules} {pole} {angle}: never reached contact"
                 );
                 assert!(end < 1039., "{rules} {pole} {angle}: passed the obstacle");
-                worst = worst.max(max_depth);
+                if rules == "omtm2" {
+                    assert!(max_depth < 1e-5, "OMTM2 retained {max_depth} ft");
+                } else {
+                    // The ported rules keep the original delayed correction.
+                    assert!(max_depth > 1e-5 && max_depth <= 0.25 + 1e-5,
+                        "{rules} pole={pole} angle={angle}: unexpected overlap {max_depth} ft");
+                }
             }
         }
     }
-    println!("worst {:.4} in", worst * 12.);
-    // No three-inch residual penetration from the fixed contact skin.
-    assert!(
-        worst < 1e-5,
-        "worst retained wall overlap {} inches",
-        worst * 12.
-    );
 }
 
 #[test]
@@ -112,5 +110,22 @@ fn a_fast_approach_still_hits_the_wall() {
             speed_after_contact < 44.,
             "{rules}: lost no appreciable speed on impact"
         );
+    }
+}
+
+#[test]
+fn projection_follows_the_resolved_mode() {
+    use omc_rules::settings::{resolve_physics, Physics};
+    for (setting, vehicle, track, expected) in [
+        (Physics::Auto, "BIGFOOT.TRK", "MTM2", Physics::Omtm2),
+        (Physics::Auto, "MTM1:BIGFOOT.TRK", "MTM2", Physics::Mtm1),
+        (Physics::Auto, "BIGFOOT.TRK", "MTM1", Physics::Mtm2),
+        (Physics::Omtm2, "BIGFOOT.TRK", "EVO2", Physics::Evo2),
+        (Physics::Track, "EVO1:TRUCK.TRK", "MTM2", Physics::Omtm2),
+    ] {
+        let resolved = resolve_physics(setting, Some(vehicle), Some(track));
+        assert_eq!(resolved, expected);
+        let race = scene(resolved.as_str(), false, 0.);
+        assert_eq!(race.world.rules.projected_obstacle_skin, expected == Physics::Omtm2);
     }
 }

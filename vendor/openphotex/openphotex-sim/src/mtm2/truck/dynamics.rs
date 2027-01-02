@@ -736,7 +736,9 @@ pub fn post_step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn
     s.axles[1].articulation = 0.0;
     s.axles[1].travel = p.hubs[2][1];
 
-    // Push-out (§14.11.2).
+    // Push-out (§14.11.2). The original modes keep the full threshold.
+    let rules = ground.rules();
+    let project_skin = rules.is_some_and(|r| r.projected_obstacle_skin);
     s.contact_count = 0;
     let cp = s.contact_points;
     for j in 0..16 {
@@ -744,10 +746,7 @@ pub fn post_step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn
         s.water_depths[j] = pr.water;
         let push = if pr.depth * pr.normal[1] <= s.depths[j] || j >= 12 {
             let (st, ny) = (s.depths[j], s.normals[j * 3 + 1]);
-            // Project the vertical ground skin onto the stored contact normal.
-            // A vertical wall has no allowance; do not accumulate 0.25 ft
-            // of penetration before pushing out. Keep the underside rule.
-            let threshold = if ny >= 0.0 { ny * SKIN } else { SKIN };
+            let threshold = if project_skin && ny >= 0.0 { ny * SKIN } else { SKIN };
             if st > threshold || st < 0.0 { st - ny * SKIN } else { 0.0 }
         } else {
             s.depths[j] = pr.depth * pr.normal[1];
@@ -771,7 +770,6 @@ pub fn post_step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn
     }
 
     // Wheels (§14.11.3): probe at the static anchor, half the width inward, offset r.
-    let rules = ground.rules();
     let tc = rules.and_then(|r| r.terrain_compr_max_ft).unwrap_or(0.0);
     let compr_max = if tc <= 0.0 { 0.0 } else { min(500.0, max(1.0, tc)) };
     let body_y = [m[1], m[4], m[7]];
