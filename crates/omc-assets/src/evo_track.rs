@@ -93,6 +93,14 @@ fn model_file(name: &str) -> String {
     if has_ext { t } else { format!("{t}.SMF") }
 }
 
+/// Track-specific SMF replacements in patch PODs are addressed explicitly by
+/// game and track stem. Ordinary model names still resolve to the track's home
+/// archive first, including when EVO1 and EVO2 have identically named tracks.
+fn read_track_model(vfs: &PodSet, game: &str, stem: &str, file: &str) -> Option<Vec<u8>> {
+    read(vfs, &format!("{game}\\{stem}\\MODELS\\{file}"))
+        .or_else(|| read(vfs, &format!("MODELS\\{file}")))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Collision {
     None,
@@ -457,7 +465,7 @@ pub(crate) fn build_evo_track(
     }
     let decoded: Vec<(String, Option<Model>, bool)> = names
         .par_iter()
-        .map(|file| match read(vfs, &format!("MODELS\\{file}")) {
+        .map(|file| match read_track_model(vfs, &game, &stem, file) {
             Some(bytes) => (file.clone(), decode_smf_model(&bytes, file).map(|(m, _)| m), true),
             None => (file.clone(), None, false),
         })
@@ -1206,5 +1214,33 @@ pub(crate) fn add_race_vehicles(render: &mut RenderData, mtm: &PodSet, palettes:
             1 => render.heli = id,
             _ => render.teryl = id,
         }
+    }
+}
+
+#[cfg(test)]
+mod model_override_tests {
+    use super::*;
+    use crate::pod_set::{BytesSource, Mount};
+    use openphotex::pod::{parse_pod, write_pod1, Pod1Entry};
+
+    fn mount(name: &str, game: &str, entries: &[(&str, &[u8])]) -> Mount {
+        let entries: Vec<_> = entries.iter().map(|(name, data)| Pod1Entry { name, data, palette_name: None }).collect();
+        let data = write_pod1("test", &entries).unwrap();
+        Mount { name: name.into(), archive: parse_pod(&data).unwrap(), family: Some(game.into()), game: Some(game.into()), source: Box::new(BytesSource(data)) }
+    }
+
+    #[test]
+    fn scoped_models_override_home_without_changing_other_tracks_or_games() {
+        let pods = PodSet::new(vec![
+            mount("FIXMORE4.POD", "MTM", &[(r"EVO2\CZ2000\MODELS\CZ3STAND.SMF", b"fixed"), (r"MODELS\CZ3STAND.SMF", b"unrelated MTM")]),
+            mount("EVO1/CZ2000.POD", "EVO1", &[(r"MODELS\CZ3STAND.SMF", b"original evo1")]),
+            mount("EVO2/CZ2000.POD", "EVO2", &[(r"MODELS\CZ3STAND.SMF", b"original evo2")]),
+        ]);
+        let evo2 = pods.scoped("EVO2").prefer_mount("EVO2/CZ2000.POD");
+        let evo1 = pods.scoped("EVO1").prefer_mount("EVO1/CZ2000.POD");
+        assert_eq!(read_track_model(&evo2, "EVO2", "CZ2000", "CZ3STAND.SMF").as_deref(), Some(&b"fixed"[..]));
+        assert_eq!(read_track_model(&evo2, "EVO2", "OTHER", "CZ3STAND.SMF").as_deref(), Some(&b"original evo2"[..]));
+        assert_eq!(read_track_model(&evo1, "EVO1", "CZ2000", "CZ3STAND.SMF").as_deref(), Some(&b"original evo1"[..]));
+        assert_eq!(evo2.read(r"MODELS\CZ3STAND.SMF").unwrap().as_deref(), Some(&b"original evo2"[..]));
     }
 }
