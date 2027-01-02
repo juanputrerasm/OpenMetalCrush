@@ -1006,7 +1006,11 @@ impl Renderer {
                 })
                 .forget_lifetime()
             };
-            for (i, plan) in plans.iter().enumerate().filter(|(_, p)| p.draw) {
+            for (i, plan) in plans.iter().enumerate() {
+                let (shown, patches) = frames.cascades.overlay(i, &movers, eye, fwd, far);
+                if !frames.cascades.refresh_overlay(i, *plan, &shown) {
+                    continue;
+                }
                 if plan.rebuild {
                     {
                         let mut pass = depth_pass(&mut encoder, i, true);
@@ -1037,7 +1041,6 @@ impl Renderer {
                         Some(_) => {}
                     }
                 }
-                let (shown, patches) = frames.cascades.overlay(i, &movers, eye, fwd, far);
                 frames.cascades.cascades[i].drawn = if shown.is_empty() { Some(Vec::new()) } else { shadows::patches_to_restore(patches) };
                 if shown.is_empty() {
                     continue;
