@@ -857,6 +857,9 @@ impl OptionsPanel {
         slider(ui, &t.s("Effects"), &mut s.sound.effects, 0.0, 1.0, 0.05, &percent, None);
         slider(ui, &t.s("Music"), &mut s.sound.music, 0.0, 1.0, 0.05, &percent, None);
         toggle(ui, &t.s("Mute"), &mut s.sound.muted, None);
+        choose(ui, "opt-sound-source", &t.s("Sound file preference"), &mut s.sound.file_preference,
+            &[(SoundPreference::Auto, t.s("Auto")), (SoundPreference::Mtm, t.s("MTM first")), (SoundPreference::Evo, t.s("EVO first"))],
+            Some(&t.s("Choose which source wins duplicate sound filenames. Missing sounds try all mounted archives. Auto follows the vehicle or track context. From the next race")));
         toggle(ui, &t.s("Menu music"), &mut s.menu_music, None);
         toggle(ui, &t.s("Voice commentary"), &mut s.commentary, Some(&t.s("The announcer talks about your truck and the one the camera follows. From the next race")));
         toggle(ui, &t.s("Text commentary"), &mut s.text_commentary, Some(&t.s("The announcer's lines are shown on screen. From the next race")));

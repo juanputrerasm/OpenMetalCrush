@@ -24,6 +24,7 @@ impl Default for Volumes {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoundSettings {
     pub volumes: Volumes,
+    pub file_preference: omc_rules::settings::SoundPreference,
     /// The menus play SOUND\SPLASH.WAV from MUSIC.POD.
     pub menu_music: bool,
     /// MONSTER.INI kookyHorn: three horns instead of one.
@@ -50,6 +51,7 @@ impl Default for SoundSettings {
     fn default() -> Self {
         SoundSettings {
             volumes: Volumes::default(),
+            file_preference: Default::default(),
             menu_music: true,
             kooky_horn: false,
             mtm1_sounds: false,
@@ -77,6 +79,7 @@ impl From<&omc_rules::settings::Settings> for SoundSettings {
     fn from(s: &omc_rules::settings::Settings) -> Self {
         SoundSettings {
             volumes: Volumes { master: s.sound.master, effects: s.sound.effects, music: s.sound.music, muted: s.sound.muted, centre_commentary: s.sound.centre_commentary },
+            file_preference: s.sound.file_preference,
             menu_music: s.menu_music,
             kooky_horn: s.kooky_horn,
             mtm1_sounds: s.mtm1_sounds,

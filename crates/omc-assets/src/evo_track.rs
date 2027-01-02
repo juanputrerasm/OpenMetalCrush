@@ -1080,17 +1080,16 @@ pub(crate) fn build_evo_track(
         if ordinary.is_empty() { vec![DIRT] } else { ordinary.iter().map(|r| if r.surface_value.is_finite() { r.surface_value as i64 as i32 } else { 0 }).collect() };
     let mut problems: Vec<String> = missing.into_iter().collect();
     problems.sort();
-    // EVO2 stores the object sounds on the instance. Only
-    // activate names that actually exist in the optional effects bank.
+    // EVO2 stores object sounds on the instance. Keep the names independently
+    // of the mounted archives; the mixer resolves each optional clip.
     let mut sounds = crate::sounds::TrackSounds::default();
-    if crate::sounds::has_evo2_bank(vfs) {
+    {
         let clip = |i: usize, field: &str| -> Option<String> {
             let raw = sit.boxes.get(i)?.source_fields.as_ref()?.get(field)?;
             let stem = crate::sounds::sound_stem(raw.trim().trim_matches('"'));
             if stem.is_empty() || stem == "NULL" {
                 return None;
             }
-            vfs.find(&format!("SOUND/EV2_{stem}.WAV"))?;
             Some(stem)
         };
         for b in &mut movers {
