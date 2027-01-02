@@ -772,6 +772,16 @@ pub struct Slew {
     pub pitch: f64,
 }
 
+/// Extension attitude controls, separate from the normal pedals and steering.
+#[derive(Debug, Clone, Default)]
+pub struct AttitudeInput {
+    pub held_keys: Vec<String>,
+    /// Right/down positive, after the gamepad deadzone.
+    pub stick: [f64; 2],
+    /// The assigned steering and throttle/brake keys, right/down positive.
+    pub keyboard: [f64; 2],
+}
+
 /// One step's input. `keys` replaces the held keys when given (the JS assigns what it is sent); the one-shot
 /// presses (shifts, Drive Mode, the helicopter) are cleared once a step takes them.
 #[derive(Debug, Clone, Default)]
@@ -780,6 +790,7 @@ pub struct StepInput {
     pub joystick: Option<JoystickInput>,
     /// The gamepad's handbrake (the JS's `joystick.handbrake`), held with the joystick.
     pub joystick_handbrake: bool,
+    pub attitude: AttitudeInput,
     pub helicopter: bool,
     pub slew: Option<Slew>,
     /// An extension's action or "leave" / "pit". Hook: extensions.
@@ -1427,6 +1438,8 @@ pub struct Session {
     player_handbrake: bool,
     /// And its Extension Action key.
     player_action: bool,
+    stock_attitude: bool,
+    attitude_input: AttitudeInput,
     fallen: Vec<TreeHit>,
     first_finish_at: Option<f64>,
     penalty_events: Vec<(f64, usize, f64)>,
@@ -2593,6 +2606,11 @@ impl Session {
             imported,
             player_handbrake: false,
             player_action: false,
+            // Fail closed: only explicitly selected stock MTM rules, never replacements or private models.
+            stock_attitude: matches!(init.rules.as_deref(), Some("mtm1" | "mtm2" | "omtm2" | "cp4"))
+                && init.net.is_none()
+                && !init.mutators.iter().any(|m| m.id == "simulation-drivetrain"),
+            attitude_input: AttitudeInput::default(),
             fallen: Vec::new(),
             first_finish_at: None,
             penalty_events: Vec::new(),
@@ -3652,6 +3670,7 @@ impl Session {
             self.race_step();
         }
         let go = self.race.as_ref().map_or(true, race_started);
+        self.attitude_input = if go { input.attitude.clone() } else { AttitudeInput::default() };
         // CP4's keyframed models move one tick on before the tick's physics, while the race runs (20.3).
         if self.kf_any && self.kf_calls == 0 && go {
             self.pose_keyframed(self.kf_clock + KF_TICK);
@@ -4955,6 +4974,11 @@ impl Session {
                 }
             }
             TruckModel::Mtm2 => {
+                if self.stock_attitude && i == 0 && t.human && !t.autopilot && !t.evo_vehicle && t.state.heli_timer == 0.0 {
+                    if let Some(m) = imported {
+                        m.attitude(told, &mut t.state, &t.params, &self.attitude_input, dt);
+                    }
+                }
                 step_truck(&mut t.state, &t.params, &ctx, dt);
             }
         }

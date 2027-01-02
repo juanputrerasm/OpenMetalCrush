@@ -1760,6 +1760,21 @@ impl App {
             (camera_held("fovZoomIn") as i32 - camera_held("fovZoomOut") as i32) as f64
         } else { 0.0 };
         let held = self.keyboard.sample();
+        let axis = |v: f64| if v.is_finite() {
+            let dead = ps.dead_zone.clamp(0.0, 0.25);
+            v.signum() * ((v.abs() - dead) / (1.0 - dead)).clamp(0., 1.)
+        } else { 0.0 };
+        let attitude = if camera_input {
+            omc_sim::session::AttitudeInput {
+                // A pad button can synthesize a base-game key (Horn, for example).
+                // It is not the extension's physical keyboard action.
+                held_keys: self.keyboard.extension_keys().into_iter()
+                    .filter(|k| !self.pad_held_keys.contains(k)).collect(),
+                stick: pad.filter(|p| p.standard && p.wheel.is_none()).map_or([0.; 2], |p| [axis(p.axes[0]), axis(p.axes[1])]),
+                keyboard: [f64::from(u8::from(held.right)) - f64::from(u8::from(held.left)),
+                           f64::from(u8::from(held.brake)) - f64::from(u8::from(held.accelerate))],
+            }
+        } else { Default::default() };
         // A steering wheel always steers by how far it is turned.
         let steering = if pad.is_some_and(|p| p.wheel.is_some()) { omc_rules::input::drive::PadSteering::Analog } else { ps.steering };
         let mut drive = drive_input(held, pad_sample, steering);
@@ -1834,6 +1849,7 @@ impl App {
                 }),
                 joystick: drive.joystick,
                 joystick_handbrake: drive.joystick_handbrake,
+                attitude,
                 helicopter: drive.helicopter,
                 slew,
                 mode_action,

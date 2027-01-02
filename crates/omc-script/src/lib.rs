@@ -138,7 +138,15 @@ pub mod slot {
     /// The texts' letters, as UTF-16.
     pub const LETTERS: usize = SHAPES + SHAPES_MOST * SHAPE_SIZE;
     pub const LETTERS_MOST: usize = 512;
-    pub const COUNT: usize = LETTERS + LETTERS_MOST;
+    pub const ATTITUDE_ROLL_ACCEL: usize = 87;
+    pub const ATTITUDE_PITCH_ACCEL: usize = 88;
+    pub const ATTITUDE_YAW_ACCEL: usize = 89;
+    /// Read-only attitude inputs, appended to preserve API 1 offsets.
+    pub const ATTITUDE: usize = LETTERS + LETTERS_MOST;
+    /// Optional read-only geometry appended after the original API 2 attitude block:
+    /// body CG (x/y/z), then four actual hub heights in body feet.
+    pub const ATTITUDE_GEOMETRY: usize = ATTITUDE + 12;
+    pub const COUNT: usize = ATTITUDE_GEOMETRY + 7;
 }
 
 /// The moments the author's functions are called at. The numbers are the WebAssembly build's too.
@@ -152,6 +160,7 @@ pub enum Stage {
     Effects = 5,
     Contact = 6,
     Hud = 7,
+    Attitude = 8,
 }
 
 impl Stage {
@@ -171,12 +180,13 @@ impl Stage {
             Stage::Contact => &[slot::BOUNCE..=slot::WEIGHT_B],
             // Its shapes are looked at as the puffs are.
             Stage::Hud => &[],
+            Stage::Attitude => &[slot::ATTITUDE_ROLL_ACCEL..=slot::ATTITUDE_YAW_ACCEL],
         }
     }
 
     /// The stage with this number, as the WebAssembly build is asked for one.
     pub fn from_number(n: i32) -> Option<Stage> {
-        [Stage::BeforeDrive, Stage::AfterDrive, Stage::SetupTruck, Stage::Driveline, Stage::StartPlace, Stage::Effects, Stage::Contact, Stage::Hud].into_iter().find(|s| *s as i32 == n)
+        [Stage::BeforeDrive, Stage::AfterDrive, Stage::SetupTruck, Stage::Driveline, Stage::StartPlace, Stage::Effects, Stage::Contact, Stage::Hud, Stage::Attitude].into_iter().find(|s| *s as i32 == n)
     }
 }
 
@@ -195,7 +205,7 @@ pub struct Script {
     settings: Persistent<Function<'static>>,
     vehicle: Persistent<Function<'static>>,
     block: *mut f64,
-    hooks: u8,
+    hooks: u16,
     budget: Rc<Cell<i64>>,
     ctx: Context,
     // Dropped last: everything above lives in it.
@@ -262,7 +272,7 @@ impl Script {
             }
             let exported: rquickjs::Value = module.get("default").catch(c).map_err(|_| "MAIN.JS has no default export".to_string())?;
             let take: Function = api.get("use").catch(c).map_err(explain)?;
-            let hooks: u8 = take.call((exported,)).catch(c).map_err(explain)?;
+            let hooks: u16 = take.call((exported,)).catch(c).map_err(explain)?;
             let call: Function = api.get("call").catch(c).map_err(explain)?;
             let settings: Function = api.get("settings").catch(c).map_err(explain)?;
             let vehicle: Function = api.get("vehicle").catch(c).map_err(explain)?;
@@ -292,7 +302,7 @@ impl Script {
 
     /// Whether it has this hook.
     pub fn has(&self, stage: Stage) -> bool {
-        self.hooks & (1 << stage as u8) != 0
+        self.hooks & (1 << stage as u16) != 0
     }
 
     /// The numbers it shares with the caller (`slot`).

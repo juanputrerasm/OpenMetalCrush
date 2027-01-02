@@ -7,7 +7,7 @@
 //! On the desktop an archive is mounted where it lies: removing an extension takes its POD out of the list and leaves
 //! the file alone. ZIP files are not offered, as in the POD manager.
 
-use super::widgets::{choose, muted, option_columns, row, toggle_enabled, Tr};
+use super::widgets::{choose, muted, option_columns, row, slider, toggle_enabled, Tr};
 use super::{PanelAction, PanelHost};
 use egui::{Context, Id, RichText, Ui};
 use omc_rules::extension_settings::{json_number, set_extension_setting, settings_for_extension, EXTENSIONS};
@@ -75,10 +75,12 @@ impl Item {
             return settings_for_extension(&settings.extensions, self.id());
         }
         let general = settings.extensions.get(self.id());
-        match truck {
+        let mut values = match truck {
             Some(file) => chosen_settings(self.settings(), Some(&with_truck(self.settings(), general, self.own(settings, file).map(|o| Value::Object(o.clone())).as_ref()))),
             None => chosen_settings(self.settings(), general),
-        }
+        };
+        safe_extension_key_defaults(self.settings(), general, settings, &mut values);
+        values
     }
 
     /// The settings truck `file` has of its own, if any.
@@ -133,6 +135,7 @@ enum Ask {
     /// Add `rest` either way, and `replacing` in place of the archives `old` when the answer is OK.
     Replace { rest: Import, replacing: Import, old: Vec<String>, text: String },
     Remove { pod: String, text: String },
+    BindKey { id: String, key: String, code: String, text: String },
 }
 
 /// What a click asked for, done once the page is drawn.
@@ -315,7 +318,7 @@ impl ExtensionManager {
     }
 
     fn detail(&mut self, ui: &mut Ui, t: &Tr, settings: &mut Settings, in_race: bool, click: &mut Option<Click>) {
-        let (mut export_mine, mut shown) = (self.export_mine, None);
+        let (mut export_mine, mut shown, mut key_question) = (self.export_mine, None, None);
         let item = self.chosen();
         let problem = item.problem();
         ui.horizontal(|ui| {
@@ -361,7 +364,9 @@ impl ExtensionManager {
         let settable = !item.settings().is_empty();
         if settable {
             ui.add_space(6.0);
-            if let Some(truck) = self.configuration(ui, t, settings) {
+            let (truck, question) = self.configuration(ui, t, settings);
+            key_question = question;
+            if let Some(truck) = truck {
                 shown = Some((item.id().to_string(), truck));
             }
             ui.add_space(6.0);
@@ -389,6 +394,7 @@ impl ExtensionManager {
             }
         });
         self.export_mine = export_mine;
+        if key_question.is_some() { self.ask = key_question; }
         match shown {
             Some((id, Some(truck))) => drop(self.shown_truck.insert(id, truck)),
             Some((id, None)) => drop(self.shown_truck.remove(&id)),
@@ -437,7 +443,7 @@ impl ExtensionManager {
     /// The rows of the settings its manifest declares. One whose `enabledBy` is off is greyed out and shown off, its own choice kept
     /// for when that is on again. Where a truck may have settings of its own, the first row says whose are shown, and those
     /// it has not are left out. Returns the truck chosen there when it changed, None within for all trucks.
-    fn configuration(&self, ui: &mut Ui, t: &Tr, settings: &mut Settings) -> Option<Option<String>> {
+    fn configuration(&self, ui: &mut Ui, t: &Tr, settings: &mut Settings) -> (Option<Option<String>>, Option<Ask>) {
         let item = self.chosen();
         let per_truck = !item.built_in && !self.trucks.is_empty() && item.settings().iter().any(|s| s.per_truck);
         let file = self.shown_truck.get(item.id()).filter(|f| per_truck && self.trucks.iter().any(|(k, _)| k == *f)).cloned();
@@ -445,6 +451,7 @@ impl ExtensionManager {
         let own = file.as_deref().and_then(|f| item.own(settings, f)).cloned().unwrap_or_default();
         let mut changed: Option<(&str, Option<Value>)> = None;
         let mut whose = None;
+        let mut question = None;
         option_columns(ui, false, |ui| {
             if per_truck {
                 // The trucks with settings of their own are marked, so they can be found again.
@@ -462,16 +469,20 @@ impl ExtensionManager {
                 let label = if is_own { format!("{label} *") } else { label };
                 let current = now.get(&spec.key);
                 match &spec.kind {
-                    SettingKind::Number { min, max, step, .. } => {
+                    SettingKind::Number { min, max, step, slider: show_slider, .. } => {
                         let mut v = current.and_then(Value::as_f64).unwrap_or(*min);
                         let places = step.map_or(0, |s| (0..4).find(|p| (s * 10f64.powi(*p)).fract().abs() < 1e-9).unwrap_or(4)) as usize;
                         // A row's control is laid right to left: the suffix first, so it reads after the figure.
-                        let edited = row(ui, &label, None, |ui| {
+                        let edited = if *show_slider {
+                            let unit = spec.suffix.as_ref().map(|x| item.say(t,x)).unwrap_or_default();
+                            slider(ui,&label,&mut v,*min,*max,step.unwrap_or(1.),
+                                &|n|format!("{:.*}{}",places,n,unit),None)
+                        } else { row(ui, &label, None, |ui| {
                             if let Some(suffix) = &spec.suffix {
                                 ui.label(item.say(t, suffix));
                             }
                             ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(step.unwrap_or(1.0)).fixed_decimals(places)).changed()
-                        });
+                        }) };
                         if edited {
                             changed = Some((&spec.key, Some(json_number(spec.number(Some(v))))));
                         }
@@ -482,10 +493,66 @@ impl ExtensionManager {
                             changed = Some((&spec.key, Some(Value::Bool(v))));
                         }
                     }
-                    SettingKind::Select { options, .. } => {
+                    SettingKind::Key { .. } => {
+                        let choices = extension_key_choices();
+                        let mut v = choices.iter().position(|k| Some(k.as_str()) == current.and_then(Value::as_str)).unwrap_or(0);
+                        let list: Vec<_> = choices.iter().enumerate().map(|(i, k)| (i, if k.is_empty() { t.s("Unassigned") } else { omc_rules::input::bindings::code_label(k) })).collect();
+                        if choose(ui, &format!("opt-ext-{}-{}", item.key, spec.key), &label, &mut v, &list, Some(&t.s("A key already assigned to another action requires confirmation. No existing binding is removed."))) {
+                            let code = &choices[v];
+                            let mut conflicts: Vec<String> = extension_key_conflicts(settings, code).into_iter().map(|name| t.s(name)).collect();
+                            for other in self.imported.iter().filter(|o| o.id() != item.id() && o.on(settings)) {
+                                let vals = other.values(settings, None);
+                                if !code.is_empty() && other.settings().iter().any(|sp| matches!(sp.kind, SettingKind::Key { .. }) && vals.get(&sp.key).and_then(Value::as_str) == Some(code)) {
+                                    conflicts.push(other.name(t));
+                                }
+                            }
+                            if conflicts.is_empty() {
+                                changed = Some((&spec.key, Some(Value::String(code.clone()))));
+                            } else {
+                                question = Some(Ask::BindKey { id: item.id().into(), key: spec.key.clone(), code: code.clone(),
+                                    text: format!("{} is already assigned to {}. Share this key? Both actions may run. You can change the other binding in Keys.", omc_rules::input::bindings::code_label(code), conflicts.join(", ")) });
+                            }
+                        }
+                        if v == 0 {
+                            if let SettingKind::Key { default } = &spec.kind {
+                                if !extension_key_conflicts(settings, default).is_empty() && settings.extensions.get(item.id()).and_then(|s| s.get(&spec.key)).is_none() {
+                                    muted(ui, &format!("{} is in use; select it to confirm or choose a different key.", omc_rules::input::bindings::code_label(default)));
+                                }
+                            }
+                        }
+                    }
+                    SettingKind::Select { options, presentation, .. } => {
                         let mut v = options.iter().position(|(o, _)| Some(o.as_str()) == current.and_then(Value::as_str)).unwrap_or(0);
                         let list: Vec<(usize, String)> = options.iter().enumerate().map(|(i, (_, l))| (i, item.say(t, l))).collect();
-                        if choose(ui, &format!("opt-ext-{}-{}", item.key, spec.key), &label, &mut v, &list, None) {
+                        let control_id = format!("opt-ext-{}-{}",item.key,spec.key);
+                        let edited = match presentation {
+                            SelectPresentation::Dropdown => choose(ui,&control_id,&label,&mut v,&list,None),
+                            // Multi-line controls take a full-width block, not a fixed-height
+                            // option cell (which would clip and swallow lower choices).
+                            SelectPresentation::List => ui.group(|ui| {
+                                let old=v;
+                                ui.set_min_width(ui.available_width());
+                                ui.vertical(|ui| {
+                                    ui.strong(&label);
+                                    egui::ScrollArea::vertical().id_salt(&control_id).max_height(128.).auto_shrink([false,true]).show(ui,|ui| {
+                                        for (i,name) in &list {
+                                            if ui.selectable_label(v==*i,name).clicked() {v=*i;}
+                                        }
+                                    });
+                                });
+                                v!=old
+                            }).inner,
+                            SelectPresentation::Radio => ui.group(|ui| {
+                                let old=v;
+                                ui.set_min_width(ui.available_width());
+                                ui.vertical(|ui| {
+                                    ui.strong(&label);
+                                    for (i,name) in &list {ui.radio_value(&mut v,*i,name);}
+                                });
+                                v!=old
+                            }).inner,
+                        };
+                        if edited && !options.is_empty() {
                             changed = Some((&spec.key, Some(Value::String(options[v].0.clone()))));
                         }
                     }
@@ -495,18 +562,18 @@ impl ExtensionManager {
                 }
             }
         });
-        let Some((key, value)) = changed else { return whose };
+        let Some((key, value)) = changed else { return (whose, question) };
         if let Some(file) = &file {
             item.set_own(settings, file, key, value);
-            return whose;
+            return (whose, question);
         }
-        let Some(value) = value else { return whose };
+        let Some(value) = value else { return (whose, question) };
         if item.built_in {
             set_extension_setting(&mut settings.extensions, item.id(), key, value);
         } else if let Value::Object(own) = settings.extensions.entry(item.id()).or_insert_with(|| Value::Object(Map::new())) {
             own.insert(key.to_string(), value);
         }
-        whose
+        (whose, question)
     }
 
     fn switch(&mut self, settings: &mut Settings, on: bool) {
@@ -627,7 +694,7 @@ impl ExtensionManager {
     /// Its question, over the panel.
     pub fn dialogs(&mut self, ctx: &Context, t: &Tr, settings: &mut Settings, host: &mut dyn PanelHost, out: &mut Vec<PanelAction>) {
         let Some(ask) = self.ask.take() else { return };
-        let (Ask::Replace { text, .. } | Ask::Remove { text, .. }) = &ask;
+        let (Ask::Replace { text, .. } | Ask::Remove { text, .. } | Ask::BindKey { text, .. }) = &ask;
         let r = egui::Modal::new(Id::unique("omc-ext-ask")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(text);
@@ -658,7 +725,12 @@ impl ExtensionManager {
                     Err(e) => self.status = e,
                 }
             }
-            Ask::Remove { .. } => {}
+            Ask::BindKey { id, key, code, .. } if ok => {
+                if let Value::Object(own) = settings.extensions.entry(id).or_insert_with(|| Value::Object(Map::new())) {
+                    own.insert(key, Value::String(code));
+                }
+            }
+            Ask::Remove { .. } | Ask::BindKey { .. } => {}
         }
     }
 }
@@ -703,6 +775,15 @@ mod tests {
             InstalledExtension { id: Some(id.into()), folder: id.into(), manifest, problem, has_code: true, pod: ExtensionPod { key: String::new(), name: name.into(), removable: true }, ..Default::default() }
         };
         match name {
+            "MENU.POD" => {
+                let mut entry=ext("menudemo","1.0.0","");
+                (entry.manifest,entry.problem)=read_manifest(r#"{"format":1,"api":2,"id":"menudemo","name":"Menu Demo","version":"1.0.0","author":"Test","description":"Menu controls","kind":"mutator","settings":[
+                  {"key":"angle","label":"Angle","type":"number","min":15,"max":40,"step":1,"default":30,"suffix":"°","presentation":"slider"},
+                  {"key":"list","label":"List","type":"select","options":[{"value":"a","label":"List A"},{"value":"b","label":"List B"}],"default":"a","presentation":"list"},
+                  {"key":"radio","label":"Radio","type":"select","options":[{"value":"a","label":"Radio A"},{"value":"b","label":"Radio B"}],"default":"a","presentation":"radio"}
+                ]}"#);
+                vec![entry]
+            }
             "GRIP.POD" => vec![ext("grip", "1.0.0", "")],
             "GRIP2.POD" => vec![ext("grip", "2.0.0", r#", "physics": ["mtm2"], "games": { "openmetalcrush": { "min": "0.1.0" }, "openmtm2": {} }"#)],
             "SLIP.POD" => vec![ext("slip", "1.0.0", r#", "conflicts": ["grip"]"#)],
@@ -802,6 +883,54 @@ mod tests {
         }
         fn pods(&self) -> Vec<&str> {
             self.s.mounts.addons.iter().map(|a| a.name.as_str()).collect()
+        }
+    }
+
+    #[test]
+    fn presentation_slider_drag_list_and_radio_edit_actual_settings() {
+        use egui::{Event,PointerButton,Pos2,RawInput,Rect};
+        let mut b=Bench::new();
+        b.import(&["MENU.POD"],true);
+        assert_eq!(b.m.chosen().id(),"menudemo");
+        let strings=Strings::default();
+        let ctx=Context::default();
+        fn draw(b:&mut Bench,ctx:&Context,strings:&Strings,events:Vec<Event>)->(Vec<(String,Pos2)>,Vec<Rect>){
+            let mut out=ctx.run_pass(RawInput{events,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(900.,550.))),..Default::default()},|ctx|{
+                egui::Area::new(Id::unique("menus-test")).fixed_pos(Pos2::ZERO).show(ctx,|ui|{
+                    ui.set_min_width(680.);
+                    b.m.configuration(ui,&Tr(strings),&mut b.s);
+                });
+            });
+            out.textures_delta.clear();
+            let mut texts=Vec::new();let mut rects=Vec::new();
+            for shape in out.shapes {
+                match shape.shape {
+                    egui::Shape::Text(t)=>texts.push((t.galley.text().to_string(),t.pos+t.galley.size()*0.5)),
+                    egui::Shape::Rect(r)=>rects.push(r.rect),
+                    _=>{}
+                }
+            }
+            (texts,rects)
+        }
+        draw(&mut b,&ctx,&strings,vec![]);
+        let (texts,rects)=draw(&mut b,&ctx,&strings,vec![]);
+        let y=texts.iter().find(|(s,_)|s=="Angle").unwrap().1.y;
+        let track=rects.iter().filter(|r|r.width()>65. && r.height()<22. && (r.center().y-y).abs()<10.)
+            .max_by(|a,b|a.width().total_cmp(&b.width())).unwrap_or_else(||panic!("No slider track at {y}: {rects:?}"));
+        let from=Pos2::new(track.center().x,track.center().y);
+        let to=Pos2::new(track.right()-3.,track.center().y);
+        let btn=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Default::default()};
+        draw(&mut b,&ctx,&strings,vec![Event::PointerMoved(from),btn(from,true)]);
+        draw(&mut b,&ctx,&strings,vec![Event::PointerMoved(to)]);
+        draw(&mut b,&ctx,&strings,vec![btn(to,false)]);
+        let value=b.m.chosen().values(&b.s,None)["angle"].as_f64().unwrap();
+        assert!(value>=37. && value<=40.,"slider drag did not increase numeric value: {value}");
+        for (target,key) in [("List B","list"),("Radio B","radio")] {
+            let (texts,_)=draw(&mut b,&ctx,&strings,vec![]);
+            let pos=texts.iter().find(|(s,_)|s==target).unwrap_or_else(||panic!("Missing {target}: {texts:?}")).1;
+            draw(&mut b,&ctx,&strings,vec![Event::PointerMoved(pos),btn(pos,true)]);
+            draw(&mut b,&ctx,&strings,vec![Event::PointerMoved(pos),btn(pos,false)]);
+            assert_eq!(b.m.chosen().values(&b.s,None)[key],"b","failed to select {target} via actual UI");
         }
     }
 
@@ -929,4 +1058,17 @@ mod tests {
         }
         assert!(b.out.is_empty() && b.s == before);
     }
+    #[test]
+    fn conflicting_extension_key_requires_explicit_confirmation() {
+        let mut bench = Bench::new();
+        let original = bench.s.bindings.clone();
+        assert_eq!(extension_key_conflicts(&bench.s, "Space"), vec!["Horn"]);
+        let ask = || Ask::BindKey { id: "assist-demo".into(), key: "actionKey".into(), code: "Space".into(), text: "Share Space?".into() };
+        bench.m.answer(ask(), false, &mut bench.s, &mut bench.host, &mut bench.out);
+        assert!(bench.s.extensions.get("assist-demo").is_none());
+        bench.m.answer(ask(), true, &mut bench.s, &mut bench.host, &mut bench.out);
+        assert_eq!(bench.s.extensions["assist-demo"]["actionKey"], "Space");
+        assert_eq!(bench.s.bindings, original);
+    }
+
 }

@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 
 /// The format and API versions read here, and this game's name in a manifest's `games`.
 pub const EXTENSION_FORMAT: f64 = 1.0;
-pub const EXTENSION_API: f64 = 1.0;
+pub const EXTENSION_API: f64 = 2.0;
 pub const THIS_GAME: &str = "openmetalcrush";
 pub const GAME_NAMES: &[(&str, &str)] = &[("openmtm2", "OpenMTM2"), ("openmetalcrush", "OpenMetalCrush")];
 pub const EXTENSION_PHYSICS: &[&str] = &["mtm1", "mtm2", "omtm2", "cp4", "evo1", "evo2", "cpr"];
@@ -33,11 +33,16 @@ pub enum Affects {
     All,
 }
 
+/// Presentation only: all choices retain the same validated string value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectPresentation { Dropdown, List, Radio }
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingKind {
-    Number { min: f64, max: f64, step: Option<f64>, default: f64 },
+    Number { min: f64, max: f64, step: Option<f64>, default: f64, slider: bool },
     Boolean { default: bool, enabled_by: Option<String> },
-    Select { options: Vec<(String, String)>, default: String },
+    Select { options: Vec<(String, String)>, default: String, presentation: SelectPresentation },
+    Key { default: String },
 }
 
 /// One of the settings an extension declares, as the Extension Manager draws it (a built-in mode's too).
@@ -54,9 +59,9 @@ pub struct Setting {
 impl From<&ExtSetting> for Setting {
     fn from(s: &ExtSetting) -> Setting {
         let kind = match s.kind {
-            ExtKind::Number { min, max, step, default } => SettingKind::Number { min, max, step, default },
+            ExtKind::Number { min, max, step, default } => SettingKind::Number { min, max, step, default, slider: false },
             ExtKind::Boolean { default, enabled_by } => SettingKind::Boolean { default, enabled_by: enabled_by.map(Into::into) },
-            ExtKind::Select { options, default } => SettingKind::Select { options: options.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(), default: default.into() },
+            ExtKind::Select { options, default } => SettingKind::Select { options: options.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(), default: default.into(), presentation: SelectPresentation::Dropdown },
         };
         Setting { key: s.key.into(), label: s.label.into(), suffix: s.suffix.map(Into::into), per_truck: false, kind }
     }
@@ -65,7 +70,7 @@ impl From<&ExtSetting> for Setting {
 impl Setting {
     /// A typed number brought into the range and step, or the default.
     pub fn number(&self, raw: Option<f64>) -> f64 {
-        let SettingKind::Number { min, max, step, default } = self.kind else { return 0.0 };
+        let SettingKind::Number { min, max, step, default, .. } = self.kind else { return 0.0 };
         let Some(v) = raw.filter(|v| v.is_finite()) else { return default };
         let v = match step {
             // Four places, as OpenMTM2's `toFixed(4)`.
@@ -99,6 +104,7 @@ pub struct Versions {
 /// An `EXT.JSON`, whole and in its ranges.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImportedManifest {
+    pub api: u32,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -179,6 +185,45 @@ fn text(v: Option<&Value>, key: &str, most: usize) -> Result<String, Notice> {
     }
 }
 
+/// Single physical keys an imported extension may bind. Empty means unassigned.
+pub fn extension_key_choices() -> Vec<String> {
+    std::iter::once(String::new())
+        .chain(["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Insert", "Delete", "Home", "End",
+            "PageUp", "PageDown", "Minus", "Equal", "BracketLeft", "BracketRight", "Comma", "Period", "Slash", "Semicolon", "Quote"]
+            .into_iter().map(str::to_string))
+        .chain(('A'..='Z').map(|c| format!("Key{c}")))
+        .chain(('0'..='9').map(|c| format!("Digit{c}")))
+        .collect()
+}
+
+pub fn extension_key_valid(code: &str) -> bool {
+    code.is_empty() || ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Insert", "Delete", "Home", "End",
+        "PageUp", "PageDown", "Minus", "Equal", "BracketLeft", "BracketRight", "Comma", "Period", "Slash", "Semicolon", "Quote"].contains(&code)
+    || code.strip_prefix("Key").is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_uppercase())
+    || code.strip_prefix("Digit").is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_digit())
+}
+
+/// All existing base-game actions using the physical key, including Shift chords.
+pub fn extension_key_conflicts(settings: &crate::settings::Settings, code: &str) -> Vec<&'static str> {
+    if code.is_empty() { return Vec::new(); }
+    let bindings = crate::input::bindings::merge_bindings(Some(&settings.bindings));
+    crate::input::bindings::ACTIONS.iter()
+        .filter(|a| bindings.keys(a.id).iter().any(|k| k == code || k.strip_prefix("Shift+") == Some(code)))
+        .map(|a| a.label).collect()
+}
+
+/// A default never steals an already assigned key. A deliberately selected value remains explicit.
+pub fn safe_extension_key_defaults(specs: &[Setting], stored: Option<&Value>, settings: &crate::settings::Settings, values: &mut Map<String, Value>) {
+    for spec in specs {
+        if let SettingKind::Key { .. } = &spec.kind {
+            let explicit = stored.and_then(|s| s.get(&spec.key)).and_then(Value::as_str).is_some_and(extension_key_valid);
+            if !explicit && values.get(&spec.key).and_then(Value::as_str).is_some_and(|code| !extension_key_conflicts(settings, code).is_empty()) {
+                values.insert(spec.key.clone(), Value::String(String::new()));
+            }
+        }
+    }
+}
+
 fn read_setting(raw: &Value, i: usize) -> Result<Setting, Notice> {
     let at = |key: &str| format!("settings[{i}].{key}");
     let raw = raw.as_object().ok_or_else(|| wrong(at("key")))?;
@@ -208,7 +253,19 @@ fn read_setting(raw: &Value, i: usize) -> Result<Setting, Notice> {
             if raw.contains_key("suffix") {
                 suffix = Some(text(raw.get("suffix"), &at("suffix"), 20)?);
             }
-            SettingKind::Number { min, max, step, default }
+            let slider = match raw.get("presentation") {
+                None => false,
+                Some(v) => match v.as_str() {
+                    Some("slider") => true,
+                    Some("drag" | "number") => false,
+                    _ => return Err(wrong(at("presentation"))),
+                },
+            };
+            SettingKind::Number { min, max, step, default, slider }
+        }
+        Some("key") if key == "actionKey" => {
+            let default = raw.get("default").and_then(Value::as_str).filter(|v| extension_key_valid(v)).ok_or_else(|| wrong(at("default")))?;
+            SettingKind::Key { default: default.into() }
         }
         Some("select") => {
             let options = raw.get("options").and_then(Value::as_array).filter(|o| !o.is_empty()).ok_or_else(|| wrong(at("options")))?;
@@ -220,7 +277,16 @@ fn read_setting(raw: &Value, i: usize) -> Result<Setting, Notice> {
                 })
                 .collect::<Result<Vec<_>, Notice>>()?;
             let default = raw.get("default").and_then(Value::as_str).filter(|d| options.iter().any(|(v, _)| v == d)).ok_or_else(|| wrong(at("default")))?;
-            SettingKind::Select { default: default.to_string(), options }
+            let presentation = match raw.get("presentation") {
+                None => SelectPresentation::Dropdown,
+                Some(v) => match v.as_str() {
+                    Some("dropdown" | "combobox" | "combo") => SelectPresentation::Dropdown,
+                    Some("list" | "listbox") => SelectPresentation::List,
+                    Some("radio") => SelectPresentation::Radio,
+                    _ => return Err(wrong(at("presentation"))),
+                },
+            };
+            SettingKind::Select { default: default.to_string(), options, presentation }
         }
         _ => return Err(wrong(at("type"))),
     };
@@ -228,6 +294,7 @@ fn read_setting(raw: &Value, i: usize) -> Result<Setting, Notice> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| wrong(at("perTruck")))?,
     };
+    if per_truck && matches!(kind, SettingKind::Key { .. }) { return Err(wrong(at("perTruck"))); }
     Ok(Setting { key: key.to_string(), label, suffix, per_truck, kind })
 }
 
@@ -336,6 +403,7 @@ fn read_object(raw: &Map<String, Value>) -> Result<(Option<ImportedManifest>, Op
     if format > EXTENSION_FORMAT || api > EXTENSION_API {
         return Ok((Some(m), Some(Notice::plain("It is made for a newer version of the game."))));
     }
+    m.api = api as u32;
     if m.version.is_empty() {
         return Err(wrong("version"));
     }
@@ -366,6 +434,9 @@ fn read_object(raw: &Map<String, Value>) -> Result<(Option<ImportedManifest>, Op
     m.rules = read_rules(raw.get("rules"))?;
     m.sounds = read_sounds(raw.get("sounds"))?;
     m.settings = read_settings(raw.get("settings"))?;
+    if api < 2.0 && m.settings.iter().any(|s| matches!(s.kind, SettingKind::Key { .. })) {
+        return Err(wrong("api"));
+    }
     Ok((Some(m), None))
 }
 
@@ -419,7 +490,8 @@ pub fn chosen_settings(settings: &[Setting], stored: Option<&Value>) -> Map<Stri
         let value = stored.and_then(|v| v.get(&s.key));
         match &s.kind {
             SettingKind::Boolean { default, .. } => Value::Bool(value.and_then(Value::as_bool).unwrap_or(*default)),
-            SettingKind::Select { options, default } => Value::String(value.and_then(Value::as_str).filter(|v| options.iter().any(|(o, _)| o == v)).unwrap_or(default).to_string()),
+            SettingKind::Select { options, default, .. } => Value::String(value.and_then(Value::as_str).filter(|v| options.iter().any(|(o, _)| o == v)).unwrap_or(default).to_string()),
+            SettingKind::Key { default } => Value::String(value.and_then(Value::as_str).filter(|v| extension_key_valid(v)).unwrap_or(default).to_string()),
             SettingKind::Number { .. } => json_number(s.number(value.and_then(Value::as_f64))),
         }
     };
@@ -510,6 +582,21 @@ mod tests {
         assert_eq!((m.id.as_str(), m.kind, m.affects), ("grip", Some(Kind::Mutator), Affects::All));
         assert_eq!(m.rules, [("groundYawDamping", 5.0)]);
         assert_eq!(chosen_settings(&m.settings, None), *json!({ "on": true, "more": true, "most": true, "amount": 2, "how": "b" }).as_object().unwrap());
+    }
+
+    #[test]
+    fn display_presentations_preserve_setting_values_and_ranges() {
+        for (name, expected) in [("dropdown",SelectPresentation::Dropdown),("combobox",SelectPresentation::Dropdown),
+                                ("list",SelectPresentation::List),("radio",SelectPresentation::Radio)] {
+            let mut m=manifest();
+            m["settings"][3]["presentation"]=json!("slider");
+            m["settings"][4]["presentation"]=json!(name);
+            let parsed=read_manifest(&m.to_string()).0.unwrap();
+            assert!(matches!(parsed.settings[3].kind,SettingKind::Number{slider:true,..}));
+            assert!(matches!(parsed.settings[4].kind,SettingKind::Select{presentation,..} if presentation==expected));
+            assert_eq!(chosen_settings(&parsed.settings,Some(&json!({"amount":999,"how":"b"})))["amount"],json!(2));
+        }
+        assert_eq!(problem_of(|m|m["settings"][3]["presentation"]=json!("list")), "Its EXT.JSON is not right: settings[3].presentation.");
     }
 
     #[test]

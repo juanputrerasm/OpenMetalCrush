@@ -223,6 +223,7 @@ fn merge(into: &mut StepInput, from: StepInput) {
     }
     into.joystick = from.joystick;
     into.joystick_handbrake = from.joystick_handbrake;
+    into.attitude = from.attitude;
     into.helicopter |= from.helicopter;
     if from.slew.is_some() {
         into.slew = from.slew;

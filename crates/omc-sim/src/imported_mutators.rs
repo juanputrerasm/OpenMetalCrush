@@ -133,6 +133,8 @@ fn front_weight(p: &Mtm2TruckParams) -> f64 {
 
 struct Running {
     name: String,
+    attitude_enabled: bool,
+    action_key: String,
     /// Its LANG.JSON's words.
     words: Vec<(String, String)>,
     /// Its sounds by their places in the block.
@@ -166,7 +168,7 @@ impl ImportedMutators {
             });
             match started.transpose() {
                 Ok(script) => {
-                    all.running.extend(script.map(|s| Running { name: m.name.clone(), words: m.words.clone(), sounds: m.sounds.iter().map(|s| sound_name(&m.id, s).into()).collect(), affects: m.affects, on: Cell::new(true), script: RefCell::new(s) }));
+                    all.running.extend(script.map(|s| Running { name: m.name.clone(), attitude_enabled: m.api >= 2 && s.has(Stage::Attitude), action_key: m.settings.get("actionKey").and_then(serde_json::Value::as_str).unwrap_or("").into(), words: m.words.clone(), sounds: m.sounds.iter().map(|s| sound_name(&m.id, s).into()).collect(), affects: m.affects, on: Cell::new(true), script: RefCell::new(s) }));
                     all.rules.extend(&m.rules);
                 }
                 Err(reason) => all.messages.get_mut().push(Notice::with("<<1>> could not start: <<2>>", &[m.name.clone(), reason])),
@@ -259,6 +261,49 @@ impl ImportedMutators {
     pub fn driveline(&self, truck: HookTruck, gears: i32) -> Option<MutatorDriveline<'_>> {
         let of = self.running.iter().find(|m| truck.is_for(m) && m.script.borrow().has(Stage::Driveline))?;
         Some(MutatorDriveline { mutators: self, of, truck, gears })
+    }
+
+    /// Attitude assists can never run alongside a replacement driveline, even one that failed.
+    pub fn has_replacement_driveline(&self) -> bool {
+        self.running.iter().any(|m| m.script.borrow().has(Stage::Driveline))
+    }
+
+    /// Optional, bounded body-axis acceleration. No change to stock steering, tires, drivetrain, or pose.
+    pub fn attitude(&self, truck: HookTruck, s: &mut Mtm2TruckState, p: &Mtm2TruckParams,
+                    input: &crate::session::AttitudeInput, dt: f64) {
+        if !truck.player || truck.remote || self.has_replacement_driveline() { return; }
+        for m in self.running.iter().filter(|m| truck.is_for(m)) {
+            if !m.attitude_enabled { continue; }
+            let mut script = m.script.borrow_mut();
+            let b = script.block();
+            seen(b, &truck, s, p, 0.0, false, dt);
+            let at = slot::ATTITUDE;
+            let axis = |v: f64| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+            b[at..at + 12].copy_from_slice(&[
+                s.matrix[5].clamp(-1.0, 1.0).asin(), s.euler[1], s.matrix[4],
+                s.rates[0], s.rates[1], s.rates[2],
+                flag(s.depths[..12].iter().any(|d| *d >= -0.25)),
+                flag(!m.action_key.is_empty() && input.held_keys.contains(&m.action_key)),
+                axis(input.stick[0]), axis(input.stick[1]), axis(input.keyboard[0]), axis(input.keyboard[1]),
+            ]);
+            let geometry = slot::ATTITUDE_GEOMETRY;
+            b[geometry..geometry+3].copy_from_slice(&p.cg_offset);
+            for i in 0..4 {b[geometry+3+i] = s.tires[i].hub[1];}
+            b[slot::ATTITUDE_ROLL_ACCEL..=slot::ATTITUDE_YAW_ACCEL].fill(0.0);
+            match script.call(Stage::Attitude) {
+                Ok(()) => {
+                    let b = script.block();
+                    // Body axes moment: pitch, yaw, roll. The integrator consumes these once.
+                    let q = b[slot::ATTITUDE_PITCH_ACCEL].clamp(-13., 13.) * p.inertia[1];
+                    let r = b[slot::ATTITUDE_YAW_ACCEL].clamp(-8., 8.) * p.inertia[2];
+                    let roll = b[slot::ATTITUDE_ROLL_ACCEL].clamp(-8., 8.) * p.inertia[0];
+                    if q != 0.0 { s.ext_moment[0] += q; }
+                    if r != 0.0 { s.ext_moment[1] += r; }
+                    if roll != 0.0 { s.ext_moment[2] += roll; }
+                }
+                Err(reason) => self.drop(m, reason),
+            }
+        }
     }
 
     /// Whether any of them has something to show or to sound, or had before it failed (what it kept up is then let go).

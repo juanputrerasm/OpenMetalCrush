@@ -84,7 +84,7 @@ fn drive(s: &mut Session) -> Vec<Vec<f64>> {
 }
 
 fn script(name: &str, source: &str) -> RaceMutator {
-    RaceMutator { id: name.into(), name: name.into(), affects: Affects::All, max_trucks: 8, rules: Vec::new(), settings: Default::default(), truck_settings: Vec::new(), trucks: Vec::new(), files: Vec::new(), words: Vec::new(), sounds: Vec::new(), source: Some(source.into()) }
+    RaceMutator { api: 1, id: name.into(), name: name.into(), affects: Affects::All, max_trucks: 8, rules: Vec::new(), settings: Default::default(), truck_settings: Vec::new(), trucks: Vec::new(), files: Vec::new(), words: Vec::new(), sounds: Vec::new(), source: Some(source.into()) }
 }
 
 #[test]
@@ -339,4 +339,25 @@ fn the_archives_are_read_the_second_copy_hidden_and_an_export_is_the_same_extens
     assert_eq!(extension_code(&out, "mtmdrive"), extension_code(&mounts[0], "mtmdrive"));
     let old = export_extension(&mounts[1], "old", records[2].manifest.as_ref().unwrap(), |_| None).unwrap();
     assert_eq!(installed_extensions([(&written("OLD.POD", &old), pod("OLD.POD"))])[0].other_files, 0);
+}
+
+#[test]
+fn attitude_requires_api_two_and_a_stock_driveline() {
+    let mut assist = script("assist", r#"export default {
+        attitudeAssist(t) {
+            if (!Number.isFinite(t.centerOfGravity[1]) || !Number.isFinite(t.wheels[0].y)) throw Error("geometry");
+            t.angularAcceleration[1] = 3;
+        }
+    }"#);
+    let baseline = drive(&mut session("mtm2", vec![]));
+    assert_eq!(drive(&mut session("mtm2", vec![assist.clone()])), baseline);
+    assist.api = 2;
+    let mut active = session("mtm2", vec![assist.clone()]);
+    assert_ne!(drive(&mut active), baseline);
+    assert!(active.take_extension_messages().is_empty());
+    let mut replacement = race_mutators(&PodSet::new(vec![mounted("SIMDRIVE.POD")]), &Settings::default(), "0.9.0", "mtm2");
+    assert_eq!(replacement.len(), 1);
+    let expected = drive(&mut session("mtm2", replacement.clone()));
+    replacement.push(assist);
+    assert_eq!(drive(&mut session("mtm2", replacement)), expected);
 }
