@@ -28,15 +28,16 @@ pub struct Canvas<'a> {
 /// The watermark's size against OpenMTM2's (user report, 2026-12-15).
 const WATERMARK_SIZE: f64 = 0.7;
 
-pub fn watermark(hud: &mut Hud, size: [f64; 2], ppp: f64, font: Option<&Font>, lift: f64) {
+/// The watermark's width in window pixels (0 when it could not be measured).
+pub fn watermark(hud: &mut Hud, size: [f64; 2], ppp: f64, font: Option<&Font>, lift: f64) -> f64 {
     let text = crate::product::watermark();
     let [w, h] = size;
     if w < 1.0 || h < 1.0 {
-        return;
+        return 0.0;
     }
     let Some(font) = font else {
         hud.texts.push(omc_render::HudText { text, at: [8.0, (6.0 + lift) as f32], size: 18.0 * WATERMARK_SIZE as f32, color: [255, 255, 255, 178], anchor: omc_render::Anchor::BottomRight });
-        return;
+        return 0.0;
     };
     let scale = omc_rules::hud::gauges::hud_font_scale(h) * WATERMARK_SIZE;
     let width = Canvas::width(font, &text, scale).ceil() + scale;
@@ -47,6 +48,7 @@ pub fn watermark(hud: &mut Hud, size: [f64; 2], ppp: f64, font: Option<&Font>, l
     c.alpha = 0.7;
     c.text(font, &text, left + scale, top + scale, BLACK, scale);
     c.text(font, &text, left, top, [255, 255, 255], scale);
+    width
 }
 
 /// The vector text's quads name the shared glyph atlas as it is once the HUD is drawn (it may grow during the frame).

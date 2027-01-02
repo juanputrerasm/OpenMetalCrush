@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Usage: ./omc run|debug|watch [game options], or ./omc cargo [cargo options]."""
+import os
+import fcntl
+import signal
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+here = Path(__file__).resolve().parent
+root = here if (here / 'Cargo.toml').is_file() else here / 'OpenMetalCrush'
+toolchain = here.parent
+if (toolchain / '.cargo' / 'bin').is_dir():
+    os.environ.update(CARGO_HOME=str(toolchain / '.cargo'), RUSTUP_HOME=str(toolchain / '.rustup'),
+                      PATH=str(toolchain / '.cargo' / 'bin') + ':' + os.environ.get('PATH', ''))
+os.environ.setdefault('RUST_BACKTRACE', '1')
+os.chdir(root)
+mode, *args = sys.argv[1:] or ['run']
+if mode == 'cargo':
+    os.execvp('cargo', ['cargo', *args])
+if mode not in ('run', 'debug', 'watch'):
+    sys.exit(__doc__)
+
+binary = Path('target/debug/openmetalcrush')
+game = [str(binary), *args]
+
+def build():
+    if subprocess.call(['cargo','build','--locked','-p','openmetalcrush']):
+        return False
+    if sys.platform == 'darwin':
+        game[0] = subprocess.check_output(
+            [sys.executable, 'tools/macos-dev-app.py'], text=True
+        ).strip()
+    return True
+
+def launch_command():
+    if sys.platform != 'darwin' or os.environ.get('OMC_CORES') == '0':
+        return game
+    cmd = ['lldb', '-x', '-o', f'command script import "{root}/omc_capture.py"']
+    cmd += ['-o', """breakpoint set -r panic_with_hook -K false -G true -o true -C "script omc_capture.save('panic')" """]
+    if mode != 'debug':
+        cmd += ['-b', '-o', 'run', '-k', "script omc_capture.save('crash')", '-k', 'quit']
+    return cmd + ['--', *game]
+
+if mode != 'watch':
+    if not build():
+        sys.exit(1)
+    if mode == 'debug' and launch_command() is game:
+        os.execvp('lldb', ['lldb', '--', *game])
+    command = launch_command()
+    os.execvp(command[0], command)
+
+# Keep one watcher per checkout. The kernel releases the lock on exit.
+lock_path = Path('target/omc-watch.lock')
+lock_path.parent.mkdir(exist_ok=True)
+watch_lock = lock_path.open('a')
+try:
+    fcntl.flock(watch_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit('omc watch is already running in this checkout.')
+
+# LLDB launches the game via debugserver. Stopping LLDB alone can leave
+# the game behind. Own the game directly unless crash capture is requested.
+os.environ.setdefault('OMC_CORES', '0')
+
+def snapshot():
+    files = [Path('Cargo.toml'), Path('Cargo.lock')]
+    for folder in ('crates','assets','vendor/openphotex'):
+        files.extend(p for p in Path(folder).rglob('*') if p.suffix in
+                     ('.rs','.toml','.wgsl','.ttf','.png','.json'))
+    return {p:p.stat().st_mtime_ns for p in files if p.is_file()}
+
+proc = None
+def stop():
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+# A new build does not kill the running game: the watcher leaves a marker the game
+# turns into a "restart for new version" button in its menus, and relaunches it with
+# these options once the player clicks it and the game exits with this status.
+RESTART_EXIT = 75
+restart_marker = Path('target/omc-watch.restart').resolve()
+restart_marker.unlink(missing_ok=True)
+
+def launch():
+    env = dict(os.environ, OMC_WATCH_RESTART=str(restart_marker))
+    return subprocess.Popen(launch_command(), env=env)
+
+def exit_watch(signum, frame):
+    raise SystemExit(128 + signum)
+
+for sig in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(sig, exit_watch)
+
+previous = None
+try:
+    while True:
+        current = snapshot()
+        if current != previous:
+            previous = current
+            if build():
+                if proc is not None and proc.poll() is None:
+                    restart_marker.write_text('restart\n')
+                else:
+                    restart_marker.unlink(missing_ok=True)
+                    proc = launch()
+            else:
+                restart_marker.unlink(missing_ok=True)
+        if proc is not None and proc.poll() is not None:
+            restart = proc.returncode == RESTART_EXIT and restart_marker.exists()
+            restart_marker.unlink(missing_ok=True)
+            proc = launch() if restart else None
+        time.sleep(0.7)
+except KeyboardInterrupt:
+    pass
+finally:
+    restart_marker.unlink(missing_ok=True)
+    stop()

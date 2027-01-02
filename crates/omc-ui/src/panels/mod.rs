@@ -1,7 +1,7 @@
 //! The egui panels: Options (`options`, its Extension Manager `extension_manager`), the POD manager (`pod_manager`), Setup's install folder (`install`), the
-//! console (`console`), the jukebox (`jukebox`), the error dialog (`error_dialog`) and the FPS counter (`fps_counter`). Ported from OpenMTM2
-//! `src/ui/` (each module names its file); the game menus are the bitmap UI's. Kpodman lite (`kpodman_lite`) is OMC's
-//! own, a port of KPodman 1.1.1.
+//! console (`console`), the jukebox (`jukebox`), the error dialog (`error_dialog`), the FPS counter (`fps_counter`)
+//! and the `omc watch` restart button (`restart`). Ported from OpenMTM2 `src/ui/` (each module names its file); the
+//! game menus are the bitmap UI's. Kpodman lite (`kpodman_lite`) is OMC's own, a port of KPodman 1.1.1.
 //!
 //! The panels are egui only: what needs the machine (file dialogs, the archives, the gamepad, the window) is asked of
 //! the app through `PanelHost`, and what changes the app (settings put to use, a new mount list, another screen) is
@@ -17,6 +17,7 @@ pub mod kpodman_lite;
 pub mod options;
 pub mod mtm2_browser;
 pub mod pod_manager;
+pub mod restart;
 pub mod widgets;
 
 use omc_rules::extensions::format::InstalledExtension;
